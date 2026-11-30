@@ -2,8 +2,8 @@
 #define STR2(x) #x
 #define STR(x) STR2(x)
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 26,11,28,1
- PRODUCTVERSION 26,11,28,1
+ FILEVERSION 26,11,30,102
+ PRODUCTVERSION 26,11,30,102
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
  FILEFLAGS 0
  FILEOS VOS_NT_WINDOWS32
@@ -15,12 +15,12 @@ BEGIN
   BLOCK "040904b0"
   BEGIN
    VALUE "CompanyName", "AnyLaySys\0"
-   VALUE "FileDescription", "Qualcomm Hexagon NPU Driver\0"
-   VALUE "FileVersion", "26.11.28.1" "\0"
+   VALUE "FileDescription", "Qualcomm SM8750 CDSP Transport Driver\0"
+   VALUE "FileVersion", "26.11.30.102" "\0"
    VALUE "InternalName", "qcom_npu\0"
    VALUE "OriginalFilename", "qcom_npu.sys\0"
-   VALUE "ProductName", "Qualcomm Hexagon NPU\0"
-   VALUE "ProductVersion", "26.11.28.1" "\0"
+   VALUE "ProductName", "Qualcomm SM8750 CDSP Transport\0"
+   VALUE "ProductVersion", "26.11.30.102" "\0"
   END
  END
  BLOCK "VarFileInfo"

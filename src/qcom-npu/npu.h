@@ -2,6 +2,7 @@
 #include <ntddk.h>
 #include <wdf.h>
 #include "uapi.h"
+#include "../qcom-smmu/client.h"
 
 #define NPU_SMEM_SIZE 0x200000u
 #define NPU_INTENTS 128u
@@ -68,8 +69,8 @@ struct NPU_CLIENT {
 typedef struct { NPU_CLIENT *Client; BOOLEAN Closing; } NPU_FILE;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(NPU_FILE, NpuFileContext);
 struct NPU {
-    PUCHAR Smem, Mutex, Ipcc, Smmu;
-    ULONG SmmuBytes, IommuBank;
+    PUCHAR Smem, Mutex, Ipcc;
+    ULONG SmmuDomain;
     PULONGLONG PageTables;
     PHYSICAL_ADDRESS PageTableAddress;
     BOOLEAN PagedMemory;
@@ -96,8 +97,6 @@ struct NPU {
     ULONGLONG MapSequence;
     ULONGLONG MemoryBudget;
     ULONG AllocationSequence;
-    ULONG Slot[3], SavedSmr[3], SavedS2cr[3], ActiveS2cr;
-    BOOLEAN OwnSlot[3];
     WDFTIMER Timer;
 };
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(NPU, NpuContext);

@@ -13,3 +13,13 @@ static inline BOOLEAN CamIspGammaNativeReference(CAM_ISP_GAMMA *output,ULONG ban
     };
     return CamIspGammaBuild(output,points,bank);
 }
+
+static inline BOOLEAN CamIspGammaPianoReference(CAM_ISP_GAMMA *output,ULONG bank) {
+    static const ULONG points[65]={
+        0,135,199,245,284,317,346,373,398,421,442,462,481,499,517,534,550,565,580,595,
+        609,622,636,649,661,674,686,697,709,720,731,742,753,763,773,783,793,803,813,822,
+        831,841,850,859,867,876,885,893,901,910,918,926,934,942,950,957,965,973,980,987,
+        995,1002,1009,1016,1023
+    };
+    return CamIspGammaBuild(output,points,bank);
+}

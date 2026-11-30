@@ -3,13 +3,38 @@
 #include "dma-ready.h"
 #include "tbu-translate.h"
 #include "smmu-route-check.h"
+#include "isp-context-read.h"
+#include "smmu-fault.h"
 #include "frame-map-table.h"
 #include "isp-stop.h"
 #include "isp-lut-read.h"
 #include "isp-gamma-reference.h"
 #include "isp-settle.h"
 #include "isp-discard.h"
+#include "isp-noc.h"
 #include "../platform/lock.h"
+
+static NTSTATUS FdContextRead(CAM *c,ULONG phase) {
+    QCAM_ISP_FD_STATE *state=c->IspFd;
+    if(!state||(state->Profile<38||state->Profile>47))return STATUS_SUCCESS;
+    if(phase>=8)return STATUS_INVALID_PARAMETER;
+    PLATFORM_LOCK_GUARD guard={0};NTSTATUS status=PlatformLockAcquire(&guard,TRUE);
+    state->ContextSampleStatus[phase]=(ULONG)status;
+    if(status!=STATUS_SUCCESS)return status;
+    ULONG *sample=state->ContextSample[phase];
+    sample[14]=CamRead(c->Base[CamNoc],0x10);
+    status=CamIspContextRead(c->Base[CamSmmu],sample);
+    sample[15]=CamRead(c->Base[CamNoc],0x10);
+    if(NT_SUCCESS(status)&&phase&&(state->ContextSampleMask&1)) {
+        for(ULONG i=0;i<5;i++)if(sample[i]!=state->ContextSample[0][i])status=STATUS_DEVICE_BUSY;
+        if(sample[11]!=state->ContextSample[0][11])status=STATUS_DEVICE_BUSY;
+    }
+    NTSTATUS released=PlatformLockRelease(&guard);
+    if(NT_SUCCESS(status))status=released;
+    state->ContextSampleStatus[phase]=(ULONG)status;
+    state->ContextSampleMask|=1u<<phase;
+    return status;
+}
 
 static NTSTATUS FdLutRead(CAM *c) {
     QCAM_ISP_FD_STATE *s=c->IspFd;
@@ -26,7 +51,7 @@ static NTSTATUS FdLutRead(CAM *c) {
     if(NT_SUCCESS(status)&&s->GammaLoaded) {
         CAM_ISP_GAMMA gamma;ULONG points[65];
         for(ULONG i=0;i<65;i++)points[i]=min(i*16,1023u);
-        if(!(s->Profile>=15?CamIspGammaNativeReference(&gamma,s->GammaBank):
+        if(!(s->Profile>=42?CamIspGammaPianoReference(&gamma,s->GammaBank):s->Profile>=15?CamIspGammaNativeReference(&gamma,s->GammaBank):
              CamIspGammaBuild(&gamma,points,s->GammaBank)))status=STATUS_INVALID_PARAMETER;
         if(NT_SUCCESS(status))for(ULONG channel=0;channel<3;channel++) {
             ULONG count=0,mismatch=0;NTSTATUS restored;
@@ -110,9 +135,10 @@ NTSTATUS CamIspFdConfigure(CAM *c,QCAM_ISP_FD_STATE *output) {
     if(!c->IspFd)c->IspFd=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*c->IspFd),'fIcQ');
     if(!c->IspFd)return STATUS_INSUFFICIENT_RESOURCES;
     ULONG bufferOffset=c->IspFdAddressOffset;
-    if(bufferOffset!=0&&bufferOffset!=128&&bufferOffset!=256)return STATUS_INVALID_PARAMETER;
+    if(bufferOffset!=0&&bufferOffset!=128&&bufferOffset!=256&&
+       !(c->IspFdLumaProfile==47&&!c->IspFdSettled&&bufferOffset==QCAM_FRAME_BYTES*3+256))return STATUS_INVALID_PARAMETER;
     ULONGLONG address=c->FrameAddress.QuadPart+bufferOffset;
-    ULONG capacity=QCAM_FRAME_BYTES-bufferOffset;
+    ULONG capacity=bufferOffset>256?QCAM_FRAME_BYTES:QCAM_FRAME_BYTES-bufferOffset;
     BOOLEAN built=c->IspFdPrecisionChain?
         CamIspFdBuildMode(c->IspFd,c->Info.Width,c->Info.Height,address,capacity,c->IspFdBds2?23:22):c->IspFdLumaProfile?
         CamIspFdBuildMode(c->IspFd,c->Info.Width,c->Info.Height,address,capacity,c->IspFdLumaProfile):c->IspFdCbLuma?
@@ -136,6 +162,16 @@ NTSTATUS CamIspFdConfigure(CAM *c,QCAM_ISP_FD_STATE *output) {
         CamIspFdBuild(c->IspFd,c->Info.Width,c->Info.Height,address,capacity);
     if(!built)
         return STATUS_INVALID_PARAMETER;
+    if(c->IspFd->Profile>=42&&c->IspTuning.Size) {
+        ULONG found=0;
+        for(ULONG i=0;i<c->IspFd->Count;i++)if(c->IspFd->Region[i]==CamTfe) {
+            ULONG offset=c->IspFd->Offset[i];
+            if(offset==0xe068){c->IspFd->Expected[i]=c->IspTuning.Green;found++;}
+            else if(offset==0xe06c){c->IspFd->Expected[i]=c->IspTuning.Blue;found++;}
+            else if(offset==0xe070){c->IspFd->Expected[i]=c->IspTuning.Red;found++;}
+        }
+        if(found!=3)return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
     c->IspFd->WarmupFrames=c->IspFdSettled?3u:0u;
     c->IspFd->DiscardFrames=c->IspFdDiscard?3u:0u;
     c->IspFd->DiscardStatus=c->IspFdDiscard?(ULONG)STATUS_PENDING:0;
@@ -177,6 +213,8 @@ NTSTATUS CamIspFdConfigure(CAM *c,QCAM_ISP_FD_STATE *output) {
         status=CamCdmGtmLoad(c,c->IspFd->GtmBank);
     }
     if(NT_SUCCESS(status)&&(c->IspFdGamma||c->IspFdGtm))status=FdLutRead(c);
+    if(NT_SUCCESS(status)&&c->IspFd->Profile>=38)status=CamIspNocBegin(c->Base[CamNoc],c->IspFd);
+    if(NT_SUCCESS(status))status=FdContextRead(c,0);
     if(!NT_SUCCESS(status))FdFailure(c,status);
     if(output)RtlCopyMemory(output,c->IspFd,sizeof(*output));
     return status;
@@ -188,7 +226,9 @@ NTSTATUS CamIspFdRestore(CAM *c) {
     /* Retain ISP ownership and its clocks if immediate DMI restoration
        failed. Teardown cannot repair access state after dropping votes. */
     if(c->IspFd->LutReadRestoreStatus)return (NTSTATUS)c->IspFd->LutReadRestoreStatus;
-    NTSTATUS status=CamIspFdRestoreRegisters(c->Base[CamCsid],c->Base[CamTfe],c->IspFd);
+    NTSTATUS status=CamIspNocFinish(c->Base[CamNoc],c->IspFd);
+    if(!NT_SUCCESS(status)){c->Faulted=TRUE;return status;}
+    status=CamIspFdRestoreRegisters(c->Base[CamCsid],c->Base[CamTfe],c->IspFd);
     if(NT_SUCCESS(status))c->IspFdOwned=FALSE;
     else c->Faulted=TRUE;
     return status;
@@ -217,11 +257,14 @@ NTSTATUS CamIspFdStart(CAM *c) {
     c->DmaActive=TRUE;state->Stage|=8;
     state->StartSof=CamRead64(s,0x6a8);state->StartEof=CamRead64(s,0x6b8);
     state->DrainStatus=state->RestoreStatus=state->StopStatus=state->ResetStatus=(ULONG)STATUS_PENDING;
-    for(ULONG plane=0;plane<2;plane++) {
-        CamWrite(t,0x1404+plane*0x100,layout.ImageAddress[plane]);
-        CamWrite(t,0x1400+plane*0x100,1);
+    NTSTATUS armed=CamIspFdWritersArm(t,&layout,state->Profile,state->WriterEnable);
+    if(!NT_SUCCESS(armed))return armed;
+    NTSTATUS contextStatus=FdContextRead(c,1);
+    if(!NT_SUCCESS(contextStatus))return contextStatus;
+    if(state->NocLoggerOwned) {
+        state->NocAfterArmValid=CamRead(c->Base[CamNoc],0x10);
+        if(state->NocAfterArmValid){state->NocStatus=(ULONG)STATUS_DATA_ERROR;return STATUS_DATA_ERROR;}
     }
-    if(CamRead(t,0x1400)!=1||CamRead(t,0x1500)!=1)return STATUS_IO_DEVICE_ERROR;
     CamWrite(s,0x600,CamRead(s,0x600)|0x80000000u);CamWrite(s,0x28,0x11);
     CamWrite(s,0x604,state->DiscardFrames?0u:1u);CamCsidCommit(s,1);c->RxActive=TRUE;
     c->Info.Stage=8;NTSTATUS status=CamSensorStream(c,TRUE);
@@ -255,16 +298,38 @@ static VOID FdSnapshot(CAM *c) {
         PUCHAR mmu=c->Base[CamSmmu];ULONG context=0x80000+c->FrameMapBank*4096;
         const ULONG offsets[]={0x58,0x60,0x64,0x68,0x6c};
         for(ULONG i=0;i<5;i++)state->SmmuFault[i]=CamRead(mmu,context+offsets[i]);
-        state->SmmuFault[5]=CamRead(mmu,0xc00+c->FrameRoute[0]*4);
-        state->SmmuFault[6]=CamRead(mmu,0x800+c->FrameRoute[0]*4);
+        state->SmmuFault[5]=CamRead(mmu,0xc00+c->Trace.SmmuState[3]*4);
+        state->SmmuFault[6]=CamRead(mmu,0x800+c->Trace.SmmuState[3]*4);
         state->SmmuFault[7]=c->FrameMapBank;
     }
+}
+
+static VOID FdPollNoc(CAM *c,ULONG location) {
+    QCAM_ISP_FD_STATE *state=c->IspFd;
+    if(!state->NocLoggerOwned||state->NocFirstFaultLocation)return;
+    if(CamRead(c->Base[CamNoc],0x10)) {
+        state->NocFirstFaultPoll=state->NocPollCount;
+        state->NocFirstFaultLocation=location;
+        state->NocFirstFaultDiscard=state->DiscardSofCount;
+    }
+}
+
+static VOID FdMinimalSnapshot(CAM *c) {
+    QCAM_ISP_FD_STATE *state=c->IspFd;PUCHAR s=c->Base[CamCsid],t=c->Base[CamTfe];
+    state->BusIrq=CamRead(s,0xa4);state->IppIrq=CamRead(s,0xd4);state->RxIrq=CamRead(s,0xb4);
+    state->TopIrq=CamRead(t,0x88);state->Overflow=CamRead(t,0x868);state->SizeViolation=CamRead(t,0x870);
+    state->PixelViolation=CamRead(t,0x90);state->YAddress=CamRead(t,0x1490);state->CAddress=CamRead(t,0x1590);
+    state->Sof=CamRead64(s,0x6a8);state->Eof=CamRead64(s,0x6b8);
+    state->PreviousSof=CamRead64(s,0x6b0);state->PreviousEof=CamRead64(s,0x6c0);
 }
 
 BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
     QCAM_ISP_FD_STATE *state=c->IspFd;
     if(!state||!c->DmaActive){*status=STATUS_DEVICE_NOT_READY;return TRUE;}
-    FdSnapshot(c);
+    if(state->NocLoggerOwned) {
+        state->NocPollCount++;FdPollNoc(c,1);
+        FdMinimalSnapshot(c);FdPollNoc(c,2);
+    } else FdSnapshot(c);
     if((state->IppIrq&CAM_ISP_IPP_FATAL)||(state->RxIrq&0x25fff000u)||
        (state->TopIrq&0xf000004)||state->Overflow||state->SizeViolation) {
         c->Diag.Step=193;c->Diag.Region=state->IppIrq&CAM_ISP_IPP_FATAL?CamCsid:CamTfe;
@@ -278,8 +343,18 @@ BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
         if(!c->IspFdOwned||!c->RxActive||c->CdmPending||c->ScmPending||c->TbuPending||c->CrmPending) {
             *status=STATUS_DEVICE_NOT_READY;state->Status=(ULONG)*status;return TRUE;
         }
+        ULONG previousDiscard=state->DiscardSofCount;
         NTSTATUS discarded=CamIspFdDiscardPoll(c->Base[CamCsid],c->Base[CamTfe],state,KeQueryInterruptTime());
         state->DiscardStatus=(ULONG)discarded;
+        if(state->DiscardSofCount>previousDiscard&&state->DiscardSofCount<=3) {
+            NTSTATUS contextStatus=FdContextRead(c,1+state->DiscardSofCount);
+            if(!NT_SUCCESS(contextStatus)){*status=contextStatus;state->Status=(ULONG)*status;return TRUE;}
+        }
+        if(state->NocLoggerOwned&&state->DiscardSofCount&&state->DiscardSofCount<=3) {
+            ULONG valid=CamRead(c->Base[CamNoc],0x10);
+            state->NocInputSofValid[state->DiscardSofCount-1]=valid;
+            if(valid){state->NocStatus=(ULONG)STATUS_DATA_ERROR;*status=STATUS_DATA_ERROR;state->Status=(ULONG)*status;return TRUE;}
+        }
         if(!NT_SUCCESS(discarded)){*status=discarded;state->Status=(ULONG)*status;return TRUE;}
         if(discarded==STATUS_SUCCESS) {
             state->StartSof=CamRead64(c->Base[CamCsid],0x6a8);
@@ -295,9 +370,13 @@ BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
     if(!CamIspFdFrameReady(state->BusIrq,state->IppIrq,sof,state->Eof,state->StartEof,state->YAddress,state->CAddress,&layout))return FALSE;
     state->FrameSof=sof;state->FrameEof=state->Eof;
     state->Stage|=16;
+    NTSTATUS contextStatus=FdContextRead(c,5);
+    if(!NT_SUCCESS(contextStatus)){*status=contextStatus;state->Status=(ULONG)*status;return TRUE;}
     if(!CamIspFdFrameRegisters(c->Base[CamCsid],c->Base[CamTfe],state)||state->AtFrameMismatch) {
         *status=STATUS_DATA_ERROR;state->Status=(ULONG)*status;return TRUE;
     }
+    contextStatus=FdContextRead(c,6);
+    if(!NT_SUCCESS(contextStatus)){*status=contextStatus;state->Status=(ULONG)*status;return TRUE;}
     if(state->CompletedFrames<state->WarmupFrames) {
         /* Requeue only after fresh paired completion/EOF and exact live
            controls. No CPU access to any active or discarded pixel buffer. */
@@ -311,6 +390,10 @@ BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
         return FALSE;
     }
     state->CompletedFrames++;
+    if(state->NocLoggerOwned) {
+        state->NocAtFrameValid=CamRead(c->Base[CamNoc],0x10);
+        if(state->NocAtFrameValid){state->NocStatus=(ULONG)STATUS_DATA_ERROR;*status=STATUS_DATA_ERROR;state->Status=(ULONG)*status;return TRUE;}
+    }
     /* Bounded raw observations before sensor/bus shutdown. Only the
        explicitly uncached diagnostic allocation has this visibility claim;
        the production path gains no CPU pixel processing or cache operation. */
@@ -341,6 +424,10 @@ static NTSTATUS FdStop(CAM *c) {
     CamWrite(CamPhyBase(c),0x1014,0);c->PhyOn=FALSE;
     status=CamIspFdHalt(s,t,&state->ResetStatus);
     if(!NT_SUCCESS(status)){c->Faulted=TRUE;return status;}
+    NTSTATUS contextStatus=FdContextRead(c,7);
+    if(state->NocLoggerOwned){FdSnapshot(c);FdPollNoc(c,3);}
+    status=CamIspNocFinish(c->Base[CamNoc],state);
+    if(!NT_SUCCESS(status)){c->Faulted=TRUE;return status;}
     status=CamBusOff(c);if(!NT_SUCCESS(status))return status;
     state->DrainStatus=(ULONG)CamDmaDrain(c->Base[CamCpas],s,t,c->Base[CamHfTbu],c->Base[CamSfTbu],50000);
     if(!NT_SUCCESS((NTSTATUS)state->DrainStatus)){c->Faulted=TRUE;return (NTSTATUS)state->DrainStatus;}
@@ -351,8 +438,9 @@ static NTSTATUS FdStop(CAM *c) {
     state->GuardChanged=state->ImageChanged=0;
     for(ULONG i=0;i<4096;i++)if(((PUCHAR)c->FrameAllocation)[i]!=0xa5)state->GuardChanged++;
     CAM_ISP_NV12_COVERAGE coverage;
-    if(!CamIspNv12Coverage(&coverage,(PUCHAR)c->Frame+state->BufferOffset,state->ImageBytes,state->Stride,state->Height))return STATUS_INVALID_PARAMETER;
+    if(!CamIspNv12CoverageWidth(&coverage,(PUCHAR)c->Frame+state->BufferOffset,state->ImageBytes,state->Stride,state->Width,state->Height))return STATUS_INVALID_PARAMETER;
     state->ImageChanged=coverage.Changed[0]+coverage.Changed[1];
+    state->GuardChanged+=coverage.PaddingChanged;
     RtlCopyMemory(state->SignalMinimum,coverage.WrittenMinimum,sizeof(coverage.WrittenMinimum));
     RtlCopyMemory(state->SignalMaximum,coverage.WrittenMaximum,sizeof(coverage.WrittenMaximum));
     RtlCopyMemory(state->PlaneChanged,coverage.Changed,sizeof(coverage.Changed));
@@ -360,7 +448,8 @@ static NTSTATUS FdStop(CAM *c) {
     RtlCopyMemory(state->LastChangedRow,coverage.LastRow,sizeof(coverage.LastRow));
     RtlCopyMemory(state->ChangedBands,coverage.Bands,sizeof(coverage.Bands));
     RtlCopyMemory(state->ChangedBlockParity,coverage.BlockParity,sizeof(coverage.BlockParity));
-    for(ULONG i=0;i<state->BufferOffset;i++)if(((PUCHAR)c->Frame)[i]!=0xa5)state->GuardChanged++;
+    for(ULONG i=state->BufferOffset>4096?state->BufferOffset-4096:0;i<state->BufferOffset;i++)
+        if(((PUCHAR)c->Frame)[i]!=0xa5)state->GuardChanged++;
     for(ULONG i=0;i<4096;i++)if(((PUCHAR)c->Frame)[state->BufferOffset+state->ImageBytes+i]!=0xa5)state->GuardChanged++;
     for(ULONG frame=0;frame<state->WarmupFrames;frame++) {
         CAM_ISP_NV12_OUTPUT layout;ULONG displacement;
@@ -372,14 +461,24 @@ static NTSTATUS FdStop(CAM *c) {
     }
     c->DmaActive=FALSE;c->RxActive=FALSE;c->Configured=FALSE;
     status=CamIspFdRestore(c);
+    if(NT_SUCCESS(status)&&!NT_SUCCESS(contextStatus))status=contextStatus;
+    if(NT_SUCCESS(status))for(ULONG i=0;i<8;i++)if(state->ContextSampleMask&(1u<<i)) {
+        if(state->ContextSampleStatus[i]){status=(NTSTATUS)state->ContextSampleStatus[i];break;}
+        if(CamSmmuFault(state->ContextSample[i][5]|state->ContextSample[i][10])||state->ContextSample[i][12]){status=STATUS_DATA_ERROR;break;}
+    }
+    if(NT_SUCCESS(status)&&state->NocStatus)status=STATUS_DATA_ERROR;
     if(NT_SUCCESS(status)&&state->GuardChanged)status=STATUS_DATA_ERROR;
     if(NT_SUCCESS(status)&&(state->Stage&16)&&!state->ImageChanged)status=STATUS_DATA_ERROR;
     if(NT_SUCCESS(status)&&(state->Stage&16)&&state->CompletedFrames!=state->WarmupFrames+1)status=STATUS_DATA_ERROR;
     if(NT_SUCCESS(status)&&(state->Stage&16)&&state->DiscardFrames&&
        (state->DiscardSofCount!=state->DiscardFrames||state->DiscardStatus))status=STATUS_DATA_ERROR;
     if(NT_SUCCESS(status)&&(state->Stage&16)&&!CamIspNv12CoverageValid(&coverage))status=STATUS_DATA_ERROR;
-    if(NT_SUCCESS(status)&&(state->Stage&16))for(ULONG plane=0;plane<2;plane++)
-        if(!state->ChangedBlockParity[plane][0]||!state->ChangedBlockParity[plane][1])status=STATUS_DATA_ERROR;
+    if(NT_SUCCESS(status)&&(state->Stage&16)) {
+        if(state->Profile==43) {
+            if(!CamIspNv12PaddedCoverageValid(&coverage,state->Width,state->Height,state->Stride))status=STATUS_DATA_ERROR;
+        } else for(ULONG plane=0;plane<2;plane++)
+            if(!state->ChangedBlockParity[plane][0]||!state->ChangedBlockParity[plane][1])status=STATUS_DATA_ERROR;
+    }
     if(NT_SUCCESS(status)&&(state->Stage&16)&&!CamIspFdSignalValid(state->Profile,state->SignalMinimum[0],state->SignalMaximum[0]))status=STATUS_DATA_ERROR;
     return status;
 }

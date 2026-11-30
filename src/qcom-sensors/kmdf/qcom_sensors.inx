@@ -21,9 +21,11 @@ qcom_sensors.exe=1
 %ManufacturerString%=Qualcomm,NT$ARCH$.10.0...22000
 
 [Qualcomm.NT$ARCH$.10.0...22000]
-%DeviceDesc%=qcom_sensors, ROOT\QCOMALS
+%DeviceDesc%=qcom_sensors, ACPI\HMRS0001
 
 [qcom_sensors.NT]
+Include=MsHidKmdf.inf
+Needs=MsHidKmdf.NT
 CopyFiles=KMDriverCopy
 
 [qcom_sensors.NT.Filters]
@@ -32,17 +34,15 @@ AddFilter=qcom_sensors,,qcom_sensors_Filter_Install
 [qcom_sensors_Filter_Install]
 FilterPosition=Lower
 
-[qcom_sensors.NT.Services]
-AddService=qcom_sensors,0,qcom_sensors_Service_Inst
-AddService=mshidkmdf,0x2,mshidkmdf_Service_Inst
-AddService=QcomSensors,0,QcomSensors_Service_Inst
+[qcom_sensors.NT.HW]
+Include=MsHidKmdf.inf
+Needs=MsHidKmdf.NT.HW
 
-[mshidkmdf_Service_Inst]
-DisplayName    = %mshidkmdf.SvcName%
-ServiceType    = 1
-StartType      = 3
-ErrorControl   = 1
-ServiceBinary  = %12%\mshidkmdf.sys
+[qcom_sensors.NT.Services]
+Include=MsHidKmdf.inf
+Needs=MsHidKmdf.NT.Services
+AddService=qcom_sensors,0,qcom_sensors_Service_Inst
+AddService=QcomSensors,0,QcomSensors_Service_Inst
 
 [qcom_sensors_Service_Inst]
 DisplayName    = %ServiceDesc%
@@ -74,5 +74,4 @@ ManufacturerString = "Qualcomm"
 DeviceDesc         = "Qualcomm Sensors"
 ServiceDesc        = "Qualcomm Sensor Driver"
 SensorServiceDesc  = "Qualcomm Sensor Service"
-mshidkmdf.SvcName  = "Pass-through HID to KMDF Filter Driver"
 DiskDesc           = "AnyLaySys Sensor Driver"

@@ -1,12 +1,12 @@
 #if defined(SENSOR_NATIVE)
 static NTSTATUS HallDevice(WDFDEVICE device, BOOLEAN *hall) {
     WDF_DEVICE_PROPERTY_DATA property;
-    WDF_DEVICE_PROPERTY_DATA_INIT(&property, &DEVPKEY_Device_HardwareIds);
-    WCHAR ids[64] = { 0 };
+    WDF_DEVICE_PROPERTY_DATA_INIT(&property, &DEVPKEY_Device_MatchingDeviceId);
+    WCHAR id[32] = { 0 };
     ULONG bytes;
     DEVPROPTYPE type;
-    NTSTATUS status = WdfDeviceQueryPropertyEx(device, &property, sizeof(ids), ids, &bytes, &type);
-    if (NT_SUCCESS(status)) *hall = type == DEVPROP_TYPE_STRING_LIST && !_wcsicmp(ids, L"ROOT\\AKMHALL");
+    NTSTATUS status = WdfDeviceQueryPropertyEx(device, &property, sizeof(id), id, &bytes, &type);
+    if (NT_SUCCESS(status)) *hall = type == DEVPROP_TYPE_STRING && !_wcsicmp(id, L"ACPI\\HMRS0003");
     return status;
 }
 static const GUID HallType = { 0x9a123699, 0x2026, 0x1120,

@@ -1,0 +1,185 @@
+#ifdef _KERNEL_MODE
+#include <ntddk.h>
+#else
+#include <string.h>
+#endif
+#include "core.h"
+
+static uint32_t Read(QS_CORE *c,uint32_t offset) { return c->read(c->cookie,offset); }
+static void Write(QS_CORE *c,uint32_t offset,uint32_t value) { c->write(c->cookie,offset,value); }
+static int Set(QS_CORE *c,uint32_t offset,uint32_t value,uint32_t mask) {
+    Write(c,offset,value);return ((Read(c,offset)^value)&mask)?QS_IO:QS_OK;
+}
+static int Overlap(uint32_t a,uint32_t b) { return !((a^b)&~((a|b)>>16)&0x7fff); }
+static int Sync(QS_CORE *c,uint32_t bank) {
+    uint32_t context=0x80000+bank*4096;
+    Write(c,context+0x610,0);Write(c,context+0x7f0,0);
+    for(uint32_t i=0;i<10000;i++) { if(!(Read(c,context+0x7f4)&1))return QS_OK;c->tick(c->cookie); }
+    c->domains[bank].failed=1;return QS_TIMEOUT;
+}
+static void Offsets(uint32_t bank,uint32_t offsets[12]) {
+    uint32_t context=0x80000+bank*4096;
+    const uint32_t relative[]={4,0x10,0x30,0x20,0x24,0x28,0x2c,0x34,0x38,0x3c};
+    offsets[0]=0x1000+bank*4;offsets[1]=0x1800+bank*4;
+    for(uint32_t i=0;i<10;i++)offsets[i+2]=context+relative[i];
+}
+static uint32_t FreeBank(QS_CORE *c) {
+    uint8_t used[256]={0};
+    for(uint32_t i=0;i<(c->id0&255);i++) {
+        uint32_t smr=Read(c,0x800+i*4),control=Read(c,0xc00+i*4);
+        if((smr&0x80000000u)&&!(control&0x30000))used[control&255]=1;
+    }
+    for(uint32_t bank=0;bank<QCOM_SMMU_BANKS&&bank<(c->id1&255);bank++) {
+        if(used[bank]||c->domains[bank].owned)continue;
+        uint32_t cbar=Read(c,0x1000+bank*4),context=0x80000+bank*4096;
+        if((!cbar||(cbar&0x300ff)==0x10000||(cbar&0x300ff)==0x100ff)&&
+           !(Read(c,context)&1)&&!(Read(c,context+0x58)&0xc00001ffu))return bank;
+    }
+    return UINT32_MAX;
+}
+static int BankStart(QS_CORE *c,uint32_t bank,uint64_t table,uint32_t tag) {
+    QS_DOMAIN *d=c->domains+bank;uint32_t offsets[12],context=0x80000+bank*4096;
+    const uint32_t values[]={0x1f300,1,1,0x38010|((c->id2>>4)&15),0x803020,
+        (uint32_t)table,(uint32_t)(table>>32),0,0,bank,0xff44,0};
+    Offsets(bank,offsets);memset(d,0,sizeof(*d));
+    for(uint32_t i=0;i<12;i++)d->saved[i]=Read(c,offsets[i]);
+    d->sctlr=Read(c,context);d->owned=1;d->tag=tag;
+    d->token=(++c->generation<<8)|bank;
+    for(uint32_t i=0;i<12;i++) {
+        uint32_t mask=i==3?0x3801f:i==4?0x00c0ff3f:UINT32_MAX;
+        if(Set(c,offsets[i],values[i],mask)) { d->failed=1;return QS_IO; }
+    }
+    if(Set(c,context,0x27,0x27)) { d->failed=1;return QS_IO; }
+    return Sync(c,bank);
+}
+static int BankStop(QS_CORE *c,uint32_t bank) {
+    QS_DOMAIN *d=c->domains+bank;uint32_t offsets[12],context=0x80000+bank*4096;
+    for(uint32_t i=0;i<(c->id0&255);i++)if((Read(c,0x800+i*4)&0x80000000u)&&
+        (Read(c,0xc00+i*4)&0x300ff)==bank)return QS_CONFLICT;
+    if(Set(c,context,0,1))return QS_IO;
+    int rc=Sync(c,bank);if(rc)return rc;
+    Offsets(bank,offsets);
+    if(d->saved[0]) {
+        for(uint32_t i=12;i;i--)if(Set(c,offsets[i-1],d->saved[i-1],UINT32_MAX))return QS_IO;
+        if(Set(c,context,d->sctlr,UINT32_MAX))return QS_IO;
+    } else for(uint32_t i=5;i<=8;i++)if(Set(c,offsets[i],0,UINT32_MAX))return QS_IO;
+    memset(d,0,sizeof(*d));return QS_OK;
+}
+static int Identity(QS_CORE *c,uint32_t control) {
+    uint32_t type=(control>>16)&3,bank=control&255;
+    if(type==1)return 1;
+    if(type||bank>=(c->id1&255))return 0;
+    if(bank==c->identity)return !c->domains[bank].failed;
+    return ((Read(c,0x1000+bank*4)>>16)&3)==1&&!(Read(c,0x80000+bank*4096)&1);
+}
+static int Reserved(uint32_t smr) {
+    const uint32_t streams[]={0x60,0x800,0x801,0x802,0x803,0x804};
+    for(uint32_t i=0;i<sizeof(streams)/sizeof(*streams);i++)if(Overlap(smr,streams[i]))return 1;
+    return 0;
+}
+static int Plan(QS_CORE *c,const QCOM_SMMU_REQUEST *r,QS_DOMAIN *plan) {
+    if(!r->tag||!r->count||r->count>4)return QS_INVALID;
+    memset(plan,0,sizeof(*plan));plan->count=r->count;
+    for(uint32_t j=0;j<r->count;j++) {
+        if((r->streams[j].id|r->streams[j].mask)&~0x7fffu)return QS_INVALID;
+        uint32_t wanted=0x80000000u|(r->streams[j].mask<<16)|r->streams[j].id;
+        if(Reserved(wanted))return QS_CONFLICT;
+        for(uint32_t k=0;k<j;k++)if(Overlap(wanted,plan->smrs[k]))return QS_CONFLICT;
+        plan->smrs[j]=wanted;plan->slots[j]=UINT32_MAX;
+        for(uint32_t i=0;i<(c->id0&255);i++) {
+            uint32_t smr=Read(c,0x800+i*4);
+            if(!(smr&0x80000000u)||!Overlap(smr,wanted))continue;
+            uint32_t control=Read(c,0xc00+i*4);
+            if(i>=128||smr!=wanted||plan->slots[j]!=UINT32_MAX||!Identity(c,control))return QS_CONFLICT;
+            plan->slots[j]=i;plan->before[j]=smr;plan->controls[j]=control;
+        }
+    }
+    for(uint32_t j=0;j<r->count;j++)if(plan->slots[j]==UINT32_MAX) {
+        for(uint32_t i=128;i;i--) {
+            uint32_t slot=i-1,smr=Read(c,0x800+slot*4);int taken=0;
+            if(smr&0x80000000u)continue;
+            for(uint32_t k=0;k<r->count;k++)if(plan->slots[k]==slot)taken=1;
+            if(taken)continue;
+            plan->slots[j]=slot;plan->before[j]=smr;plan->controls[j]=Read(c,0xc00+slot*4);break;
+        }
+        if(plan->slots[j]==UINT32_MAX)return QS_FULL;
+    }
+    return QS_OK;
+}
+static int RestoreRoutes(QS_CORE *c,QS_DOMAIN *d,uint32_t control,uint32_t count) {
+    int result=QS_OK;
+    for(uint32_t j=count;j;j--) {
+        uint32_t k=j-1,slot=d->slots[k],smr=Read(c,0x800+slot*4),current=Read(c,0xc00+slot*4);
+        if(smr!=d->before[k]&&smr!=d->smrs[k]&&smr!=0) { result=QS_CONFLICT;continue; }
+        if(smr==d->smrs[k]&&current!=control&&current!=d->controls[k]) { result=QS_CONFLICT;continue; }
+        if(Set(c,0x800+slot*4,0,UINT32_MAX)) { result=QS_IO;continue; }
+        if((d->before[k]&0x80000000u)&&Set(c,0xc00+slot*4,d->controls[k],UINT32_MAX)) { result=QS_IO;continue; }
+        if(Set(c,0x800+slot*4,d->before[k],UINT32_MAX))result=QS_IO;
+    }
+    return result;
+}
+static int Bind(QS_CORE *c,QS_DOMAIN *plan,uint32_t bank) {
+    for(uint32_t j=0;j<plan->count;j++) {
+        uint32_t slot=plan->slots[j];
+        if(Read(c,0x800+slot*4)!=plan->before[j]||Read(c,0xc00+slot*4)!=plan->controls[j])return QS_CONFLICT;
+    }
+    for(uint32_t j=0;j<plan->count;j++) {
+        uint32_t slot=plan->slots[j];
+        if(Set(c,0x800+slot*4,0,UINT32_MAX)||Set(c,0xc00+slot*4,bank,UINT32_MAX)||
+           Set(c,0x800+slot*4,plan->smrs[j],UINT32_MAX)) {
+            int rc=RestoreRoutes(c,plan,bank,j+1);return rc?rc:QS_IO;
+        }
+    }
+    return QS_OK;
+}
+int QsInitialize(QS_CORE *c,uint64_t table) {
+    c->identity=UINT32_MAX;c->id0=Read(c,0x20);c->id1=Read(c,0x24);c->id2=Read(c,0x28);
+    if(c->id0!=0x4c017e84||c->id1!=0x60000053||!(c->id2&0x1000)||(Read(c,0)&1)||!table||(table&4095))return QS_UNSUPPORTED;
+    uint32_t bank=FreeBank(c);if(bank==UINT32_MAX)return QS_FULL;
+    int rc=BankStart(c,bank,table,0x4944454e);if(rc)return rc;
+    c->identity=bank;return QS_OK;
+}
+int QsExecute(QS_CORE *c,const QCOM_SMMU_REQUEST *r,QCOM_SMMU_REPLY *reply) {
+    memset(reply,0,sizeof(*reply));reply->size=sizeof(*reply);reply->version=QCOM_SMMU_VERSION;
+    if(r->size!=sizeof(*r)||r->version!=QCOM_SMMU_VERSION||r->reserved||!r->tag)return QS_INVALID;
+    if(r->operation==QCOM_SMMU_ROUTE||r->operation==QCOM_SMMU_CREATE) {
+        if(c->identity>=16||c->domains[c->identity].failed||r->domain||r->flags)return QS_INVALID;
+        if(r->operation==QCOM_SMMU_CREATE&&(!r->table||(r->table&4095)||(r->table>>40)))return QS_INVALID;
+        QS_DOMAIN plan;int rc=Plan(c,r,&plan);if(rc)return rc;
+        uint32_t bank=c->identity;
+        if(r->operation==QCOM_SMMU_CREATE) {
+            bank=FreeBank(c);if(bank==UINT32_MAX)return QS_FULL;
+            rc=BankStart(c,bank,r->table,r->tag);if(rc) { reply->domain=c->domains[bank].token;reply->bank=bank;return rc; }
+        }
+        if(bank!=c->identity) {
+            QS_DOMAIN *d=c->domains+bank;d->count=plan.count;
+            for(uint32_t j=0;j<plan.count;j++) { d->slots[j]=plan.slots[j];d->smrs[j]=plan.smrs[j];d->before[j]=plan.before[j];d->controls[j]=plan.controls[j]; }
+        }
+        rc=Bind(c,&plan,bank);
+        if(rc) {
+            if(bank!=c->identity) { int stopped=BankStop(c,bank);if(stopped) { reply->domain=c->domains[bank].token;reply->bank=bank; } }
+            return rc;
+        }
+        reply->domain=bank==c->identity?0:c->domains[bank].token;reply->bank=reply->control=bank;reply->count=plan.count;
+        for(uint32_t j=0;j<plan.count;j++)reply->slots[j]=plan.slots[j];
+        return QS_OK;
+    }
+    uint32_t bank=r->domain&255;
+    if(bank>=16||bank==c->identity||!c->domains[bank].owned||c->domains[bank].token!=r->domain||c->domains[bank].tag!=r->tag)return QS_INVALID;
+    QS_DOMAIN *d=c->domains+bank;reply->domain=d->token;reply->bank=reply->control=bank;
+    if(r->operation==QCOM_SMMU_RELEASE) {
+        int rc=RestoreRoutes(c,d,bank,d->count);if(rc)return rc;
+        rc=BankStop(c,bank);if(!rc)reply->domain=0;return rc;
+    }
+    if(d->failed)return QS_IO;
+    if(r->operation==QCOM_SMMU_SYNC)return Sync(c,bank);
+    if(r->operation==QCOM_SMMU_CONTROL&&!(r->flags&~3u)) {
+        uint32_t context=0x80000+bank*4096;
+        if(r->flags&QCOM_SMMU_CLEAR_FAULT) {
+            uint32_t fsr=Read(c,context+0x58);Write(c,context+0x58,fsr);
+            if(fsr&0x40000000u)Write(c,context+8,1);
+        }
+        return Set(c,context,(r->flags&QCOM_SMMU_STALL)?0x67:0x27,0x67);
+    }
+    return QS_INVALID;
+}

@@ -80,7 +80,8 @@ NTSTATUS A830AdapterStop(PVOID context) {
     InterlockedExchange(&a->Stopping,1);
     NTSTATUS video=A830BridgeCloseVideo();if(!NT_SUCCESS(video))return video;
     StopWorker(a);
-    NTSTATUS display=A830DpuStop(a);
+    NTSTATUS display=A830DisplayRelease(a);
+    if(NT_SUCCESS(display))display=A830DpuStop(a);
     if(!NT_SUCCESS(display))return display;
     NTSTATUS copied=QcomGpuScanoutStop(a);if(!NT_SUCCESS(copied))return copied;
     A830BridgeDetach(a);
@@ -284,10 +285,14 @@ static NTSTATUS APIENTRY CreateProcess(HANDLE adapter,DXGKARG_CREATEPROCESS *p) 
     process->Owner=PsGetCurrentProcess();ObReferenceObject(process->Owner);KeInitializeMutex(&process->Lock,0);
     process->System=p->Flags.SystemProcess!=0;
     if(!process->System && a->Dxgk.DxgkCbReserveGpuVirtualAddressRange) {
-        DXGKARGCB_RESERVEGPUVIRTUALADDRESSRANGE range={0};range.hDxgkProcess=p->hDxgkProcess;
-        range.BaseAddress=0x40000000;range.SizeInBytes=0xC0000000;range.Alignment=0x200000;
-        NTSTATUS status=a->Dxgk.DxgkCbReserveGpuVirtualAddressRange(a->Dxgk.DeviceHandle,&range);
-        process->Reserved=NT_SUCCESS(status) && range.StartVirtualAddress==range.BaseAddress;
+        process->Reserved=TRUE;
+        for(ULONG i=0;i<2 && process->Reserved;i++) {
+            DXGKARGCB_RESERVEGPUVIRTUALADDRESSRANGE range={0};range.hDxgkProcess=p->hDxgkProcess;
+            range.BaseAddress=i?A830_SHARED_BASE:0x40000000;
+            range.SizeInBytes=i?GPU_VA_END-range.BaseAddress:GPU_CLIENT_VA_BASE-range.BaseAddress;range.Alignment=0x200000;
+            NTSTATUS status=a->Dxgk.DxgkCbReserveGpuVirtualAddressRange(a->Dxgk.DeviceHandle,&range);
+            process->Reserved=NT_SUCCESS(status) && range.StartVirtualAddress==range.BaseAddress;
+        }
     }
     p->hKmdProcess=process;return STATUS_SUCCESS;
 }

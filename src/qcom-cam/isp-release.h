@@ -5,5 +5,6 @@
 static inline BOOLEAN CamIspFdReleased(const QCAM_ISP_FD_STATE *state,
     BOOLEAN dmaActive,BOOLEAN rxActive,BOOLEAN registerOwner) {
     return state&&!dmaActive&&!rxActive&&!registerOwner&&
-        (state->Stage&0x60)==0x60&&!state->DrainStatus&&!state->RestoreStatus;
+        (state->Stage&0x60)==0x60&&!state->DrainStatus&&!state->RestoreStatus&&
+        !state->NocLoggerOwned&&!state->NocRestoreStatus;
 }

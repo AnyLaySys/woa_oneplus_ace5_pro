@@ -1,0 +1,72 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=Net
+ClassGuid={4d36e972-e325-11ce-bfc1-08002be10318}
+Provider=%ProviderString%
+DriverVer=11/30/2026,26.11.30.5
+CatalogFile=qcom_wwan.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskDesc%,,,
+
+[SourceDisksFiles]
+qcom_wwan.sys = 1
+
+[Manufacturer]
+%ManufacturerString% = QcomWwan, NTarm64.10.0...22000
+
+[QcomWwan.NTarm64.10.0...22000]
+%DeviceDesc% = qcom_wwan_Device, ACPI\HMRW8750
+
+[qcom_wwan_Device.NT]
+CopyFiles = qcom_wwan_CopyFiles
+Characteristics = 0x81
+BusType = 0
+AddReg = qcom_wwan_Ndi
+*IfType = 243
+*MediaType = 9
+*PhysicalMediaType = 8
+EnableDhcp = 0
+
+[qcom_wwan_CopyFiles]
+qcom_wwan.sys
+
+[qcom_wwan_Device.NT.Services]
+AddService = qcom_wwan, 0x00000002, qcom_wwan_Service_Inst
+
+[qcom_wwan_Service_Inst]
+DisplayName   = %ServiceDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\qcom_wwan.sys
+LoadOrderGroup = NDIS
+
+[qcom_wwan_Device.NT.Wdf]
+KmdfService = qcom_wwan, qcom_wwan_wdfsect
+
+[qcom_wwan_wdfsect]
+KmdfLibraryVersion = 1.33
+
+[qcom_wwan_Ndi]
+HKR, Ndi, Service, 0, "qcom_wwan"
+HKR, Ndi\Interfaces, UpperRange, 0, "flpp4, flpp6"
+HKR, Ndi\Interfaces, LowerRange, 0, "ppip"
+HKR, , AllowDriverToOverrideDeviceName, 0x00010001, 1
+HKR, NetworkInterface, *IfConnectorPresent, 0x00010001, 1
+HKR, NetworkInterface, *ConnectionType, 0x00010001, 1
+HKR, NetworkInterface, *DirectionType, 0x00010001, 0
+HKR, NetworkInterface, *AccessType, 0x00010001, 2
+HKR, NetworkInterface, *HardwareLoopback, 0x00010001, 0
+HKR, , NumberOfNetworkInterfaces, 0x00010001, 4
+
+[Strings]
+ProviderString     = "AnyLaySys"
+ManufacturerString = "Qualcomm"
+DiskDesc           = "Qualcomm Snapdragon X80 5G Cellular Adapter Driver"
+DeviceDesc         = "Qualcomm Snapdragon X80 5G Cellular Adapter"
+ServiceDesc        = "Qualcomm Snapdragon X80 5G Cellular Adapter Driver"

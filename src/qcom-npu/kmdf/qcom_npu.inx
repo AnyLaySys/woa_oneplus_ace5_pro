@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=11/28/2026,26.11.28.1
+DriverVer=11/30/2026,26.11.30.102
 CatalogFile=qcom_npu.cat
 PnpLockdown=1
 [DestinationDirs]
@@ -108,6 +108,7 @@ ServiceType=1
 StartType=3
 ErrorControl=1
 ServiceBinary=%13%\qcom_npu.sys
+Dependencies=qcom_smmu
 [Install.NT.Wdf]
 KmdfService=qcom_npu,Framework
 [Framework]
@@ -115,4 +116,4 @@ KmdfLibraryVersion=$KMDFVERSION$
 [Strings]
 Provider="AnyLaySys"
 Manufacturer="Qualcomm"
-Description="Qualcomm Hexagon NPU"
+Description="Qualcomm SM8750 CDSP Transport"

@@ -149,7 +149,7 @@ bool draw(Device *d,UINT count,UINT first,INT bias,UINT instances,UINT first_ins
      for(UINT i:shader->textures){View *v=d->textures[stage][i];if(!v)v=&d->dummy_view;key_append(key,v->image);key_append(key,v->buffer);}
    }
    d->descriptor_dirty[stage]=false;d->descriptor_revision[stage]=d->resource_revision;
-   auto &cache=d->descriptor_cache[stage];auto found=cache.find(key);
+   auto &cache=d->descriptor_cache[stage].entries;auto found=cache.find(key);
    if(found!=cache.end()){sets[stage]=found->second;continue;}
    VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};dai.descriptorPool=d->descriptors;dai.descriptorSetCount=1;dai.pSetLayouts=d->sets+stage;
    if(!check(d,d->vk.AllocateDescriptorSets(d->device,&dai,&sets[stage])))return false;
@@ -172,7 +172,7 @@ bool draw(Device *d,UINT count,UINT first,INT bias,UINT instances,UINT first_ins
      }
    }
    if(count)d->vk.UpdateDescriptorSets(d->device,count,writes,0,nullptr);
-   cache.emplace(key,sets[stage]);
+   d->descriptor_cache[stage].insert(key,sets[stage]);
  }
  for(auto &v:d->vertices)if(v.resource)access(d,v.resource->storage,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT);
  if(indexed){if(!d->indices){end_pass(d);error(d,E_INVALIDARG);return false;}access(d,d->indices->storage,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,VK_ACCESS_INDEX_READ_BIT);}
@@ -203,5 +203,5 @@ bool draw(Device *d,UINT count,UINT first,INT bias,UINT instances,UINT first_ins
  else d->vk.CmdDraw(d->cmd,count,instances,first,first_instance);
  for(auto *q:d->queries)if(q->active && q->pool && q->count<256){d->vk.CmdEndQuery(d->cmd,q->pool,q->count);q->count++;}
 
- if(d->transient_bytes>=67108864 || d->retired_framebuffers.size()>=400 || d->descriptor_cache[0].size()+d->descriptor_cache[1].size()+d->descriptor_cache[2].size()>=1500)return flush(d);return true;
+ if(d->transient_bytes>=67108864 || d->retired_framebuffers.size()>=400 || d->descriptor_cache[0].entries.size()+d->descriptor_cache[1].entries.size()+d->descriptor_cache[2].entries.size()>=1500)return flush(d);return true;
 }

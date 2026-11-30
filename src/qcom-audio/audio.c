@@ -1,17 +1,6 @@
 #include "sia9177.h"
-#include "../platform/lock.h"
+#include "../qcom-smmu/client.h"
 
-#define SMMU_PHYS               0x15000000ull
-#define SMMU_MAP_SIZE           0x1000u
-#define SMMU_IDR0               0x020u
-#define SMMU_SMR(i)             (0x800u + 4u * (i))
-#define SMMU_S2CR(i)            (0xC00u + 4u * (i))
-#define SMMU_SMR_VALID          0x80000000u
-#define SMMU_MAX_SMR            256u
-#define SMMU_UFS_STREAM         0x60u
-#define SMMU_STREAMS            2u
-#define SMMU_LPASS_SID          1u
-#define SMMU_ALLOC_LIMIT        128u
 
 #define TLMM_STRIDE             0x1000u
 #define TLMM_I2S_FIRST          121u
@@ -88,7 +77,6 @@ typedef struct _SIA_FLOW {
 } SIA_FLOW, *PSIA_FLOW;
 
 typedef struct _SIA_AUDIO {
-    BOOLEAN MappingHeld;
     PUCHAR Shm;
     PHYSICAL_ADDRESS ShmPhys;
     ULONGLONG DspAddress;
@@ -106,19 +94,6 @@ typedef struct _SIA_AUDIO {
     SIA_GPR_PACKET Rx;
     UCHAR Pcm[SIA_PCM_BYTES];
 } SIA_AUDIO, *PSIA_AUDIO;
-
-typedef struct {
-    PUCHAR Smmu;
-    ULONG SmmuSlot[SMMU_STREAMS];
-    ULONG SmmuSmr[SMMU_STREAMS];
-    BOOLEAN SmmuNewSlot[SMMU_STREAMS];
-    ULONG SmmuActiveS2cr;
-} SIA_MAPPING, *PSIA_MAPPING;
-static SIA_MAPPING DspMapping;
-
-static ULONG DspMappingUsers;
-
-static const ULONG SiaStreamMatches[SMMU_STREAMS] = { 0x80801001u, 0x80201041u };
 
 static const UCHAR SiaAmpAddress[] = { 0x6C, 0x6D };
 
@@ -334,156 +309,9 @@ AuTransact (
     return STATUS_SUCCESS;
 }
 
-static
-BOOLEAN
-AuSmrOverlap (
-    _In_ ULONG Smr,
-    _In_ ULONG Id,
-    _In_ ULONG Mask
-    )
-{
-    ULONG SmrId = Smr & 0x7FFFu;
-    ULONG SmrMask = (Smr >> 16) & 0x7FFFu;
-
-    return (Smr & SMMU_SMR_VALID) != 0 && ((SmrId ^ Id) & ~(SmrMask | Mask) & 0x7FFFu) == 0;
-}
-
-static
-NTSTATUS
-AuSmmuSetup (
-    _In_ PSIA_MAPPING Au
-    )
-{
-    PHYSICAL_ADDRESS Physical;
-    ULONG Count;
-    ULONG Slot;
-    ULONG Index;
-    ULONG Smr;
-    ULONG Wanted;
-    ULONG ActiveS2cr;
-    ULONG SavedS2cr;
-    ULONG UfsS2cr = MAXULONG;
-    ULONG FreeSlots[SMMU_STREAMS] = { MAXULONG, MAXULONG };
-    ULONG FreeCount = 0;
-    ULONG FreeUsed = 0;
-
-    Physical.QuadPart = SMMU_PHYS;
-    Au->Smmu = (PUCHAR)MmMapIoSpaceEx (Physical, SMMU_MAP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
-    if (Au->Smmu == NULL) {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-    Count = SiaRead32 (Au->Smmu, SMMU_IDR0) & 0xFFu;
-    if (Count == 0 || Count > SMMU_MAX_SMR) {
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
-    }
-
-    for (Index = 0; Index < SMMU_STREAMS; Index++) {
-        Au->SmmuSlot[Index] = MAXULONG;
-    }
-    for (Slot = 0; Slot < Count; Slot++) {
-        Smr = SiaRead32 (Au->Smmu, SMMU_SMR (Slot));
-        if (Smr == MAXULONG) {
-            return STATUS_IO_DEVICE_ERROR;
-        }
-        if ((Smr & SMMU_SMR_VALID) == 0) {
-            continue;
-        }
-        if (UfsS2cr == MAXULONG && AuSmrOverlap (Smr, SMMU_UFS_STREAM, 0)) {
-            UfsS2cr = SiaRead32 (Au->Smmu, SMMU_S2CR (Slot));
-        }
-        for (Index = 0; Index < SMMU_STREAMS; Index++) {
-            Wanted = SiaStreamMatches[Index];
-            if (AuSmrOverlap (Smr, Wanted & 0x7FFFu, (Wanted >> 16) & 0x7FFFu)) {
-                if (Smr != Wanted || Au->SmmuSlot[Index] != MAXULONG) {
-                    return STATUS_DEVICE_CONFIGURATION_ERROR;
-                }
-                Au->SmmuSlot[Index] = Slot;
-            }
-        }
-    }
-    if (UfsS2cr == MAXULONG) {
-        return STATUS_NOT_FOUND;
-    }
-    for (Slot = min (Count, SMMU_ALLOC_LIMIT); Slot-- > 0 && FreeCount < SMMU_STREAMS;) {
-        if ((SiaRead32 (Au->Smmu, SMMU_SMR (Slot)) & SMMU_SMR_VALID) == 0) {
-            FreeSlots[FreeCount++] = Slot;
-        }
-    }
-
-    for (Index = 0; Index < SMMU_STREAMS; Index++) {
-        Wanted = SiaStreamMatches[Index];
-        Slot = Au->SmmuSlot[Index];
-        if (Slot != MAXULONG) {
-            ActiveS2cr = SiaRead32 (Au->Smmu, SMMU_S2CR (Slot));
-            if (SiaRead32 (Au->Smmu, SMMU_SMR (Slot)) != Wanted ||
-                (ActiveS2cr != UfsS2cr && ((ActiveS2cr >> 16) & 3u) != 1u)) {
-                return STATUS_DEVICE_CONFIGURATION_ERROR;
-            }
-            continue;
-        }
-        if (FreeUsed >= FreeCount) {
-            return STATUS_INSUFFICIENT_RESOURCES;
-        }
-        Slot = FreeSlots[FreeUsed++];
-        Au->SmmuSlot[Index] = Slot;
-        Au->SmmuSmr[Index] = SiaRead32 (Au->Smmu, SMMU_SMR (Slot));
-        SavedS2cr = SiaRead32 (Au->Smmu, SMMU_S2CR (Slot));
-        if ((Au->SmmuSmr[Index] & SMMU_SMR_VALID) != 0 || SavedS2cr == MAXULONG ||
-            SiaRead32 (Au->Smmu, SMMU_SMR (Slot)) != Au->SmmuSmr[Index] ||
-            SiaRead32 (Au->Smmu, SMMU_S2CR (Slot)) != SavedS2cr) {
-            return STATUS_DEVICE_BUSY;
-        }
-        Au->SmmuActiveS2cr = UfsS2cr;
-        Au->SmmuNewSlot[Index] = TRUE;
-        SiaWrite32 (Au->Smmu, SMMU_S2CR (Slot), UfsS2cr);
-        if (SiaRead32 (Au->Smmu, SMMU_S2CR (Slot)) != UfsS2cr) {
-            return STATUS_IO_DEVICE_ERROR;
-        }
-        KeMemoryBarrier ();
-        SiaWrite32 (Au->Smmu, SMMU_SMR (Slot), Wanted);
-        if (SiaRead32 (Au->Smmu, SMMU_SMR (Slot)) != Wanted || SiaRead32 (Au->Smmu, SMMU_S2CR (Slot)) != UfsS2cr) {
-            return STATUS_IO_DEVICE_ERROR;
-        }
-    }
-    return STATUS_SUCCESS;
-}
-
-static
-VOID
-AuSmmuRestore (
-    _In_ PSIA_MAPPING Au
-    )
-{
-    ULONG Index;
-    ULONG Slot;
-
-    for (Index = SMMU_STREAMS; Index-- > 0;) {
-        Slot = Au->SmmuSlot[Index];
-        if (!Au->SmmuNewSlot[Index]) {
-            continue;
-        }
-        if (SiaRead32 (Au->Smmu, SMMU_SMR (Slot)) != SiaStreamMatches[Index] ||
-            SiaRead32 (Au->Smmu, SMMU_S2CR (Slot)) != Au->SmmuActiveS2cr) {
-            continue;
-        }
-        SiaWrite32 (Au->Smmu, SMMU_SMR (Slot), Au->SmmuSmr[Index]);
-    }
-    MmUnmapIoSpace (Au->Smmu, SMMU_MAP_SIZE);
-    Au->Smmu = NULL;
-}
-
 NTSTATUS SiaDspMemoryAcquire(VOID) {
-    PLATFORM_LOCK_GUARD guard={0};NTSTATUS status=PlatformLockAcquire(&guard,TRUE);if(status!=STATUS_SUCCESS)return status;
-    if(!DspMappingUsers) {
-        RtlZeroMemory(&DspMapping,sizeof(DspMapping));status=AuSmmuSetup(&DspMapping);
-        if(!NT_SUCCESS(status) && DspMapping.Smmu)AuSmmuRestore(&DspMapping);
-    }
-    if(NT_SUCCESS(status))++DspMappingUsers;NTSTATUS released=PlatformLockRelease(&guard);return NT_SUCCESS(status)?released:status;
-}
-VOID SiaDspMemoryRelease(BOOLEAN retain) {
-    PLATFORM_LOCK_GUARD guard={0};if(PlatformLockAcquire(&guard,TRUE)!=STATUS_SUCCESS)return;
-    if(!retain && DspMappingUsers && !--DspMappingUsers)AuSmmuRestore(&DspMapping);
-    PlatformLockRelease(&guard);
+    const QCOM_SMMU_STREAM streams[]={{0x1001,0x80},{0x1041,0x20}};
+    QCOM_SMMU_REPLY reply;return QcomSmmuRoute('ODUA',2,streams,&reply);
 }
 
 static
@@ -880,14 +708,14 @@ SiaAudioRun(PSIA_DEVICE Dev)
     PSIA_AUDIO Au=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*Au),SIA_AUDIO_TAG);
     NTSTATUS Status=STATUS_INSUFFICIENT_RESOURCES;
     if(!Au) goto failed;
-    Status=SiaDspMemoryAcquire();Au->MappingHeld=NT_SUCCESS(Status);
+    Status=SiaDspMemoryAcquire();
     if(!NT_SUCCESS(Status)) goto done;
     PHYSICAL_ADDRESS Low={0}, High, Boundary={0}; High.QuadPart=0xffffffffLL;
     Au->Shm=MmAllocateContiguousMemorySpecifyCache(SHM_SIZE,Low,High,Boundary,MmNonCached);
     if(!Au->Shm){Status=STATUS_INSUFFICIENT_RESOURCES;goto done;}
     Au->ShmPhys=MmGetPhysicalAddress(Au->Shm);
     if(Au->ShmPhys.HighPart || (ULONGLONG)Au->ShmPhys.QuadPart+SHM_SIZE>0x100000000ULL){Status=STATUS_CONFLICTING_ADDRESSES;goto done;}
-    Au->DspAddress=(ULONGLONG)Au->ShmPhys.LowPart|((ULONGLONG)SMMU_LPASS_SID<<32);
+    Au->DspAddress=(ULONGLONG)Au->ShmPhys.LowPart|((ULONGLONG)1u<<32);
     AuShmWrite(Au,0,NULL,SHM_SIZE);
     Au->Current=(Dev->Running&1)?0:1;
     Status=AuMap(Dev,Au);
@@ -940,7 +768,6 @@ done:
             if(!Au->Handle&&!Au->MapPending) MmFreeContiguousMemorySpecifyCache(Au->Shm,SHM_SIZE,MmNonCached);
             else Dev->RetainedDma=TRUE;
         }
-        if(Au->MappingHeld)SiaDspMemoryRelease(Au->Handle || Au->MapPending);
         ExFreePoolWithTag(Au,SIA_AUDIO_TAG);
     }
 failed:

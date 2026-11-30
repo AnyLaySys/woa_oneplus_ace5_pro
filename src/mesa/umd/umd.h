@@ -63,6 +63,7 @@ struct Storage {
  VkDeviceSize capacity = 0;
  void *map = nullptr;
  bool coherent = false;
+ bool readback = false;
  bool initialized = false;
  uint64_t used = 0;
  VkBufferUsageFlags usage = 0;
@@ -122,6 +123,19 @@ struct BoundState {
  VkBuffer index = VK_NULL_HANDLE; VkDeviceSize index_offset = 0; VkIndexType index_type = VK_INDEX_TYPE_UINT16;
 };
 struct RetiredView { VkImageView image; VkBufferView buffer; };
+struct DescriptorCache {
+ using Map=std::unordered_map<std::string,VkDescriptorSet>;
+ Map entries;
+ std::vector<Map::node_type> spare;
+ void clear() {
+   while(!entries.empty())spare.push_back(entries.extract(entries.begin()));
+ }
+ void insert(const std::string &key,VkDescriptorSet value) {
+   if(spare.empty()){entries.emplace(key,value);return;}
+   auto node=std::move(spare.back());spare.pop_back();
+   node.key()=key;node.mapped()=value;entries.insert(std::move(node));
+ }
+};
 struct Batch {
  VkCommandPool commands = VK_NULL_HANDLE;
  VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -133,7 +147,7 @@ struct Batch {
  std::vector<VkSampler> retired_samplers;
  std::vector<VkQueryPool> retired_queries;
  std::vector<VkFramebuffer> retired_framebuffers;
- std::unordered_map<std::string,VkDescriptorSet> descriptor_cache[3];
+ DescriptorCache descriptor_cache[3];
  Storage upload;
  VkDeviceSize upload_offset = 0,transient_bytes = 0;
  Resource blit_constants;
@@ -239,7 +253,7 @@ static inline bool planar(DXGI_FORMAT f){return f==DXGI_FORMAT_NV12 || f==DXGI_F
 VkFormat format(DXGI_FORMAT);
 unsigned pixel_bytes(DXGI_FORMAT);
 VkImageAspectFlags aspects(DXGI_FORMAT);
-bool buffer_create(Device *, Storage &, VkDeviceSize, VkBufferUsageFlags);
+bool buffer_create(Device *, Storage &, VkDeviceSize, VkBufferUsageFlags, bool readback = false);
 bool buffer_rename(Device *,Resource *);
 void storage_destroy(Device *, Storage &);
 void buffer_recycle(Device *,Storage &);

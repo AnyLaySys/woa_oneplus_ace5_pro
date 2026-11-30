@@ -21,7 +21,7 @@
   <PropertyGroup>
     <TargetName>qcom_cam</TargetName>
     <CamVersionDate Condition="'$(CamVersionDate)' == ''">$([System.DateTime]::Now.ToString('yyyy-MM-dd'))</CamVersionDate>
-    <CamRevision Condition="'$(CamRevision)' == ''">325</CamRevision>
+    <CamRevision Condition="'$(CamRevision)' == ''">360</CamRevision>
     <CamDriverDate>$([System.DateTime]::Parse('$(CamVersionDate)').ToString('MM/dd/yyyy'))</CamDriverDate>
     <CamDriverVersion>$([System.DateTime]::Parse('$(CamVersionDate)').ToString('yy.M.d')).$(CamRevision)</CamDriverVersion>
     <CamDriverVersionComma>$([System.String]::Copy('$(CamDriverVersion)').Replace('.', ','))</CamDriverVersionComma>
@@ -45,6 +45,7 @@
     <ClCompile Include="..\rpmh.c" />
     <ClCompile Include="..\capture.c" />
     <ClCompile Include="..\isp-capture.c" />
+    <ClCompile Include="..\jpeg-dma.c" />
     <ClCompile Include="..\cdm.c" />
     <ClCompile Include="..\clock-measure.c" />
     <ClCompile Include="..\cpas.c" />
@@ -61,14 +62,10 @@
     <ClInclude Include="..\wait.h" />
     <ClInclude Include="..\rcg-restore.h" />
     <ResourceCompile Include="qcom_cam.rc" /><Inf Include="qcom_cam.inx" /><FilesToPackage Include="$(TargetPath)" />
-    <FilesToPackage Include="$(OutDir)qcom_cam_capture.exe" />
-    <FilesToPackage Include="$(OutDir)qcom_cam_check.exe" />
     <FilesToPackage Include="$(OutDir)qcom_cam_video.sys" />
     <FilesToPackage Include="$(OutDir)qcom_cam_video.inf" />
   </ItemGroup>
-  <Target Name="BuildCaptureTool" BeforeTargets="PrepareForBuild">
-    <MSBuild Projects="$(MSBuildThisFileDirectory)..\..\..\out\tools\capture.vcxproj" Targets="Build" Properties="Configuration=$(Configuration);Platform=$(Platform);OutDir=$(OutDir);IntDir=$(IntDir)capture\;CamDriverVersion=$(CamDriverVersion);CamDriverVersionComma=$(CamDriverVersionComma)" />
-    <MSBuild Projects="$(MSBuildThisFileDirectory)..\..\..\out\tools\camera-check.vcxproj" Targets="Build" Properties="Configuration=$(Configuration);Platform=$(Platform);OutDir=$(OutDir);IntDir=$(IntDir)check\;CamDriverVersion=$(CamDriverVersion);CamDriverVersionComma=$(CamDriverVersionComma)" />
+  <Target Name="BuildVideoDriver" BeforeTargets="PrepareForBuild">
     <MSBuild Projects="$(MSBuildThisFileDirectory)..\video\qcom_cam_video.vcxproj" Targets="Build" Properties="Configuration=$(Configuration);Platform=$(Platform);OutDir=$(OutDir);IntDir=$(IntDir)video\;CamDriverDate=$(CamDriverDate);CamDriverVersion=$(CamDriverVersion);CamDriverVersionComma=$(CamDriverVersionComma)" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

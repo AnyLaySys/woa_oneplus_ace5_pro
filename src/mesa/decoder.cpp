@@ -14,6 +14,7 @@
 
 using namespace Microsoft::WRL;
 static const CLSID DecoderClass={0x21c12dbb,0x5d71,0x4c39,{0x8a,0xe9,0x8f,0x38,0x41,0x2a,0x83,0x01}};
+static const CLSID PlayerDecoderClass={0x21c12dbb,0x5d71,0x4c39,{0x8a,0xe9,0x8f,0x38,0x41,0x2a,0x83,0x02}};
 static std::atomic<long> Objects,Locks;
 static const GUID Codecs[]={MFVideoFormat_H264,MFVideoFormat_HEVC,MFVideoFormat_VP90,MFVideoFormat_AV1};
 static HRESULT Io(HANDLE handle,DWORD code,const void *input=nullptr,DWORD size=0,void *output=nullptr,DWORD capacity=0) {
@@ -35,17 +36,32 @@ static HRESULT FrameSize(IMFMediaType *type,UINT32 *width,UINT32 *height) {
  }
  return S_OK;
 }
+static unsigned Av1Depth(const BYTE *p,size_t size,unsigned level=0) {
+ if(level>3)return 0;
+ if(size>=4 && p[0]==0x81)return p[2]&0x20?12:p[2]&0x40?10:8;
+ while(size>=8) {
+  size_t bytes=(size_t)p[0]<<24|(size_t)p[1]<<16|(size_t)p[2]<<8|p[3];
+  if(bytes<8 || bytes>size)return 0;
+  size_t offset=!memcmp(p+4,"av1C",4)?8:!memcmp(p+4,"stsd",4)?16:!memcmp(p+4,"av01",4)?86:0;
+  if(offset && bytes>=offset){unsigned depth=Av1Depth(p+offset,bytes-offset,level+1);if(depth)return depth;}
+  p+=bytes;size-=bytes;
+ }
+ return 0;
+}
 static unsigned BitDepth(IMFMediaType *type) {
  unsigned codec=Codec(type),profile=MFGetAttributeUINT32(type,MF_MT_VIDEO_PROFILE,0);
  if((codec==3 || codec==5) && profile==2)return 10;
- UINT32 size=0;
- if(type && SUCCEEDED(type->GetBlobSize(MF_MT_MPEG_SEQUENCE_HEADER,&size)) && size>=4 && size<=1048576) {
+ if(codec!=3 && codec!=7)return 8;
+ for(const GUID *key:{&MF_MT_MPEG_SEQUENCE_HEADER,&MF_MT_MPEG4_SAMPLE_DESCRIPTION}) {
+  if(codec!=7 && *key!=MF_MT_MPEG_SEQUENCE_HEADER)break;
+  UINT32 size=0;
+  if(FAILED(type->GetBlobSize(*key,&size)) || size<4 || size>1048576)continue;
   BYTE *header=nullptr;
-  if(SUCCEEDED(type->GetAllocatedBlob(MF_MT_MPEG_SEQUENCE_HEADER,&header,&size))) {
-   unsigned depth=8;
+  if(SUCCEEDED(type->GetAllocatedBlob(*key,&header,&size))) {
+   unsigned depth=0;
    if(codec==3 && size>=23 && header[0]==1)depth=8+(header[17]&7);
-   if(codec==7 && size>=4 && header[0]==0x81)depth=header[2]&0x20?12:header[2]&0x40?10:8;
-   CoTaskMemFree(header);return depth;
+   if(codec==7)depth=Av1Depth(header,size);
+   CoTaskMemFree(header);if(depth)return depth;
   }
  }
  return 8;
@@ -70,9 +86,12 @@ class Decoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
  HANDLE gpu_=INVALID_HANDLE_VALUE,done_=nullptr;
  DWORD queue_=0;
  ULONGLONG token_=0;
+ const bool async_;
+ HRESULT result_=S_OK;
  bool streaming_=false,accept_=false,queued_=false,requested_=false,draining_=false,drained_=false,shutdown_=false,first_=true,discontinuity_=true;
  HRESULT Event(MediaEventType type,HRESULT status=S_OK) {
   PROPVARIANT value{};if(type==METransformNeedInput){value.vt=VT_UI4;requested_=true;}
+  if(!async_)return S_OK;
   return events_->QueueEventParamVar(type,GUID_NULL,status,type==METransformNeedInput?&value:nullptr);
  }
  HRESULT Marker(ULONG_PTR value) {
@@ -82,7 +101,11 @@ class Decoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
  }
  HRESULT Ready() {
   if(shutdown_)return MF_E_SHUTDOWN;
-  return MFGetAttributeUINT32(attributes_.Get(),MF_TRANSFORM_ASYNC_UNLOCK,0)?S_OK:MF_E_TRANSFORM_ASYNC_LOCKED;
+  return !async_||MFGetAttributeUINT32(attributes_.Get(),MF_TRANSFORM_ASYNC_UNLOCK,0)?S_OK:MF_E_TRANSFORM_ASYNC_LOCKED;
+ }
+ HRESULT Wait(std::unique_lock<std::mutex> &lock,HRESULT hr) {
+  if(SUCCEEDED(hr)&&!async_){lock.unlock();WaitForSingleObject(done_,INFINITE);lock.lock();hr=result_;}
+  return hr;
  }
  HRESULT Validate(IMFMediaType *type,bool output) {
   if(!type)return S_OK;
@@ -235,11 +258,12 @@ class Decoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   if(output)output_=type;else{input_=type;output_.Reset();}return S_OK;
  }
 public:
- Decoder(){Objects++;}
+ explicit Decoder(bool async):async_(async){Objects++;}
  ~Decoder(){std::unique_lock lock(mutex_);Stop(lock);if(queue_)MFUnlockWorkQueue(queue_);if(events_)events_->Shutdown();if(done_)CloseHandle(done_);Objects--;}
  HRESULT Initialize() {
-  HRESULT hr=MFCreateAttributes(&attributes_,4);if(FAILED(hr))return hr;
-  attributes_->SetUINT32(MF_TRANSFORM_ASYNC,TRUE);attributes_->SetUINT32(MF_SA_D3D11_AWARE,TRUE);attributes_->SetString(MFT_ENUM_HARDWARE_URL_Attribute,L"ACPI\\HMRG0830");
+  HRESULT hr=MFCreateAttributes(&attributes_,3);if(FAILED(hr))return hr;
+  attributes_->SetUINT32(MF_TRANSFORM_ASYNC,async_);attributes_->SetUINT32(MF_SA_D3D11_AWARE,TRUE);
+  if(async_)attributes_->SetString(MFT_ENUM_HARDWARE_URL_Attribute,L"ACPI\\HMRG0830");
   hr=MFCreateAttributes(&inputAttributes_,1);if(FAILED(hr))return hr;hr=MFCreateAttributes(&outputAttributes_,1);if(FAILED(hr))return hr;
   hr=MFCreateEventQueue(&events_);if(FAILED(hr))return hr;hr=MFAllocateWorkQueueEx(MF_STANDARD_WORKQUEUE,&queue_);if(FAILED(hr))return hr;
   done_=CreateEventW(nullptr,TRUE,TRUE,nullptr);return done_?S_OK:HRESULT_FROM_WIN32(GetLastError());
@@ -273,14 +297,14 @@ public:
   if(message==MFT_MESSAGE_COMMAND_FLUSH) {
    HRESULT hr=Stop(lock);ComPtr<IMFMediaEvent> event;while(events_->GetEvent(MF_EVENT_FLAG_NO_WAIT,&event)==S_OK)event.Reset();return hr;
   }
-  if(message==MFT_MESSAGE_COMMAND_DRAIN){draining_=true;requested_=false;return queued_?S_OK:Schedule(nullptr);}
+  if(message==MFT_MESSAGE_COMMAND_DRAIN){draining_=true;requested_=false;return Wait(lock,queued_?S_OK:Schedule(nullptr));}
   if(message==MFT_MESSAGE_COMMAND_MARKER){if(queued_){try{markers_.push_back(value);}catch(const std::bad_alloc &){return E_OUTOFMEMORY;}return S_OK;}return Marker(value);}
   if(message==MFT_MESSAGE_NOTIFY_START_OF_STREAM){if(!streaming_){try{HRESULT hr=Start();if(FAILED(hr))return hr;}catch(const std::bad_alloc &){return E_OUTOFMEMORY;}}accept_=true;draining_=false;return !queued_&&!requested_?Event(METransformNeedInput):S_OK;}
   return S_OK;
  }
  STDMETHODIMP ProcessInput(DWORD id,IMFSample *sample,DWORD flags) override {
-  if(id)return MF_E_INVALIDSTREAMNUMBER;if(!sample)return E_POINTER;if(flags)return E_INVALIDARG;std::lock_guard lock(mutex_);
-  HRESULT hr=Ready();if(FAILED(hr))return hr;if(!streaming_||!accept_||!requested_||queued_||draining_)return MF_E_NOTACCEPTING;return Schedule(sample);
+  if(id)return MF_E_INVALIDSTREAMNUMBER;if(!sample)return E_POINTER;if(flags)return E_INVALIDARG;std::unique_lock lock(mutex_);
+  HRESULT hr=Ready();if(FAILED(hr))return hr;if(!streaming_||!accept_||!requested_||queued_||draining_)return MF_E_NOTACCEPTING;return Wait(lock,Schedule(sample));
  }
  STDMETHODIMP ProcessOutput(DWORD flags,DWORD count,MFT_OUTPUT_DATA_BUFFER *buffers,DWORD *status) override {
   if(flags || count!=1)return E_INVALIDARG;if(!buffers||!status)return E_POINTER;std::lock_guard lock(mutex_);
@@ -307,7 +331,7 @@ public:
    if(SUCCEEDED(hr)&&drain){drained_=!samples_.empty();if(!drained_)Event(METransformDrainComplete);}
    if(SUCCEEDED(hr)&&accept_&&!draining_&&samples_.size()<8&&!requested_)Event(METransformNeedInput);
   }
-  queued_=false;SetEvent(done_);
+  result_=hr;queued_=false;SetEvent(done_);
   if(SUCCEEDED(hr)&&streaming_&&draining_&&!drain)Schedule(nullptr);
   return S_OK;
  }
@@ -319,10 +343,11 @@ public:
  STDMETHODIMP GetShutdownStatus(MFSHUTDOWN_STATUS *status) override{if(!status)return E_POINTER;std::lock_guard lock(mutex_);if(!shutdown_)return MF_E_INVALIDREQUEST;*status=MFSHUTDOWN_COMPLETED;return S_OK;}
 };
 class Factory final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IClassFactory> {
+ const bool async_;
 public:
- Factory(){Objects++;}~Factory(){Objects--;}
- STDMETHODIMP CreateInstance(IUnknown *outer,REFIID iid,void **out) override{if(outer)return CLASS_E_NOAGGREGATION;if(!out)return E_POINTER;*out=nullptr;auto decoder=Make<Decoder>();if(!decoder)return E_OUTOFMEMORY;HRESULT hr=decoder->Initialize();return FAILED(hr)?hr:decoder->QueryInterface(iid,out);}
+ explicit Factory(bool async):async_(async){Objects++;}~Factory(){Objects--;}
+ STDMETHODIMP CreateInstance(IUnknown *outer,REFIID iid,void **out) override{if(outer)return CLASS_E_NOAGGREGATION;if(!out)return E_POINTER;*out=nullptr;auto decoder=Make<Decoder>(async_);if(!decoder)return E_OUTOFMEMORY;HRESULT hr=decoder->Initialize();return FAILED(hr)?hr:decoder->QueryInterface(iid,out);}
  STDMETHODIMP LockServer(BOOL lock) override{if(lock)Locks++;else Locks--;return S_OK;}
 };
-extern "C" HRESULT WINAPI DllGetClassObject(REFCLSID clsid,REFIID iid,void **out){if(clsid!=DecoderClass)return CLASS_E_CLASSNOTAVAILABLE;auto factory=Make<Factory>();return factory?factory->QueryInterface(iid,out):E_OUTOFMEMORY;}
+extern "C" HRESULT WINAPI DllGetClassObject(REFCLSID clsid,REFIID iid,void **out){if(clsid!=DecoderClass&&clsid!=PlayerDecoderClass)return CLASS_E_CLASSNOTAVAILABLE;auto factory=Make<Factory>(clsid==DecoderClass);return factory?factory->QueryInterface(iid,out):E_OUTOFMEMORY;}
 extern "C" HRESULT WINAPI DllCanUnloadNow(){return Objects==0&&Locks==0?S_OK:S_FALSE;}

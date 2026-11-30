@@ -1,6 +1,6 @@
 #include <ntddk.h>
 #include <wdf.h>
-#include "../platform/lock.h"
+#include "../qcom-smmu/client.h"
 typedef struct {
     PUCHAR Base, Pin, Gpi, Data, Allocation;
     ULONG Address, Tx, Event;
@@ -82,29 +82,9 @@ pin:
     c->Pinned = TRUE;
     return status;
 }
-static BOOLEAN Match(ULONG smr, ULONG stream) {
-    return (smr & 0x80000000u) && (((smr ^ stream) & ~(smr >> 16) & 0x7fffu) == 0);
-}
 static NTSTATUS DmaMapping(VOID) {
-    PLATFORM_LOCK_GUARD guard = {0};
-    NTSTATUS status = PlatformLockAcquire(&guard, TRUE);
-    if (!NT_SUCCESS(status)) return status;
-    PHYSICAL_ADDRESS address;
-    address.QuadPart = 0x15000000;
-    PUCHAR base = MmMapIoSpaceEx(address, 0x1000, PAGE_READONLY | PAGE_NOCACHE);
-    if (base) {
-        ULONG count = Read(base, 0x20) & 255u, ufs = MAXULONG, gpi = MAXULONG;
-        for (ULONG i = 0; i < count; i++) {
-            ULONG smr = Read(base, 0x800 + i * 4);
-            if (Match(smr, 0x60)) ufs = Read(base, 0xc00 + i * 4);
-            if (Match(smr, 0xb6)) gpi = Read(base, 0xc00 + i * 4);
-        }
-        status = count && ufs != MAXULONG && ufs == gpi && !(gpi & 3u)
-                     ? STATUS_SUCCESS : STATUS_DEVICE_CONFIGURATION_ERROR;
-        MmUnmapIoSpace(base, 0x1000);
-    } else status = STATUS_INSUFFICIENT_RESOURCES;
-    PlatformLockRelease(&guard);
-    return status;
+    const QCOM_SMMU_STREAM streams[]={{0xb6,0},{0xa3,0}};
+    QCOM_SMMU_REPLY reply;return QcomSmmuRoute('  RI',2,streams,&reply);
 }
 static VOID Ring(IR *c, ULONG offset, ULONG address, ULONG config) {
     Write(c->Gpi, offset, config | (Read(c->Gpi, offset) & 0x00f00000u));

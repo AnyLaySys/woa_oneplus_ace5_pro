@@ -15,7 +15,7 @@ typedef struct {
    HMODULE gdi;
    D3DKMT_HANDLE adapter, device, context;
    HANDLE completion;
-   void *commands;
+   void *commands, *submit_free;
    UINT command_size, generation;
    uint64_t lease, submitted;
    A830_HOST host;

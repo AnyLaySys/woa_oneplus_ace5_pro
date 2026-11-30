@@ -16,13 +16,13 @@ static __inline USHORT A830BacklightLevel(UCHAR brightness) {return (USHORT)(1+(
 typedef struct A830_CONTEXT A830_CONTEXT;
 typedef struct A830_PREPARED A830_PREPARED;
 typedef struct A830_ALLOCATION A830_ALLOCATION;
-typedef struct A830_SHARED_BLOCK A830_SHARED_BLOCK;
 typedef struct { PEPROCESS Owner; ULONGLONG Root; KMUTEX Lock; BOOLEAN Reserved,System; } A830_PROCESS;
 typedef struct {
     KMUTEX Lock;
     ULONGLONG Bytes;
-    SIZE_T PageCount,BlockCount;
-    A830_SHARED_BLOCK **Blocks;
+    SIZE_T PageCount;
+    PPFN_NUMBER Pfns;
+    PMDL Mapping;
 } A830_SHARED_MEMORY;
 typedef struct { GPU_BO Segment,Commands; A830_SHARED_MEMORY Shared; } A830_MEMORY;
 typedef struct {
@@ -37,7 +37,6 @@ typedef struct {
     A830_CONTEXT *Context;
     ULONGLONG Sequence;
     ULONG Count;
-    struct { GPU_SUBMIT Commands[256]; } Payload;
 } A830_DMA;
 typedef struct { LIST_ENTRY Entry; ULONGLONG HardwareFence; ULONG Fence,Node; BOOLEAN Dynamic; A830_DMA Dma; } A830_JOB;
 typedef struct {
@@ -49,9 +48,10 @@ typedef struct {
     A830_MEMORY Memory;
     DXGK_DISPLAY_INFORMATION DisplayInfo;
     SIZE_T FramebufferSize;
-    BOOLEAN Visible,PanelOn,AdapterOn,MonitorOn;
+    BOOLEAN PanelOn,AdapterOn,MonitorOn;
     UCHAR Brightness;
-    USHORT PanelBrightness;
+    volatile USHORT PanelBrightness;
+    volatile LONG DisplayBlanked;
     BOOLEAN BrightnessQueued;
     PIO_WORKITEM BrightnessWork;
     KEVENT BrightnessIdle;
@@ -97,7 +97,7 @@ static __forceinline VOID A830WakeDisplay(A830_ADAPTER *a) {
     else KeInsertQueueDpc(&a->DisplayWake,NULL,NULL);
 }
 typedef struct { A830_ADAPTER *Adapter; A830_PROCESS *Process; } A830_DEVICE;
-struct A830_CONTEXT { A830_ADAPTER *Adapter; PEPROCESS Process; PKEVENT Completion; GPU_BO CompletionBuffer; PVOID CompletionMap; EX_RUNDOWN_REF Jobs; LIST_ENTRY Entry; ULONGLONG NotifiedSequence; KSPIN_LOCK TokenLock; LIST_ENTRY Rendered; BOOLEAN Closing,Virtual,System; ULONG Node; ULONGLONG ClientLease; A830_PROCESS *AddressSpace; ULONGLONG PagingRoot; };
+struct A830_CONTEXT { A830_ADAPTER *Adapter; PEPROCESS Process; PKEVENT Completion; GPU_BO CompletionBuffer; PVOID CompletionMap; EX_RUNDOWN_REF Jobs; LIST_ENTRY Entry; ULONGLONG NotifiedSequence; KSPIN_LOCK TokenLock; LIST_ENTRY Rendered; NPAGED_LOOKASIDE_LIST RenderPool; BOOLEAN Closing,Virtual,System; ULONG Node; ULONGLONG ClientLease; A830_PROCESS *AddressSpace; ULONGLONG PagingRoot; };
 struct A830_ALLOCATION { A830_RESOURCE Resource; LIST_ENTRY Entry; GPU_BO Buffer; ULONG References; ULONGLONG ReleaseFence; BOOLEAN ReleasePending; volatile LONG ScanoutReferences;D3DGPU_PHYSICAL_ADDRESS Resident; };
 NTSTATUS A830SharedCreate(A830_ALLOCATION *allocation);
 VOID A830SharedDestroy(A830_ALLOCATION *allocation);
@@ -157,7 +157,6 @@ VOID A830BridgeDetach(A830_ADAPTER *adapter);
 VOID A830BridgeCollectShared(VOID);
 BOOLEAN A830PathSupport(D3DKMDT_VIDPN_PRESENT_PATH *path,const DXGKARG_ENUMVIDPNCOFUNCMODALITY *args);
 NTSTATUS A830Map(A830_ADAPTER *adapter,GPU_BO *buffer,ULONGLONG address);
-NTSTATUS A830BridgeExecuteClient(PEPROCESS process,ULONGLONG lease,const GPU_SUBMIT *commands,ULONG count);
 NTSTATUS A830BridgeExecute(const GPU_COMMAND *commands,ULONG count);
 NTSTATUS A830BridgeMap(GPU_BO *buffer,ULONGLONG address);
 NTSTATUS A830BridgeUnmap(GPU_BO *buffer);
@@ -172,6 +171,8 @@ NTSTATUS A830BridgeTimestamp(PULONGLONG counter);
 NTSTATUS A830BridgeReserveDisplay(PVOID adapter,GPU_BO buffers[2]);
 
 NTSTATUS A830DisplayPower(A830_ADAPTER *adapter,ULONG uid,BOOLEAN on);
+NTSTATUS A830DisplayRelease(A830_ADAPTER *adapter);
+VOID A830BrightnessUpdate(A830_ADAPTER *adapter);
 NTSTATUS A830PanelRefresh(ULONG hz);
 NTSTATUS A830BrightnessInterface(PVOID context,PQUERY_INTERFACE query);
 VOID A830BrightnessStop(A830_ADAPTER *adapter);

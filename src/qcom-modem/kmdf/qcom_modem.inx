@@ -1,0 +1,65 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=11/30/2026,26.11.30.104
+CatalogFile=qcom_modem.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DriverCopy=13
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+qcom_modem.sys=1
+qcom_modem_service.exe=1
+
+[Manufacturer]
+%Manufacturer%=Qcom,NTarm64.10.0...26100
+
+[Qcom.NTarm64.10.0...26100]
+%DeviceName%=QcomModem,ACPI\HMRM8750
+
+[QcomModem.NT]
+CopyFiles=DriverCopy
+
+[QcomModem.NT.Services]
+AddService=qcom_modem,0x00000002,ModemDriverService
+AddService=qcom_modem_service,0,ModemDaemonService
+
+[ModemDriverService]
+DisplayName=%DriverServiceName%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\qcom_modem.sys
+Dependencies=qcom_smmu
+
+[ModemDaemonService]
+DisplayName=%DaemonServiceName%
+ServiceType=16
+StartType=2
+ErrorControl=1
+ServiceBinary=%13%\qcom_modem_service.exe
+Dependencies=qcom_smmu
+
+[QcomModem.NT.Wdf]
+KmdfService=qcom_modem,ModemWdf
+
+[ModemWdf]
+KmdfLibraryVersion=1.33
+
+[DriverCopy]
+qcom_modem.sys
+qcom_modem_service.exe
+
+[Strings]
+Provider="AnyLaySys"
+Manufacturer="Qualcomm"
+DeviceName="Qualcomm SM8750 MPSS Modem Control Transport"
+DriverServiceName="Qcom MPSS Modem Transport Driver"
+DaemonServiceName="Qcom Modem RMTFS / PD-Mapper / TQFTP Service"
+DiskName="Qcom ARM64 Modem Control Package"

@@ -49,6 +49,7 @@ typedef struct {
     RTL_BITMAP Addresses;
     PULONG AddressBits;
     ULONG AddressHint;
+    NPAGED_LOOKASIDE_LIST PreparedPool;
     EX_RUNDOWN_REF ClockAccess;
     BOOLEAN ClockStopped;
     BOOLEAN DeviceDeleted;
@@ -59,7 +60,7 @@ typedef struct {
 static BOOLEAN KernelRange(ULONGLONG address,SIZE_T bytes) {
     if(!bytes)return FALSE;
     if(address>=A830_SEGMENT_ADDRESS && address<A830_COMMAND_ADDRESS+A830_COMMAND_BYTES)return bytes<=A830_COMMAND_ADDRESS+A830_COMMAND_BYTES-address;
-    return address>=A830_SHARED_ADDRESS && address<GPU_VA_END && bytes<=GPU_VA_END-address;
+    return address>=A830_SHARED_ADDRESS && address<A830_SHARED_BASE && bytes<=A830_SHARED_BASE-address;
 }
 static A830_BRIDGE Bridge;
 static VOID CollectClientDeferred(A830_BRIDGE *g,A830_CLIENT *c);
@@ -125,7 +126,7 @@ NTSTATUS A830BridgeReserveDisplay(PVOID context,GPU_BO buffers[2]) {
     if(NT_SUCCESS(status) && a->Hardware.Submitted>(ULONGLONG)*(volatile ULONG *)a->Hardware.Memory.Cpu)status=STATUS_DEVICE_BUSY;
     for(ULONG i=0;NT_SUCCESS(status) && i<2;i++) {
         status=A830ScanoutStaging(a,i,buffers+i);
-        if(NT_SUCCESS(status))status=GpuMap(&a->Hardware,0,buffers+i,0xc0000000ULL+i*0x04000000ULL);
+        if(NT_SUCCESS(status))status=GpuMap(&a->Hardware,0,buffers+i,A830_STAGING_ADDRESS+i*A830_STAGING_STEP);
         if(!NT_SUCCESS(status) && i && buffers[0].Address)GpuUnmap(&a->Hardware,0,buffers);
     }
     KeReleaseMutex(&Bridge.Lock,FALSE);return status;
@@ -321,21 +322,10 @@ static ULONGLONG Address(A830_BRIDGE *g,ULONGLONG size,ULONGLONG requested) {
     return GPU_CLIENT_VA_BASE+((ULONGLONG)index<<PAGE_SHIFT);
 }
 #include "sparse.inc"
-static NTSTATUS Submit(A830_BRIDGE *g,A830_CLIENT *c,const GPU_SUBMIT *entries,ULONG count) {
-    GPU_COMMAND commands[GPU_MAX_COMMANDS];
-    if(!count || count>RTL_NUMBER_OF(commands))return STATUS_INVALID_PARAMETER;
-    for(ULONG i=0;i<count;i++) {
-        const GPU_SUBMIT *s=entries+i;
-        if(!s->Handle || s->Handle>RTL_NUMBER_OF(c->Buffers) || s->Reserved || c->Deferred.Buffers[s->Handle-1])return STATUS_INVALID_PARAMETER;
-        commands[i]=(GPU_COMMAND){c->Buffers+s->Handle-1,s->Offset,s->Words};
-    }
-    NTSTATUS status=GpuSubmitContextBatch(g->Hardware,commands,count,c->Lease);
-    return status;
-}
 struct A830_PREPARED { A830_CLIENT *Client; ULONG Count; GPU_COMMAND Commands[GPU_MAX_COMMANDS]; };
 NTSTATUS A830Prepare(PEPROCESS process,ULONGLONG lease,const GPU_SUBMIT *entries,ULONG count,A830_PREPARED **out) {
     if(!count || count>GPU_MAX_COMMANDS || KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
-    A830_PREPARED *p=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*p),GPU_TAG);if(!p)return STATUS_INSUFFICIENT_RESOURCES;
+    A830_PREPARED *p=ExAllocateFromNPagedLookasideList(&Bridge.PreparedPool);if(!p)return STATUS_INSUFFICIENT_RESOURCES;
     NTSTATUS status=STATUS_INVALID_HANDLE;
     KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
     for(PLIST_ENTRY e=Bridge.Clients.Flink;e!=&Bridge.Clients;e=e->Flink) {
@@ -353,7 +343,7 @@ NTSTATUS A830Prepare(PEPROCESS process,ULONGLONG lease,const GPU_SUBMIT *entries
         break;
     }
     KeReleaseMutex(&Bridge.Lock,FALSE);
-    if(!NT_SUCCESS(status)){ExFreePoolWithTag(p,GPU_TAG);return status;}
+    if(!NT_SUCCESS(status)){ExFreeToNPagedLookasideList(&Bridge.PreparedPool,p);return status;}
     *out=p;return STATUS_SUCCESS;
 }
 NTSTATUS A830Issue(A830_PREPARED *p,PULONGLONG fence) {
@@ -371,7 +361,7 @@ VOID A830ReleasePrepared(A830_PREPARED *p) {
         if(Bridge.Adapter)A830WakeDisplay(Bridge.Adapter);
     }
     KeReleaseSpinLock(&p->Client->RefLock,old);
-    ExFreePoolWithTag(p,GPU_TAG);
+    ExFreeToNPagedLookasideList(&Bridge.PreparedPool,p);
 }
 /* Called with Bridge.Lock: release it while queued jobs drain, otherwise the
    worker and user resource-destruction path would wait on each other. */
@@ -453,23 +443,6 @@ NTSTATUS A830BridgeExecute(const GPU_COMMAND *commands,ULONG count) {
     if(NT_SUCCESS(status))status=GpuWait(Bridge.Hardware,Bridge.Hardware->Submitted,10000000);
     KeReleaseMutex(&Bridge.Lock,FALSE);return status;
 }
-NTSTATUS A830BridgeExecuteClient(PEPROCESS process,ULONGLONG lease,const GPU_SUBMIT *commands,ULONG count) {
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
-    NTSTATUS status=STATUS_INVALID_HANDLE;
-    if(Bridge.Adapter && Bridge.Hardware && process && lease) {
-        for(PLIST_ENTRY entry=Bridge.Clients.Flink;entry!=&Bridge.Clients;entry=entry->Flink) {
-            A830_CLIENT *c=CONTAINING_RECORD(entry,A830_CLIENT,Entry);
-            if(c->Owner==process && c->Lease==lease) {
-                status=Submit(&Bridge,c,commands,count);
-                if(NT_SUCCESS(status)) {
-                    status=GpuWait(Bridge.Hardware,Bridge.Hardware->Submitted,10000000);
-                }
-                break;
-            }
-        }
-    }
-    KeReleaseMutex(&Bridge.Lock,FALSE);return status;
-}
 NTSTATUS A830BridgeTimestamp(PULONGLONG counter) {
     if(!ExAcquireRundownProtection(&Bridge.ClockAccess))return STATUS_DEVICE_NOT_READY;
     GPU *hardware=Bridge.Hardware;
@@ -484,7 +457,7 @@ static NTSTATUS Io(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG i
         return SparseIo(g,c,request,code,inLength,outLength);
     if(code==GPU_IOCTL_SHARED_RETAIN && inLength==sizeof(GPU_SHARED_IMPORT) && outLength>=sizeof(ULONG)) {
         GPU_SHARED_IMPORT import=*(GPU_SHARED_IMPORT *)in;
-        if(!import.Size || import.Address<A830_SHARED_BASE || import.Address>=A830_SHARED_END || import.Size>A830_SHARED_END-import.Address)return STATUS_INVALID_PARAMETER;
+        if(!import.Size || import.Address<GPU_SHARED_VA_BASE || import.Address>=GPU_VA_END || import.Size>GPU_VA_END-import.Address)return STATUS_INVALID_PARAMETER;
         ULONG slot=0;while(slot<RTL_NUMBER_OF(c->Imports) && (c->Imports[slot] || c->Deferred.Imports[slot]))slot++;
         if(slot==RTL_NUMBER_OF(c->Imports))return STATUS_INSUFFICIENT_RESOURCES;
         for(PLIST_ENTRY e=g->Shared.Flink;e!=&g->Shared;e=e->Flink) {
@@ -644,7 +617,7 @@ surfaceDone:;
     } else if(code==GPU_IOCTL_VIDEO_ENCODE && data && inLength==sizeof(GPU_VIDEO_INPUT) &&
               request->MdlAddress && outLength>sizeof(GPU_VIDEO_OUTPUT)) {
         GPU_VIDEO_INPUT input=*(GPU_VIDEO_INPUT *)data;
-        if(input.Keyframe<=1 && (!input.Bitrate || (input.Bitrate>=64000 && input.Bitrate<=40000000)) && !Bridge.VideoInput) {
+        if(input.Keyframe<=1 && (!input.Bitrate || input.Bitrate>=64000) && !Bridge.VideoInput) {
             status=STATUS_INVALID_HANDLE;
             for(ULONG i=0;i<RTL_NUMBER_OF(c->Imports);i++) {
                 A830_ALLOCATION *allocation=c->Imports[i];
@@ -820,6 +793,7 @@ NTSTATUS A830BridgeInitialize(PDRIVER_OBJECT object) {
     OBJECT_ATTRIBUTES attributes;InitializeObjectAttributes(&attributes,NULL,OBJ_KERNEL_HANDLE,NULL,NULL);
     status=PsCreateSystemThread(&Bridge.GovernorThread,SYNCHRONIZE,&attributes,NULL,NULL,Governor,&Bridge);
     if(!NT_SUCCESS(status)){IoDeleteSymbolicLink(&link);IoDeleteDevice(Bridge.Device);Bridge.Device=NULL;return status;}
+    ExInitializeNPagedLookasideList(&Bridge.PreparedPool,NULL,NULL,POOL_NX_ALLOCATION,sizeof(A830_PREPARED),GPU_TAG,0);
     Bridge.Device->Flags&=~DO_DEVICE_INITIALIZING;return STATUS_SUCCESS;
 }
 VOID A830BridgeRemove(VOID) {
@@ -830,6 +804,7 @@ VOID A830BridgeRemove(VOID) {
 }
 VOID A830BridgeDestroy(VOID) {
     A830BridgeRemove();Bridge.Device=NULL;
+    ExDeleteNPagedLookasideList(&Bridge.PreparedPool);
     if(Bridge.AddressBits){ExFreePoolWithTag(Bridge.AddressBits,GPU_TAG);Bridge.AddressBits=NULL;}
 }
 NTSTATUS A830Map(A830_ADAPTER *a,GPU_BO *buffer,ULONGLONG address) {

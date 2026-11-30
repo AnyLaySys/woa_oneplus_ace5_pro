@@ -1,6 +1,6 @@
 #include "hummer_spi.h"
 #include "../../platform/acpi.h"
-#include "../../platform/lock.h"
+#include "../../qcom-smmu/client.h"
 
 #define HSP_C_CONFIG            0x00u
 #define HSP_C_R_LENGTH          0x04u
@@ -107,15 +107,6 @@
 #define HSP_HALT_S4             0x183CCu
 #define HSP_CBCR_CLK_OFF        (1u << 31)
 
-#define HSP_SMMU_IDR0           0x020u
-#define HSP_SMMU_SMR(i)         (0x800u + 4u * (i))
-#define HSP_SMMU_S2CR(i)        (0xC00u + 4u * (i))
-#define HSP_SMMU_SMR_VALID      0x80000000u
-#define HSP_SMMU_TYPE_MASK      0x3u
-#define HSP_SMMU_ALLOC_LIMIT    128u
-#define HSP_GPI_STREAM_ID       0xB6u
-#define HSP_QUP_STREAM_ID       0xA3u
-#define HSP_UFS_STREAM_ID       0x60u
 
 static
 __declspec(noinline)
@@ -400,99 +391,11 @@ HspResetAndConfigurePins (_In_ PUCHAR Pins,_In_ PUCHAR Reset)
     return (ResetLow & 2u) == 0 && (ResetHigh & 2u) != 0 ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
 }
 
-static
-BOOLEAN
-HspSmmuMatch(ULONG Smr, ULONG StreamId)
-{
-    return (Smr & HSP_SMMU_SMR_VALID) != 0 &&
-        (((Smr ^ StreamId) & ~(Smr >> 16) & 0x7FFFu) == 0);
-}
-
-static
-NTSTATUS
-HspConfigureSmmuLocked (_Inout_ PHSP_CTX Ctx)
-{
-    ULONG Count, Slot, Index, Stream[2] = { HSP_GPI_STREAM_ID, HSP_QUP_STREAM_ID };
-    ULONG FoundUfs = MAXULONG, FreeSlot[2] = { MAXULONG, MAXULONG };
-    ULONG FreeCount = 0, Needed = 0;
-    ULONG UfsS2cr = 0;
-    ULONG ExistingSlot[2] = { MAXULONG, MAXULONG };
-    ULONG ExistingS2cr[2] = { 0, 0 };
-    ULONG Id;
-
-    if (Ctx == NULL || Ctx->Smmu == NULL) return STATUS_INVALID_PARAMETER;
-    Count = HspRd(Ctx->Smmu, HSP_SMMU_IDR0) & 0xFFu;
-    Id = HspRd(Ctx->Smmu, HSP_SMMU_IDR0);
-    if (Id == MAXULONG || Count == 0 || Count > HSP_SMMU_MAX_SMR) return STATUS_DEVICE_CONFIGURATION_ERROR;
-    for (Slot = 0; Slot < Count; Slot++) {
-        ULONG Smr = HspRd(Ctx->Smmu, HSP_SMMU_SMR(Slot));
-        if (Smr == MAXULONG) return STATUS_IO_DEVICE_ERROR;
-        if (HspSmmuMatch(Smr, HSP_UFS_STREAM_ID)) {
-            FoundUfs = Slot;
-            UfsS2cr = HspRd(Ctx->Smmu, HSP_SMMU_S2CR(Slot));
-            if (UfsS2cr == MAXULONG || (UfsS2cr & HSP_SMMU_TYPE_MASK) != 0) return STATUS_DEVICE_CONFIGURATION_ERROR;
-        }
-        if ((Smr & HSP_SMMU_SMR_VALID) == 0 && Slot < HSP_SMMU_ALLOC_LIMIT) {
-            if (FreeCount < RTL_NUMBER_OF(FreeSlot)) FreeSlot[FreeCount++] = Slot;
-        }
-        for (Index = 0; Index < 2; Index++) {
-            if (HspSmmuMatch(Smr, Stream[Index])) {
-                ExistingSlot[Index] = Slot;
-                ExistingS2cr[Index] = HspRd(Ctx->Smmu, HSP_SMMU_S2CR(Slot));
-                if (ExistingS2cr[Index] == MAXULONG || (ExistingS2cr[Index] & HSP_SMMU_TYPE_MASK) != 0) return STATUS_DEVICE_CONFIGURATION_ERROR;
-            }
-        }
-    }
-    Ctx->SmmuSlot[0] = ExistingSlot[0];
-    Ctx->SmmuSlot[1] = ExistingSlot[1];
-    if (FoundUfs == MAXULONG) return STATUS_NOT_FOUND;
-    for (Index = 0; Index < 2; Index++) {
-        if (ExistingSlot[Index] != MAXULONG && ExistingS2cr[Index] != UfsS2cr) return STATUS_DEVICE_CONFIGURATION_ERROR;
-        if (ExistingSlot[Index] == MAXULONG) {
-            if (Needed >= FreeCount) return STATUS_INSUFFICIENT_RESOURCES;
-            Ctx->SmmuSlot[Index] = FreeSlot[Needed++];
-        }
-    }
-    if (Ctx->SmmuReady) return STATUS_INVALID_DEVICE_STATE;
-
-    for (Index = 0; Index < 2; Index++) {
-        if (ExistingSlot[Index] != MAXULONG) continue;
-        Slot = Ctx->SmmuSlot[Index];
-        Ctx->SmmuSavedSmr[Index] = HspRd(Ctx->Smmu, HSP_SMMU_SMR(Slot));
-        Ctx->SmmuSavedS2cr[Index] = HspRd(Ctx->Smmu, HSP_SMMU_S2CR(Slot));
-        if ((Ctx->SmmuSavedSmr[Index] & HSP_SMMU_SMR_VALID) != 0 || Ctx->SmmuSavedS2cr[Index] == MAXULONG) goto rollback;
-        Ctx->SmmuSlot[Index] = Slot;
-        Ctx->SmmuChanged[Index] = TRUE;
-        HspWr(Ctx->Smmu, HSP_SMMU_S2CR(Slot), UfsS2cr);
-        if (HspRd(Ctx->Smmu, HSP_SMMU_S2CR(Slot)) != UfsS2cr) goto rollback;
-        HspWr(Ctx->Smmu, HSP_SMMU_SMR(Slot), HSP_SMMU_SMR_VALID | Stream[Index]);
-        if (HspRd(Ctx->Smmu, HSP_SMMU_SMR(Slot)) != (HSP_SMMU_SMR_VALID | Stream[Index])) goto rollback;
-    }
-    Ctx->SmmuReady = TRUE;
-    return STATUS_SUCCESS;
-
-rollback:
-    for (Index = 2; Index > 0; Index--) {
-        ULONG Item = Index - 1;
-        if (!Ctx->SmmuChanged[Item]) continue;
-        Slot = Ctx->SmmuSlot[Item];
-        HspWr(Ctx->Smmu, HSP_SMMU_SMR(Slot), Ctx->SmmuSavedSmr[Item]);
-        HspWr(Ctx->Smmu, HSP_SMMU_S2CR(Slot), Ctx->SmmuSavedS2cr[Item]);
-        if (HspRd(Ctx->Smmu, HSP_SMMU_SMR(Slot)) != Ctx->SmmuSavedSmr[Item] ||
-            HspRd(Ctx->Smmu, HSP_SMMU_S2CR(Slot)) != Ctx->SmmuSavedS2cr[Item]) {
-            Ctx->Faulted = TRUE;
-            return STATUS_IO_DEVICE_ERROR;
-        }
-        Ctx->SmmuChanged[Item] = FALSE;
-    }
-    return STATUS_IO_DEVICE_ERROR;
-}
-
 NTSTATUS HspConfigureSmmu(PHSP_CTX Ctx) {
-    PLATFORM_LOCK_GUARD guard={0};NTSTATUS status=PlatformLockAcquire(&guard,TRUE);
-    if(status!=STATUS_SUCCESS)return status;
-    __try {status=HspConfigureSmmuLocked(Ctx);}
-    __finally {NTSTATUS released=PlatformLockRelease(&guard);if(NT_SUCCESS(status))status=released;}
+    if(!Ctx||Ctx->SmmuReady)return STATUS_INVALID_DEVICE_STATE;
+    const QCOM_SMMU_STREAM streams[]={{0xb6,0},{0xa3,0}};
+    QCOM_SMMU_REPLY reply;NTSTATUS status=QcomSmmuRoute('HCTT',2,streams,&reply);
+    if(NT_SUCCESS(status))Ctx->SmmuReady=TRUE;
     return status;
 }
 
@@ -578,7 +481,6 @@ HspStopDma(PHSP_CTX Ctx)
     ULONG Channel;
     ULONG State;
     NTSTATUS Status;
-    ULONG Index;
 
     Ctx->Ready = FALSE;
     if (Ctx->CommandUncertain) {
@@ -609,9 +511,6 @@ HspStopDma(PHSP_CTX Ctx)
         HspGpiWr(Ctx, HSP_SRC_EV_CH_IRQ_CLR(Ctx->Gpii), 1);
         HspMasks(Ctx, TRUE);
     }
-    for (Index = 0; Index < 2; Index++) {
-        Ctx->SmmuChanged[Index] = FALSE;
-    }
     Ctx->SmmuReady = FALSE;
     return STATUS_SUCCESS;
 }
@@ -622,8 +521,7 @@ HspInit (
     _In_ WDFDEVICE Device,
     _In_ PUCHAR Se,
     _In_ PUCHAR Gpi,
-    _In_ PUCHAR Gcc,
-    _In_ PUCHAR Smmu
+    _In_ PUCHAR Gcc
     )
 {
     WDF_DMA_ENABLER_CONFIG DmaConfig;
@@ -634,12 +532,11 @@ HspInit (
     PVOID Addresses[5];
     PHYSICAL_ADDRESS Logical[5];
 
-    if (Ctx == NULL || Device == NULL || Se == NULL || Gpi == NULL || Gcc == NULL || Smmu == NULL) {
+    if (Ctx == NULL || Device == NULL || Se == NULL || Gpi == NULL || Gcc == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
     RtlZeroMemory(Ctx, sizeof(*Ctx));
     Ctx->Se = Se; Ctx->Gpi = Gpi; Ctx->Device = Device; Ctx->Gcc = Gcc;
-    Ctx->Smmu = Smmu;
     WDF_DMA_ENABLER_CONFIG_INIT(&DmaConfig, WdfDmaProfileScatterGather64Duplex, HSP_DATA_BYTES);
     DmaConfig.AddressWidthOverride = 32;
     Status = WdfDmaEnablerCreate(Device, &DmaConfig, WDF_NO_OBJECT_ATTRIBUTES, &Ctx->DmaEnabler);
@@ -738,8 +635,7 @@ HspDeinit (_In_ PHSP_CTX Ctx)
     NTSTATUS Status;
 
     if (Ctx == NULL) return STATUS_INVALID_PARAMETER;
-    if (Ctx->MasksSaved || Ctx->EventOwned || Ctx->ChannelOwned[0] || Ctx->ChannelOwned[1] ||
-        Ctx->SmmuChanged[0] || Ctx->SmmuChanged[1]) {
+    if (Ctx->MasksSaved || Ctx->EventOwned || Ctx->ChannelOwned[0] || Ctx->ChannelOwned[1]) {
         Status = HspStopDma(Ctx);
         if (!NT_SUCCESS(Status)) return Status;
     }

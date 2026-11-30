@@ -11,6 +11,7 @@
 #include <wrl.h>
 #include <mutex>
 #include <vector>
+#include <deque>
 #include <atomic>
 #include "../qcom-gpu/wddm/abi.h"
 #include "../qcom-gpu/video-config.h"
@@ -24,7 +25,7 @@ static HRESULT Io(HANDLE handle,DWORD code,const void *input,DWORD size,void *ou
 }
 static GPU_VIDEO_CONFIG Config(IMFMediaType *type) {
  GPU_VIDEO_CONFIG c{};UINT32 n=0,d=0;
- MFGetAttributeSize(type,MF_MT_FRAME_SIZE,&c.Width,&c.Height);MFGetAttributeRatio(type,MF_MT_FRAME_RATE,&n,&d);c.Rate=d?(n+d/2)/d:0;
+ MFGetAttributeSize(type,MF_MT_FRAME_SIZE,&c.Width,&c.Height);MFGetAttributeRatio(type,MF_MT_FRAME_RATE,&n,&d);c.Rate=d?(UINT32)(((UINT64)n+d/2)/d):0;
  c.Bitrate=MFGetAttributeUINT32(type,MF_MT_AVG_BITRATE,3000000);
  UINT32 profile=MFGetAttributeUINT32(type,MF_MT_MPEG2_PROFILE,eAVEncH264VProfile_Base),level=MFGetAttributeUINT32(type,MF_MT_MPEG2_LEVEL,42);
  c.Profile=profile==eAVEncH264VProfile_Base?0:profile==eAVEncH264VProfile_ConstrainedBase?1:profile==eAVEncH264VProfile_Main?2:profile==eAVEncH264VProfile_High?4:3;
@@ -38,10 +39,37 @@ static HRESULT Type(IMFMediaType *type,bool output) {
     FAILED(type->GetGUID(MF_MT_SUBTYPE,&subtype)) ||
     (output?subtype!=MFVideoFormat_H264:subtype!=MFVideoFormat_NV12))return MF_E_INVALIDMEDIATYPE;
  if(FAILED(MFGetAttributeSize(type,MF_MT_FRAME_SIZE,&w,&h)) || !w || !h || ((w|h)&1) || w>4096 || h>4096)return MF_E_INVALIDMEDIATYPE;
- if(output && (FAILED(MFGetAttributeRatio(type,MF_MT_FRAME_RATE,&n,&d)) || !n || !d || (UINT64)n>60ULL*d))return MF_E_INVALIDMEDIATYPE;
+ if(output && (FAILED(MFGetAttributeRatio(type,MF_MT_FRAME_RATE,&n,&d)) || !n || !d || (UINT64)n>65535ULL*d))return MF_E_INVALIDMEDIATYPE;
  if(output){auto config=Config(type);if(!GpuVideoConfigValid(&config))return MF_E_INVALIDMEDIATYPE;}
  return S_OK;
 }
+struct EncodedSample {ComPtr<IMFSample> sample;ComPtr<IMFMediaBuffer> storage;};
+class OutputPool final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFAsyncCallback> {
+ std::mutex mutex_;
+ std::vector<EncodedSample> free_;
+ DWORD capacity_;
+public:
+ OutputPool(DWORD capacity):capacity_(capacity){Objects++;}
+ ~OutputPool(){Objects--;}
+ HRESULT Acquire(EncodedSample &out) {
+  {std::lock_guard lock(mutex_);if(!free_.empty()){out=std::move(free_.back());free_.pop_back();return S_OK;}}
+  ComPtr<IMFTrackedSample> tracked;HRESULT hr=MFCreateTrackedSample(&tracked);if(FAILED(hr))return hr;
+  hr=tracked.As(&out.sample);if(FAILED(hr))return hr;
+  hr=MFCreateMemoryBuffer(sizeof(GPU_VIDEO_OUTPUT)+capacity_,&out.storage);if(FAILED(hr))return hr;
+  hr=out.storage->SetCurrentLength(sizeof(GPU_VIDEO_OUTPUT)+capacity_);if(FAILED(hr))return hr;
+  ComPtr<IMFMediaBuffer> buffer;hr=MFCreateMediaBufferWrapper(out.storage.Get(),sizeof(GPU_VIDEO_OUTPUT),capacity_,&buffer);
+  return FAILED(hr)?hr:out.sample->AddBuffer(buffer.Get());
+ }
+ STDMETHODIMP GetParameters(DWORD *,DWORD *) override {return E_NOTIMPL;}
+ STDMETHODIMP Invoke(IMFAsyncResult *result) override {
+  ComPtr<IUnknown> object,state;EncodedSample item;HRESULT hr=result->GetObject(&object);if(FAILED(hr))return hr;
+  hr=result->GetState(&state);if(FAILED(hr))return hr;
+  hr=object.As(&item.sample);if(FAILED(hr))return hr;hr=state.As(&item.storage);if(FAILED(hr))return hr;
+  item.sample->DeleteAllItems();
+  try{std::lock_guard lock(mutex_);if(free_.size()<4)free_.push_back(std::move(item));}catch(const std::bad_alloc &){return E_OUTOFMEMORY;}
+  return S_OK;
+ }
+};
 class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransform,IMFMediaEventGenerator,ICodecAPI,IMFShutdown,IMFAsyncCallback> {
  std::mutex mutex_;
  ComPtr<IMFAttributes> attributes_;
@@ -49,7 +77,8 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
  ComPtr<IMFMediaEventQueue> events_;
  ComPtr<IMFMediaType> input_,output_;
  ComPtr<IMFDXGIDeviceManager> manager_;
- ComPtr<IMFSample> encoded_;
+ std::deque<ComPtr<IMFSample>> encoded_;
+ ComPtr<OutputPool> pool_;
  ComPtr<ID3D11Device> device_;
  ComPtr<ID3D11DeviceContext> context_;
  ComPtr<IDXGIDevice2> dxgi_;
@@ -57,19 +86,26 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
  ComPtr<ID3D11VideoContext> videoContext_;
  ComPtr<ID3D11VideoProcessorEnumerator> enumerator_;
  ComPtr<ID3D11VideoProcessor> processor_;
- ComPtr<ID3D11Texture2D> texture_,source_;
- ComPtr<ID3D11VideoProcessorOutputView> target_;
+ struct Surface {ComPtr<ID3D11Texture2D> texture;D3DKMT_HANDLE resource=0;ULONG imported=0;GPU_U64 address=0;};
+ struct Frame {
+  Surface surface,direct;
+  ComPtr<ID3D11VideoProcessorOutputView> target;
+  ComPtr<IMFSample> sample;
+  std::vector<ULONG_PTR> markers;
+  HANDLE converted=nullptr;
+  GPU_U64 address=0;
+  ULONG bitrate=0;
+  bool key=false;
+ } frames_[2];
+ ComPtr<ID3D11Texture2D> source_;
  ComPtr<ID3D11VideoProcessorInputView> sourceView_;
- HANDLE gpu_=INVALID_HANDLE_VALUE,deviceHandle_=nullptr,done_=nullptr,converted_=nullptr;
- D3DKMT_HANDLE adapter_=0,kernelDevice_=0,resource_=0;
+ HANDLE gpu_=INVALID_HANDLE_VALUE,deviceHandle_=nullptr,done_=nullptr;
+ D3DKMT_HANDLE adapter_=0,kernelDevice_=0;
  GPU_VIDEO_CONFIG config_{};
- GPU_U64 address_=0;
- std::vector<BYTE> data_;
- std::vector<ULONG_PTR> markers_;
- ULONG import_=0,sourceIndex_=~0u;
+ ULONG sourceIndex_=~0u,write_=0,read_=0,pending_=0;
  DWORD queue_=0;
  ULONG bitrate_=3000000,gop_=60;
- bool queued_=false,streaming_=false,accept_=false,requested_=false,draining_=false,shutdown_=false,key_=true,discontinuity_=true;
+ bool streaming_=false,accept_=false,requested_=false,draining_=false,shutdown_=false,key_=true,discontinuity_=true;
  HRESULT Event(MediaEventType type,HRESULT status=S_OK) {
   PROPVARIANT value{};if(type==METransformNeedInput){value.vt=VT_UI4;value.ulVal=0;requested_=true;}
   return events_->QueueEventParamVar(type,GUID_NULL,status,type==METransformNeedInput?&value:nullptr);
@@ -84,26 +120,31 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   return MFGetAttributeUINT32(attributes_.Get(),MF_TRANSFORM_ASYNC_UNLOCK,0)?S_OK:MF_E_TRANSFORM_ASYNC_LOCKED;
  }
  ULONG BitrateLimit() {
-  if(!output_)return 40000000;
+  if(!output_)return GpuVideoLimits[7][2]*5/4;
   auto config=Config(output_.Get());return GpuVideoMaxBitrate(&config);
+ }
+ HRESULT Request() {
+  return streaming_&&accept_&&!draining_&&!requested_&&pending_+encoded_.size()<2?Event(METransformNeedInput):S_OK;
+ }
+ void Unshare(Surface &surface) {
+  if(surface.imported)Io(gpu_,GPU_IOCTL_SHARED_RELEASE,&surface.imported,sizeof(surface.imported));
+  if(surface.resource){D3DKMT_DESTROYALLOCATION args{};args.hDevice=kernelDevice_;args.hResource=surface.resource;D3DKMTDestroyAllocation(&args);}
+  surface={};
  }
  HRESULT Stop(std::unique_lock<std::mutex> &lock) {
   streaming_=false;accept_=false;requested_=false;
-  if(queued_){lock.unlock();WaitForSingleObject(done_,INFINITE);lock.lock();}
+  if(pending_){lock.unlock();WaitForSingleObject(done_,INFINITE);lock.lock();}
   HRESULT hr=gpu_==INVALID_HANDLE_VALUE?S_OK:Io(gpu_,GPU_IOCTL_VIDEO_CLOSE,nullptr,0);
-  if(gpu_!=INVALID_HANDLE_VALUE) {
-   if(import_)Io(gpu_,GPU_IOCTL_SHARED_RELEASE,&import_,sizeof(import_));
-   CloseHandle(gpu_);gpu_=INVALID_HANDLE_VALUE;
-  }
-  if(resource_){D3DKMT_DESTROYALLOCATION args{};args.hDevice=kernelDevice_;args.hResource=resource_;D3DKMTDestroyAllocation(&args);resource_=0;}
+  for(auto &frame:frames_){Unshare(frame.direct);Unshare(frame.surface);frame.target.Reset();frame.sample.Reset();frame.markers.clear();if(frame.converted)CloseHandle(frame.converted);frame.converted=nullptr;}
+  if(gpu_!=INVALID_HANDLE_VALUE){CloseHandle(gpu_);gpu_=INVALID_HANDLE_VALUE;}
   if(kernelDevice_){D3DKMT_DESTROYDEVICE args{};args.hDevice=kernelDevice_;D3DKMTDestroyDevice(&args);kernelDevice_=0;}
   if(adapter_){D3DKMT_CLOSEADAPTER args{};args.hAdapter=adapter_;D3DKMTCloseAdapter(&args);adapter_=0;}
-  sourceView_.Reset();source_.Reset();target_.Reset();texture_.Reset();processor_.Reset();enumerator_.Reset();videoContext_.Reset();video_.Reset();dxgi_.Reset();context_.Reset();device_.Reset();
+  sourceView_.Reset();source_.Reset();processor_.Reset();enumerator_.Reset();videoContext_.Reset();video_.Reset();dxgi_.Reset();context_.Reset();device_.Reset();
   if(deviceHandle_ && manager_){manager_->CloseDeviceHandle(deviceHandle_);deviceHandle_=nullptr;}
-  import_=0;address_=0;sourceIndex_=~0u;encoded_.Reset();markers_.clear();key_=true;draining_=false;discontinuity_=true;
+  sourceIndex_=~0u;write_=read_=0;encoded_.clear();pool_.Reset();key_=true;draining_=false;discontinuity_=true;
   return hr;
  }
- HRESULT Share() {
+ HRESULT Adapter() {
   ComPtr<IDXGIDevice> dxgiDevice;ComPtr<IDXGIAdapter> adapter;DXGI_ADAPTER_DESC desc{};
   HRESULT hr=device_.As(&dxgiDevice);if(FAILED(hr))return hr;
   hr=dxgiDevice->GetAdapter(&adapter);if(FAILED(hr))return hr;
@@ -112,9 +153,12 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   D3DKMT_OPENADAPTERFROMLUID open{};open.AdapterLuid=desc.AdapterLuid;
   hr=Kernel(D3DKMTOpenAdapterFromLuid(&open));if(FAILED(hr))return hr;adapter_=open.hAdapter;
   D3DKMT_CREATEDEVICE create{};create.hAdapter=adapter_;
-  hr=Kernel(D3DKMTCreateDevice(&create));if(FAILED(hr))return hr;kernelDevice_=create.hDevice;
+  hr=Kernel(D3DKMTCreateDevice(&create));if(FAILED(hr))return hr;kernelDevice_=create.hDevice;return S_OK;
+ }
+ HRESULT Share(Surface &surface,ID3D11Texture2D *texture) {
+  HRESULT hr;
   ComPtr<IDXGIResource> shared;HANDLE handle=nullptr;
-  hr=texture_.As(&shared);if(FAILED(hr))return hr;
+  hr=texture->QueryInterface(IID_PPV_ARGS(&shared));if(FAILED(hr))return hr;
   hr=shared->GetSharedHandle(&handle);if(FAILED(hr))return hr;
   D3DKMT_QUERYRESOURCEINFO info{};info.hDevice=kernelDevice_;info.hGlobalShare=(D3DKMT_HANDLE)(ULONG_PTR)handle;
   hr=Kernel(D3DKMTQueryResourceInfo(&info));if(FAILED(hr))return hr;
@@ -124,13 +168,13 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   opened.NumAllocations=1;opened.pOpenAllocationInfo=&allocationInfo;opened.pPrivateRuntimeData=runtime.data();opened.PrivateRuntimeDataSize=info.PrivateRuntimeDataSize;
   opened.pResourcePrivateDriverData=resource.data();opened.ResourcePrivateDriverDataSize=info.ResourcePrivateDriverDataSize;
   opened.pTotalPrivateDriverDataBuffer=allocation.data();opened.TotalPrivateDriverDataBufferSize=info.TotalPrivateDriverDataSize;
-  hr=Kernel(D3DKMTOpenResource(&opened));if(FAILED(hr))return hr;resource_=opened.hResource;
+  hr=Kernel(D3DKMTOpenResource(&opened));if(FAILED(hr))return hr;surface.resource=opened.hResource;
   A830_ALLOCATION_ADDRESS address{A830_ABI_VERSION,allocationInfo.hAllocation,0,0,0,0,0};
   D3DKMT_ESCAPE escape{};escape.hAdapter=adapter_;escape.hDevice=kernelDevice_;escape.Type=D3DKMT_ESCAPE_DRIVERPRIVATE;escape.pPrivateDriverData=&address;escape.PrivateDriverDataSize=sizeof(address);
   hr=Kernel(D3DKMTEscape(&escape));if(FAILED(hr))return hr;
   if(address.Format!=A830_FORMAT_NV12 || address.Pitch!=((config_.Width+127)&~127u))return MF_E_UNSUPPORTED_D3D_TYPE;
-  GPU_SHARED_IMPORT imported{address.Address,address.Size};hr=Io(gpu_,GPU_IOCTL_SHARED_RETAIN,&imported,sizeof(imported),&import_,sizeof(import_));
-  if(SUCCEEDED(hr))address_=address.Address;return hr;
+  GPU_SHARED_IMPORT imported{address.Address,address.Size};hr=Io(gpu_,GPU_IOCTL_SHARED_RETAIN,&imported,sizeof(imported),&surface.imported,sizeof(surface.imported));
+  if(SUCCEEDED(hr)){surface.address=address.Address;surface.texture=texture;}return hr;
  }
  HRESULT Start() {
   if(!input_ || !output_)return MF_E_TRANSFORM_TYPE_NOT_SET;
@@ -138,7 +182,7 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   UINT32 n=0,d=0,iw=0,ih=0;
   MFGetAttributeRatio(output_.Get(),MF_MT_FRAME_RATE,&n,&d);config_=Config(output_.Get());config_.Bitrate=bitrate_;config_.Gop=gop_;
   if(!GpuVideoConfigValid(&config_))return MF_E_INVALIDMEDIATYPE;
-  try{data_.resize(sizeof(GPU_VIDEO_OUTPUT)+GpuVideoOutputSize(config_.Width,config_.Height));}catch(const std::bad_alloc &){return E_OUTOFMEMORY;}
+  pool_=Make<OutputPool>(GpuVideoOutputSize(config_.Width,config_.Height));if(!pool_)return E_OUTOFMEMORY;
   MFGetAttributeSize(input_.Get(),MF_MT_FRAME_SIZE,&iw,&ih);
   HRESULT hr=manager_->OpenDeviceHandle(&deviceHandle_);if(FAILED(hr))return hr;
   hr=manager_->LockDevice(deviceHandle_,IID_PPV_ARGS(&device_),TRUE);if(FAILED(hr))return hr;
@@ -151,20 +195,24 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   content.InputWidth=iw;content.InputHeight=ih;content.OutputWidth=config_.Width;content.OutputHeight=config_.Height;content.InputFrameRate={n,d};content.OutputFrameRate={n,d};content.Usage=D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
   hr=video_->CreateVideoProcessorEnumerator(&content,&enumerator_);if(FAILED(hr))return hr;
   hr=video_->CreateVideoProcessor(enumerator_.Get(),0,&processor_);if(FAILED(hr))return hr;
-  D3D11_TEXTURE2D_DESC desc{};desc.Width=config_.Width;desc.Height=config_.Height;desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;desc.Format=DXGI_FORMAT_NV12;
-  desc.BindFlags=D3D11_BIND_RENDER_TARGET;desc.MiscFlags=D3D11_RESOURCE_MISC_SHARED;
-  hr=device_->CreateTexture2D(&desc,nullptr,&texture_);if(FAILED(hr))return hr;
-  D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC view{};view.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D;
-  hr=video_->CreateVideoProcessorOutputView(texture_.Get(),enumerator_.Get(),&view,&target_);if(FAILED(hr))return hr;
-  D3D11_VIDEO_PROCESSOR_COLOR_SPACE color{};color.YCbCr_Matrix=1;color.Nominal_Range=D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
-  videoContext_->VideoProcessorSetOutputColorSpace(processor_.Get(),&color);videoContext_->VideoProcessorSetStreamAutoProcessingMode(processor_.Get(),0,FALSE);
   gpu_=CreateFileW(L"\\\\.\\QcomGpu",GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr);
   if(gpu_==INVALID_HANDLE_VALUE)return HRESULT_FROM_WIN32(GetLastError());
-  try{hr=Share();}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}if(FAILED(hr))return hr;
+  hr=Adapter();if(FAILED(hr))return hr;
+  for(auto &frame:frames_) {
+   frame.converted=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!frame.converted)return HRESULT_FROM_WIN32(GetLastError());
+   D3D11_TEXTURE2D_DESC desc{};desc.Width=config_.Width;desc.Height=config_.Height;desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;desc.Format=DXGI_FORMAT_NV12;
+   desc.BindFlags=D3D11_BIND_RENDER_TARGET;desc.MiscFlags=D3D11_RESOURCE_MISC_SHARED;
+   ComPtr<ID3D11Texture2D> texture;hr=device_->CreateTexture2D(&desc,nullptr,&texture);if(FAILED(hr))return hr;
+   D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC view{};view.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D;
+   hr=video_->CreateVideoProcessorOutputView(texture.Get(),enumerator_.Get(),&view,&frame.target);if(FAILED(hr))return hr;
+   hr=Share(frame.surface,texture.Get());if(FAILED(hr))return hr;
+  }
+  D3D11_VIDEO_PROCESSOR_COLOR_SPACE color{};color.YCbCr_Matrix=1;color.Nominal_Range=D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+  videoContext_->VideoProcessorSetOutputColorSpace(processor_.Get(),&color);videoContext_->VideoProcessorSetStreamAutoProcessingMode(processor_.Get(),0,FALSE);
   hr=Io(gpu_,GPU_IOCTL_VIDEO_OPEN,&config_,sizeof(config_));if(FAILED(hr))return hr;
   streaming_=true;return S_OK;
  }
- HRESULT Encode(IMFSample *sample,IMFSample **result,ULONG bitrate,bool key) {
+ HRESULT Prepare(Frame &frame,IMFSample *sample) {
   ComPtr<IMFMediaBuffer> buffer;ComPtr<IMFDXGIBuffer> dxgi;ComPtr<ID3D11Texture2D> source;
   HRESULT hr=sample->GetBufferByIndex(0,&buffer);if(FAILED(hr))return hr;
   hr=buffer.As(&dxgi);if(FAILED(hr))return MF_E_UNSUPPORTED_D3D_TYPE;
@@ -173,7 +221,16 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   D3D11_TEXTURE2D_DESC desc{};source->GetDesc(&desc);
   if(desc.SampleDesc.Count!=1 || desc.MipLevels!=1 || subresource>=desc.ArraySize)return MF_E_UNSUPPORTED_D3D_TYPE;
   ComPtr<ID3D11Device> owner;source->GetDevice(&owner);if(owner.Get()!=device_.Get())return MF_E_UNSUPPORTED_D3D_TYPE;
-  if(desc.Format==DXGI_FORMAT_NV12 && desc.Width==config_.Width && desc.Height==config_.Height && desc.ArraySize==1)context_->CopyResource(texture_.Get(),source.Get());
+  bool same=desc.Format==DXGI_FORMAT_NV12 && desc.Width==config_.Width && desc.Height==config_.Height && desc.ArraySize==1;
+  frame.address=frame.surface.address;
+  if(same && (desc.MiscFlags&D3D11_RESOURCE_MISC_SHARED)) {
+   if(frame.direct.texture.Get()!=source.Get()) {
+    Unshare(frame.direct);try{hr=Share(frame.direct,source.Get());}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}
+    if(FAILED(hr))Unshare(frame.direct);
+   }
+   if(frame.direct.texture)frame.address=frame.direct.address;
+  }
+  if(same){if(frame.address==frame.surface.address)context_->CopyResource(frame.surface.texture.Get(),source.Get());}
   else {
    if(source_.Get()!=source.Get() || sourceIndex_!=subresource) {
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC view{};view.ViewDimension=D3D11_VPIV_DIMENSION_TEXTURE2D;view.Texture2D.ArraySlice=subresource;
@@ -182,37 +239,40 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
    D3D11_VIDEO_PROCESSOR_COLOR_SPACE color{};color.YCbCr_Matrix=1;color.Nominal_Range=desc.Format==DXGI_FORMAT_NV12?D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235:D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
    videoContext_->VideoProcessorSetStreamColorSpace(processor_.Get(),0,&color);
    D3D11_VIDEO_PROCESSOR_STREAM stream{};stream.Enable=TRUE;stream.pInputSurface=sourceView_.Get();
-   hr=videoContext_->VideoProcessorBlt(processor_.Get(),target_.Get(),0,1,&stream);if(FAILED(hr))return hr;
+   hr=videoContext_->VideoProcessorBlt(processor_.Get(),frame.target.Get(),0,1,&stream);if(FAILED(hr))return hr;
   }
-  context_->Flush();ResetEvent(converted_);hr=dxgi_->EnqueueSetEvent(converted_);if(FAILED(hr))return hr;
-  if(WaitForSingleObject(converted_,1000)!=WAIT_OBJECT_0)return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
-  hr=device_->GetDeviceRemovedReason();if(FAILED(hr))return hr;
-  LONGLONG time=0,duration=0;sample->GetSampleTime(&time);sample->GetSampleDuration(&duration);
-  GPU_VIDEO_INPUT frame{address_,time<0?0:(GPU_U64)(time/10),key,bitrate};
-  hr=Io(gpu_,GPU_IOCTL_VIDEO_ENCODE,&frame,sizeof(frame),data_.data(),(DWORD)data_.size());if(FAILED(hr))return hr;
-  const GPU_VIDEO_OUTPUT *encoded=(const GPU_VIDEO_OUTPUT *)data_.data();if(!encoded->Bytes || encoded->Bytes>data_.size()-sizeof(*encoded))return E_FAIL;
-  ComPtr<IMFSample> output;ComPtr<IMFMediaBuffer> compressed;
-  hr=MFCreateSample(&output);if(FAILED(hr))return hr;
-  hr=MFCreateMemoryBuffer(encoded->Bytes,&compressed);if(FAILED(hr))return hr;
-  BYTE *bytes=nullptr;hr=compressed->Lock(&bytes,nullptr,nullptr);if(FAILED(hr))return hr;
-  memcpy(bytes,encoded+1,encoded->Bytes);compressed->Unlock();compressed->SetCurrentLength(encoded->Bytes);
-  hr=output->AddBuffer(compressed.Get());if(FAILED(hr))return hr;
-  output->SetSampleTime(time);output->SetSampleDuration(duration>0?duration:10000000/config_.Rate);output->SetUINT32(MFSampleExtension_CleanPoint,encoded->Keyframe);
-  *result=output.Detach();return S_OK;
+  ResetEvent(frame.converted);context_->Flush();hr=dxgi_->EnqueueSetEvent(frame.converted);if(FAILED(hr))return hr;
+  frame.sample=sample;frame.bitrate=bitrate_;frame.key=key_;return S_OK;
+ }
+ HRESULT Encode(Frame &frame,IMFSample **result) {
+  if(WaitForSingleObject(frame.converted,1000)!=WAIT_OBJECT_0)return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+  HRESULT hr=device_->GetDeviceRemovedReason();if(FAILED(hr))return hr;
+  LONGLONG time=0,duration=0;frame.sample->GetSampleTime(&time);frame.sample->GetSampleDuration(&duration);
+  GPU_VIDEO_INPUT input{frame.address,time<0?0:(GPU_U64)(time/10),frame.key,frame.bitrate};
+  EncodedSample output;hr=pool_->Acquire(output);if(FAILED(hr))return hr;
+  BYTE *bytes=nullptr;DWORD capacity=0;hr=output.storage->Lock(&bytes,&capacity,nullptr);if(FAILED(hr))return hr;
+  hr=Io(gpu_,GPU_IOCTL_VIDEO_ENCODE,&input,sizeof(input),bytes,capacity);
+  GPU_VIDEO_OUTPUT encoded{};if(SUCCEEDED(hr))memcpy(&encoded,bytes,sizeof(encoded));output.storage->Unlock();if(FAILED(hr))return hr;
+  if(!encoded.Bytes || encoded.Bytes>capacity-sizeof(encoded))return E_FAIL;
+  ComPtr<IMFMediaBuffer> compressed;hr=output.sample->GetBufferByIndex(0,&compressed);if(FAILED(hr))return hr;
+  hr=compressed->SetCurrentLength(encoded.Bytes);if(FAILED(hr))return hr;
+  output.sample->SetSampleTime(time);output.sample->SetSampleDuration(duration>0?duration:10000000/config_.Rate);output.sample->SetUINT32(MFSampleExtension_CleanPoint,encoded.Keyframe);
+  ComPtr<IMFTrackedSample> tracked;hr=output.sample.As(&tracked);if(FAILED(hr))return hr;
+  hr=tracked->SetAllocator(pool_.Get(),output.storage.Get());if(FAILED(hr))return hr;
+  *result=output.sample.Detach();return S_OK;
  }
  static bool Supported(const GUID &key) {return key==CODECAPI_AVEncCommonMeanBitRate || key==CODECAPI_AVEncCommonRateControlMode || key==CODECAPI_AVEncVideoForceKeyFrame || key==CODECAPI_AVEncMPVDefaultBPictureCount || key==CODECAPI_AVEncMPVGOPSize || key==CODECAPI_AVLowLatencyMode;}
 public:
  Encoder(){Objects++;}
- ~Encoder(){std::unique_lock lock(mutex_);Stop(lock);if(queue_)MFUnlockWorkQueue(queue_);if(events_)events_->Shutdown();if(done_)CloseHandle(done_);if(converted_)CloseHandle(converted_);Objects--;}
+ ~Encoder(){std::unique_lock lock(mutex_);Stop(lock);if(queue_)MFUnlockWorkQueue(queue_);if(events_)events_->Shutdown();if(done_)CloseHandle(done_);Objects--;}
  HRESULT Initialize() {
   HRESULT hr=MFCreateAttributes(&attributes_,8);if(FAILED(hr))return hr;
   attributes_->SetUINT32(MF_TRANSFORM_ASYNC,TRUE);attributes_->SetUINT32(MF_SA_D3D11_AWARE,TRUE);attributes_->SetUINT32(MFT_SUPPORT_DYNAMIC_FORMAT_CHANGE,TRUE);attributes_->SetString(MFT_ENUM_HARDWARE_URL_Attribute,L"ACPI\\HMRG0830");
-  // Windows uses this limit to filter the receiver's codec profiles. Omitting it bypasses that filter.
-  attributes_->SetUINT32(MF_VIDEO_MAX_MB_PER_SEC,GpuVideoLimits[5][1]);
+  attributes_->SetUINT32(MF_VIDEO_MAX_MB_PER_SEC,GpuVideoLimits[7][1]);
   hr=MFCreateAttributes(&inputAttributes_,4);if(FAILED(hr))return hr;
   hr=MFCreateAttributes(&outputAttributes_,4);if(FAILED(hr))return hr;
   hr=MFCreateEventQueue(&events_);if(FAILED(hr))return hr;
-  done_=CreateEventW(nullptr,TRUE,TRUE,nullptr);converted_=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!done_ || !converted_)return HRESULT_FROM_WIN32(GetLastError());
+  done_=CreateEventW(nullptr,TRUE,TRUE,nullptr);if(!done_)return HRESULT_FROM_WIN32(GetLastError());
   return MFAllocateSerialWorkQueue(MFASYNC_CALLBACK_QUEUE_MULTITHREADED,&queue_);
  }
  STDMETHODIMP GetStreamLimits(DWORD *a,DWORD *b,DWORD *c,DWORD *d) override {if(!a||!b||!c||!d)return E_POINTER;*a=*b=*c=*d=1;return S_OK;}
@@ -242,7 +302,7 @@ public:
   if(shutdown_)return MF_E_SHUTDOWN;
   HRESULT hr=Type(type,output);if(FAILED(hr))return hr;
   if(flags&MFT_SET_TYPE_TEST_ONLY)return S_OK;
-  if(queued_||encoded_)return MF_E_TRANSFORM_CANNOT_CHANGE_MEDIATYPE_WHILE_PROCESSING;
+  if(pending_||!encoded_.empty())return MF_E_TRANSFORM_CANNOT_CHANGE_MEDIATYPE_WHILE_PROCESSING;
   bool active=streaming_,accept=accept_,requested=requested_;
   if(active){hr=Stop(lock);if(FAILED(hr))return hr;}
   if(output){output_=type;if(type)bitrate_=MFGetAttributeUINT32(type,MF_MT_AVG_BITRATE,bitrate_);}else input_=type;
@@ -254,8 +314,8 @@ public:
  }
  STDMETHODIMP GetInputCurrentType(DWORD id,IMFMediaType **out) override {std::lock_guard lock(mutex_);return id?MF_E_INVALIDSTREAMNUMBER:input_?input_.CopyTo(out):MF_E_TRANSFORM_TYPE_NOT_SET;}
  STDMETHODIMP GetOutputCurrentType(DWORD id,IMFMediaType **out) override {std::lock_guard lock(mutex_);return id?MF_E_INVALIDSTREAMNUMBER:output_?output_.CopyTo(out):MF_E_TRANSFORM_TYPE_NOT_SET;}
- STDMETHODIMP GetInputStatus(DWORD id,DWORD *flags) override {if(id)return MF_E_INVALIDSTREAMNUMBER;if(!flags)return E_POINTER;std::lock_guard lock(mutex_);*flags=streaming_&&accept_&&requested_&&!queued_&&!encoded_&&!draining_?MFT_INPUT_STATUS_ACCEPT_DATA:0;return S_OK;}
- STDMETHODIMP GetOutputStatus(DWORD *flags) override {if(!flags)return E_POINTER;std::lock_guard lock(mutex_);*flags=encoded_?MFT_OUTPUT_STATUS_SAMPLE_READY:0;return S_OK;}
+ STDMETHODIMP GetInputStatus(DWORD id,DWORD *flags) override {if(id)return MF_E_INVALIDSTREAMNUMBER;if(!flags)return E_POINTER;std::lock_guard lock(mutex_);*flags=streaming_&&accept_&&requested_&&pending_+encoded_.size()<2&&!draining_?MFT_INPUT_STATUS_ACCEPT_DATA:0;return S_OK;}
+ STDMETHODIMP GetOutputStatus(DWORD *flags) override {if(!flags)return E_POINTER;std::lock_guard lock(mutex_);*flags=!encoded_.empty()?MFT_OUTPUT_STATUS_SAMPLE_READY:0;return S_OK;}
  STDMETHODIMP SetOutputBounds(LONGLONG,LONGLONG) override {return E_NOTIMPL;}
  STDMETHODIMP ProcessEvent(DWORD,IMFMediaEvent *) override {return E_NOTIMPL;}
  STDMETHODIMP ProcessMessage(MFT_MESSAGE_TYPE message,ULONG_PTR value) override {
@@ -265,31 +325,44 @@ public:
   if(message==MFT_MESSAGE_NOTIFY_END_STREAMING || message==MFT_MESSAGE_NOTIFY_RELEASE_RESOURCES)return Stop(lock);
   if(message==MFT_MESSAGE_NOTIFY_END_OF_STREAM){accept_=false;requested_=false;return S_OK;}
   if(message==MFT_MESSAGE_COMMAND_FLUSH) {
-   if(queued_){lock.unlock();WaitForSingleObject(done_,INFINITE);lock.lock();}
-   encoded_.Reset();markers_.clear();accept_=false;requested_=false;draining_=false;key_=true;discontinuity_=true;ComPtr<IMFMediaEvent> event;while(events_->GetEvent(MF_EVENT_FLAG_NO_WAIT,&event)==S_OK)event.Reset();return S_OK;
+   accept_=false;requested_=false;if(pending_){lock.unlock();WaitForSingleObject(done_,INFINITE);lock.lock();}
+   encoded_.clear();for(auto &frame:frames_)frame.markers.clear();draining_=false;key_=true;discontinuity_=true;
+   ComPtr<IMFMediaEvent> event;while(events_->GetEvent(MF_EVENT_FLAG_NO_WAIT,&event)==S_OK)event.Reset();return S_OK;
   }
-  if(message==MFT_MESSAGE_COMMAND_DRAIN){draining_=true;requested_=false;return queued_?S_OK:Event(METransformDrainComplete);}
-  if(message==MFT_MESSAGE_COMMAND_MARKER){if(queued_){try{markers_.push_back(value);}catch(const std::bad_alloc &){return E_OUTOFMEMORY;}return S_OK;}return Marker(value);}
-  if(message==MFT_MESSAGE_NOTIFY_START_OF_STREAM){if(!streaming_){HRESULT hr=Start();if(FAILED(hr)){Stop(lock);return hr;}}accept_=true;draining_=false;key_=true;discontinuity_=true;return !queued_&&!encoded_&&!requested_?Event(METransformNeedInput):S_OK;}
+  if(message==MFT_MESSAGE_COMMAND_DRAIN){draining_=true;requested_=false;return pending_?S_OK:Event(METransformDrainComplete);}
+  if(message==MFT_MESSAGE_COMMAND_MARKER){if(pending_){try{frames_[(write_-1)%2].markers.push_back(value);}catch(const std::bad_alloc &){return E_OUTOFMEMORY;}return S_OK;}return Marker(value);}
+  if(message==MFT_MESSAGE_NOTIFY_START_OF_STREAM){if(!streaming_){HRESULT hr=Start();if(FAILED(hr)){Stop(lock);return hr;}}accept_=true;draining_=false;key_=true;discontinuity_=true;return Request();}
   return S_OK;
  }
  STDMETHODIMP ProcessInput(DWORD id,IMFSample *sample,DWORD flags) override {
   if(id)return MF_E_INVALIDSTREAMNUMBER;if(!sample)return E_POINTER;if(flags)return E_INVALIDARG;std::lock_guard lock(mutex_);
-  HRESULT hr=Ready();if(FAILED(hr))return hr;if(!streaming_||!accept_||!requested_||queued_||encoded_||draining_)return MF_E_NOTACCEPTING;
-  queued_=true;requested_=false;ResetEvent(done_);hr=MFPutWorkItem(queue_,this,sample);if(FAILED(hr)){queued_=false;requested_=true;SetEvent(done_);}return hr;
+  HRESULT hr=Ready();if(FAILED(hr))return hr;if(!streaming_||!accept_||!requested_||pending_+encoded_.size()>=2||draining_)return MF_E_NOTACCEPTING;
+  Frame &frame=frames_[write_%2];try{hr=Prepare(frame,sample);}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}if(FAILED(hr))return hr;
+  write_++;pending_++;requested_=false;ResetEvent(done_);hr=MFPutWorkItem(queue_,this,nullptr);
+  if(FAILED(hr)){write_--;pending_--;frame.sample.Reset();requested_=true;if(!pending_)SetEvent(done_);return hr;}
+  key_=false;return Request();
  }
  STDMETHODIMP ProcessOutput(DWORD flags,DWORD count,MFT_OUTPUT_DATA_BUFFER *buffers,DWORD *status) override {
   if(flags||count!=1)return E_INVALIDARG;if(!buffers||!status)return E_POINTER;if(buffers[0].dwStreamID)return MF_E_INVALIDSTREAMNUMBER;
-  std::lock_guard lock(mutex_);HRESULT hr=Ready();if(FAILED(hr))return hr;if(!encoded_)return E_UNEXPECTED;
-  if(buffers[0].pSample)return E_INVALIDARG;*status=0;buffers[0].dwStatus=0;buffers[0].pEvents=nullptr;buffers[0].pSample=encoded_.Detach();return streaming_&&accept_&&!draining_?Event(METransformNeedInput):S_OK;
+  std::lock_guard lock(mutex_);HRESULT hr=Ready();if(FAILED(hr))return hr;if(encoded_.empty())return MF_E_TRANSFORM_NEED_MORE_INPUT;
+  if(buffers[0].pSample)return E_INVALIDARG;*status=0;buffers[0].dwStatus=0;buffers[0].pEvents=nullptr;buffers[0].pSample=encoded_.front().Detach();encoded_.pop_front();return Request();
  }
  STDMETHODIMP GetParameters(DWORD *,DWORD *) override {return E_NOTIMPL;}
- STDMETHODIMP Invoke(IMFAsyncResult *result) override {
-  ComPtr<IUnknown> state;ComPtr<IMFSample> input,output;HRESULT hr=result->GetState(&state);if(SUCCEEDED(hr))hr=state.As(&input);
-  ULONG bitrate;bool key;{std::lock_guard lock(mutex_);bitrate=bitrate_;key=key_;key_=false;}
-  try {if(SUCCEEDED(hr))hr=Encode(input.Get(),&output,bitrate,key);}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}
-  std::lock_guard lock(mutex_);if(streaming_&&!shutdown_){if(SUCCEEDED(hr)){if(discontinuity_){output->SetUINT32(MFSampleExtension_Discontinuity,TRUE);discontinuity_=false;}encoded_=output;Event(METransformHaveOutput);}else Event(MEError,hr);for(auto marker:markers_)Marker(marker);markers_.clear();if(draining_)Event(METransformDrainComplete);}
-  queued_=false;SetEvent(done_);return S_OK;
+ STDMETHODIMP Invoke(IMFAsyncResult *) override {
+  Frame *frame;{std::lock_guard lock(mutex_);frame=&frames_[read_%2];}
+  ComPtr<IMFSample> output;HRESULT hr;try{hr=Encode(*frame,&output);}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}
+  std::lock_guard lock(mutex_);read_++;pending_--;frame->sample.Reset();
+  if(streaming_&&!shutdown_) {
+   if(SUCCEEDED(hr)) {
+    if(discontinuity_){output->SetUINT32(MFSampleExtension_Discontinuity,TRUE);discontinuity_=false;}
+    try{encoded_.push_back(output);}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}
+    if(SUCCEEDED(hr))Event(METransformHaveOutput);
+   }
+   if(FAILED(hr))Event(MEError,hr);
+   for(auto marker:frame->markers)Marker(marker);
+   if(draining_&&!pending_)Event(METransformDrainComplete);
+  }
+  frame->markers.clear();if(!pending_)SetEvent(done_);return S_OK;
  }
  STDMETHODIMP GetEvent(DWORD flags,IMFMediaEvent **event) override {return events_->GetEvent(flags,event);}
  STDMETHODIMP BeginGetEvent(IMFAsyncCallback *callback,IUnknown *state) override {return events_->BeginGetEvent(callback,state);}
@@ -309,7 +382,7 @@ public:
   if(*key==CODECAPI_AVEncCommonMeanBitRate){if(value->ulVal<64000||value->ulVal>BitrateLimit())return E_INVALIDARG;bitrate_=value->ulVal;return S_OK;}
   if(*key==CODECAPI_AVEncCommonRateControlMode)return value->ulVal==eAVEncCommonRateControlMode_CBR?S_OK:E_INVALIDARG;
   if(*key==CODECAPI_AVEncMPVDefaultBPictureCount)return value->ulVal?E_INVALIDARG:S_OK;
-  if(*key==CODECAPI_AVEncMPVGOPSize){if(!value->ulVal||value->ulVal>1800)return E_INVALIDARG;if(streaming_&&value->ulVal!=gop_)return MF_E_INVALIDREQUEST;gop_=value->ulVal;return S_OK;}
+  if(*key==CODECAPI_AVEncMPVGOPSize){if(streaming_&&value->ulVal!=gop_)return MF_E_INVALIDREQUEST;gop_=value->ulVal;return S_OK;}
   return E_NOTIMPL;
  }
  STDMETHODIMP RegisterForEvent(const GUID *,LONG_PTR) override {return E_NOTIMPL;}

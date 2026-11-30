@@ -179,18 +179,6 @@
 #define WCN_SID_BASE                0x1400
 #define WCN_EP_BDF                  0x0100
 
-/*
- * apps SMMU (MMU-500) global space 0. The UFS stream (0x60) is mapped by boot
- * firmware to a context that passes Windows physical addresses through; the
- * PCIe0 streams get the same S2CR (the s3910 touch driver does this for GPI).
- */
-#define SMMU_BASE                   0x15000000
-#define SMMU_IDR0                   0x020
-#define SMMU_SMR(n)                 (0x800 + 4 * (n))
-#define SMMU_S2CR(n)                (0xC00 + 4 * (n))
-#define SMMU_SMR_VALID              0x80000000
-#define SMMU_UFS_SID                0x60
-
 /* DWC iMSI-RX, controller 0 */
 #define DBI_MSI_ADDR_LO             0x820
 #define DBI_MSI_ADDR_HI             0x824

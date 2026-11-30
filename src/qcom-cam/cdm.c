@@ -203,8 +203,6 @@ static NTSTATUS Configure(CAM *c,ULONG limit,BOOLEAN fetch) {
     c->Trace.CommandAddress=c->CommandAddress.QuadPart;
     if(limit==2){Snapshot(c);c->Diag.Step=172;return STATUS_SUCCESS;}
     c->Diag.Step=161;
-    PLATFORM_LOCK_GUARD routeGuard={0};status=PlatformLockAcquire(&routeGuard,TRUE);
-    if(status!=STATUS_SUCCESS)return status;
     status=CamCdmRoute(c);
     if(NT_SUCCESS(status)&&limit>=4) {
         ContextFaults(c,c->Trace.ContextBefore);
@@ -215,9 +213,7 @@ static NTSTATUS Configure(CAM *c,ULONG limit,BOOLEAN fetch) {
             status=STATUS_DEVICE_BUSY;break;
         }
     }
-    NTSTATUS routeReleased=PlatformLockRelease(&routeGuard);
     if(!NT_SUCCESS(status))return status;
-    if(!NT_SUCCESS(routeReleased))return routeReleased;
     c->Diag.Region=CamCdm;c->Diag.Address=0xac81000;RtlCopyMemory(c->Diag.Resource,"cam-cdm",8);
     if(limit<5) {
         Snapshot(c);
@@ -291,7 +287,7 @@ NTSTATUS CamCdmTranslate(CAM *c) {
     PLATFORM_LOCK_GUARD guard={0};status=PlatformLockAcquire(&guard,TRUE);
     if(status!=STATUS_SUCCESS)return status;
     PUCHAR base=c->Base[CamSmmu];ULONG slot=c->Trace.CommandRoute[0],control=c->Trace.CommandRoute[1];
-    if(slot>=128||(control&0x30000)||(c->Trace.CommandRoute[3]&1)||
+    if(slot>=128||(control&0x30000)||!(c->Trace.CommandRoute[3]&1)||
        CamRead(base,0x800+slot*4)!=0x80001860||CamRead(base,0xc00+slot*4)!=control)status=STATUS_DEVICE_BUSY;
     else {
         /* Stock sf_qtb has SID range0x1800..0x1bff, and ECATS selects
@@ -379,13 +375,13 @@ NTSTATUS CamCdmGamma(CAM *c,QCAM_ISP_GAMMA_STATE *state) {
    use the original mode11 reference. Command memory/routes remain owned
    through frame teardown. */
 NTSTATUS CamCdmGammaLoad(CAM *c,ULONG bank) {
-    if(!c->IspFdOwned||!c->IspFd||(c->IspFd->Profile!=8&&(c->IspFd->Profile<15||c->IspFd->Profile>33))||bank>1||
+    if(!c->IspFdOwned||!c->IspFd||(c->IspFd->Profile!=8&&(c->IspFd->Profile<15||c->IspFd->Profile>47))||bank>1||
        !c->Powered||!c->BusOn||c->DmaActive||c->RxActive||c->CdmPending||c->StreamFile||
        !CamDmaResourcesIdle(c->Base[CamCsid],c->Base[CamTfe]))return STATUS_DEVICE_BUSY;
     QCAM_ISP_FD_STATE *state=c->IspFd;
     CAM_ISP_GAMMA gamma;ULONG points[65];
     for(ULONG i=0;i<65;i++)points[i]=min(i*16,1023u);
-    if(!(state->Profile>=15?CamIspGammaNativeReference(&gamma,bank):CamIspGammaBuild(&gamma,points,bank)))return STATUS_INVALID_PARAMETER;
+    if(!(state->Profile>=42?CamIspGammaPianoReference(&gamma,bank):state->Profile>=15?CamIspGammaNativeReference(&gamma,bank):CamIspGammaBuild(&gamma,points,bank)))return STATUS_INVALID_PARAMETER;
     state->GammaLoaded=0;state->GammaBank=bank;
     NTSTATUS status=CamEnsureStaticQos(c);
     if(NT_SUCCESS(status))status=CamCdmTranslate(c);
@@ -404,7 +400,7 @@ NTSTATUS CamCdmGammaLoad(CAM *c,ULONG bank) {
 }
 
 NTSTATUS CamCdmGtmLoad(CAM *c,ULONG bank) {
-    if(!c->IspFdOwned||!c->IspFd||(c->IspFd->Profile<14||c->IspFd->Profile>33)||bank>1||bank!=c->IspFd->GtmBank||
+    if(!c->IspFdOwned||!c->IspFd||(c->IspFd->Profile<14||c->IspFd->Profile>47)||bank>1||bank!=c->IspFd->GtmBank||
        !c->Powered||!c->BusOn||c->DmaActive||c->RxActive||c->CdmPending||c->StreamFile||
        !CamDmaResourcesIdle(c->Base[CamCsid],c->Base[CamTfe]))return STATUS_DEVICE_BUSY;
     QCAM_ISP_FD_STATE *state=c->IspFd;
@@ -449,7 +445,7 @@ NTSTATUS CamFrameTranslate(CAM *c) {
     ULONG slot=c->Trace.SmmuState[3],control=c->Trace.SmmuState[7];PUCHAR smmu=c->Base[CamSmmu];
     if(slot>=128||(control&0x30000)||(control&255)>=0x53||
        CamRead(smmu,0x800+slot*4)!=0x80001c00||CamRead(smmu,0xc00+slot*4)!=control||
-       !CamDmaIdentity(control,CamRead(smmu,0x1000+(control&255)*4),CamRead(smmu,0x80000+(control&255)*4096)))status=STATUS_DEVICE_BUSY;
+       !CamDmaIdentity(c,control,CamRead(smmu,0x1000+(control&255)*4),CamRead(smmu,0x80000+(control&255)*4096)))status=STATUS_DEVICE_BUSY;
     else {
         for(ULONG i=0;i<128;i++) {
             ULONG smr=CamRead(smmu,0x800+i*4),mask=(smr>>16)&0x7fff;

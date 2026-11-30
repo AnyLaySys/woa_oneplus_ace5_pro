@@ -4,7 +4,7 @@
  * ath12k_pci_msi_alloc; wifi7/pci.c PEACH probe).
  */
 #include "wcn7861.h"
-#include "../platform/lock.h"
+#include "../qcom-smmu/client.h"
 
 ULONG
 WcnBarRead (
@@ -365,112 +365,7 @@ WcnPcieConfigSid (
     return STATUS_SUCCESS;
 }
 
-static
-BOOLEAN
-WcnSmrOverlaps (
-    _In_ ULONG Smr,
-    _In_ ULONG Id,
-    _In_ ULONG Mask
-    )
-{
-    ULONG SmrMask = (Smr >> 16) & 0x7FFF;
-
-    return (Smr & SMMU_SMR_VALID) != 0 && (((Smr ^ Id) & ~(SmrMask | Mask) & 0x7FFF) == 0);
-}
-
-/*
- * Route the PCIe0 streams (0x1400-0x1401, one SMR with mask 1) through the
- * context the UFS stream uses. Without a matching SMR the first WCN7861 DMA
- * read (BHI) is an unmatched-stream fault and the SoC drops to crash dump
- * mode (900E). Free slots are taken from the top so the touch driver, which
- * scans from the bottom, does not race for the same one.
- */
-static
-NTSTATUS
-WcnSmmuSetupLocked (VOID)
-{
-    const ULONG Id = WCN_SID_BASE;
-    const ULONG Mask = 0x1;
-    const ULONG Wanted = SMMU_SMR_VALID | (Mask << 16) | Id;
-    PHYSICAL_ADDRESS Physical;
-    volatile ULONG *Smmu;
-    ULONG Count;
-    ULONG Slot;
-    ULONG Smr;
-    ULONG UfsS2cr = MAXULONG;
-    ULONG Existing = MAXULONG;
-    ULONG Free = MAXULONG;
-    NTSTATUS Status = STATUS_SUCCESS;
-
-    Physical.QuadPart = SMMU_BASE;
-    Smmu = MmMapIoSpaceEx (Physical, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
-    if (Smmu == NULL) {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    Count = READ_REGISTER_ULONG (&Smmu[SMMU_IDR0 / 4]) & 0xFF;
-
-    if (Count == 0 || Count > 256) {
-        Status = STATUS_DEVICE_CONFIGURATION_ERROR;
-        goto out;
-    }
-
-    for (Slot = 0; Slot < Count; Slot++) {
-        Smr = READ_REGISTER_ULONG (&Smmu[SMMU_SMR (Slot) / 4]);
-        if (WcnSmrOverlaps (Smr, SMMU_UFS_SID, 0) && UfsS2cr == MAXULONG) {
-            UfsS2cr = READ_REGISTER_ULONG (&Smmu[SMMU_S2CR (Slot) / 4]);
-        }
-        if (WcnSmrOverlaps (Smr, Id, Mask)) {
-
-            if (Existing != MAXULONG || Smr != Wanted) {
-                Status = STATUS_DEVICE_CONFIGURATION_ERROR;
-                goto out;
-            }
-            Existing = Slot;
-        }
-        if ((Smr & SMMU_SMR_VALID) == 0) {
-            Free = Slot;
-        }
-    }
-
-    if (UfsS2cr == MAXULONG || (UfsS2cr & 0x3) != 0) {
-
-        Status = STATUS_NOT_FOUND;
-        goto out;
-    }
-    if (Existing != MAXULONG) {
-        if (READ_REGISTER_ULONG (&Smmu[SMMU_S2CR (Existing) / 4]) != UfsS2cr) {
-            Status = STATUS_DEVICE_CONFIGURATION_ERROR;
-        }
-        goto out;
-    }
-    if (Free == MAXULONG) {
-        Status = STATUS_INSUFFICIENT_RESOURCES;
-        goto out;
-    }
-
-    if ((READ_REGISTER_ULONG (&Smmu[SMMU_SMR (Free) / 4]) & SMMU_SMR_VALID) != 0) {
-        Status = STATUS_DEVICE_BUSY;
-        goto out;
-    }
-    WRITE_REGISTER_ULONG (&Smmu[SMMU_S2CR (Free) / 4], UfsS2cr);
-    WRITE_REGISTER_ULONG (&Smmu[SMMU_SMR (Free) / 4], Wanted);
-
-    if (READ_REGISTER_ULONG (&Smmu[SMMU_SMR (Free) / 4]) != Wanted ||
-        READ_REGISTER_ULONG (&Smmu[SMMU_S2CR (Free) / 4]) != UfsS2cr) {
-        WRITE_REGISTER_ULONG (&Smmu[SMMU_SMR (Free) / 4], 0);
-        Status = STATUS_IO_DEVICE_ERROR;
-    }
-
-out:
-    MmUnmapIoSpace ((PVOID)Smmu, PAGE_SIZE);
-    return Status;
-}
-
 NTSTATUS WcnSmmuSetup(VOID) {
-    PLATFORM_LOCK_GUARD guard={0};NTSTATUS status=PlatformLockAcquire(&guard,TRUE);
-    if(status!=STATUS_SUCCESS)return status;
-    __try {status=WcnSmmuSetupLocked();}
-    __finally {NTSTATUS released=PlatformLockRelease(&guard);if(NT_SUCCESS(status))status=released;}
-    return status;
+    const QCOM_SMMU_STREAM streams[]={{WCN_SID_BASE,1}};
+    QCOM_SMMU_REPLY reply;return QcomSmmuRoute('NALW',1,streams,&reply);
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "isp-bus.h"
 
 /* Original cam_ife_csid_ver2_discard_sof_pix_bottom_half counts INPUT_SOF
    (ver2 BIT12), then ORs resume_frame_boundary into the path control.
@@ -6,10 +7,10 @@
    Caller owns the powered, streaming pipeline and checks all error IRQs. */
 static inline NTSTATUS CamIspFdDiscardPoll(PUCHAR csid,PUCHAR tfe,
     QCAM_ISP_FD_STATE *state,ULONGLONG now) {
-    if(!csid||!tfe||!state||state->Profile!=33||state->WarmupFrames||
+    if(!csid||!tfe||!state||state->Profile<33||state->Profile>47||state->WarmupFrames||
        state->DiscardFrames!=3||state->DiscardSofCount>=3||(state->Stage&31)!=15||
        state->CompletedFrames||state->FrameSof||state->FrameEof||!now||
-       CamRead(csid,0x604)!=0||CamRead(tfe,0x1400)!=1||CamRead(tfe,0x1500)!=1)
+       CamRead(csid,0x604)!=0||CamRead(tfe,0x1400)!=CamIspFdWriterEnable(state->Profile)||CamRead(tfe,0x1500)!=CamIspFdWriterEnable(state->Profile))
         return STATUS_DEVICE_NOT_READY;
     ULONG irq=CamRead(csid,0xd4);
     if(!(irq&0x1000u))return STATUS_PENDING;

@@ -39,20 +39,10 @@ VOID GpuFree(GPU_BO *bo) {
     ExFreePool(bo->Mdl);RtlZeroMemory(bo,sizeof(*bo));
 }
 static NTSTATUS Tables(GPU_VM *vm) {
-    GPU_BO *b=&vm->Tables;
-    if(b->Mdl)return STATUS_SUCCESS;
-    PHYSICAL_ADDRESS low={0},high,skip={0};high.QuadPart=0xFFFFFFFF;
-    /* The 3-level 4K tables cover the supported VA below 16 GB.
-     * Sixteen L2 pages plus 8192 L3 pages fit even after mapping churn.
-     */
-    b->Size=GPU_TABLE_BYTES;
-    b->Cpu=MmAllocateContiguousMemorySpecifyCache(b->Size,low,high,skip,MmWriteCombined);
-    if(!b->Cpu)return STATUS_INSUFFICIENT_RESOURCES;
-    b->Mdl=IoAllocateMdl(b->Cpu,b->Size,FALSE,FALSE,NULL);
-    if(!b->Mdl){MmFreeContiguousMemory(b->Cpu);b->Cpu=NULL;return STATUS_INSUFFICIENT_RESOURCES;}
-    MmBuildMdlForNonPagedPool(b->Mdl);b->Contiguous=TRUE;b->Physical=MmGetPhysicalAddress(b->Cpu).QuadPart;
-    RtlZeroMemory(b->Cpu,b->Size);vm->Used=1;
-    return STATUS_SUCCESS;
+    if(vm->Tables.Mdl)return STATUS_SUCCESS;
+    NTSTATUS status=GpuAllocateContiguous(&vm->Tables,GPU_TABLE_BYTES,MmWriteCombined,0xFFFFFFFF,0);
+    if(NT_SUCCESS(status))vm->Used=1;
+    return status;
 }
 static NTSTATUS Flush(GPU *g,ULONG vm) {
     PUCHAR cb=g->Registers+0xA0000+g->CbBase+g->Vm[vm].Bank*4096;

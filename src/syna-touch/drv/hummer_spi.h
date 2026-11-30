@@ -12,7 +12,6 @@
 #define HSP_TX_BYTES    (HSP_CH_ELEMS * HSP_TRE_BYTES)
 #define HSP_RX_BYTES    (HSP_CH_ELEMS * HSP_TRE_BYTES)
 #define HSP_DATA_BYTES  256u
-#define HSP_SMMU_MAX_SMR 256u
 
 struct hsp_cfg
 {
@@ -30,7 +29,6 @@ typedef struct _HSP_CTX
     PUCHAR Se;
     PUCHAR Gpi;
     PUCHAR Gcc;
-    PUCHAR Smmu;
 
     ULONG  Gpii;
 
@@ -59,11 +57,7 @@ typedef struct _HSP_CTX
     BOOLEAN CommandUncertain;
     BOOLEAN MasksSaved;
     ULONG SavedMasks[6];
-    ULONG SmmuSlot[2];
-    ULONG SmmuSavedSmr[2];
-    ULONG SmmuSavedS2cr[2];
     BOOLEAN SmmuReady;
-    BOOLEAN SmmuChanged[2];
 } HSP_CTX, *PHSP_CTX;
 
 NTSTATUS
@@ -72,8 +66,7 @@ HspInit (
     _In_  WDFDEVICE Device,
     _In_  PUCHAR   Se,
     _In_  PUCHAR   Gpi,
-    _In_  PUCHAR   Gcc,
-    _In_  PUCHAR   Smmu
+    _In_  PUCHAR   Gcc
     );
 
 NTSTATUS

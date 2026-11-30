@@ -44,6 +44,15 @@ static NTSTATUS Send(UCHAR command,USHORT brightness) {
         0xff000051u|((ULONG)(brightness>>8)<<8)|((ULONG)(brightness&255)<<16)};
     return Transfer(words,command==0x51?8:4);
 }
+static NTSTATUS Panel(A830_ADAPTER *a,BOOLEAN on) {
+    if(a->PanelOn==on)return STATUS_SUCCESS;
+    NTSTATUS status=Send(on?0x29:0x28,0);
+    if(NT_SUCCESS(status)) {
+        LARGE_INTEGER pause;pause.QuadPart=-200000;
+        KeDelayExecutionThread(KernelMode,FALSE,&pause);a->PanelOn=on;
+    }
+    return status;
+}
 NTSTATUS A830PanelRefresh(ULONG hz) {
     if(hz!=60 && hz!=72 && hz!=90 && hz!=120)return STATUS_INVALID_PARAMETER;
     ULONG words[]={0x40390004,0x00a55aff,0x00150060|(hz==72?4u<<8:hz==90?2u<<8:0),
@@ -59,12 +68,13 @@ static NTSTATUS Levels(PVOID context,ULONG bytes,PUCHAR count,PUCHAR levels) {
     for(ULONG i=0;i<101;i++)levels[i]=(UCHAR)i;return STATUS_SUCCESS;
 }
 static NTSTATUS Get(PVOID context,PUCHAR brightness) {*brightness=((A830_ADAPTER *)context)->Brightness;return STATUS_SUCCESS;}
+static USHORT Target(A830_ADAPTER *a) {return ReadAcquire(&a->DisplayBlanked)?0:A830BacklightLevel(a->Brightness);}
 static NTSTATUS Adjust(A830_ADAPTER *a,BOOLEAN off) {
     LONGLONG position=0,origin=0;ULONGLONG tick=0;ULONG elapsed=0,failures=0;USHORT previous=MAXUSHORT;
     NTSTATUS status=STATUS_SUCCESS;
     PEX_TIMER timer=ExAllocateTimer(NULL,NULL,EX_TIMER_HIGH_RESOLUTION);
     for(;;) {
-        USHORT target=off?0:A830BacklightLevel(a->Brightness);
+        USHORT target=off?0:Target(a);
         if(!a->PanelOn || (!off && (a->Stopping || !a->AdapterOn || !a->MonitorOn)) || a->PanelBrightness==target)break;
         ULONGLONG now=KeQueryInterruptTime();
         if(!tick)position=(LONGLONG)a->PanelBrightness*65536;
@@ -99,16 +109,31 @@ static VOID Fade(PDEVICE_OBJECT device,PVOID context) {
     Adjust(a,FALSE);
     a->BrightnessQueued=FALSE;KeSetEvent(&a->BrightnessIdle,IO_NO_INCREMENT,FALSE);
     KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+    A830WakeDisplay(a);
 }
 VOID A830BrightnessStop(A830_ADAPTER *a) {
     KeWaitForSingleObject(&a->BrightnessIdle,Executive,KernelMode,FALSE,NULL);
     KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
     KeReleaseMutex(&a->DisplayPowerLock,FALSE);
 }
+NTSTATUS A830DisplayRelease(A830_ADAPTER *a) {
+    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    InterlockedExchange(&a->DisplayBlanked,0);
+    NTSTATUS status=Panel(a,TRUE);USHORT brightness=A830BacklightLevel(a->Brightness);
+    if(NT_SUCCESS(status))status=Send(0x51,brightness);
+    if(NT_SUCCESS(status))a->PanelBrightness=brightness;
+    KeReleaseMutex(&a->DisplayPowerLock,FALSE);return status;
+}
 static VOID QueueFade(A830_ADAPTER *a) {
-    if(a->PanelOn && !a->Stopping && !a->BrightnessQueued && a->PanelBrightness!=A830BacklightLevel(a->Brightness)) {
+    if(a->PanelOn && a->AdapterOn && a->MonitorOn && !a->Stopping && !a->BrightnessQueued && a->PanelBrightness!=Target(a)) {
         a->BrightnessQueued=TRUE;KeClearEvent(&a->BrightnessIdle);IoQueueWorkItem(a->BrightnessWork,Fade,DelayedWorkQueue,a);
     }
+}
+VOID A830BrightnessUpdate(A830_ADAPTER *a) {
+    if(!a->PanelOn || a->BrightnessQueued || a->PanelBrightness==Target(a))return;
+    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    QueueFade(a);
+    KeReleaseMutex(&a->DisplayPowerLock,FALSE);
 }
 static NTSTATUS Set(PVOID context,UCHAR brightness) {
     A830_ADAPTER *a=context;if(brightness>100)return STATUS_INVALID_PARAMETER;
@@ -130,14 +155,8 @@ NTSTATUS A830DisplayPower(A830_ADAPTER *a,ULONG uid,BOOLEAN on) {
     NTSTATUS status=STATUS_SUCCESS;
     if(uid)a->AdapterOn=on;else a->MonitorOn=on;
     on=a->AdapterOn && a->MonitorOn;
-    if(a->PanelOn!=on) {
-        if(!on)status=Adjust(a,TRUE);
-        if(NT_SUCCESS(status))status=Send(on?0x29:0x28,0);
-        if(NT_SUCCESS(status)) {
-            LARGE_INTEGER pause;pause.QuadPart=-200000;
-            KeDelayExecutionThread(KernelMode,FALSE,&pause);a->PanelOn=on;
-        }
-    }
+    if(a->PanelOn!=on && !on)status=Adjust(a,TRUE);
+    if(NT_SUCCESS(status))status=Panel(a,on);
     if(on && NT_SUCCESS(status))QueueFade(a);
     KeReleaseMutex(&a->DisplayPowerLock,FALSE);return status;
 }

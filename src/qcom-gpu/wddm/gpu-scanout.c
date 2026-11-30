@@ -3,12 +3,11 @@
 #include "gpu-scanout-builder.h"
 
 /* Scanout stays below the client BO range and the shared-memory range. */
-#define FRAME_ADDRESS 0xb0000000ULL
+#define FRAME_ADDRESS 0x44000000ULL
 #define FRAME_LIMIT (64u*1024*1024)
-#define COPY_ADDRESS 0xb8000000ULL
+#define BLANK_ADDRESS 0x48000000ULL
+#define COPY_ADDRESS 0x4c000000ULL
 #define COPY_BYTES 0x20000u
-#define STAGING_ADDRESS 0xc0000000ULL
-#define STAGING_STEP 0x04000000ULL
 typedef struct {
     A830_ALLOCATION *Allocation;
     ULONGLONG Source,Address;
@@ -17,10 +16,10 @@ typedef struct {
     BOOLEAN Valid,Hdr;
 } COPY_REQUEST;
 typedef struct {
-    GPU_BO Frame,Commands,Staging[2];
-    ULONG StagingIndex,Format;BOOLEAN StagingMapped,Hdr;
+    GPU_BO Frame,Blank,Commands,Staging[2];
+    ULONG StagingIndex;BOOLEAN StagingMapped;
     ULONG ByteOffset;
-    ULONGLONG Fence,Address;
+    ULONGLONG Fence,BlankDeadline;
     BOOLEAN Pending;
     volatile LONG Barrier;
     COPY_REQUEST Queued,Active;
@@ -48,6 +47,7 @@ static BOOLEAN AccessRequest(PVOID context) {
             InterlockedDecrement(&a->CpuBarriers);
     } else {
         DropRequest(&s->Queued);s->Queued=access->Request;
+        InterlockedExchange(&a->DisplayBlanked,access->Request.Source==s->Blank.Address);
         if(!InterlockedExchange(&s->Barrier,1))InterlockedIncrement(&a->CpuBarriers);
     }
     return TRUE;
@@ -78,11 +78,11 @@ NTSTATUS QcomGpuScanoutQueue(PVOID context,PVOID allocation,ULONGLONG offset,ULO
     else A830WakeDisplay(a);
     return status;
 }
-NTSTATUS QcomGpuScanoutQueueFirmware(PVOID context,ULONGLONG presentId) {
+NTSTATUS QcomGpuScanoutQueueBlank(PVOID context,ULONGLONG presentId) {
     A830_ADAPTER *a=context;GPU_SCANOUT *s=a->GpuScanout;
-    if(!s || !s->Frame.Address || s->ByteOffset>=s->Frame.Size)return STATUS_DEVICE_NOT_READY;
+    if(!s || !s->Blank.Address)return STATUS_DEVICE_NOT_READY;
     REQUEST_ACCESS access={0};access.Adapter=a;
-    access.Request.Source=s->Frame.Address+s->ByteOffset;access.Request.Size=s->Frame.Size-s->ByteOffset;
+    access.Request.Source=s->Blank.Address;access.Request.Size=s->Blank.Size;
     access.Request.Pitch=a->DisplayInfo.Pitch;access.Request.Format=a->DisplayInfo.ColorFormat;
     access.Request.PresentId=presentId;access.Request.Valid=TRUE;
     NTSTATUS status=SynchronizeRequest(&access);
@@ -120,8 +120,9 @@ NTSTATUS QcomGpuScanoutRemap(PVOID context) {
        stopped. Never carry an old-generation completion into a new ring. */
     if(!a->Hardware.Submitted){s->Pending=FALSE;s->Fence=0;}
     NTSTATUS status=GpuMap(&a->Hardware,0,&s->Frame,FRAME_ADDRESS);
+    if(NT_SUCCESS(status))status=GpuMap(&a->Hardware,0,&s->Blank,BLANK_ADDRESS);
     if(NT_SUCCESS(status))status=GpuMap(&a->Hardware,0,&s->Commands,COPY_ADDRESS);
-    if(s->StagingMapped)for(ULONG i=0;NT_SUCCESS(status) && i<2;i++)status=GpuMap(&a->Hardware,0,s->Staging+i,STAGING_ADDRESS+STAGING_STEP*i);
+    if(s->StagingMapped)for(ULONG i=0;NT_SUCCESS(status) && i<2;i++)status=GpuMap(&a->Hardware,0,s->Staging+i,A830_STAGING_ADDRESS+A830_STAGING_STEP*i);
     return status;
 }
 NTSTATUS QcomGpuScanoutAfterReset(PVOID context) {
@@ -131,7 +132,7 @@ NTSTATUS QcomGpuScanoutAfterReset(PVOID context) {
     DropRequest(&access.Request);DropRequest(&s->Active);s->Pending=FALSE;s->Fence=0;
     access.Take=FALSE;access.Release=TRUE;
     status=SynchronizeRequest(&access);if(!NT_SUCCESS(status))return status;
-    s->Frame.Address=0;s->Commands.Address=0;
+    s->Frame.Address=0;s->Blank.Address=0;s->Commands.Address=0;
     for(ULONG i=0;i<2;i++)s->Staging[i].Address=0;
     return QcomGpuScanoutRemap(a);
 }
@@ -161,18 +162,19 @@ NTSTATUS QcomGpuScanoutStart(PVOID context) {
         s->StagingMapped=TRUE;
     }
     a->GpuScanout=s;
-    NTSTATUS status=GpuAllocate(&s->Commands,COPY_BYTES);
+    NTSTATUS status=GpuAllocate(&s->Blank,(ULONG)a->FramebufferSize);
+    if(NT_SUCCESS(status)) {
+        RtlFillMemoryUlong(s->Blank.Cpu,s->Blank.Size,0xff000000u);KeMemoryBarrier();
+        status=GpuAllocate(&s->Commands,COPY_BYTES);
+    }
     if(NT_SUCCESS(status))status=QcomGpuScanoutRemap(a);
     if(!NT_SUCCESS(status)){QcomGpuScanoutStop(a);return status;}
     return STATUS_SUCCESS;
 }
-NTSTATUS QcomGpuScanoutIssue(PVOID context,ULONGLONG source,ULONG sourceBytes,ULONG pitch,ULONGLONG address,PULONGLONG fence) {
-    A830_ADAPTER *a=context;GPU_SCANOUT *s=a->GpuScanout;
-    if(!s || !fence)return STATUS_INVALID_PARAMETER;
+static NTSTATUS Issue(A830_ADAPTER *a) {
+    GPU_SCANOUT *s=a->GpuScanout;
     if(!a->Hardware.Online || !a->Hardware.Memory.Cpu)return STATUS_DEVICE_NOT_READY;
     if(a->Hardware.Fault)return (NTSTATUS)a->Hardware.Fault;
-    if(s->Pending)return STATUS_DEVICE_BUSY;
-    if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_DEVICE_STATE;
     /* This is a display barrier, so the source has been rendered and cleaned.
        Reject a misuse rather than add a blocking wait to the hot path. */
     if(a->Hardware.Submitted>(ULONGLONG)*(volatile ULONG *)a->Hardware.Memory.Cpu)return STATUS_DEVICE_BUSY;
@@ -185,13 +187,13 @@ NTSTATUS QcomGpuScanoutIssue(PVOID context,ULONGLONG source,ULONG sourceBytes,UL
         destinationBytes=s->Staging[index].Size;destinationPitch=(a->DisplayInfo.Width*4+255)&~255u;
     }
     ULONG count=A830BuildGpuCopy((unsigned *)s->Commands.Cpu,s->Commands.Size/4,
-        source,sourceBytes,pitch,destination,destinationBytes,destinationPitch,
+        s->Active.Source,s->Active.Size,s->Active.Pitch,destination,destinationBytes,destinationPitch,
         a->DisplayInfo.Width,a->DisplayInfo.Height);
     if(!count)return STATUS_INVALID_PARAMETER;
     KeMemoryBarrier();
     NTSTATUS status=GpuSubmit(&a->Hardware,&s->Commands,0,count);
     if(!NT_SUCCESS(status))return status;
-    s->Fence=a->Hardware.Submitted;s->Address=address;s->Pending=TRUE;*fence=s->Fence;
+    s->Fence=a->Hardware.Submitted;s->Pending=TRUE;
     return STATUS_SUCCESS;
 }
 NTSTATUS QcomGpuScanoutRetire(PVOID context) {
@@ -204,21 +206,26 @@ NTSTATUS QcomGpuScanoutRetire(PVOID context) {
     if((ULONGLONG)*(volatile ULONG *)a->Hardware.Memory.Cpu<s->Fence)return STATUS_PENDING;
     if(A830DpuEnabled(a)) {
         GPU_BO *frame=s->Staging+s->StagingIndex;
-        DPU_COPY_ACCESS access={a,frame,s->Address,s->Format,s->Hdr,STATUS_UNSUCCESSFUL,s->Active.PresentId};BOOLEAN result=FALSE;
+        DPU_COPY_ACCESS access={a,frame,s->Active.Address,s->Active.Format,s->Active.Hdr,STATUS_UNSUCCESSFUL,s->Active.PresentId};BOOLEAN result=FALSE;
         NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,QueueCopiedFrame,&access,0,&result);
         if(!NT_SUCCESS(status))return status;
         if(!NT_SUCCESS(access.Status))return access.Status;
         /* WDDM scanout address is acknowledged only by DPU's TE callback. */
     } else {
-        InterlockedExchange64((volatile LONG64 *)&a->ScanoutAddress,(LONG64)s->Address);
+        InterlockedExchange64((volatile LONG64 *)&a->ScanoutAddress,(LONG64)s->Active.Address);
         InterlockedExchange64((volatile LONG64 *)&a->ScanoutPresentId,(LONG64)s->Active.PresentId);
 
     }
     s->Pending=FALSE;
     return STATUS_SUCCESS;
 }
+ULONGLONG QcomGpuScanoutDeadline(PVOID context) {
+    GPU_SCANOUT *s=((A830_ADAPTER *)context)->GpuScanout;
+    return s && s->Active.Valid && !s->Pending?s->BlankDeadline:0;
+}
 BOOLEAN QcomGpuScanoutPump(PVOID context) {
     A830_ADAPTER *a=context;GPU_SCANOUT *s=a->GpuScanout;if(!s)return FALSE;
+    A830BrightnessUpdate(a);
     if(s->Pending) {
         NTSTATUS retired=QcomGpuScanoutRetire(a);
         if(retired==STATUS_PENDING)return TRUE;
@@ -230,10 +237,12 @@ BOOLEAN QcomGpuScanoutPump(PVOID context) {
         NTSTATUS status=SynchronizeRequest(&access);
         if(!NT_SUCCESS(status)){InterlockedExchange(&a->Failed,status);return TRUE;}
         s->Active=access.Request;
+        s->BlankDeadline=s->Active.Source==s->Blank.Address?KeQueryInterruptTime()+3000000:0;
     }
     if(s->Active.Valid) {
-        s->Format=s->Active.Format;s->Hdr=s->Active.Hdr;
-        NTSTATUS status=QcomGpuScanoutIssue(a,s->Active.Source,s->Active.Size,s->Active.Pitch,s->Active.Address,&s->Fence);
+        if(a->PanelOn && a->PanelBrightness && KeQueryInterruptTime()<s->BlankDeadline)return TRUE;
+        s->BlankDeadline=0;
+        NTSTATUS status=Issue(a);
         if(status==STATUS_DEVICE_BUSY)return TRUE;
         if(!NT_SUCCESS(status)){InterlockedExchange(&a->Failed,status);return TRUE;}
         return TRUE;
@@ -251,6 +260,7 @@ NTSTATUS QcomGpuScanoutStop(PVOID context) {
         if(!NT_SUCCESS(status))return status; /* keep borrowed mapping alive */
         if(s->Commands.Address)GpuUnmap(&a->Hardware,0,&s->Commands);
         if(s->Frame.Address)GpuUnmap(&a->Hardware,0,&s->Frame);
+        if(s->Blank.Address)GpuUnmap(&a->Hardware,0,&s->Blank);
         for(ULONG i=0;i<2;i++)if(s->Staging[i].Address)GpuUnmap(&a->Hardware,0,s->Staging+i);
     }
     REQUEST_ACCESS access={0};access.Adapter=a;access.Take=TRUE;
@@ -260,6 +270,7 @@ NTSTATUS QcomGpuScanoutStop(PVOID context) {
     access.Take=FALSE;access.Release=TRUE;
     synchronized=SynchronizeRequest(&access);if(!NT_SUCCESS(synchronized))return synchronized;
     GpuFree(&s->Commands);
+    GpuFree(&s->Blank);
     if(s->Frame.Mdl)IoFreeMdl(s->Frame.Mdl);
     KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);a->GpuScanout=NULL;KeReleaseSpinLock(&a->QueueLock,old);
     ExFreePoolWithTag(s,GPU_TAG);return STATUS_SUCCESS;

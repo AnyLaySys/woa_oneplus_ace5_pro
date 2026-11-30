@@ -18,12 +18,15 @@ qcom_cam_video.sys=1
 
 [Manufacturer]
 %ManufacturerString%=Sony,NT$ARCH$.10.0...22000
+%OmniVisionString%=OmniVision,NT$ARCH$.10.0...22000
 
 [Sony.NT$ARCH$.10.0...22000]
 %DeviceDesc%=qcom_cam_video,QCOM\IMX906
 %WideDesc%=qcom_cam_wide,QCOM\IMX355
-%MacroDesc%=qcom_cam_macro,QCOM\OV02B10
 %FrontDesc%=qcom_cam_front,QCOM\IMX471
+
+[OmniVision.NT$ARCH$.10.0...22000]
+%MacroDesc%=qcom_cam_macro,QCOM\OV02B10
 
 [qcom_cam_video.NT]
 Include=ks.inf,KSCAPTUR.inf
@@ -130,11 +133,12 @@ qcom_cam_video.sys
 [Strings]
 ProviderString="AnyLaySys"
 ManufacturerString="Sony"
+OmniVisionString="OmniVision"
 DeviceDesc="Sony IMX906 Main Camera"
 WideDesc="Sony IMX355 Ultrawide Camera"
 MacroDesc="OmniVision OV02B10 Macro Camera"
 FrontDesc="Sony IMX471 Front Camera"
-ServiceDesc="Sony IMX906 Camera Driver"
+ServiceDesc="Qualcomm Camera Video Driver"
 DiskDesc="AnyLaySys Camera Video Driver"
 KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
 KSCATEGORY_VIDEO="{6994AD05-93EF-11D0-A3CC-00A0C9223196}"

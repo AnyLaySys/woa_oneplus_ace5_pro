@@ -15,7 +15,8 @@ static NTSTATUS CamTbuTranslateExpected(PUCHAR base,ULONG sid,ULONGLONG address,
        ECATS VA register. CDM fetch remains bounded to its 32-bit interface. */
     ULONGLONG maximum=sid==0x1c00?0xfffffff00ULL:0xffffff00ULL;
     ULONGLONG alignment=sid==0x1c00?15ULL:255ULL;
-    if(!((sid==0x1860&&attributes==0x408)||(sid==0x1c00&&attributes==0x409))||
+    if(!((sid==0x1860&&attributes==0x408)||(sid==0x1c00&&attributes==0x409)||
+         (sid==0x18a0&&(attributes==0x408||attributes==0x409)))||
        !address||(address&alignment)||address>maximum||!expected||(expected&alignment)||expected>0xfffffff00ULL)return STATUS_INVALID_PARAMETER;
     sample[0]=CamRead64(base,0x410);sample[1]=CamRead64(base,0x418);
     sample[2]=CamRead64(base,0x450);sample[3]=CamRead64(base,0x458);

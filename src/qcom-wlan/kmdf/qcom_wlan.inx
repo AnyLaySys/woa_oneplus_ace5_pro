@@ -8,7 +8,7 @@ Signature="$WINDOWS NT$"
 Class=Net
 ClassGuid={4d36e972-e325-11ce-bfc1-08002be10318}
 Provider=%ProviderString%
-DriverVer=11/27/2026,26.11.27.3
+DriverVer=11/30/2026,26.11.30.100
 CatalogFile=qcom_wlan.cat
 PnpLockdown=1
 
@@ -49,6 +49,7 @@ ServiceType   = 1
 StartType     = 3
 ErrorControl  = 1
 ServiceBinary = %13%\qcom_wlan.sys
+Dependencies=qcom_smmu
 
 [qcom_wlan_Device.NT.Wdf]
 KmdfService = qcom_wlan, qcom_wlan_wdfsect

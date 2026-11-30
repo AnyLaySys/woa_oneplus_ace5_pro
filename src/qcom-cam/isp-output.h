@@ -8,14 +8,14 @@ typedef struct {
 
 typedef struct {
     ULONG Changed[2],FirstRow[2],LastRow[2],Bands[2][8],BlockParity[2][2],Minimum[2],Maximum[2];
-    ULONG MarkerSpans[2],MissingRows[2],WrittenMinimum[2],WrittenMaximum[2];
+    ULONG MarkerSpans[2],MissingRows[2],WrittenMinimum[2],WrittenMaximum[2],PaddingChanged;
 } CAM_ISP_NV12_COVERAGE;
 
 /* Stopped, cache-synchronized diagnostic memory only. No pixel conversion,
    and byte coverage never establishes frame completion or valid image data. */
-static inline BOOLEAN CamIspNv12Coverage(CAM_ISP_NV12_COVERAGE *coverage,
-    const unsigned char *image,ULONG capacity,ULONG stride,ULONG height) {
-    if(!coverage||!image||!stride||!height||(height&1)||stride>4096||height>3072||
+static inline BOOLEAN CamIspNv12CoverageWidth(CAM_ISP_NV12_COVERAGE *coverage,
+    const unsigned char *image,ULONG capacity,ULONG stride,ULONG width,ULONG height) {
+    if(!coverage||!image||!stride||!width||width>stride||!height||(height&1)||stride>4096||height>3072||
        stride*height+stride*height/2>capacity)return FALSE;
     CAM_ISP_NV12_COVERAGE result={0};
     result.Minimum[0]=result.Minimum[1]=255;
@@ -28,6 +28,7 @@ static inline BOOLEAN CamIspNv12Coverage(CAM_ISP_NV12_COVERAGE *coverage,
             ULONG changed=0;
             for(ULONG column=0;column<stride;column++) {
                 ULONG value=image[start+row*stride+column];
+                if(column>=width){if(value!=0xa5)result.PaddingChanged++;continue;}
                 if(value<result.Minimum[plane])result.Minimum[plane]=value;
                 if(value>result.Maximum[plane])result.Maximum[plane]=value;
                 if(value!=0xa5) {
@@ -48,15 +49,30 @@ static inline BOOLEAN CamIspNv12Coverage(CAM_ISP_NV12_COVERAGE *coverage,
     *coverage=result;return TRUE;
 }
 
+static inline BOOLEAN CamIspNv12Coverage(CAM_ISP_NV12_COVERAGE *coverage,
+    const unsigned char *image,ULONG capacity,ULONG stride,ULONG height) {
+    return CamIspNv12CoverageWidth(coverage,image,capacity,stride,stride,height);
+}
+
 /* Buffer-relative block parity can contain writes in both buckets while
    absolute bit8 gaps persist (observed with a 128-byte address offset).
    Reject retained marker spans independently of the buffer's alignment.
    A uniform marker-valued region is ambiguous, so this diagnostic fails
    conservatively; passing coverage still does not prove a real scene. */
 static inline BOOLEAN CamIspNv12CoverageValid(const CAM_ISP_NV12_COVERAGE *coverage) {
-    if(!coverage)return FALSE;
+    if(!coverage||coverage->PaddingChanged)return FALSE;
     for(ULONG plane=0;plane<2;plane++)
         if(!coverage->Changed[plane]||coverage->MissingRows[plane]||coverage->MarkerSpans[plane])return FALSE;
+    return TRUE;
+}
+
+static inline BOOLEAN CamIspNv12PaddedCoverageValid(const CAM_ISP_NV12_COVERAGE *coverage,
+    ULONG width,ULONG height,ULONG stride) {
+    if(width!=256||height!=192||stride!=512||!CamIspNv12CoverageValid(coverage))return FALSE;
+    for(ULONG plane=0;plane<2;plane++) {
+        ULONG bytes=width*(height>>plane);
+        if(coverage->Changed[plane]>bytes||coverage->BlockParity[plane][0]!=coverage->Changed[plane]||coverage->BlockParity[plane][1])return FALSE;
+    }
     return TRUE;
 }
 
@@ -73,11 +89,21 @@ static BOOLEAN CamIspNv12Output(CAM_ISP_NV12_OUTPUT *layout,ULONG width,ULONG he
     return TRUE;
 }
 
+static inline BOOLEAN CamIspNv12PaddedOutput(CAM_ISP_NV12_OUTPUT *layout,ULONG width,ULONG height,
+    ULONGLONG address,ULONG capacity) {
+    if(width!=256||height!=192||(address&511)||!CamIspNv12Output(layout,width,height,address,capacity))return FALSE;
+    ULONG stride=512,luma=stride*height,bytes=luma+luma/2;
+    if(capacity<bytes||address>0xfffffffffULL-bytes+1)return FALSE;
+    layout->Stride=stride;layout->Bytes=bytes;
+    layout->ImageAddress[1]=CamDmaImageAddress(address+luma);layout->AddressOffset[1]=0;
+    return TRUE;
+}
+
 /* Only labelled arithmetic/constant/range probes may intentionally produce
    flat luma. Real-input image diagnostics cannot pass on a constant plane.
    Variance alone still does not establish a recognizable scene. */
 static inline BOOLEAN CamIspFdSignalValid(ULONG profile,ULONG minimum,ULONG maximum) {
-    if(profile>33||minimum>maximum||maximum>255)return FALSE;
+    if(profile>47||minimum>maximum||maximum>255)return FALSE;
     if(profile==4||profile==5||profile==6||profile==12||
        (profile>=17&&profile<=21)||profile==24||profile==25||profile==26||profile==28||profile==29)return TRUE;
     return minimum<maximum;

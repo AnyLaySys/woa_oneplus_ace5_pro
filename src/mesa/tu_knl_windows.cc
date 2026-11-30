@@ -57,29 +57,26 @@ static const vk_sync_type windows_sync_type={
    .init=sync_init,.finish=sync_finish,.signal=sync_signal,.reset=sync_reset,.move=sync_move,.wait=sync_wait,
 };
 
-static VkResult acquire_sync(tu_device *dev,VkFence previous,vk_sync **out) {
-   VkResult result=vk_sync_create(&dev->vk,&windows_sync_type,(vk_sync_flags)0,previous?0:1,out);
-   if(result!=VK_SUCCESS || !previous)return result;
+static VkResult acquire_sync(tu_device *dev,VkFence previous,vk_sync *out) {
+   if(!previous)return sync_signal(&dev->vk,out,0);
    VK_FROM_HANDLE(vk_fence, fence, previous);
    auto source=(windows_sync *)vk_fence_get_active_sync(fence);
    AcquireSRWLockShared(&source->lock);
    auto ctx=source->ctx;uint64_t value=source->fence;
    bool signaled=WaitForSingleObject(source->event,0)==WAIT_OBJECT_0;
    ReleaseSRWLockShared(&source->lock);
-   if(ctx)sync_point((windows_sync *)*out,ctx,value);
-   else if(signaled)result=sync_signal(&dev->vk,*out,0);
-   else result=VK_ERROR_DEVICE_LOST;
-   return result;
+   if(ctx){sync_point((windows_sync *)out,ctx,value);return VK_SUCCESS;}
+   return signaled?sync_signal(&dev->vk,out,0):VK_ERROR_DEVICE_LOST;
 }
 VkResult tu_windows_wsi_signal_acquire(VkDevice handle,VkFence previous,VkSemaphore semaphore,VkFence ready) {
    VK_FROM_HANDLE(tu_device, dev, handle);
    if(semaphore) {
       VK_FROM_HANDLE(vk_semaphore, sem, semaphore);vk_semaphore_reset_temporary(&dev->vk,sem);
-      VkResult result=acquire_sync(dev,previous,&sem->temporary);if(result!=VK_SUCCESS)return result;
+      VkResult result=acquire_sync(dev,previous,&sem->permanent);if(result!=VK_SUCCESS)return result;
    }
    if(ready) {
       VK_FROM_HANDLE(vk_fence, fence, ready);vk_fence_reset_temporary(&dev->vk,fence);
-      return acquire_sync(dev,previous,&fence->temporary);
+      return acquire_sync(dev,previous,&fence->permanent);
    }
    return VK_SUCCESS;
 }
@@ -99,7 +96,7 @@ bool tu_windows_cached_memory(tu_physical_device *dev) {
    GPU_INFO info={};
    return a830_ioctl(dev->windows_handle,GPU_IOCTL_QUERY,nullptr,0,&info,sizeof(info)) && info.Version>=3;
 }
-static void device_finish(tu_device *dev) { tu_windows_wsi_finish(dev);a830_context_finish((windows_context *)dev->windows_context);CloseHandle(dev->windows_handle); }
+static void device_finish(tu_device *dev);
 static int gpu_timestamp(tu_device *,uint64_t *) { return -1; }
 static int suspend_count(tu_device *,uint64_t *value) { *value=0;return 0; }
 static VkResult check_status(tu_device *dev) {
@@ -152,14 +149,33 @@ static int bo_export(tu_device *,tu_bo *) { return -1; }
 static VkResult bo_lazy(tu_device *,tu_bo *) { return VK_ERROR_FEATURE_NOT_PRESENT; }
 static int metadata_get(tu_device *,tu_bo *,void *,uint32_t) { return -1; }
 
-struct windows_submit { util_dynarray entries,binds; };
-static void *submit_create(tu_device *) {
-   auto data=new(std::nothrow) windows_submit;
-   if(data){util_dynarray_init(&data->entries,nullptr);util_dynarray_init(&data->binds,nullptr);}
+struct windows_submit { util_dynarray entries,binds; windows_submit *next; };
+static void *submit_create(tu_device *dev) {
+   auto ctx=(windows_context *)dev->windows_context;
+   AcquireSRWLockExclusive(&ctx->submit_lock);
+   auto data=(windows_submit *)ctx->submit_free;
+   if(data)ctx->submit_free=data->next;
+   ReleaseSRWLockExclusive(&ctx->submit_lock);
+   if(!data) {
+      data=new(std::nothrow) windows_submit;
+      if(data){util_dynarray_init(&data->entries,nullptr);util_dynarray_init(&data->binds,nullptr);}
+   }
    return data;
 }
-static void submit_finish(tu_device *,void *data) {
-   auto submit=(windows_submit *)data;util_dynarray_fini(&submit->entries);util_dynarray_fini(&submit->binds);delete submit;
+static void submit_finish(tu_device *dev,void *data) {
+   auto ctx=(windows_context *)dev->windows_context;auto submit=(windows_submit *)data;
+   util_dynarray_clear(&submit->entries);util_dynarray_clear(&submit->binds);
+   AcquireSRWLockExclusive(&ctx->submit_lock);
+   submit->next=(windows_submit *)ctx->submit_free;ctx->submit_free=submit;
+   ReleaseSRWLockExclusive(&ctx->submit_lock);
+}
+static void device_finish(tu_device *dev) {
+   tu_windows_wsi_finish(dev);
+   auto ctx=(windows_context *)dev->windows_context;
+   for(auto submit=(windows_submit *)ctx->submit_free;submit;) {
+      auto next=submit->next;util_dynarray_fini(&submit->entries);util_dynarray_fini(&submit->binds);delete submit;submit=next;
+   }
+   a830_context_finish(ctx);CloseHandle(dev->windows_handle);
 }
 static void submit_entries(tu_device *,void *data,tu_cs_entry *entries,unsigned count) {
    for(unsigned i=0;i<count;i++) {

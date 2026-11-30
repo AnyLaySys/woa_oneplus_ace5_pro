@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=ComputeAccelerator
 ClassGuid={F01A9D53-3FF6-48D2-9F97-C8A7004BE10C}
 Provider=%Provider%
-DriverVer=11/28/2026,26.11.28.1
+DriverVer=11/30/2026,26.11.30.102
 CatalogFile=qcom_npu_mcdm.cat
 PnpLockdown=1
 [DestinationDirs]
@@ -13,9 +13,9 @@ DriverCopy=13
 [SourceDisksFiles]
 qcom_npu_mcdm.sys=1
 [Manufacturer]
-%Provider%=Devices,NT$ARCH$.10.0...26100
+%Manufacturer%=Devices,NT$ARCH$.10.0...26100
 [Devices.NT$ARCH$.10.0...26100]
-%Description%=Install,ROOT\QCOMNPU
+%Description%=Install,QCOM\NPU8750
 [Install.NT]
 CopyFiles=DriverCopy
 AddReg=AdapterReg
@@ -40,4 +40,5 @@ ServiceBinary=%13%\qcom_npu_mcdm.sys
 Dependencies=qcom_npu
 [Strings]
 Provider="AnyLaySys"
+Manufacturer="Qualcomm"
 Description="Qualcomm Hexagon NPU"

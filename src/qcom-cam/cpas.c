@@ -194,6 +194,7 @@ NTSTATUS CamCrmOff(CAM *c) {
 }
 
 NTSTATUS CamBusOff(CAM *c) {
+    if(c->Trace.RawNoc.Owned)return STATUS_DEVICE_BUSY;
     if(!c->BusOn)return STATUS_SUCCESS;
     CamWrite(c->Base[CamCpas],0xec,0);
     CamWrite(c->Base[CamCpas],0xf4,0);

@@ -574,7 +574,7 @@ static NTSTATUS Start(A830_ADAPTER *a) {
     if(!TranslationProved(a)){status=STATUS_NOT_SUPPORTED;goto failed;}
     PHYSICAL_ADDRESS p;p.QuadPart=0xae01000;
     d->Registers=MmMapIoSpaceEx(p,DPU_REGISTER_BYTES,PAGE_READWRITE|PAGE_NOCACHE);
-    p.QuadPart=0x15000000;d->Smmu=MmMapIoSpaceEx(p,0x1000,PAGE_READWRITE|PAGE_NOCACHE);
+    p.QuadPart=0x15000000;d->Smmu=MmMapIoSpaceEx(p,0x1000,PAGE_READONLY|PAGE_NOCACHE);
     if(!d->Registers || !d->Smmu){status=STATUS_INSUFFICIENT_RESOURCES;goto failed;}
     status=Translation(d);if(!NT_SUCCESS(status))goto failed;
     ULONGLONG firmware=(ULONGLONG)a->DisplayInfo.PhysicAddress.QuadPart;

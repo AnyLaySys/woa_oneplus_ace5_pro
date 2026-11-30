@@ -1,7 +1,6 @@
 #include "cam.h"
 #include "wait.h"
 #include "rcg-restore.h"
-#include "smmu-restore.h"
 #include "mnoc-qos.h"
 #include "../platform/lock.h"
 
@@ -19,6 +18,7 @@ NTSTATUS CamWait(PUCHAR base,ULONG offset,ULONG mask,ULONG value,ULONG us) {
 }
 
 NTSTATUS CamSave(CAM *c,PUCHAR base,ULONG offset,ULONG value) {
+    if(base==c->Base[CamSmmu])return STATUS_ACCESS_DENIED;
     ULONG i;
     for(i=0;i<c->SavedCount;i++)if(c->Saved[i].Base==base&&c->Saved[i].Offset==offset)break;
     if(i==c->SavedCount) {
@@ -99,9 +99,15 @@ static NTSTATUS Branch(CAM *c,PUCHAR b,ULONG offset) {
     c->Diag.Step=130;c->Diag.Offset=offset;c->Diag.Mask=shared?1:0x80000000;c->Diag.Expected=shared?1:0;
     c->Diag.Region=b==c->Base[CamGcc]?CamGcc:b==c->Base[CamMclk]?CamMclk:CamCc;
     ULONG requested=CamRead(b,offset)|1;
-    BOOLEAN forced=b==c->Base[CamGcc]&&(offset==0x26004||offset==0x26008||offset==0x2600c||offset==0x26010);
+    BOOLEAN forced=b==c->Base[CamGcc]&&(offset==0x26004||offset==0x26008||offset==0x2600c||offset==0x26010||
+        ((c->IspFdLumaProfile==45||c->IspFdLumaProfile==46)&&(c->PipelineLimit==14||c->PipelineLimit==15)&&
+         (offset==0x26014||offset==0x26024)));
     if(forced)requested&=~2u;
     NTSTATUS status=CamSave(c,b,offset,requested);
+    if(forced&&(offset==0x26014||offset==0x26024)) {
+        ULONG observed=CamRead(b,offset);c->Diag.Mask=3;c->Diag.Expected=1;c->Diag.Observed=observed;
+        return NT_SUCCESS(status)&&(observed&3)!=1?STATUS_IO_DEVICE_ERROR:status;
+    }
     if(forced) {
         if(NT_SUCCESS(status))status=CamWait(b,offset,0x80000000,0,10000);
         c->Diag.Mask=0x80000000;c->Diag.Expected=0;c->Diag.Observed=CamRead(b,offset);return status;
@@ -154,6 +160,18 @@ static NTSTATUS Rcg(CAM *c,PUCHAR b,ULONG offset,ULONG cfg) {
     status=CamWait(b,offset,1,0,10000);
     if(NT_SUCCESS(status)&&b==c->Base[CamCc])CamWrite(b,offset,CamRead(b,offset)&~2u);
     c->Diag.Observed=CamRead(b,offset);return status;
+}
+
+NTSTATUS CamJpegClocksOn(CAM *c,QCAM_JPEG_DMA_STATE *state) {
+    if(!state||!c->Powered||!c->BusOn||c->DmaActive||c->RxActive||c->StreamFile||c->IspFdOwned||
+       c->CdmPending||c->ScmPending||c->TbuPending||c->CrmPending)return STATUS_DEVICE_BUSY;
+    PUCHAR cc=c->Base[CamCc];const ULONG offsets[]={0x111d4,0x111e8,0x111f8};
+    for(ULONG i=0;i<3;i++)state->ClockBefore[i]=CamRead(cc,offsets[i]);
+    NTSTATUS status=Branch(c,cc,0x11310);
+    if(NT_SUCCESS(status))status=Rcg(c,cc,0x111d0,0x100201);
+    for(ULONG i=1;i<3&&NT_SUCCESS(status);i++)status=Branch(c,cc,offsets[i]);
+    for(ULONG i=0;i<3;i++)state->ClockOn[i]=CamRead(cc,offsets[i]);
+    return status;
 }
 
 static NTSTATUS Pll(CAM *c,ULONG offset,ULONG l,ULONG alpha,ULONG user) {
@@ -220,6 +238,8 @@ static VOID MclkRestore(CAM *c) {
 }
 
 NTSTATUS CamPowerOn(CAM *c) {
+    if(c->JpegPending||c->JpegOwned)return STATUS_DEVICE_BUSY;
+    if(c->Trace.RawNoc.Owned)return STATUS_DEVICE_BUSY;
     if(c->ScmPending||c->CdmPending||c->TbuPending||c->FrameRouteOwned||c->FrameContextOwned||c->IspFdOwned)return STATUS_DEVICE_BUSY;
     if(c->Powered)return STATUS_SUCCESS;
     if(c->PowerState||c->Faulted)return STATUS_DEVICE_HARDWARE_ERROR;
@@ -273,6 +293,8 @@ NTSTATUS CamPowerOn(CAM *c) {
 }
 
 NTSTATUS CamPowerOff(CAM *c) {
+    if(c->JpegPending||c->JpegOwned)return STATUS_DEVICE_BUSY;
+    if(c->Trace.RawNoc.Owned)return STATUS_DEVICE_BUSY;
     if(c->ScmPending||c->CdmPending||c->TbuPending||c->FrameRouteOwned||c->FrameContextOwned||c->IspFdOwned)return STATUS_DEVICE_BUSY;
     if(c->DmaActive||c->RxActive||c->BusOn)return STATUS_DEVICE_BUSY;
     NTSTATUS status=CamFlashStop(c);
@@ -300,25 +322,6 @@ NTSTATUS CamPowerOff(CAM *c) {
                 }
                 c->SavedCount--;
             } while(c->SavedCount&&c->Saved[c->SavedCount-1].Base==c->Base[CamMnoc]);
-            NTSTATUS released=PlatformLockRelease(&guard);if(!NT_SUCCESS(released))return released;
-            continue;
-        }
-        if(s->Base==c->Base[CamSmmu]) {
-            PLATFORM_LOCK_GUARD guard={0};NTSTATUS locked=PlatformLockAcquire(&guard,TRUE);
-            if(locked!=STATUS_SUCCESS)return locked;
-            do {
-                s=&c->Saved[c->SavedCount-1];
-                NTSTATUS restored=STATUS_SUCCESS;
-                if(s->Offset>=0xc00&&s->Offset<0xe00)
-                    restored=CamSmmuRestoreControl(s->Base,s->Offset,s->Original,c->Trace.Smmu[1]&255);
-                else CamWrite(s->Base,s->Offset,s->Original);
-                if(!NT_SUCCESS(restored)) {
-                    c->Diag.Step=173;c->Diag.Region=CamSmmu;c->Diag.Offset=s->Offset;
-                    c->Diag.Expected=s->Original;c->Diag.Observed=CamRead(s->Base,s->Offset);
-                    PlatformLockRelease(&guard);return restored;
-                }
-                c->SavedCount--;
-            } while(c->SavedCount&&c->Saved[c->SavedCount-1].Base==c->Base[CamSmmu]);
             NTSTATUS released=PlatformLockRelease(&guard);if(!NT_SUCCESS(released))return released;
             continue;
         }

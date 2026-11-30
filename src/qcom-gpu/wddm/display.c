@@ -8,7 +8,8 @@ NTSTATUS A830DisplayStart(A830_ADAPTER *a) {
     status=A830DisplayLayout(d,&a->FramebufferSize);if(!NT_SUCCESS(status))return status;
 
     a->SourceFormat=d->ColorFormat;InterlockedExchange(&a->HdrEnabled,0);InterlockedExchange(&a->RefreshRate,120);
-    a->Visible=TRUE;a->PanelOn=a->AdapterOn=a->MonitorOn=TRUE;return STATUS_SUCCESS;
+    InterlockedExchange(&a->DisplayBlanked,0);
+    a->PanelOn=a->AdapterOn=a->MonitorOn=TRUE;return STATUS_SUCCESS;
 }
 VOID A830DisplayStop(A830_ADAPTER *a) {
     if(!NT_SUCCESS(A830DpuStop(a)))return;
@@ -136,7 +137,7 @@ static NTSTATUS APIENTRY Commit(HANDLE adapter,const DXGKARG_COMMITVIDPN *p) {
     status=v->pfnGetTopology(p->hFunctionalVidPn,&topology,&t);if(!NT_SUCCESS(status))return status;
     SIZE_T count=0;status=t->pfnGetNumPaths(topology,&count);if(!NT_SUCCESS(status))return status;
 
-    if(!count){a->Visible=FALSE;a->ScanoutPitch=0;return STATUS_SUCCESS;}
+    if(!count){a->ScanoutPitch=0;return STATUS_SUCCESS;}
     if(count!=1)return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     const D3DKMDT_VIDPN_PRESENT_PATH *path=NULL;
     status=t->pfnAcquireFirstPathInfo(topology,&path);if(!NT_SUCCESS(status))return status;
@@ -186,7 +187,7 @@ static NTSTATUS APIENTRY Timings(HANDLE adapter,DXGKARG_SETTIMINGSFROMVIDPN *p) 
     if(p->PathCount){status=A830DisplayPower(a,0,path->Input.Active!=0);if(!NT_SUCCESS(status))return status;}
     InterlockedExchange(&a->HdrEnabled,hdr);p->pResultsFlags->Value=0;
     if(p->PathCount) {
-        a->Visible=path->Input.Active!=0;path->OutputFlags=0;
+        path->OutputFlags=0;
         RtlZeroMemory(&path->TargetState,sizeof(path->TargetState));path->TargetState.ConnectionChangeId=1;
         path->TargetState.ConnectionStatus=LinkConfigurationSucceeded;
         path->GlitchCause=DXGK_GLITCH_CAUSE_NONE;path->GlitchEffect=DXGK_GLITCH_EFFECT_SEAMLESS;
@@ -199,48 +200,39 @@ static NTSTATUS APIENTRY Colorimetry(HANDLE adapter,UINT target,DXGK_COLORIMETRY
 }
 static NTSTATUS SetAddress(HANDLE adapter,const DXGKARG_SETVIDPNSOURCEADDRESS *p,ULONGLONG presentId) {
     A830_ADAPTER *a=adapter;
-
     if(p->VidPnSourceId || !a->FramebufferSize || !a->Memory.Segment.Cpu)return STATUS_INVALID_PARAMETER;
     A830_ALLOCATION *allocation=p->hAllocation;
+    BOOLEAN dpu=A830DpuEnabled(a);
     ULONG format=allocation?allocation->Resource.Format:a->SourceFormat;
-    if(!A830ScanoutFormat(format) || (!A830DpuEnabled(a) && format!=(ULONG)a->DisplayInfo.ColorFormat))return STATUS_NOT_SUPPORTED;
+    if(!A830ScanoutFormat(format) || (!dpu && format!=(ULONG)a->DisplayInfo.ColorFormat))return STATUS_NOT_SUPPORTED;
     if(allocation && (allocation->Resource.Pitch<a->DisplayInfo.Width*4 || allocation->Resource.Width!=a->DisplayInfo.Width ||
         allocation->Resource.Height!=a->DisplayInfo.Height || allocation->Resource.Size<(SIZE_T)allocation->Resource.Pitch*a->DisplayInfo.Height)) {
         return STATUS_INVALID_PARAMETER;
     }
     ULONG pitch=allocation?allocation->Resource.Pitch:(a->DisplayInfo.Width*4+255)&~255u;
     SIZE_T bytes=(SIZE_T)pitch*a->DisplayInfo.Height;
-    ULONGLONG offset=(ULONGLONG)p->PrimaryAddress.QuadPart;
+    ULONGLONG address=(ULONGLONG)p->PrimaryAddress.QuadPart,offset=0,physical;
     if(allocation && allocation->Buffer.Mdl) {
-        if(A830DpuEnabled(a)) {
-            if(QcomGpuScanoutBusy(a) || !allocation->Buffer.Contiguous || allocation->Buffer.Physical>MAXULONG ||
-               bytes-1>MAXULONG-allocation->Buffer.Physical)
-                return QcomGpuScanoutQueue(a,allocation,0,pitch,(ULONGLONG)p->PrimaryAddress.QuadPart,presentId);
-            /* Bridge teardown sees either this transient pin or the published
-               pending/active physical address; there is no unowned window. */
-            InterlockedIncrement(&allocation->ScanoutReferences);
-            NTSTATUS status=A830DpuQueue(a,allocation->Buffer.Physical,pitch,(ULONGLONG)p->PrimaryAddress.QuadPart,format,a->HdrEnabled!=0,presentId);
-            InterlockedDecrement(&allocation->ScanoutReferences);return status;
-        }
-        if(QcomGpuScanoutEnabled(a)) {
-            a->ScanoutPitch=pitch;
-            return QcomGpuScanoutQueue(a,allocation,0,pitch,(ULONGLONG)p->PrimaryAddress.QuadPart,presentId);
-        }
-        return STATUS_DEVICE_NOT_READY;
+        physical=allocation->Buffer.Physical;
+    } else {
+        allocation=NULL;offset=address;
+        if(offset>=A830_SEGMENT_ADDRESS)offset-=A830_SEGMENT_ADDRESS;
+        if(p->PrimarySegment!=1 || offset>A830_SEGMENT_BYTES || bytes>A830_SEGMENT_BYTES-offset)return STATUS_INVALID_PARAMETER;
+        physical=a->Memory.Segment.Physical+offset;
     }
-    if(offset>=A830_SEGMENT_ADDRESS)offset-=A830_SEGMENT_ADDRESS;
-    if(p->PrimarySegment!=1 || offset>A830_SEGMENT_BYTES || bytes>A830_SEGMENT_BYTES-offset)return STATUS_INVALID_PARAMETER;
-    if(A830DpuEnabled(a)) {
-        ULONGLONG physical=a->Memory.Segment.Physical+offset;
-        if(QcomGpuScanoutBusy(a) || physical>MAXULONG || bytes-1>MAXULONG-physical)
-            return QcomGpuScanoutQueue(a,NULL,offset,pitch,(ULONGLONG)p->PrimaryAddress.QuadPart,presentId);
-        return A830DpuQueue(a,physical,pitch,(ULONGLONG)p->PrimaryAddress.QuadPart,format,a->HdrEnabled!=0,presentId);
+    NTSTATUS status;
+    if(dpu && !QcomGpuScanoutBusy(a) && (!allocation || allocation->Buffer.Contiguous) &&
+       physical<=MAXULONG && bytes-1<=MAXULONG-physical) {
+        if(allocation)InterlockedIncrement(&allocation->ScanoutReferences);
+        status=A830DpuQueue(a,physical,pitch,address,format,a->HdrEnabled!=0,presentId);
+        if(allocation)InterlockedDecrement(&allocation->ScanoutReferences);
+    } else {
+        if(!QcomGpuScanoutEnabled(a))return STATUS_DEVICE_NOT_READY;
+        if(!dpu)a->ScanoutPitch=pitch;
+        status=QcomGpuScanoutQueue(a,allocation,offset,pitch,address,presentId);
     }
-    if(QcomGpuScanoutEnabled(a)) {
-        a->ScanoutPitch=pitch;
-        return QcomGpuScanoutQueue(a,NULL,offset,pitch,(ULONGLONG)p->PrimaryAddress.QuadPart,presentId);
-    }
-    return STATUS_DEVICE_NOT_READY;
+    if(NT_SUCCESS(status) && InterlockedExchange(&a->DisplayBlanked,0))A830WakeDisplay(a);
+    return status;
 }
 static NTSTATUS APIENTRY Address(HANDLE adapter,const DXGKARG_SETVIDPNSOURCEADDRESS *p) {
     return SetAddress(adapter,p,0);
@@ -269,11 +261,7 @@ static NTSTATUS APIENTRY OverlayAddress3(HANDLE adapter,DXGKARG_SETVIDPNSOURCEAD
     DXGK_MULTIPLANE_OVERLAY_PLANE3 *plane=p->ppPlanes[0];plane->OutputFlags.Value=0;
     if(!plane->InputFlags.Enabled) {
         A830_ADAPTER *a=adapter;
-        /* Stop scanning Windows' primary before acknowledging its disable.
-           The inherited firmware framebuffer is permanently owned by UEFI. */
-        NTSTATUS status=QcomGpuScanoutEnabled(a)?QcomGpuScanoutQueueFirmware(a,plane->PresentId):
-            A830DpuQueue(a,(ULONGLONG)a->DisplayInfo.PhysicAddress.QuadPart,a->DisplayInfo.Pitch,
-                0,a->DisplayInfo.ColorFormat,FALSE,plane->PresentId);
+        NTSTATUS status=QcomGpuScanoutQueueBlank(a,plane->PresentId);
         if(NT_SUCCESS(status))InterlockedExchange(&a->VsyncNotificationType,DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2);
         return status;
     }
@@ -303,8 +291,8 @@ static NTSTATUS APIENTRY OverlaySupport3(HANDLE adapter,DXGKARG_CHECKMULTIPLANEO
     UNREFERENCED_PARAMETER(adapter);p->Supported=FALSE;p->ReturnInfo.Value=0;return STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY Visible(HANDLE adapter,const DXGKARG_SETVIDPNSOURCEVISIBILITY *p) {
-    A830_ADAPTER *a=adapter;if(p->VidPnSourceId && p->VidPnSourceId!=D3DDDI_ID_ALL)return STATUS_INVALID_PARAMETER;
-    a->Visible=p->Visible;return STATUS_SUCCESS;
+    UNREFERENCED_PARAMETER(adapter);
+    return p->VidPnSourceId && p->VidPnSourceId!=D3DDDI_ID_ALL?STATUS_INVALID_PARAMETER:STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY Update(HANDLE adapter,const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH *p) {
     UNREFERENCED_PARAMETER(adapter);

@@ -10,16 +10,14 @@
 #include "cphy-lanes.h"
 #include "../platform/lock.h"
 #include "smmu-fault.h"
-#include "smmu-restore.h"
-#include "frame-route.h"
 #include "dma-idle.h"
 #include "rdi-frame.h"
 #include "frame-map-table.h"
-#include "frame-context.h"
 #include "tbu-translate.h"
 #include "isp-input-check.h"
 #include "isp-pixel-check.h"
 #include "isp-release.h"
+#include "raw-noc.h"
 ULONGLONG CamCpuTranslate(PVOID address);
 
 NTSTATUS CamIspPixelCheck(CAM *c,QCAM_ISP_PIXEL_STATE *state) {
@@ -53,126 +51,69 @@ NTSTATUS CamIspInputCheck(CAM *c,QCAM_ISP_INPUT_STATE *state) {
     return status;
 }
 
-static NTSTATUS FrameMap(CAM *c,ULONG slot,ULONG original) {
+static NTSTATUS FrameMap(CAM *c) {
     if(c->FrameMapped||c->FrameContextOwned||c->FrameRouteOwned||c->DmaActive||c->RxActive||c->ScmPending||c->CdmPending||c->TbuPending)
         return STATUS_DEVICE_BUSY;
     if(!c->FrameTables) {
         PHYSICAL_ADDRESS lowest={0},highest,boundary={0};highest.QuadPart=MAXULONG;
         c->FrameTables=MmAllocateContiguousMemorySpecifyCache(CAM_FRAME_MAP_TABLE_BYTES,lowest,highest,boundary,MmNonCached);
-        if(!c->FrameTables){return STATUS_INSUFFICIENT_RESOURCES;}
+        if(!c->FrameTables)return STATUS_INSUFFICIENT_RESOURCES;
         c->FrameTableAddress=MmGetPhysicalAddress(c->FrameTables);
     }
     if(!CamFrameMapTablePolicy(c->FrameTables,c->FrameTableAddress.QuadPart,
-       MmGetPhysicalAddress(c->FrameAllocation).QuadPart,QCAM_ARENA_BYTES,c->PipelineLimit==14&&c->IspFdCoherent)){return STATUS_DEVICE_CONFIGURATION_ERROR;}
-    KeMemoryBarrier();
-    PLATFORM_LOCK_GUARD guard={0};NTSTATUS status=PlatformLockAcquire(&guard,TRUE);
-    if(status!=STATUS_SUCCESS)return status;
-    PUCHAR base=c->Base[CamSmmu];BOOLEAN used[83]={0};ULONG bank=MAXULONG;
-    for(ULONG i=0;i<128;i++) {
-        ULONG smr=CamRead(base,0x800+i*4),control=CamRead(base,0xc00+i*4);
-        if((smr&0x80000000u)&&!(control&0x30000)&&(control&255)<83)used[control&255]=TRUE;
-    }
-    for(ULONG i=0;i<16;i++)if(!used[i]) {
-        ULONG candidate=CamRead(base,0x80000+i*4096);
-        if(!(candidate&1)&&CamFrameContextFormat(CamRead(base,0x1000+i*4))&&
-           !CamSmmuFault(CamRead(base,0x80058+i*4096))){bank=i;break;}
-    }
-    if(bank==MAXULONG){status=STATUS_NOT_SUPPORTED;goto done;}
-    ULONG context=0x80000+bank*4096,id2=CamRead(base,0x28);
-    if(!(id2&0x1000)){status=STATUS_NOT_SUPPORTED;goto done;}
-    const ULONG offsets[]={0x1000+bank*4,0x1800+bank*4,context+4,context+0x10,context+0x30,
-        context+0x20,context+0x24,context+0x28,context+0x2c,context+0x34,context+0x38,context+0x3c};
-    const ULONG values[]={0x1f300,1,1,0x38010|((id2>>4)&15),0x803020,
-        (ULONG)c->FrameTableAddress.QuadPart,(ULONG)(c->FrameTableAddress.QuadPart>>32),0,0,bank,0xff44,0};
-    if(!CamFrameContextUnreferenced(base,bank)){status=STATUS_DEVICE_BUSY;goto done;}
-    for(ULONG i=0;i<RTL_NUMBER_OF(offsets);i++)c->FrameContextBefore[i]=CamRead(base,offsets[i]);
-    c->FrameMapBank=bank;c->FrameContextUnassigned=!c->FrameContextBefore[0];
-    c->FrameContextSctlr=CamRead(base,context);
-    c->FrameContextOwned=TRUE;
-    c->Diag.Step=188;c->Diag.Region=CamSmmu;c->Diag.Slot=bank;
-    for(ULONG i=0;i<RTL_NUMBER_OF(offsets);i++) {
-        c->Diag.Offset=offsets[i];c->Diag.Expected=values[i];CamWrite(base,offsets[i],values[i]);
-        c->Diag.Observed=CamRead(base,offsets[i]);
-        ULONG configuredMask=offsets[i]==context+0x10?0x3801f:offsets[i]==context+0x30?0x00c0ff3f:MAXULONG;
-        if((c->Diag.Observed^values[i])&configuredMask){status=STATUS_IO_DEVICE_ERROR;goto done;}
-    }
-    c->FrameMapBank=bank;c->FrameMapped=TRUE;
-    c->Diag.Offset=context;c->Diag.Expected=0x67;
-    CamWrite(base,context,0x67);c->Diag.Observed=CamRead(base,context);
-    if(!(c->Diag.Observed&1)){status=STATUS_IO_DEVICE_ERROR;goto done;}
-    CamWrite(base,context+0x610,0);CamWrite(base,context+0x7f0,0);
-    status=CamWait(base,context+0x7f4,1,0,10000);if(!NT_SUCCESS(status))goto done;
-    if(CamRead(base,0x800+slot*4)!=0x80001c00||CamRead(base,0xc00+slot*4)!=original){status=STATUS_DEVICE_BUSY;goto done;}
-    c->FrameRoute[0]=slot;c->FrameRoute[1]=0x80001c00;c->FrameRoute[2]=original;c->FrameRoute[3]=bank;
-    c->FrameRouteOwned=TRUE;
-    CamWrite(base,0x800+slot*4,0);
-    if(CamRead(base,0x800+slot*4)){status=STATUS_IO_DEVICE_ERROR;goto done;}
-    CamWrite(base,0xc00+slot*4,bank);
-    if(CamRead(base,0xc00+slot*4)!=bank){status=STATUS_IO_DEVICE_ERROR;goto done;}
-    CamWrite(base,0x800+slot*4,0x80001c00);
-    if(CamRead(base,0x800+slot*4)!=0x80001c00){status=STATUS_IO_DEVICE_ERROR;goto done;}
-    CamWrite(base,context,0x27);
+       MmGetPhysicalAddress(c->FrameAllocation).QuadPart,QCAM_ARENA_BYTES,c->PipelineLimit==14&&c->IspFdCoherent))return STATUS_DEVICE_CONFIGURATION_ERROR;
+    const QCOM_SMMU_STREAM streams[]={{0x1c00,0}};QCOM_SMMU_REPLY reply;
+    NTSTATUS status=QcomSmmuCreate('FMAC',c->FrameTableAddress.QuadPart,1,streams,&reply);
+    c->FrameDomain=reply.domain;c->FrameContextOwned=reply.domain!=0;
+    if(!NT_SUCCESS(status))return status;
+    c->FrameMapBank=reply.bank;c->FrameMapped=c->FrameRouteOwned=TRUE;
+    PUCHAR base=c->Base[CamSmmu];ULONG bank=reply.bank,context=0x80000+bank*4096;
     for(ULONG attempt=0;attempt<3;attempt++) {
         c->TbuPending=TRUE;
         status=CamTbuTranslateExpected(c->Base[CamHfTbu],0x1c00,CAM_FRAME_MAP_IOVA+4096,
             MmGetPhysicalAddress(c->Frame).QuadPart,0x409,c->Trace.FrameTranslation[0]);
         if(status!=STATUS_DEVICE_BUSY)c->TbuPending=FALSE;
-        ULONG fsr=CamRead(base,context+0x58);
-        if(CamSmmuFault(fsr)) {
-            CamWrite(base,context+0x58,fsr);KeMemoryBarrier();
-            if(fsr&0x40000000u)CamWrite(base,context+8,1);
+        if(CamSmmuFault(CamRead(base,context+0x58))) {
+            NTSTATUS cleared=QcomSmmuDomain('FMAC',c->FrameDomain,QCOM_SMMU_CONTROL,QCOM_SMMU_CLEAR_FAULT);
+            if(!NT_SUCCESS(cleared))return cleared;
         }
         if(NT_SUCCESS(status)||c->TbuPending)break;
     }
-    CamWrite(base,context,0x67);
+    NTSTATUS stalled=QcomSmmuDomain('FMAC',c->FrameDomain,QCOM_SMMU_CONTROL,QCOM_SMMU_STALL);
+    if(!NT_SUCCESS(stalled))return stalled;
     c->Trace.FrameMapPar=c->Trace.FrameTranslation[0][5];
-    if(c->TbuPending){status=STATUS_DEVICE_BUSY;goto done;}
-    if((c->Trace.FrameMapPar&1)||
-       (c->Trace.FrameMapPar>>12)!=(ULONGLONG)MmGetPhysicalAddress(c->Frame).QuadPart) {
-        status=STATUS_DATA_ERROR;goto done;
-    }
+    if(c->TbuPending)return STATUS_DEVICE_BUSY;
+    if(!NT_SUCCESS(status))return status;
+    if((c->Trace.FrameMapPar&1)||(c->Trace.FrameMapPar>>12)!=(ULONGLONG)MmGetPhysicalAddress(c->Frame).QuadPart)return STATUS_DATA_ERROR;
     c->FrameAddress.QuadPart=CAM_FRAME_MAP_IOVA+4096;c->Trace.FrameAddress=c->FrameAddress.QuadPart;
     c->Trace.FrameMapBank=bank;c->Trace.FrameTableAddress=c->FrameTableAddress.QuadPart;
-    c->Trace.SmmuState[7]=bank;c->Trace.SmmuState[5]=0x1f300;c->Trace.SmmuState[6]=0x67;
-done:
-    c->Diag.Status=status;
-    NTSTATUS released=PlatformLockRelease(&guard);return NT_SUCCESS(status)?released:status;
+    c->Trace.SmmuState[3]=reply.slots[0];c->Trace.SmmuState[7]=bank;
+    c->Trace.SmmuState[5]=CamRead(base,0x1000+bank*4);c->Trace.SmmuState[6]=CamRead(base,context);
+    c->Diag.Status=status;return status;
 }
 
 static NTSTATUS FrameUnmap(CAM *c) {
-    if(!c->FrameMapped&&!c->FrameContextOwned)return STATUS_SUCCESS;
+    if(!c->FrameDomain)return STATUS_SUCCESS;
     if(c->DmaActive||c->RxActive||c->BusOn||c->ScmPending||c->CdmPending||c->TbuPending)return STATUS_DEVICE_BUSY;
-    PLATFORM_LOCK_GUARD guard={0};NTSTATUS status=PlatformLockAcquire(&guard,TRUE);
-    if(status!=STATUS_SUCCESS)return status;
-    if(c->FrameContextOwned) {
-        PUCHAR base=c->Base[CamSmmu];ULONG context=0x80000+c->FrameMapBank*4096;
-        CamWrite(base,context,0);
-        if(CamRead(base,context)&1)status=STATUS_IO_DEVICE_ERROR;
-        else {
-            CamWrite(base,context+0x610,0);CamWrite(base,context+0x7f0,0);
-            status=CamWait(base,context+0x7f4,1,0,10000);
-        }
-        if(NT_SUCCESS(status)&&c->FrameRouteOwned)status=CamFrameRouteRestore(c);
-        if(NT_SUCCESS(status)&&!CamFrameContextUnreferenced(base,c->FrameMapBank))status=STATUS_DEVICE_BUSY;
-        if(NT_SUCCESS(status)) {
-            status=CamFrameContextRetire(base,c->FrameMapBank,c->FrameContextBefore,c->FrameContextSctlr);
-            if(NT_SUCCESS(status))c->FrameContextOwned=FALSE;
-        }
+    NTSTATUS status=QcomSmmuDomain('FMAC',c->FrameDomain,QCOM_SMMU_RELEASE,0);
+    if(NT_SUCCESS(status)) {
+        c->FrameDomain=0;c->FrameMapped=c->FrameContextOwned=c->FrameRouteOwned=FALSE;
+        c->FrameAddress=MmGetPhysicalAddress(c->Frame);
     }
-    if(NT_SUCCESS(status)){c->FrameMapped=FALSE;c->FrameAddress=MmGetPhysicalAddress(c->Frame);}
-    NTSTATUS released=PlatformLockRelease(&guard);return NT_SUCCESS(status)?released:status;
+    return status;
 }
 
 NTSTATUS CamFrameRoutePrepare(CAM *c) {
     if(!c->Powered||!c->BusOn)return STATUS_DEVICE_NOT_READY;
-    PLATFORM_LOCK_GUARD guard={0};NTSTATUS status=PlatformLockAcquire(&guard,TRUE);
-    if(status!=STATUS_SUCCESS)return status;
-    status=CamFrameRouteBind(c);c->Trace.FrameRouteStatus[0]=status;
-    c->Diag.Step=184;c->Diag.Region=CamSmmu;c->Diag.Offset=0xc00+c->FrameRoute[0]*4;
-    c->Diag.Address=0x15000000+c->Diag.Offset;c->Diag.Expected=c->FrameRoute[3];
-    c->Diag.Observed=NT_SUCCESS(status)?CamRead(c->Base[CamSmmu],c->Diag.Offset):0;
-    RtlCopyMemory(c->Diag.Resource,"rdi-sid",8);
-    NTSTATUS released=PlatformLockRelease(&guard);return NT_SUCCESS(status)?released:status;
+    const QCOM_SMMU_STREAM streams[]={{0x1c00,0}};QCOM_SMMU_REPLY reply;
+    NTSTATUS status=QcomSmmuRoute('EMAC',1,streams,&reply);c->Trace.FrameRouteStatus[0]=status;
+    if(NT_SUCCESS(status)) {
+        c->IdentityBank=reply.bank;c->Trace.SmmuState[3]=reply.slots[0];c->Trace.SmmuState[7]=reply.control;
+        c->Trace.FrameRoute[0]=reply.slots[0];c->Trace.FrameRoute[1]=c->Trace.FrameRoute[2]=reply.control;
+        c->Trace.FrameRoute[3]=CamRead(c->Base[CamSmmu],0x1000+reply.bank*4);
+        c->Trace.FrameRoute[4]=CamRead(c->Base[CamSmmu],0x80000+reply.bank*4096);
+    }
+    return status;
 }
 
 static NTSTATUS AllocatePdaf(CAM *c) {
@@ -258,6 +199,10 @@ static NTSTATUS Allocate(CAM *c) {
 }
 
 static NTSTATUS Map(CAM *c) {
+    const QCOM_SMMU_STREAM streams[]={{0x1c00,0}};QCOM_SMMU_REPLY reply;
+    NTSTATUS mapped=QcomSmmuRoute('EMAC',1,streams,&reply);
+    if(!NT_SUCCESS(mapped))return mapped;
+    c->IdentityBank=reply.bank;
     PUCHAR b=c->Base[CamSmmu];ULONG id0=CamRead(b,0x20),id1=CamRead(b,0x24),id2=CamRead(b,0x28);
     c->Trace.Smmu[0]=id0;c->Trace.Smmu[1]=id1;c->Trace.Smmu[2]=id2;
     for(ULONG i=0;i<4;i++)c->Trace.SmmuGlobalBefore[i]=CamRead(b,i?0x4c+i*4:0x48);
@@ -301,11 +246,13 @@ static NTSTATUS Map(CAM *c) {
     ULONG cbar=CamRead(b,0x1000+bank*4),sctlr=CamRead(b,context+bank*4096);
     c->Trace.SmmuState[5]=cbar;c->Trace.SmmuState[6]=sctlr;c->Diag.Phase=5;
     c->Diag.Offset=context+bank*4096;c->Diag.Mask=1;c->Diag.Expected=0;c->Diag.Observed=sctlr;c->Diag.Count=cbar;
-    if(!CamDmaIdentity(control,cbar,sctlr))return STATUS_NOT_SUPPORTED;
-    return c->PipelineLimit==12||c->PipelineLimit==14||c->PipelineLimit==15?FrameMap(c,slot,control):STATUS_SUCCESS;
+    if(!CamDmaIdentity(c,control,cbar,sctlr))return STATUS_NOT_SUPPORTED;
+    return c->PipelineLimit==12||c->PipelineLimit==14||c->PipelineLimit==15?FrameMap(c):STATUS_SUCCESS;
 }
 
 VOID CamDmaFree(CAM *c) {
+    if(c->JpegPending||c->JpegOwned)return;
+    if(c->Trace.RawNoc.Owned)return;
     if(c->DmaActive||c->RxActive||c->BusOn||c->ScmPending||c->CdmPending||c->TbuPending||c->FrameRouteOwned||c->FrameMapped||c->FrameContextOwned||c->IspFdOwned)return;
     if(c->IspFd){ExFreePoolWithTag(c->IspFd,'fIcQ');c->IspFd=NULL;}
     for(ULONG i=0;i<RTL_NUMBER_OF(c->PdafMdl);i++)if(c->PdafMdl[i]){IoFreeMdl(c->PdafMdl[i]);c->PdafMdl[i]=NULL;}
@@ -406,6 +353,7 @@ static NTSTATUS RawContext(CAM *c,ULONG values[4]) {
 }
 
 NTSTATUS CamCaptureStart(CAM *c,const QCAM_CAPTURE_OPTIONS *o) {
+    if(c->Trace.RawNoc.Owned)return STATUS_DEVICE_BUSY;
     if(c->DmaActive||c->RxActive)return STATUS_DEVICE_BUSY;
     if(((c->PipelineLimit>=6&&c->PipelineLimit<=12)||c->PipelineLimit==14||
         (c->PipelineLimit==15&&c->IspFdCommonBuffer))&&!c->ReceiverVerified)return STATUS_DEVICE_NOT_READY;
@@ -415,6 +363,13 @@ NTSTATUS CamCaptureStart(CAM *c,const QCAM_CAPTURE_OPTIONS *o) {
     ULONG exposure=c->Info.Exposure,gain=c->Info.Gain;
     status=CamPowerOn(c);if(!NT_SUCCESS(status))return status;
     if(exposure) {status=CamSensorExposure(c,min(exposure,c->Info.FrameLength-48),gain);if(!NT_SUCCESS(status))return status;}
+    if(c->PipelineLimit==14&&c->IspFdLumaProfile>=42&&c->IspTuning.Size) {
+        c->IspTuning.AppliedPosition=MAXULONG;
+        status=CamFocusMove(c,c->IspTuning.FocusPosition,&c->IspTuning.AppliedPosition);
+        c->IspTuning.ApplyStatus=(ULONG)status;
+        if(!NT_SUCCESS(status))return status;
+        c->IspTuning.ApplyCount++;
+    }
     PUCHAR s=c->Base[CamCsid],t=c->Base[CamTfe];
     c->Info.CsidVersion=CamRead(s,0);c->Info.TfeVersion=CamRead(t,0);
     c->Diag.Step=140;c->Diag.Region=CamCsid;c->Diag.Offset=0;c->Diag.Mask=MAXULONG;
@@ -455,7 +410,9 @@ NTSTATUS CamCaptureStart(CAM *c,const QCAM_CAPTURE_OPTIONS *o) {
     if(c->PipelineLimit==11){status=CamFrameRoutePrepare(c);if(!NT_SUCCESS(status))return status;}
     if(c->PipelineLimit==1||c->PipelineLimit==4||c->PipelineLimit==5||c->PipelineLimit==15)return STATUS_SUCCESS;
     c->Info.Flags&=~QCAM_FRAME_VALID;c->Info.CsidIrq=0;c->Info.CsidRxIrq=0;c->Info.TfeIrq=0;c->Info.TfeBusIrq=0;
-    if((c->PipelineLimit>=6&&c->PipelineLimit<=12)||c->PipelineLimit==14)RtlFillMemory(c->FrameAllocation,QCAM_ARENA_BYTES,0xa5);
+    if(c->IspPairPreserve&&c->PipelineLimit==14&&c->IspFdLumaProfile==47&&!c->IspFdAddressOffset)
+        RtlFillMemory(c->FrameAllocation,QCAM_FRAME_BYTES+4096,0xa5);
+    else if((c->PipelineLimit>=6&&c->PipelineLimit<=12)||c->PipelineLimit==14)RtlFillMemory(c->FrameAllocation,QCAM_ARENA_BYTES,0xa5);
     else RtlZeroMemory(c->FrameAllocation,QCAM_ARENA_BYTES);
     if(c->PipelineLimit==14)KeFlushIoBuffers(c->FrameGuardMdl,FALSE,TRUE);
     for(ULONG i=0;i<RTL_NUMBER_OF(c->FrameMdl);i++)KeFlushIoBuffers(c->FrameMdl[i],FALSE,TRUE);KeMemoryBarrier();
@@ -497,6 +454,11 @@ NTSTATUS CamCaptureStart(CAM *c,const QCAM_CAPTURE_OPTIONS *o) {
         if(!NT_SUCCESS(status))return status;
         if((CamRead(cpas,0xec)|CamRead(cpas,0xf4))&1)return STATUS_IO_DEVICE_ERROR;
         CamDelay(1);CamBusSnapshot(c);
+    }
+    if(c->RawNocDiagnostic) {
+        if(c->PipelineLimit!=12||c->Sensor||c->IspFdOwned)return STATUS_DEVICE_BUSY;
+        status=CamRawNocBegin(c->Base[CamNoc],&c->Trace.RawNoc);
+        if(!NT_SUCCESS(status))return status;
     }
     CamWrite(s,0x88,0);CamWrite(s,0x98,0);CamWrite(s,0xa8,0);CamWrite(s,0xb8,0);CamWrite(s,0xc8,0);CamWrite(s,0x118,0);
     CamWrite(s,0x8c,MAXULONG);CamWrite(s,0x9c,MAXULONG);CamWrite(s,0xac,MAXULONG);
@@ -564,6 +526,10 @@ NTSTATUS CamCaptureStart(CAM *c,const QCAM_CAPTURE_OPTIONS *o) {
     }
     if(c->PipelineLimit>=10&&c->PipelineLimit<=11)for(ULONG i=0;i<4;i++)c->Trace.TfePrime[0][i]=CamRead(t,0x2490+i*4);
     c->DmaActive=TRUE;
+    if(c->RawNocDiagnostic) {
+        status=CamRawNocSample(c->Base[CamNoc],&c->Trace.RawNoc,1);
+        if(!NT_SUCCESS(status))return status;
+    }
     CamWrite(s,0x28,0x11);CamWrite(s,0xe04,1);
     if(dual)CamWrite(s,0x1004,1);
     if(c->PdafEnabled){CamWrite(s,0x1204,1);CamWrite(s,0x1404,1);}
@@ -703,6 +669,7 @@ BOOLEAN CamCapturePoll(CAM *c,NTSTATUS *status) {
 }
 
 NTSTATUS CamCaptureStop(CAM *c) {
+    if(c->JpegPending||c->JpegOwned){NTSTATUS jpeg=CamJpegDmaStop(c);if(!NT_SUCCESS(jpeg))return jpeg;}
     if(c->TbuPending)return STATUS_DEVICE_BUSY;
     if(c->ScmPending)return STATUS_DEVICE_BUSY;
     if(c->CdmPending){NTSTATUS aborted=CamCdmAbort(c);if(!NT_SUCCESS(aborted))return aborted;}
@@ -754,6 +721,8 @@ NTSTATUS CamCaptureStop(CAM *c) {
         for(ULONG i=0;i<2&&c->PdafEnabled&&NT_SUCCESS(idle);i++)idle=CamWait(s,0x1274+i*0x200,1,1,50000);
         if(!NT_SUCCESS(idle))idle=ResetCsid(c);
         if(!NT_SUCCESS(idle)){c->Faulted=TRUE;return idle;}
+        idle=CamRawNocFinish(c->Base[CamNoc],&c->Trace.RawNoc);
+        if(!NT_SUCCESS(idle)){c->Faulted=TRUE;return idle;}
         idle=CamBusOff(c);if(!NT_SUCCESS(idle))return idle;
         for(ULONG i=0;i<RTL_NUMBER_OF(c->FrameMdl);i++)KeFlushIoBuffers(c->FrameMdl[i],TRUE,TRUE);KeMemoryBarrier();
         for(ULONG i=0;i<RTL_NUMBER_OF(c->PdafMdl);i++)if(c->PdafMdl[i])KeFlushIoBuffers(c->PdafMdl[i],TRUE,TRUE);KeMemoryBarrier();
@@ -778,15 +747,10 @@ NTSTATUS CamCaptureStop(CAM *c) {
         RtlCopyMemory(c->Trace.FrameWords,c->Frame,sizeof(c->Trace.FrameWords));
     }
     if(c->PhyOn){CamWrite(CamPhyBase(c),0x1014,0);c->PhyOn=FALSE;}
+    NTSTATUS recorded=CamRawNocFinish(c->Base[CamNoc],&c->Trace.RawNoc);
+    if(!NT_SUCCESS(recorded)){c->Faulted=TRUE;return recorded;}
     NTSTATUS bus=CamBusOff(c);if(!NT_SUCCESS(bus))return bus;
     NTSTATUS unmapped=FrameUnmap(c);if(!NT_SUCCESS(unmapped))return unmapped;
-    if(c->FrameRouteOwned) {
-        PLATFORM_LOCK_GUARD guard={0};NTSTATUS locked=PlatformLockAcquire(&guard,TRUE);
-        if(locked!=STATUS_SUCCESS)return locked;
-        NTSTATUS restored=CamFrameRouteRestore(c);c->Trace.FrameRouteStatus[1]=restored;
-        NTSTATUS released=PlatformLockRelease(&guard);if(!NT_SUCCESS(restored))return restored;
-        if(!NT_SUCCESS(released))return released;
-    }
     if(NT_SUCCESS(status)){c->StreamFile=NULL;c->PdafEnabled=FALSE;c->PdafPending=FALSE;c->PdafInfo.FrameBytes=0;c->PdafSource=NULL;}
     return status;
 }

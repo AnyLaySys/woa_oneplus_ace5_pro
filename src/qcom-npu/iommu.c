@@ -6,24 +6,16 @@
 #define TABLE_BYTES ((5 + LEAF_COUNT) * PAGE_SIZE)
 
 static NTSTATUS Invalidate(NPU *n) {
-    ULONG context = 0x80000 + n->IommuBank * PAGE_SIZE;
-    KeMemoryBarrier();
-    NpuWrite(n->Smmu, context + 0x610, 0);
-    NpuWrite(n->Smmu, context + 0x7f0, 0);
-    for (ULONG tick = 0; tick < 10000; tick++) {
-        if (!(NpuRead(n->Smmu, context + 0x7f4) & 1)) return STATUS_SUCCESS;
-        KeStallExecutionProcessor(1);
-    }
-    n->Poisoned = TRUE;
-    return STATUS_IO_TIMEOUT;
+    NTSTATUS status=QcomSmmuDomain(' UPN',n->SmmuDomain,QCOM_SMMU_SYNC,0);
+    if(!NT_SUCCESS(status))n->Poisoned=TRUE;
+    return status;
 }
 static PULONGLONG Leaf(NPU *n, ULONGLONG iova) {
     return n->PageTables + (5 + ((iova - IOVA_START) >> 21)) * 512 + ((iova >> 12) & 511);
 }
 NTSTATUS NpuIommuAcquire(NPU *n) {
-    if (n->PagedMemory) return STATUS_SUCCESS;
-    if (n->SmmuBytes < 0x100000 || (NpuRead(n->Smmu, 0x24) & 0x80000000u) ||
-        !(NpuRead(n->Smmu, 0x28) & 0x1000)) return STATUS_NOT_SUPPORTED;
+    if(n->PagedMemory)return STATUS_SUCCESS;
+    if(n->PageTables)return STATUS_DEVICE_BUSY;
     PPHYSICAL_MEMORY_RANGE ranges = MmGetPhysicalMemoryRanges();
     if (!ranges) return STATUS_INSUFFICIENT_RESOURCES;
     BOOLEAN conflict = FALSE;
@@ -33,20 +25,6 @@ NTSTATUS NpuIommuAcquire(NPU *n) {
     }
     ExFreePool(ranges);
     if (conflict) return STATUS_DEVICE_CONFIGURATION_ERROR;
-    BOOLEAN used[128] = { 0 };
-    ULONG streams = min(NpuRead(n->Smmu, 0x20) & 255u, 128u);
-    for (ULONG i = 0; i < streams; i++) {
-        ULONG smr = NpuRead(n->Smmu, 0x800 + i * 4), control = NpuRead(n->Smmu, 0xc00 + i * 4);
-        if ((smr & 0x80000000u) && !(control & 0x30000) && (control & 255) < 128) used[control & 255] = TRUE;
-    }
-    ULONG bank = MAXULONG, count = min(NpuRead(n->Smmu, 0x24) & 255u, 16u);
-    for (ULONG i = 0; i < count; i++) {
-        ULONG cbar = NpuRead(n->Smmu, 0x1000 + i * 4);
-        if (!used[i] && (cbar & 0x30000) == 0x10000 && ((cbar & 255) == 0 || (cbar & 255) == 255) &&
-            !(NpuRead(n->Smmu, 0x80000 + i * PAGE_SIZE) & 1) &&
-            !(NpuRead(n->Smmu, 0x80058 + i * PAGE_SIZE) & 0xc00001ffu)) { bank = i; break; }
-    }
-    if (bank == MAXULONG) return STATUS_NOT_SUPPORTED;
     PHYSICAL_ADDRESS low = { 0 }, high, boundary = { 0 }; high.QuadPart = MAXULONG;
     n->PageTables = MmAllocateContiguousMemorySpecifyCache(TABLE_BYTES, low, high, boundary, MmNonCached);
     if (!n->PageTables) return STATUS_INSUFFICIENT_RESOURCES;
@@ -59,38 +37,20 @@ NTSTATUS NpuIommuAcquire(NPU *n) {
         n->PageTables[512 + i] = iova >= IOVA_START && iova < IOVA_END ?
             (physical + (5 + ((iova - IOVA_START) >> 21)) * PAGE_SIZE) | 3 : iova | 0xe41;
     }
-    n->IommuBank = bank;
-    ULONG context = 0x80000 + bank * PAGE_SIZE;
-    const ULONG offsets[] = {0x1000 + bank * 4, 0x1800 + bank * 4, context + 4, context + 0x10, context + 0x30,
-        context + 0x20, context + 0x24, context + 0x28, context + 0x2c, context + 0x34, context + 0x38, context + 0x3c};
-    const ULONG values[] = {0x1f300, 1, 1, 0x38010 | ((NpuRead(n->Smmu, 0x28) >> 4) & 15), 0x803020,
-        (ULONG)physical, (ULONG)(physical >> 32), 0, 0, 0, 0xff44, 0};
-    for (ULONG i = 0; i < RTL_NUMBER_OF(offsets); i++) {
-        NpuWrite(n->Smmu, offsets[i], values[i]);
-        ULONG mask = offsets[i] == context + 0x10 ? 0x3801f : offsets[i] == context + 0x30 ? 0x00c0ff3f : MAXULONG;
-        if ((NpuRead(n->Smmu, offsets[i]) ^ values[i]) & mask) {
-            n->LastResult = offsets[i];
-            NpuIommuRelease(n); return STATUS_DEVICE_CONFIGURATION_ERROR;
-        }
-    }
-    KeMemoryBarrier();
-    // Poll faults; an unserviced context interrupt must not stall CDSP.
-    NpuWrite(n->Smmu, context, 0x27);
-    if ((NpuRead(n->Smmu, context) & 0x27) != 0x27) { NpuIommuRelease(n); return STATUS_DEVICE_CONFIGURATION_ERROR; }
-    NTSTATUS status = Invalidate(n);
-    if (!NT_SUCCESS(status)) return status;
-    n->PagedMemory = TRUE;
-    return STATUS_SUCCESS;
+    const QCOM_SMMU_STREAM streams[]={{0x19c1,0},{0xc21,0},{0xc01,0x40}};
+    QCOM_SMMU_REPLY reply;NTSTATUS status=QcomSmmuCreate(' UPN',physical,3,streams,&reply);
+    n->SmmuDomain=reply.domain;
+    if(!NT_SUCCESS(status)){NpuIommuRelease(n);return status;}
+    n->PagedMemory=TRUE;return STATUS_SUCCESS;
 }
 VOID NpuIommuRelease(NPU *n) {
-    if (!n->PageTables || NpuBusy(n)) return;
-    ULONG context = 0x80000 + n->IommuBank * PAGE_SIZE;
-    NpuWrite(n->Smmu, context, 0);
-    if (NpuRead(n->Smmu, context) & 1 || !NT_SUCCESS(Invalidate(n))) return;
-    NpuWrite(n->Smmu, context + 0x20, 0);
-    NpuWrite(n->Smmu, context + 0x24, 0);
-    MmFreeContiguousMemorySpecifyCache(n->PageTables, TABLE_BYTES, MmNonCached);
-    n->PageTables = NULL; n->PagedMemory = FALSE;
+    if(!n->PageTables||NpuBusy(n))return;
+    if(n->SmmuDomain) {
+        if(!NT_SUCCESS(QcomSmmuDomain(' UPN',n->SmmuDomain,QCOM_SMMU_RELEASE,0)))return;
+        n->SmmuDomain=0;
+    }
+    MmFreeContiguousMemorySpecifyCache(n->PageTables,TABLE_BYTES,MmNonCached);
+    n->PageTables=NULL;n->PagedMemory=FALSE;
 }
 NTSTATUS NpuIommuMap(NPU *n, NPU_ALLOCATION *a) {
     if (!n->PagedMemory || !a->Paged || !a->Mdl) return STATUS_INVALID_DEVICE_STATE;

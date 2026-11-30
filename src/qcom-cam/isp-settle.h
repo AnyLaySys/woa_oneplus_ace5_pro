@@ -8,17 +8,19 @@
    across exposures. Slot2/3 match the existing MDL's 256-byte displacement. */
 static inline BOOLEAN CamIspFdFrameLayout(CAM_ISP_NV12_OUTPUT *layout,
     const QCAM_ISP_FD_STATE *state,ULONG frame,ULONG *offset) {
-    if(!layout||!state||!offset||(state->BufferOffset!=0&&state->BufferOffset!=128&&state->BufferOffset!=256)||
+    if(!layout||!state||!offset||(state->BufferOffset!=0&&state->BufferOffset!=128&&state->BufferOffset!=256&&
+       !(state->Profile==47&&!state->WarmupFrames&&state->BufferOffset==QCAM_FRAME_BYTES*3+256))||
        (state->WarmupFrames!=0&&state->WarmupFrames!=3)||
        frame>state->WarmupFrames||(state->WarmupFrames&&
-       (state->Profile!=33||state->BufferOffset||state->Width!=1280||state->Height!=720)))return FALSE;
+       ((state->Profile!=33&&state->Profile!=47)||state->BufferOffset||state->Width!=1280||state->Height!=720)))return FALSE;
     ULONG displacement=frame<state->WarmupFrames?
         QCAM_FRAME_BYTES*(frame+1)+(frame?256u:0u):0;
     if(displacement>QCAM_ARENA_BYTES-4096-state->BufferOffset||
        QCAM_FRAME_BYTES>QCAM_ARENA_BYTES-4096-state->BufferOffset-displacement)return FALSE;
+    ULONG capacity=state->BufferOffset>256?QCAM_FRAME_BYTES:QCAM_FRAME_BYTES-state->BufferOffset;
     ULONGLONG address=state->Address+displacement;
-    if(address<state->Address||!CamIspNv12Output(layout,state->Width,state->Height,
-       address,QCAM_FRAME_BYTES-state->BufferOffset)||layout->Bytes!=state->ImageBytes||layout->Stride!=state->Stride)return FALSE;
+    if(address<state->Address||!(state->Profile==43?CamIspNv12PaddedOutput(layout,state->Width,state->Height,address,capacity):CamIspNv12Output(layout,state->Width,state->Height,
+       address,capacity))||layout->Bytes!=state->ImageBytes||layout->Stride!=state->Stride)return FALSE;
     *offset=state->BufferOffset+displacement;
     return TRUE;
 }

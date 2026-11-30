@@ -98,7 +98,6 @@ NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
         high.QuadPart = 0xffffffffULL;
         c->Data = MmAllocateContiguousMemorySpecifyCache(RPC_SIZE, low, high, boundary, MmNonCached);
         if (!c->Data) {
-            SiaDspMemoryRelease(FALSE);
             status = STATUS_INSUFFICIENT_RESOURCES;
             goto reset;
         }
@@ -392,7 +391,6 @@ static VOID RpcStop(PSIA_DEVICE d) {
             c->File = NULL;
             MmFreeContiguousMemorySpecifyCache(c->Data, RPC_SIZE, MmNonCached);
             c->Data = NULL;
-            SiaDspMemoryRelease(FALSE);
         } else d->RetainedDma = TRUE;
     }
     KeReleaseMutex(&Rpc.Lock, FALSE);

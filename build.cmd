@@ -11,6 +11,7 @@ if /i "%~1"=="ollama" goto build_ollama
 if /i "%~1"=="sdcpp" goto build_sdcpp
 set "NAME=%~1"
 set "TARGET="
+if /i "%NAME%"=="qcom-smmu" (set "NAME=qcom-smmu"& set "TARGET=qcom_smmu")
 if /i "%NAME%"=="syna-touch" (set "NAME=syna-touch"& set "TARGET=syna_touch")
 if /i "%NAME%"=="qcom-audio" (set "NAME=qcom-audio"& set "TARGET=sia9177")
 if /i "%NAME%"=="qcom-bt" (set "NAME=qcom-bt"& set "TARGET=qcom_bt")
@@ -27,6 +28,8 @@ if /i "%NAME%"=="ir-remote" (set "NAME=ir-remote"& set "TARGET=ir_remote")
 if /i "%NAME%"=="qcom-cam" (set "NAME=qcom-cam"& set "TARGET=qcom_cam")
 if /i "%NAME%"=="qcom-gpu" (set "NAME=qcom-gpu"& set "TARGET=qcom_gpu")
 if /i "%NAME%"=="qcom-npu" (set "NAME=qcom-npu"& set "TARGET=qcom_npu")
+if /i "%NAME%"=="qcom-modem" (set "NAME=qcom-modem"& set "TARGET=qcom_modem")
+if /i "%NAME%"=="qcom-wwan" (set "NAME=qcom-wwan"& set "TARGET=qcom_wwan")
 if not defined TARGET goto invalid
 set "APP_PACKAGE="
 if /i "%NAME%"=="ir-remote" set "APP_PACKAGE=1"
@@ -58,7 +61,6 @@ if not "%PROJECT_COUNT%"=="1" (
 )
 set "DST=%ROOT%\out\drv\%NAME%"
 if defined APP_PACKAGE set "DST=%ROOT%\out\app\%NAME%"
-if /i "%NAME%"=="qcom-npu" set "DST=%ROOT%\out\qcom-npu\driver\package"
 set "WORK=%ROOT%\out\%NAME%\ARM64\Release"
 if /i "%NAME%"=="qcom-npu" set "WORK=%ROOT%\out\qcom-npu\driver\build\ARM64\Release"
 set "BIN=%WORK%\bin"
@@ -72,7 +74,9 @@ if defined WOA_SIGN_CERT set "CERT=%WOA_SIGN_CERT%"
 if not exist "%MSB%" exit /b 1
 if not exist "%DST%" mkdir "%DST%"
 if not exist "%WORK%\obj" mkdir "%WORK%\obj"
-call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x64 >nul 2>&1
+set "VCARCH=x64"
+if /i "%NAME%"=="qcom-modem" set "VCARCH=x64_arm64"
+call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" %VCARCH% >nul 2>&1
 if errorlevel 1 exit /b 1
 if /i "%NAME%"=="qcom-npu" (
   call :run_npu_build prepare
@@ -89,7 +93,7 @@ if defined GPU_PACKAGE call :build_gpu_renderer
 if errorlevel 1 exit /b 1
 if defined GPU_PACKAGE (
   if not exist "%BIN%" mkdir "%BIN%"
-  for %%F in (a830_umd.dll a830_umd_arm64.dll a830_umd_x64.dll a830_encoder.dll a830_encoder_arm64.dll a830_encoder_x64.dll a830_decoder.dll a830_decoder_arm64.dll a830_decoder_x64.dll a830_gl.dll a830_gl_x64.dll vulkan_freedreno.dll vulkan_freedreno_x64.dll freedreno_icd.json freedreno_icd_x64.json msvcp140.dll vcruntime140.dll) do (
+  for %%F in (a830_umd.dll a830_umd_arm64.dll a830_umd_x64.dll a830_encoder.dll a830_encoder_arm64.dll a830_encoder_x64.dll a830_decoder.dll a830_decoder_arm64.dll a830_decoder_x64.dll a830_gl.dll a830_gl_arm64.dll a830_gl_x64.dll vulkan_freedreno.dll vulkan_freedreno_x64.dll freedreno_icd.json freedreno_icd_x64.json msvcp140.dll vcruntime140.dll) do (
     if not exist "%GPU_RENDER_PACKAGE%\%%F" (
       echo ERROR GPU renderer output is missing: %GPU_RENDER_PACKAGE%\%%F
       exit /b 1
@@ -100,6 +104,11 @@ if defined GPU_PACKAGE (
   copy /y "%ROOT%\fw\gpu\gen80000_zap.mbn" "%BIN%\gen80000_zap.mbn" >nul
   if errorlevel 1 exit /b 1
   copy /y "%ROOT%\fw\gpu\vpu35_4v.mbn" "%BIN%\vpu35_4v.mbn" >nul
+  if errorlevel 1 exit /b 1
+)
+if /i "%NAME%"=="qcom-modem" (
+  if not exist "%BIN%" mkdir "%BIN%"
+  call :build_modem_tools
   if errorlevel 1 exit /b 1
 )
 "%MSB%" "%PROJECT%" /t:Rebuild /p:Configuration=Release /p:Platform=ARM64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:OutDir="%BIN%/" /p:IntDir="%WORK%\obj/" /p:SkipPackageVerification=true /p:SignMode=Off /v:minimal
@@ -113,7 +122,11 @@ if not defined APP_PACKAGE (
   if errorlevel 1 exit /b 1
 )
 if defined GPU_PACKAGE (
-  for %%F in (a830_umd.dll a830_umd_arm64.dll a830_umd_x64.dll a830_encoder.dll a830_encoder_arm64.dll a830_encoder_x64.dll a830_decoder.dll a830_decoder_arm64.dll a830_decoder_x64.dll a830_gl.dll a830_gl_x64.dll vulkan_freedreno.dll vulkan_freedreno_x64.dll) do (
+  for %%F in (d3d12.dll qcom_d3d12_arm64.dll qcom_d3d12_x64.dll qcom_d3d12core_arm64.dll qcom_d3d12core_x64.dll qcom_dxgi_arm64.dll qcom_dxgi_x64.dll) do (
+    "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\%%F"
+    if errorlevel 1 exit /b 1
+  )
+  for %%F in (a830_umd.dll a830_umd_arm64.dll a830_umd_x64.dll a830_encoder.dll a830_encoder_arm64.dll a830_encoder_x64.dll a830_decoder.dll a830_decoder_arm64.dll a830_decoder_x64.dll a830_gl.dll a830_gl_arm64.dll a830_gl_x64.dll vulkan_freedreno.dll vulkan_freedreno_x64.dll) do (
     copy /y "%BIN%\%%F" "%DST%\%%F" >nul
     if errorlevel 1 exit /b 1
     "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\%%F"
@@ -121,6 +134,14 @@ if defined GPU_PACKAGE (
   )
   for %%F in (freedreno_icd.json freedreno_icd_x64.json msvcp140.dll vcruntime140.dll gen80000_zap.mbn vpu35_4v.mbn) do (
     copy /y "%BIN%\%%F" "%DST%\%%F" >nul
+    if errorlevel 1 exit /b 1
+  )
+)
+if /i "%NAME%"=="qcom-modem" (
+  for %%F in (qcom_modem_service.exe qcom_modem_collector.exe) do (
+    copy /y "%BIN%\%%F" "%DST%\%%F" >nul
+    if errorlevel 1 exit /b 1
+    "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\%%F"
     if errorlevel 1 exit /b 1
   )
 )
@@ -133,14 +154,6 @@ if /i "%NAME%"=="qcom-cam" (
     if errorlevel 1 exit /b 1
   )
   "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_cam_video.sys"
-  if errorlevel 1 exit /b 1
-  copy /y "%BIN%\qcom_cam_check.exe" "%DST%\qcom_cam_check.exe" >nul
-  if errorlevel 1 exit /b 1
-  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_cam_check.exe"
-  if errorlevel 1 exit /b 1
-  copy /y "%BIN%\qcom_cam_capture.exe" "%DST%\qcom_cam_capture.exe" >nul
-  if errorlevel 1 exit /b 1
-  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_cam_capture.exe"
   if errorlevel 1 exit /b 1
 )
 
@@ -274,7 +287,7 @@ echo APP=%SDCPP_DST%
 exit /b 0
 
 :build_all
-for %%D in (syna-touch qcom-audio qcom-bt qcom-wlan ti-batt qcom-cpupwr qcom-keys qcom-sensors nxp-nfc jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu) do (
+for %%D in (qcom-smmu syna-touch qcom-audio qcom-bt qcom-wlan ti-batt qcom-cpupwr qcom-keys qcom-sensors nxp-nfc jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-modem qcom-wwan) do (
   echo.
   echo Building %%D...
   call "%~f0" %%D
@@ -406,8 +419,26 @@ echo ERROR invalid target or arguments
 call :help
 exit /b 2
 
+:build_modem_tools
+set "MODEM_COMMON=proto qtee_proto qtee_svc ims_dcm ims_dcm_svc wms voice phone_ipc_proto phone_ipc mbim mbim_bridge"
+pushd "%WORK%\obj"
+if errorlevel 1 exit /b 1
+for %%F in (%MODEM_COMMON% service collector) do (
+  cl /nologo /c /O1 /Oi /MT /GS /std:c17 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0a00 /Fo"um_%%F.obj" "%SRC%\%%F.c"
+  if errorlevel 1 (popd & exit /b 1)
+)
+set "MODEM_OBJS="
+for %%F in (%MODEM_COMMON%) do call set "MODEM_OBJS=%%MODEM_OBJS%% um_%%F.obj"
+link /nologo /machine:arm64 /subsystem:console /dynamicbase /nxcompat /opt:ref /out:"%BIN%\qcom_modem_service.exe" %MODEM_OBJS% um_service.obj kernel32.lib advapi32.lib
+if errorlevel 1 (popd & exit /b 1)
+link /nologo /machine:arm64 /subsystem:console /dynamicbase /nxcompat /opt:ref /out:"%BIN%\qcom_modem_collector.exe" %MODEM_OBJS% um_collector.obj kernel32.lib advapi32.lib
+set "MODEM_RESULT=%errorlevel%"
+popd
+exit /b %MODEM_RESULT%
+
 :help
 echo Usage: build.cmd all
+echo        build.cmd qcom-smmu
 echo        build.cmd syna-touch
 echo        build.cmd qcom-audio
 echo        build.cmd qcom-bt
@@ -424,14 +455,16 @@ echo        build.cmd ir-remote
 echo        build.cmd qcom-cam
 echo        build.cmd qcom-gpu
 echo        build.cmd qcom-npu
+echo        build.cmd qcom-modem
+echo        build.cmd qcom-wwan
 echo        build.cmd ollama
 echo        build.cmd sdcpp
 echo        build.cmd install-fw -WindowsDirectory "W:\Windows" [-BluetoothAddress "XX:XX:XX:XX:XX:XX"] [-WhatIf] [-Force]
 echo all builds every driver.
 echo qcom-charge builds qcom-audio with autonomous kernel charging.
-echo qcom-gpu builds the Qualcomm Adreno 830 desktop driver, renderer and signed package.
+echo qcom-gpu builds one signed package with the Adreno 830 driver, renderer and D3D12 runtime.
 echo GPU builds use WSL Ubuntu-26.10 by default. Set WOA_WSL_DISTRO to override it.
-echo Firmware copy requires an explicit WindowsDirectory. Existing files require -Force.
+echo Firmware and D3D12 runtime copy requires an explicit WindowsDirectory. Existing files require -Force.
 echo Windows targets require a valid existing Bluetooth address.bin or -BluetoothAddress.
 exit /b 0
 
@@ -877,7 +910,7 @@ def build_sdcpp():
 def package_winml():
     HERE = NPU / 'ep'
     KIT = Path('/mnt/c/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64')
-    package = ROOT / 'out/qcom-npu/driver/package'
+    package = ROOT / 'out/drv/qcom-npu'
     stage = ROOT / 'out/qcom-npu/driver/build/winml'
     (stage / 'EP').mkdir(parents=True, exist_ok=True)
     version = re.search(r'DriverVer=[^,]+,([\d.]+)', (HERE.parent / 'kmdf/qcom_npu.inx').read_text()).group(1)
@@ -976,12 +1009,11 @@ vulkan = source / 'src/freedreno/vulkan'
 for name in ['tu_knl_windows.cc', 'tu_wsi_windows.cc', 'tu_wsi_windows.h', 'a830_composition.h']:
     copy(local / name, vulkan / name)
 abi = (root / 'src/qcom-gpu/wddm/abi.h').read_text().replace('#include "../uapi.h"', '#include "qcom_gpu_uapi.h"')
-for backend in [vulkan, source / 'src/freedreno/drm']:
-    for name in ['a830_windows.h', 'a830_host.h', 'a830_completion.h']:
-        copy(local / name, backend / name)
-    copy(root / 'src/qcom-gpu/uapi.h', backend / 'qcom_gpu_uapi.h')
-    write(backend / 'a830_wddm_abi.h', abi)
-copy(local / 'fd_windows.c', source / 'src/freedreno/drm/fd_windows.c')
+for name in ['a830_windows.h', 'a830_host.h', 'a830_completion.h']:
+    copy(local / name, vulkan / name)
+copy(root / 'src/qcom-gpu/uapi.h', vulkan / 'qcom_gpu_uapi.h')
+write(vulkan / 'a830_wddm_abi.h', abi)
+copy(local / 'qcom_vulkan.h', source / 'src/gallium/drivers/zink/qcom_vulkan.h')
 
 toolchain = json.loads((output / 'toolchain.json').read_text())
 def linux_path(path):
@@ -1022,7 +1054,7 @@ cpp_link_args = {link!r}
 options = [
     '--buildtype=release', '--wrap-mode=nofallback', '--force-fallback-for=zlib,DirectX-Headers',
     '-Dplatforms=windows', '-Dvulkan-drivers=freedreno', '-Dfreedreno-kmds=windows',
-    '-Dgallium-drivers=freedreno', '-Dgallium-wgl-dll-name=a830_gl', '-Dllvm=disabled', '-Dglx=disabled', '-Degl=disabled',
+    '-Dgallium-drivers=zink', '-Dgallium-wgl-dll-name=a830_gl_arm64', '-Dllvm=disabled', '-Dglx=disabled', '-Degl=disabled',
     '-Dgbm=disabled', '-Dgles1=disabled', '-Dgles2=disabled', '-Dopengl=true',
     '-Dshader-cache=disabled', '-Dexpat=disabled', '-Dzlib=enabled', '-Dzstd=disabled',
     '-Dbuild-tests=false', '-Dspirv-tools=disabled', '-Dtools=[]', '-Ddefault_library=static',
@@ -1036,11 +1068,11 @@ def build_mesa(directory, cross_file, config, *targets):
     run('ninja', '-C', directory, '-j', min(os.cpu_count() or 1, 8), *targets)
 
 
-build_mesa(build, cross, options, 'src/freedreno/vulkan/vulkan_freedreno.dll', 'src/gallium/targets/wgl/a830_gl.dll')
+build_mesa(build, cross, options, 'src/freedreno/vulkan/vulkan_freedreno.dll', 'src/gallium/targets/wgl/a830_gl_arm64.dll')
 package.mkdir(parents=True, exist_ok=True)
 turnip = build / 'src/freedreno/vulkan/vulkan_freedreno.dll'
 copy(turnip, package / turnip.name)
-opengl = build / 'src/gallium/targets/wgl/a830_gl.dll'
+opengl = build / 'src/gallium/targets/wgl/a830_gl_arm64.dll'
 copy(opengl, package / opengl.name)
 crt = linux_path(toolchain['redist']) / 'arm64/Microsoft.VC145.CRT'
 queue, seen = [turnip, opengl], set()
@@ -1066,21 +1098,25 @@ if not shader_source.exists():
     with tarfile.open(archive) as archive_file:
         archive_file.extractall(output, filter='data')
 umd = local / 'umd'
-def build_forwarder(directory, target, definitions):
+def build_forwarder(directory, target, definitions, native=None):
     directory.mkdir(parents=True, exist_ok=True)
     objects = []
     for arch, triple, machine in [('arm64', 'aarch64', 'arm64'), ('x64', 'arm64ec', 'x64')]:
         definition = directory / (arch + '.def')
         write(definition, definitions[arch])
         obj = directory / (arch + '.obj')
+        source = native if arch == 'arm64' else None
+        options = ['/O2', '/std:c++17', '/W4', '/WX'] if source else []
         run(*[arg.replace('aarch64-pc-windows-msvc', triple + '-pc-windows-msvc') for arg in compiler],
-            '/c', '/Zl', '/GS-', '/Fo' + str(obj), local / 'd3d12_forward.c')
-        library = directory / (arch + '.lib')
-        run('lld-link', '/lib', '/machine:' + machine, '/def:' + str(definition), '/out:' + str(library))
-        objects += [obj, library]
+            '/c', '/Zl', '/GS-', *options, '/Fo' + str(obj), local / (source or 'd3d12_forward.c'))
+        objects.append(obj)
+        if not source:
+            library = directory / (arch + '.lib')
+            run('lld-link', '/lib', '/machine:' + machine, '/def:' + str(definition), '/out:' + str(library))
+            objects.append(library)
     run('lld-link', '/dll', '/noentry', '/nodefaultlib', '/machine:arm64x',
         '/defarm64native:' + str(directory / 'arm64.def'), '/def:' + str(directory / 'x64.def'),
-        *objects, '/out:' + str(target), '/implib:' + str(directory / 'forward.lib'))
+        *objects, *(link + ['kernel32.lib'] if native else []), '/out:' + str(target), '/implib:' + str(directory / 'forward.lib'))
 
 
 def build_umd(arch, compiler, link):
@@ -1166,9 +1202,9 @@ build_codec('decoder', 'arm64', compiler, link)
 copy(shader_source / 'COPYING', package / 'COPYING.vkd3d')
 cross_x64 = output / 'cross-x64.ini'
 write(cross_x64, cross.read_text().replace('aarch64', 'x86_64').replace("'arm64'", "'x86_64'").replace('/arm64', '/x64'))
-options_x64 = [option.replace('a830_gl', 'a830_gl_x64') for option in options] + ['-Db_vscrt=mt']
+options_x64 = [option.replace('a830_gl_arm64', 'a830_gl_x64') for option in options] + ['-Db_vscrt=mt']
 build_x64 = output / 'x64'
-build_mesa(build_x64, cross_x64, options_x64, 'src/freedreno/vulkan/vulkan_freedreno.dll', 'src/gallium/targets/wgl/a830_gl_x64.dll', 'src/gallium/targets/libgl-gdi/opengl32.dll')
+build_mesa(build_x64, cross_x64, options_x64, 'src/freedreno/vulkan/vulkan_freedreno.dll', 'src/gallium/targets/wgl/a830_gl_x64.dll')
 build_umd('x64', [arg.replace('aarch64', 'x86_64') for arg in compiler],
              [arg.replace('/arm64', '/x64') for arg in link])
 for codec in ['encoder', 'decoder']:
@@ -1177,11 +1213,18 @@ for codec in ['encoder', 'decoder']:
 build_forwarder(output / 'umd-forwarder', package / 'a830_umd.dll', {
     arch: 'EXPORTS\n' + ''.join(name + '=a830_umd_' + arch + '.' + name + '\n'
         for name in ['OpenAdapter10', 'OpenAdapter10_2']) for arch in ['arm64', 'x64']})
-for codec in ['encoder', 'decoder']:
-    build_forwarder(output / (codec + '-forwarder'), package / ('a830_' + codec + '.dll'), {
-        arch: 'EXPORTS\n' + ''.join(name + '=a830_' + codec + '_' + arch + '.' + name + '\n'
-            for name in ['DllGetClassObject', 'DllCanUnloadNow']) for arch in ['arm64', 'x64']})
+build_forwarder(output / 'encoder-forwarder', package / 'a830_encoder.dll', {
+    arch: 'EXPORTS\n' + ''.join(name + '=a830_encoder_' + arch + '.' + name + '\n'
+        for name in ['DllGetClassObject', 'DllCanUnloadNow']) for arch in ['arm64', 'x64']})
+build_forwarder(output / 'decoder-forwarder', package / 'a830_decoder.dll', {
+    arch: 'EXPORTS\n' + ''.join(name + ('=a830_decoder_x64.' + name if arch == 'x64' else '') + '\n'
+        for name in ['DllGetClassObject', 'DllCanUnloadNow']) for arch in ['arm64', 'x64']}, 'decoder-forward.cpp')
 copy(build_x64 / 'src/gallium/targets/wgl/a830_gl_x64.dll', package / 'a830_gl_x64.dll')
+build_forwarder(output / 'gl-forwarder', package / 'a830_gl.dll', {
+    arch: 'EXPORTS\n' + ''.join(name + '=a830_gl_' + arch + '.' + name + '\n'
+        for name in re.findall(r'^  Name: (.+)$', subprocess.check_output([
+            'llvm-readobj', '--coff-exports', str(package / ('a830_gl_' + arch + '.dll'))], text=True), re.M))
+    for arch in ['arm64', 'x64']})
 copy(build_x64 / 'src/freedreno/vulkan/vulkan_freedreno.dll', package / 'vulkan_freedreno_x64.dll')
 write(package / 'freedreno_icd_x64.json', (package / 'freedreno_icd.json').read_text().replace('vulkan_freedreno.dll', 'vulkan_freedreno_x64.dll'))
 def patched_source(name, repository, tag, revision, patch):
@@ -1213,7 +1256,7 @@ widl = ['x86_64-w64-mingw32-widl', '-I/usr/share/mingw-w64/include']
 c_args = ['/DNOMINMAX', '/DVKD3D_NO_DEBUG_MESSAGES', '/clang:-Wno-incompatible-pointer-types']
 cpp_args = ['/EHsc', '/DVKD3D_NO_DEBUG_MESSAGES']
 """)
-destination = root / 'out/drv/qcom-d3d12'
+destination = root / 'out/drv/qcom-gpu'
 destination.mkdir(parents=True, exist_ok=True)
 for arch, config in [('arm64', cross), ('x64', cross_x64)]:
     directory = output / ('vkd3d-proton-' + arch)
@@ -1258,16 +1301,14 @@ for arch in ['arm64', 'x64']:
             ' @' + str(ordinal) + ('' if name else ' NONAME'))
     definitions[arch] = 'EXPORTS\n' + '\n'.join(entries) + '\n'
 build_forwarder(forwarder, destination / 'd3d12.dll', definitions)
-copy(local / 'install-d3d12.ps1', destination / 'install-d3d12.ps1')
-copy(local / 'install-composition.ps1', destination / 'install-composition.ps1')
-for name in ['vulkan_freedreno.dll', 'vulkan_freedreno_x64.dll']:
+for name in ['LICENSE.Mesa', 'COPYING.vkd3d']:
     copy(package / name, destination / name)
 for name, path in [('vkd3d', d3d12_source / 'LICENSE'), ('dxvk', dxgi_source / 'LICENSE'),
     ('dxil-spirv', d3d12_source / 'subprojects/dxil-spirv/LICENSE.MIT'),
     ('dxbc-spirv', d3d12_source / 'subprojects/dxil-spirv/subprojects/dxbc-spirv/LICENSE'),
     ('SPIRV-Cross', d3d12_source / 'subprojects/dxil-spirv/third_party/SPIRV-Cross/LICENSE'),
     ('libdisplay-info', dxgi_source / 'subprojects/libdisplay-info/LICENSE')]:
-    copy(path, root / 'out/drv/qcom-d3d12' / ('LICENSE.' + name))
+    copy(path, destination / ('LICENSE.' + name))
 print('GPU_RENDERER=' + str(package))
 #</GPU-BUILD>
 
@@ -1282,70 +1323,66 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath($env:WOA_ROOT).TrimEnd('\')
 $firmwareRoot = [IO.Path]::GetFullPath((Join-Path $projectRoot 'fw')).TrimEnd('\') + '\'
 if (-not $WindowsDirectory) { throw 'Specify WindowsDirectory' }
-function Resolve-TargetRoot([string]$Path) {
-    if (-not [IO.Path]::IsPathRooted($Path)) { throw 'Target paths must be absolute' }
-    $full = [IO.Path]::GetFullPath($Path).TrimEnd('\') + '\'
-    if (-not (Test-Path -LiteralPath $full -PathType Container)) { throw "Target root is missing: $full" }
-    if ($full.TrimEnd('\') -ieq $projectRoot -or $full.StartsWith($firmwareRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Target cannot be the source repository or fw directory' }
-    $cursor = Get-Item -LiteralPath $full -Force
-    while ($null -ne $cursor) {
-        if ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Target cannot traverse reparse points' }
-        $cursor = $cursor.Parent
-    }
-    return $full
+if (-not [IO.Path]::IsPathRooted($WindowsDirectory)) { throw 'Target paths must be absolute' }
+$windowsRoot = [IO.Path]::GetFullPath($WindowsDirectory).TrimEnd('\') + '\'
+if (-not (Test-Path -LiteralPath $windowsRoot -PathType Container)) { throw "Target root is missing: $windowsRoot" }
+if ($windowsRoot.TrimEnd('\') -ieq $projectRoot -or $windowsRoot.StartsWith($firmwareRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Target cannot be the source repository or fw directory' }
+$cursor = Get-Item -LiteralPath $windowsRoot -Force
+while ($null -ne $cursor) {
+    if ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Target cannot traverse reparse points' }
+    $cursor = $cursor.Parent
 }
-$windowsRoot = $null
-if ($WindowsDirectory) {
-    $windowsRoot = Resolve-TargetRoot $WindowsDirectory
-    $stream = [IO.File]::OpenRead((Join-Path $windowsRoot 'System32\ntoskrnl.exe'))
-    $reader = New-Object IO.BinaryReader($stream)
-    try {
-        if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Invalid target Windows kernel' }
-        $stream.Position = 0x3C
-        $offset = $reader.ReadInt32()
-        if ($offset -lt 0x40 -or $offset -gt $stream.Length - 6) { throw 'Invalid target PE header' }
-        $stream.Position = $offset
-        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xAA64) { throw 'Target Windows must be ARM64; do not target the x64 development PC' }
-    } finally { $reader.Dispose(); $stream.Dispose() }
-}
+$stream = [IO.File]::OpenRead((Join-Path $windowsRoot 'System32\ntoskrnl.exe'))
+$reader = New-Object IO.BinaryReader($stream)
+try {
+    if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Invalid target Windows kernel' }
+    $stream.Position = 0x3C
+    $offset = $reader.ReadInt32()
+    if ($offset -lt 0x40 -or $offset -gt $stream.Length - 6) { throw 'Invalid target PE header' }
+    $stream.Position = $offset
+    if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xAA64) { throw 'Target Windows must be ARM64; do not target the x64 development PC' }
+} finally { $reader.Dispose() }
 $payloads = @()
-if ($windowsRoot) {
-    foreach ($name in @('gen80000_gmu.bin','gen80000_sqe.fw','gen80000_aqe.fw')) {
-        $payloads += [pscustomobject]@{ Source = (Join-Path $firmwareRoot ('gpu\' + $name)); Root = $windowsRoot; Relative = ('System32\drivers\qcom-gpu\' + $name) }
-    }
-    $payloads += [pscustomobject]@{ Source = (Join-Path $firmwareRoot 'sia9177\replay.bin'); Root = $windowsRoot; Relative = 'System32\drivers\sia9177\replay.bin' }
-    $payloads += [pscustomobject]@{ Source = (Join-Path $firmwareRoot 'wcd9395\replay.bin'); Root = $windowsRoot; Relative = 'System32\drivers\wcd9395\replay.bin' }
-    foreach ($name in @('amss.bin','m3.bin','board.bin','regdb.bin','tmel.bin','aux_ucode.bin','qdss_trace_config.bin')) {
-        $payloads += [pscustomobject]@{ Source = (Join-Path $firmwareRoot ('wcn7861\' + $name)); Root = $windowsRoot; Relative = ('System32\drivers\wcn7861\' + $name) }
-    }
+foreach ($name in @('gen80000_gmu.bin','gen80000_sqe.fw','gen80000_aqe.fw')) {
+    $payloads += [pscustomobject]@{ Source = (Join-Path $firmwareRoot ('gpu\' + $name)); Relative = ('System32\drivers\qcom-gpu\' + $name) }
 }
-if ($windowsRoot) {
-    foreach ($name in @('brhperifw20.mbn','brhperinv20.bin','tmel_peach_20.elf','brhbtfw20.mbn','brhbtnv20.bin')) {
-        $payloads += [pscustomobject]@{ Source = (Join-Path $firmwareRoot ('wcn7861-bt\' + $name)); Root = $windowsRoot; Relative = ('System32\drivers\wcn7861-bt\' + $name) }
-    }
+$payloads += [pscustomobject]@{ Source = (Join-Path $firmwareRoot 'sia9177\replay.bin'); Relative = 'System32\drivers\sia9177\replay.bin' }
+$payloads += [pscustomobject]@{ Source = (Join-Path $firmwareRoot 'wcd9395\replay.bin'); Relative = 'System32\drivers\wcd9395\replay.bin' }
+foreach ($name in @('amss.bin','m3.bin','board.bin','regdb.bin','tmel.bin','aux_ucode.bin','qdss_trace_config.bin')) {
+    $payloads += [pscustomobject]@{ Source = (Join-Path $firmwareRoot ('wcn7861\' + $name)); Relative = ('System32\drivers\wcn7861\' + $name) }
 }
-if ($BluetoothAddress -and -not $windowsRoot) { throw 'BluetoothAddress requires WindowsDirectory' }
-if ($windowsRoot) {
-    $btAddressPath = 'System32\drivers\wcn7861-bt\address.bin'
-    if ($BluetoothAddress) {
-        if ($BluetoothAddress -notmatch '^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$') { throw 'BluetoothAddress must contain six hexadecimal bytes separated by colons' }
-        [byte[]]$address = @($BluetoothAddress.Split(':') | ForEach-Object { [Convert]::ToByte($_, 16) })
-        if (@($address | Where-Object { $_ -ne 0 }).Count -eq 0 -or @($address | Where-Object { $_ -ne 255 }).Count -eq 0) { throw 'Invalid Bluetooth address' }
-        [Array]::Reverse($address)
-        $payloads += [pscustomobject]@{ Bytes = $address; Root = $windowsRoot; Relative = $btAddressPath }
-    } else {
-        $payloads += [pscustomobject]@{ Preserve = $true; Root = $windowsRoot; Relative = $btAddressPath }
-    }
+foreach ($name in @('brhperifw20.mbn','brhperinv20.bin','tmel_peach_20.elf','brhbtfw20.mbn','brhbtnv20.bin')) {
+    $payloads += [pscustomobject]@{ Source = (Join-Path $firmwareRoot ('wcn7861-bt\' + $name)); Relative = ('System32\drivers\wcn7861-bt\' + $name) }
+}
+$btAddressPath = 'System32\drivers\wcn7861-bt\address.bin'
+if ($BluetoothAddress) {
+    if ($BluetoothAddress -notmatch '^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$') { throw 'BluetoothAddress must contain six hexadecimal bytes separated by colons' }
+    [byte[]]$address = @($BluetoothAddress.Split(':') | ForEach-Object { [Convert]::ToByte($_, 16) })
+    if (@($address | Where-Object { $_ -ne 0 }).Count -eq 0 -or @($address | Where-Object { $_ -ne 255 }).Count -eq 0) { throw 'Invalid Bluetooth address' }
+    [Array]::Reverse($address)
+    $payloads += [pscustomobject]@{ Bytes = $address; Relative = $btAddressPath }
+} else {
+    $payloads += [pscustomobject]@{ Preserve = $true; Relative = $btAddressPath }
+}
+$runtimeRoot = Join-Path $projectRoot 'out\drv\qcom-gpu'
+$d3d12 = Join-Path $windowsRoot 'System32\d3d12.dll'
+$original = Join-Path $windowsRoot 'System32\qcom_d3d12_system.dll'
+if (-not (Test-Path -LiteralPath $original)) {
+    if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($d3d12)).Contains('qcom_d3d12_system')) { throw 'The original Windows D3D12 runtime is missing' }
+    $payloads += [pscustomobject]@{ Source = $d3d12; Relative = 'System32\qcom_d3d12_system.dll' }
+}
+foreach ($name in @('qcom_d3d12_arm64.dll','qcom_d3d12core_arm64.dll','qcom_dxgi_arm64.dll','qcom_d3d12_x64.dll','qcom_d3d12core_x64.dll','qcom_dxgi_x64.dll','d3d12.dll')) {
+    $payloads += [pscustomobject]@{ Source = (Join-Path $runtimeRoot $name); Relative = ('System32\' + $name) }
 }
 $plan = @()
 foreach ($file in $payloads) {
     $source = $null
     if (-not $file.Bytes -and -not $file.Preserve) {
         $source = Get-Item -LiteralPath $file.Source -Force
-        if ($source.PSIsContainer -or ($source.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Firmware input must be a regular file' }
+        if ($source.PSIsContainer -or ($source.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Input must be a regular file' }
     }
-    $target = [IO.Path]::GetFullPath((Join-Path $file.Root $file.Relative))
-    if (-not $target.StartsWith($file.Root, [StringComparison]::OrdinalIgnoreCase)) { throw 'Destination escapes target root' }
+    $target = [IO.Path]::GetFullPath((Join-Path $windowsRoot $file.Relative))
+    if (-not $target.StartsWith($windowsRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Destination escapes target root' }
     $cursor = [IO.Path]::GetDirectoryName($target)
     while (-not (Test-Path -LiteralPath $cursor)) { $cursor = [IO.Path]::GetDirectoryName($cursor) }
     $parent = Get-Item -LiteralPath $cursor -Force
@@ -1370,13 +1407,16 @@ foreach ($file in $payloads) {
 }
 $copied = 0
 foreach ($file in $plan) {
-    if ($PSCmdlet.ShouldProcess($file.Target, 'Copy device firmware')) {
+    if ($PSCmdlet.ShouldProcess($file.Target, 'Copy device runtime files')) {
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file.Target)) | Out-Null
         if ($file.Bytes) { [IO.File]::WriteAllBytes($file.Target, $file.Bytes) }
+        elseif ($file.Target -eq $d3d12 -and (Test-Path -LiteralPath $file.Target)) {
+            & robocopy.exe ([IO.Path]::GetDirectoryName($file.Source)) ([IO.Path]::GetDirectoryName($file.Target)) ([IO.Path]::GetFileName($file.Target)) /B /COPY:D /IS /R:0 /W:0 | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw 'Cannot copy the D3D12 entry' }
+        }
         else { [IO.File]::Copy($file.Source, $file.Target, $Force.IsPresent) }
         $copied++
     }
 }
-"FIRMWARE_SELECTED=$($plan.Count)"
-"FIRMWARE_COPIED=$copied"
-'NO_DRIVER_CERTIFICATE_OR_REGISTRY_CHANGES'
+"FILES_SELECTED=$($plan.Count)"
+"FILES_COPIED=$copied"

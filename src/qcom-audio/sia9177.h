@@ -125,7 +125,6 @@ VOID QcomRpcDetach(PFILE_OBJECT file);
 NTSTATUS QcomRpcInvoke(PIRP Irp,PULONG bytes);
 ULONG SiaVolumeLimits(VOID);
 NTSTATUS SiaDspMemoryAcquire(VOID);
-VOID SiaDspMemoryRelease(BOOLEAN retain);
 NTSTATUS SiaHardwareStart (PSIA_DEVICE Dev,PDEVICE_OBJECT Device,PCM_PARTIAL_RESOURCE_DESCRIPTOR Resource);
 PUCHAR SiaPin(PSIA_DEVICE Dev,ULONG pin);
 VOID SiaHardwareStop (PSIA_DEVICE Dev);

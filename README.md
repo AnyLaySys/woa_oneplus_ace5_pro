@@ -23,6 +23,7 @@ Windows 驱动配合 `uefi_oneplus_ace5_pro` 的 UEFI/ACPI 使用；Linux 适配
 
 | 组件 | 硬件与功能 |
 | --- | --- |
+| `qcom-smmu` | Apps SMMU 流表、翻译上下文及 TLB 同步 |
 | `syna-touch` | Synaptics S3910 多点触控 |
 | `qcom-audio` | Qualcomm ADSP 音频、SIA9177 功放、WCD9395 编解码器、普通及 UFCS 充电、USB 2.0 Host/OTG |
 | `qcom-wlan` | Qualcomm WCN7861 Wi-Fi |
@@ -35,6 +36,8 @@ Windows 驱动配合 `uefi_oneplus_ace5_pro` 的 UEFI/ACPI 使用；Linux 适配
 | `jiiov-fp` | Jiiov JV0301 WBDI 指纹设备接口 |
 | `qcom-ir` | 红外发射及 Samsung M5 电源遥控 App |
 | `qcom-cam` | Sony IMX906 主摄控制与 AVStream 视频接口 |
+| `qcom-modem` | MPSS、QTEE、QRTR、RMTFS、运营商配置、双卡与短信控制 |
+| `qcom-wwan` | MBBCx / NetAdapterCx 原生蜂窝网络与 IPA / QMAP 数据通道 |
 | `qcom-npu` | Qualcomm Hexagon NPU 的 CDSP、FastRPC、Windows MCDM 调度、ONNX Runtime 执行提供程序与 GGML 聊天后端 |
 | `qcom-gpu` / `mesa` | Adreno 830 硬件桌面、D3D10/11、D3D12、OpenGL 与 Vulkan，GPU 调频及温控 |
 
@@ -45,7 +48,7 @@ Windows 驱动配合 `uefi_oneplus_ace5_pro` 的 UEFI/ACPI 使用；Linux 适配
 | 路径 | 内容 |
 | --- | --- |
 | `src/<组件>` | 设备驱动源码 |
-| `src/mesa` | GPU 用户态后端、Mesa 补丁及运行库安装脚本 |
+| `src/mesa` | GPU 用户态后端、Mesa 补丁及运行库源码 |
 | `src/qcom-ir/app` | 红外遥控 App |
 | `src/qcom-npu/ollama` | Ollama 官方前端与 NPU 后端适配 |
 | `fw` | 运行固件、配置及来源记录 |
@@ -76,9 +79,9 @@ Windows 驱动配合 `uefi_oneplus_ace5_pro` 的 UEFI/ACPI 使用；Linux 适配
 
 `all` 编译全部驱动；单组件可指定 `qcom-sensors`、`qcom-gpu` 等目标，完整列表见 `--help`，配置统一为 **Release / ARM64**。红外遥控 App 单独运行 `.\build.cmd ir-remote`。
 
-NPU 第三方应用单独运行 `build.cmd ollama` 或 `build.cmd sdcpp`。构建逻辑统一维护在 `build.cmd`，适配代码和补丁在 `src/qcom-npu/ollama`、`src/qcom-npu/sdcpp`；完整上游源码自动下载到仓库外的 `%LOCALAPPDATA%\WoA\SourceCache\qcom-npu`，NPU 的产物、编译工作副本和中间文件统一位于 `out/qcom-npu`。 构建时按需展开 `out/qcom-npu/build.py`，源码目录不维护分散的 Python 构建脚本。
+NPU 第三方应用单独运行 `build.cmd ollama` 或 `build.cmd sdcpp`。构建逻辑统一维护在 `build.cmd`，适配代码和补丁在 `src/qcom-npu/ollama`、`src/qcom-npu/sdcpp`；完整上游源码自动下载到仓库外的 `%LOCALAPPDATA%\WoA\SourceCache\qcom-npu`，NPU 的编译工作副本、中间文件和第三方应用产物位于 `out/qcom-npu`，完整驱动包位于 `out/drv/qcom-npu`。构建时按需展开 `out/qcom-npu/build.py`，源码目录不维护分散的 Python 构建脚本。
 
-NPU 输出按组件归到 `driver`、`ggml`、`ollama`、`sdcpp`；每个组件的 `build` 保存编译中间文件，`package` 保存可部署文件。共用的 DSP GGML 运行库放在 `ggml/runtime`。
+NPU 编译目录按组件归到 `driver`、`ggml`、`ollama`、`sdcpp`；各组件的 `build` 保存编译中间文件，第三方应用的 `package` 保存可部署文件。共用的 DSP GGML 运行库放在 `ggml/runtime`。
 
 驱动包输出到 `out/drv/<组件>`，安装时复制完整目录。特殊产物如下：
 
@@ -89,8 +92,8 @@ GPU INF 同时注册 Iris H.264 硬件编码器，并在用户登录时自动设
 | `qcom-audio` | 音频、充电及 USB 管理驱动，附带 `ADSP` 固件和 `credential.bin` |
 | `qcom-sensors` | HID 驱动、原生 SensorsCx 驱动及 `QcomSensors` 服务，两份 INF 均需安装 |
 | `qcom-cam` | 主摄控制器、AVStream 视频驱动，两份 INF 均需安装 |
-| `qcom-npu` | `out/qcom-npu/driver/package`：FastRPC、MCDM、ONNX Runtime 执行提供程序及 `CDSP` 固件 |
-| `qcom-gpu` | WDDM 驱动、ARM64/x64 用户态后端及固件；D3D12 运行库另存于 `out/drv/qcom-d3d12` |
+| `qcom-npu` | `out/drv/qcom-npu`：FastRPC、MCDM、ONNX Runtime 执行提供程序及 `CDSP` 固件，两份 INF 均需安装 |
+| `qcom-gpu` | WDDM 驱动、ARM64/x64 用户态后端、D3D12 运行库及固件，全部位于 `out/drv/qcom-gpu` |
 | `ir-remote` | `out/app/ir-remote` |
 | `ollama` | `out/qcom-npu/ollama/package` |
 | `sdcpp` | `out/qcom-npu/sdcpp/package` |
@@ -101,20 +104,19 @@ GPU INF 同时注册 Iris H.264 硬件编码器，并在用户登录时自动设
 
 目标设备使用配套 UEFI/ACPI，ARM64 Windows 启用测试签名并信任 `AnyLaySys.cer`。UEFI 启动前需能读取目标 Windows 卷。
 
-1. 在首次启动前，将完整音频包安装到离线 Windows 镜像，使 ADSP 固件进入 DriverStore。CPU 调频驱动也在离线阶段部署。以下 `W:` 替换为目标 Windows 卷：
+1. 在首次启动前，将完整驱动目录安装到离线 Windows 镜像，使驱动及随包固件进入 DriverStore。以下 `W:` 替换为目标 Windows 卷：
 
    ```powershell
-   dism /Image:W:\ /Add-Driver /Driver:".\out\drv\qcom-audio\sia9177.inf"
-   dism /Image:W:\ /Add-Driver /Driver:".\out\drv\qcom-cpupwr\qcom_cpupwr.inf"
+   dism /Image:W:\ /Add-Driver /Driver:".\out\drv" /Recurse /ForceUnsigned
    ```
 
-2. 复制运行数据，首次配置时填写本机原厂蓝牙地址：
+2. 构建 `qcom-gpu` 后复制固件和 D3D12 运行库，首次配置时填写本机原厂蓝牙地址：
 
    ```powershell
-   .\build.cmd install-fw -WindowsDirectory "W:\Windows" -BluetoothAddress "XX:XX:XX:XX:XX:XX"
+   .\build.cmd install-fw -WindowsDirectory "W:\Windows" -BluetoothAddress "XX:XX:XX:XX:XX:XX" -Force
    ```
 
-   `-WhatIf` 预览复制计划，`-Force` 覆盖已有文件。后续更新可省略蓝牙地址，沿用目标上已有的有效 `address.bin`。
+   `-WhatIf` 预览复制计划，`-Force` 允许替换 Windows 原有的 D3D12 入口和已有文件。原始 `d3d12.dll` 备份为 `System32/qcom_d3d12_system.dll`，后续更新保留该备份。后续更新可省略蓝牙地址，沿用目标上已有的有效 `address.bin`。
 
 3. 将完整 `out/drv` 目录复制到设备，在目标手机的管理员 PowerShell 中安装：
 
@@ -122,15 +124,15 @@ GPU INF 同时注册 Iris H.264 硬件编码器，并在用户登录时自动设
    pnputil /add-driver ".\out\drv\*.inf" /subdirs /install
    ```
 
-   根设备首次安装时需创建对应实例：CPU 调频为 `ROOT\QCOM_CPUPWR`，传感器为 `ROOT\QCOMALS`、`ROOT\QCOMSENSORNATIVE` 和 `ROOT\AKMHALL`。传感器运行依赖音频驱动及随包安装的 `QcomSensors` 服务。
+   CPU 调频在驱动入口注册 PEP，Flash 在离线阶段将其登记为引导加载的内核服务，无需手动创建根设备。传感器由配套 UEFI 自动枚举为 `ACPI\HMRS0001`、`ACPI\HMRS0002` 和 `ACPI\HMRS0003`，无需创建根设备。传感器运行依赖音频驱动及随包安装的 `QcomSensors` 服务。
 
-4. NPU 首次部署使用配套 UEFI 和 `linux_oneplus_ace5_pro/build.py -nr` 生成的 `boot.img`。将 `src/qcom-npu/deploy.ps1` 一并复制到设备，在管理员 PowerShell 中运行：
+4. NPU 使用配套 UEFI 和 `linux_oneplus_ace5_pro/build.py -nr` 生成的 `boot.img`。DISM 或 PnPUtil 安装两份 NPU INF 后，`qcom_npu` 自动枚举 `QCOM\NPU8750` 计算子设备，子设备报告 ACPI 总线并转发父设备的标准 ACPI 接口，Windows 自动绑定和启动 MCDM，无需创建 ROOT 设备或执行开机脚本。Flash 在 DISM 安装后登记离线 NPU 服务路径，供 UEFI 首次启动时定位 CDSP 固件。在线更新可选用 `src/qcom-npu/deploy.ps1`：
 
    ```powershell
-   .\src\qcom-npu\deploy.ps1 -Package .\out\qcom-npu\driver\package
+   .\src\qcom-npu\deploy.ps1 -Package .\out\drv\qcom-npu
    ```
 
-   `build.cmd qcom-npu` 编译 FastRPC 驱动、MCDM 计算驱动、原生 ONNX Runtime 执行提供程序和固定 b12359 版本的 GGML Hexagon 后端，并自动获取和校验 V79 DSP 运行库。`deploy.ps1` 安装两个驱动并创建或更新唯一的计算设备；固件、运行库、`qcom_npu_ep.dll` 和 `GGML/qcom_npu_ggml.dll` 全部由 DriverStore 管理。
+   `build.cmd qcom-npu` 编译 FastRPC 驱动、MCDM 计算驱动、原生 ONNX Runtime 执行提供程序和固定 b12359 版本的 GGML Hexagon 后端，并自动获取和校验 V79 DSP 运行库。`deploy.ps1` 可用于在线更新和安装可选 Windows ML 扩展；计算设备由底层驱动枚举。固件、运行库、`qcom_npu_ep.dll` 和 `GGML/qcom_npu_ggml.dll` 全部由 DriverStore 管理。
 
    ARM64 ONNX Runtime 1.24+ 程序可通过 `RegisterExecutionProviderLibrary` 注册 `qcom_npu_ep.dll`，选择 `QcomHtpExecutionProvider`。`src/qcom-npu/ep/client.h` 提供自动定位 DriverStore、注册和选择设备的辅助函数：
 
@@ -166,11 +168,33 @@ GPU INF 同时注册 Iris H.264 硬件编码器，并在用户登录时自动设
 | `fw/cdsp` | NPU 包的 DriverStore 目录，由 UEFI 认证加载 |
 | `fw/gpu/gen80000_zap.mbn`、`fw/gpu/vpu35_4v.mbn` | GPU 包的 DriverStore 目录 |
 | `fw/gpu` 的 GMU/SQE/AQE 固件 | Windows 目录下 `System32/drivers/qcom-gpu` |
+| `out/drv/qcom-gpu` 的 D3D12/DXGI 运行库 | Windows 目录下 `System32`，由 `build.cmd install-fw` 复制 |
 | `fw/sia9177`、`fw/wcd9395` | Windows 目录下 `System32/drivers` 的同名目录 |
 | `fw/wcn7861`、`fw/wcn7861-bt` | Windows 目录下 `System32/drivers` 的同名目录，蓝牙地址存为 `address.bin` |
 
-D3D12 使用 VKD3D-Proton 与 Turnip。将完整 `out/drv/qcom-d3d12` 复制到设备，在管理员 PowerShell 中运行该目录的 `install-d3d12.ps1`；加 `-Uninstall` 可恢复系统入口。
+OpenGL 使用 Zink 与 Turnip，复用 Vulkan 的 GPU 呈现路径。ARM64/x64 OpenGL 后端随 GPU 驱动安装到 DriverStore，无需向应用目录复制 DLL。
+
+D3D12 使用 VKD3D-Proton 与 Turnip，构建时直接合并到 `out/drv/qcom-gpu`。重装 Windows 后，通过 DISM 或 PnPUtil 安装 GPU 驱动，再运行 `build.cmd install-fw` 将配套运行库复制到目标 Windows；无需单独的安装脚本。该命令备份并替换 Windows 的 D3D12 入口，保留原文件权限。
 
 ## 许可
 
 触控目录保留上游 GPLv3 许可证，网络部分文件采用 BSD-3-Clause-Clear。各组件的许可证及固件来源记录保留在对应目录中。
+
+## 统一 SMMU 管理
+
+`qcom_smmu` 由固件的 `ACPI\HMRI8750` 节点枚举，在设备管理器的系统设备下显示为 Qualcomm SM8750 SMMU。使用 `build.cmd qcom-smmu` 编译并签名，再用 `pnputil /add-driver <驱动包目录>\qcom_smmu.inf /install` 安装；重装系统时可用 DISM 离线注入该包。无需手工创建服务或 ROOT 设备。
+
+INF 将 `qcom_smmu` 注册为 Boot Bus Extender 组的 boot-start 服务，内核接口为 `\Device\QcomSmmu`。驱动在 `DriverEntry` 中完成初始化，早于设备节点启动；所有客户端仍声明服务依赖。SMMU 承载运行中的 DMA，设备节点禁止正常停止及移除，更新驱动后需重启。
+
+WLAN、触摸、红外、音频、传感器共享的 ADSP 通道、IPA 及相机 JPEG DMA 使用启用 Stage-1 翻译的恒等映射，DMA 地址保持不变，映射范围为 `0x80000000..0xFFFFFFFF`。NPU、Iris 视频和相机的专用页表由各自客户端维护，流表及上下文分配、回收、故障恢复和 TLB 同步统一交给 `qcom_smmu`。客户端必须先确认 DMA 已停止，才能释放翻译上下文及页表。
+
+UFS 与开机显示保留固件路由；Adreno 自身的独立 GPU SMMU 仍由 GPU 驱动管理。相机及显示保留必要的只读寄存器校验。共享恒等映射不提供外设间的内存隔离，也不代表启用了 Windows 内核 DMA 保护。
+
+
+## 基带
+
+`build.cmd qcom-modem` 构建基带驱动、自动服务及诊断工具，`build.cmd qcom-wwan` 构建原生蜂窝网卡。IPA 使用共享 `qcom-smmu` 驱动；UEFI 通过 `ACPI\HMRM8750` 和 `ACPI\HMRW8750` 枚举设备，并在退出启动服务时释放高通 QTEE 资源。
+
+在手机上执行 `src/qcom-modem/deploy.ps1 -PackageRoot C:\Drivers\modem-20261130`。部署目录需包含 `qcom-smmu`、`qcom-modem`、`qcom-wwan` 签名驱动包，以及本机厂商固件中的 `ro/pfm/licenses/*.pfm`。脚本默认从 `D:\image` 读取 MPSS、IPA、PD-Mapper 与运营商固件，从本机 GPT 定位并只读保存 EFS、一加静态与动态 NV 备份；默认使用 a 槽，b 槽需传入 `-BootSlot b`。EFS 更新保存在 `C:\ProgramData\Qcom\Modem\rw`，不写 Android EFS 或 RPMB。
+
+通话控制接口已保留；通话音频需要适配一加音频驱动。

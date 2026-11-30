@@ -40,9 +40,9 @@ NTSTATUS A830CopyKernelMappings(A830_ADAPTER *a,ULONGLONG physical) {
     KeWaitForSingleObject(&a->Hardware.MappingLock,Executive,KernelMode,FALSE,NULL);
     PULONGLONG global=(PULONGLONG)a->Hardware.Vm[0].Tables.Cpu;
     NTSTATUS status=!global?STATUS_DEVICE_NOT_READY:global[0]?STATUS_DEVICE_CONFIGURATION_ERROR:STATUS_SUCCESS;
-    for(ULONG i=1;NT_SUCCESS(status) && i<4;i++)if(root[i] && root[i]!=global[i])status=STATUS_CONFLICTING_ADDRESSES;
+    for(ULONG i=1;NT_SUCCESS(status) && i<GPU_VA_END/0x40000000;i++)if(A830KernelRoot(i) && root[i] && root[i]!=global[i])status=STATUS_CONFLICTING_ADDRESSES;
     if(NT_SUCCESS(status)) {
-        for(ULONG i=1;i<4;i++)root[i]=global[i];KeMemoryBarrier();A830FlushPageTable(root);
+        for(ULONG i=1;i<GPU_VA_END/0x40000000;i++)if(A830KernelRoot(i))root[i]=global[i];KeMemoryBarrier();A830FlushPageTable(root);
     }
     KeReleaseMutex(&a->Hardware.MappingLock,FALSE);
     if(mdl){MmUnmapLockedPages(root,mdl);IoFreeMdl(mdl);}return status;
@@ -180,7 +180,7 @@ static NTSTATUS UpdatePageTableLocked(A830_ADAPTER *a,const DXGK_BUILDPAGINGBUFF
         (ULONGLONG)MmGetPhysicalAddress(p->PageTableAddress.CpuVirtual).QuadPart==process->Root;
     for(ULONG i=0;i<p->NumPageTableEntries;i++) {
         const DXGK_PTE *entry=p->pPageTableEntries+(p->Flags.Repeat?0:i);
-        if(root && p->StartIndex+i>=1 && p->StartIndex+i<4) {
+        if(root && A830KernelRoot(p->StartIndex+i)) {
             if(entry->Valid || entry->Zero)return STATUS_CONFLICTING_ADDRESSES;
             continue;
         }
@@ -198,7 +198,7 @@ static NTSTATUS UpdatePageTableLocked(A830_ADAPTER *a,const DXGK_BUILDPAGINGBUFF
     if(root && !global){KeReleaseMutex(&a->Hardware.MappingLock,FALSE);return STATUS_DEVICE_NOT_READY;}
     KeMemoryBarrier();
     volatile ULONGLONG *table=(PULONGLONG)p->PageTableAddress.CpuVirtual;
-    for(ULONG i=0;i<p->NumPageTableEntries;i++)table[p->StartIndex+i]=root && p->StartIndex+i>=1 && p->StartIndex+i<4?global[p->StartIndex+i]:entries[i];
+    for(ULONG i=0;i<p->NumPageTableEntries;i++)table[p->StartIndex+i]=root && A830KernelRoot(p->StartIndex+i)?global[p->StartIndex+i]:entries[i];
     KeMemoryBarrier();A830FlushPageTable(p->PageTableAddress.CpuVirtual);if(root)KeReleaseMutex(&a->Hardware.MappingLock,FALSE);return STATUS_SUCCESS;
 }
 static NTSTATUS UpdatePageTable(A830_ADAPTER *a,const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE *p) {

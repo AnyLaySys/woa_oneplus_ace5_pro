@@ -7,6 +7,29 @@ static NTSTATUS Position(CAM *c,ULONG position) {
     c->FocusStatus=status;c->FocusSequence=c->PdafInfo.Sequence;return status;
 }
 
+NTSTATUS CamFocusMove(CAM *c,ULONG position,ULONG *observed) {
+    if(!observed||position<QCAM_FOCUS_MIN||position>QCAM_FOCUS_MAX)return STATUS_INVALID_PARAMETER;
+    if(!c->LensReady||c->DmaActive||c->RxActive)return STATUS_DEVICE_NOT_READY;
+    NTSTATUS status=STATUS_SUCCESS;
+    for(ULONG step=0;step<32&&c->FocusPosition!=position&&NT_SUCCESS(status);step++) {
+        LONG delta=(LONG)position-(LONG)c->FocusPosition;
+        status=Position(c,(ULONG)((LONG)c->FocusPosition+max(-32,min(delta,32))));
+        if(NT_SUCCESS(status))CamDelay(7000);
+    }
+    if(NT_SUCCESS(status)&&c->FocusPosition!=position)status=STATUS_IO_TIMEOUT;
+    if(NT_SUCCESS(status)) {
+        UCHAR data[2];
+        status=CamCciReadByte(c,0x0c,0,data,1);
+        if(NT_SUCCESS(status))status=CamCciReadByte(c,0x0c,1,data+1,1);
+        if(NT_SUCCESS(status)) {
+            *observed=((ULONG)data[0]<<2)|(data[1]>>6);
+            if(*observed!=position)status=STATUS_IO_DEVICE_ERROR;
+        }
+    }
+    if(NT_SUCCESS(status)){c->FocusTarget=position;c->FocusFlags=QCAM_FOCUS_MANUAL;c->FocusWait=0;}
+    c->FocusStatus=status;return status;
+}
+
 NTSTATUS CamFocusInit(CAM *c) {
     UCHAR id,state=0,data[2];
     NTSTATUS status=CamCciReadByte(c,0x0c,3,&id,1);

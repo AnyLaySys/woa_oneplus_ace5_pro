@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations"><ProjectConfiguration Include="Release|ARM64"><Configuration>Release</Configuration><Platform>ARM64</Platform></ProjectConfiguration></ItemGroup>
+  <PropertyGroup Label="Globals"><ProjectGuid>{B0D2B808-8750-4631-A800-000000000002}</ProjectGuid><WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion></PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration"><TargetVersion>Windows10</TargetVersion><DriverTargetPlatform>Desktop</DriverTargetPlatform><DriverType>KMDF</DriverType><KmdfVersion>1.33</KmdfVersion><PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset><ConfigurationType>Driver</ConfigurationType><UseDebugLibraries>false</UseDebugLibraries></PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  
+  <PropertyGroup><TargetName>qcom_wwan</TargetName><KmdfVersion>1.33</KmdfVersion><Inf2CatUseLocalTime>true</Inf2CatUseLocalTime><NetAdapterCxVersion>2.5</NetAdapterCxVersion><MbbCxVersion>1.0</MbbCxVersion></PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile><PreprocessorDefinitions>_UNICODE;UNICODE;POOL_NX_OPTIN=1;NET_VERSION_MAJOR=2;NET_VERSION_MINOR=5;MBB_VERSION_MAJOR=1;MBB_VERSION_MINOR=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><AdditionalIncludeDirectories>$(WDKContentRoot)Include\$(WindowsTargetPlatformVersion)\km\netcx\kmdf\adapter\2.5;$(WDKContentRoot)Include\$(WindowsTargetPlatformVersion)\shared\netcx\shared\1.0;$(WDKContentRoot)Include\$(WindowsTargetPlatformVersion)\km\mbbcx\1.0;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level3</WarningLevel><Optimization>MinSpace</Optimization><DebugInformationFormat>None</DebugInformationFormat></ClCompile>
+    <Link><AdditionalDependencies>$(WDKContentRoot)Lib\$(WindowsTargetPlatformVersion)\km\arm64\netcx\kmdf\adapter\2.5\netadaptercxstub.lib;$(WDKContentRoot)Lib\$(WindowsTargetPlatformVersion)\km\arm64\mbbcx\1.0\mbbcxstub.lib;%(AdditionalDependencies)</AdditionalDependencies><GenerateDebugInformation>false</GenerateDebugInformation></Link>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>11/30/2026</DateStamp><TimeStamp>26.11.30.5</TimeStamp></Inf>
+  </ItemDefinitionGroup>
+  <ItemGroup><ClCompile Include="..\qcom_wwan.c" /><ClCompile Include="..\../qcom-modem/proto.c" /><Inf Include="qcom_wwan.inx" /><FilesToPackage Include="$(TargetPath)" /></ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  
+</Project>

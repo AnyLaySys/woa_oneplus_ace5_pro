@@ -24,7 +24,7 @@ struct IRIS {
     IRIS *Core,*Next;
     GPU *Gpu;
     PDRIVER_OBJECT Driver;
-    PUCHAR Registers,Clocks,Smmu;
+    PUCHAR Registers,Clocks;
     GPU_BO Queues,Arp,Metadata;
     IRIS_MEMORY Memory[2];
     GPU_BO Internal[6];
@@ -181,6 +181,7 @@ static NTSTATUS Send(IRIS *v,ULONG type,ULONG flags,ULONG payload,ULONG session,
     return WriteCommand(v,header);
 }
 static NTSTATUS DecodeOutputStart(IRIS *v);
+static NTSTATUS Buffer(IRIS *v,ULONG type,ULONG index,GPU_BO *bo,ULONG port,ULONG bytes,ULONGLONG time);
 static const ULONG DecodeProperties[]={0x03000103,0x03000105,0x0300010f,0x03000124,0x03000120,0x03000128,
     0x03000107,0x03000108,0x03000109,0x03000155,0x03000180,0x03000181};
 #define IRIS_WAIT_INPUT MAXULONG
@@ -251,7 +252,13 @@ static NTSTATUS Response(IRIS *v,ULONG id) {
                 offset+=p->Size;
             }
             if(offset!=bytes)return STATUS_DEVICE_DATA_ERROR;
-            if(session)for(ULONG i=0;i<session->OutputCount;i++)if(outputs&(1u<<i))session->Output[i].Picture=session->Picture;
+            if(session)for(ULONG i=0;i<session->OutputCount;i++)if(outputs&(1u<<i)) {
+                IRIS_OUTPUT *o=session->Output+i;o->Picture=session->Picture;
+                if(session->QueuedSurfaces && !o->Size && !session->DecodeDrained) {
+                    o->Ready=FALSE;NTSTATUS status=Buffer(session,2,i,&o->Buffer,2,0,0);
+                    if(!NT_SUCCESS(status))session->Error=status;
+                }
+            }
             if(session && session->SettingsChanged && NT_SUCCESS(session->Error)) {
                 session->SettingsChanged=FALSE;
                 NTSTATUS status=(session->Started&2)?STATUS_NOT_SUPPORTED:DecodeOutputStart(session);
@@ -355,7 +362,7 @@ NTSTATUS IrisStart(IRIS *v,const GPU_VIDEO_CONFIG *config) {
         if(NT_SUCCESS(status))status=Buffer(v,types[i],i>3?i-4:0,v->Internal+i,1,0,0);
     }
     for(ULONG i=0;NT_SUCCESS(status) && i<v->OutputCount;i++)
-        status=GpuAllocateContiguous(&v->Output[i].Buffer,GpuVideoOutputSize(width,height),MmNonCached,0xdfffffff,0);
+        status=GpuAllocateContiguous(&v->Output[i].Buffer,GpuVideoOutputSize(width,height),MmCached,0xdfffffff,0);
     if(NT_SUCCESS(status)){status=Command(v,0x01000005,1);if(NT_SUCCESS(status))v->Started=3;}
     for(ULONG i=0;NT_SUCCESS(status) && i<v->OutputCount;i++)
         status=Buffer(v,1,i,&v->Output[i].Buffer,1,0,0);
@@ -380,6 +387,8 @@ NTSTATUS IrisEncode(IRIS *v,GPU_BO *input,ULONGLONG time,BOOLEAN key,ULONG bitra
     for(ULONG i=0;i<v->OutputCount;i++) {
         IRIS_OUTPUT *o=v->Output+i;if(!o->Ready)continue;
         if(o->Time!=time || !o->Size){v->Error=STATUS_DEVICE_DATA_ERROR;return v->Error;}
+        if(o->Offset>o->Buffer.Size || o->Size>o->Buffer.Size-o->Offset)return STATUS_DEVICE_DATA_ERROR;
+        if(o->Buffer.Cached)KeFlushIoBuffers(o->Buffer.Mdl,TRUE,TRUE);
         RtlCopyMemory(output,o->Buffer.Cpu+o->Offset,o->Size);*bytes=o->Size;*keyframe=(o->Picture&9)!=0;
         o->Ready=FALSE;v->InputAddress=0;
         status=Buffer(v,1,i,&o->Buffer,1,0,0);v->Error=status;return status;
@@ -491,6 +500,11 @@ NTSTATUS IrisDecodeStart(IRIS *v,const GPU_DECODE_CONFIG *config) {
     }
     if(NT_SUCCESS(status))status=Send(v,0x0100000b,3,11,session,1,subscription,count*4,&id);
     if(NT_SUCCESS(status))status=Response(v,id);
+    if(v->Codec==7) {
+        ULONG values[][2]={{0x03000103,resolution},{0x0300010f,v->BitDepth<<16|v->BitDepth},{0x03000124,11},
+            {0x03000180,0},{0x03000181,0},{0x03000107,0},{0x03000108,31},{0x03000109,0},{0x03000155,0}};
+        for(ULONG i=0;NT_SUCCESS(status) && i<RTL_NUMBER_OF(values);i++)status=Property(v,values[i][0],i<=2 || i==8?1:9,1,values[i][1]);
+    }
     ULONG sizes[6],types[]={7,10,11,8,12,5};DecodeSizes(v,sizes);
     for(ULONG i=0;NT_SUCCESS(status) && i<RTL_NUMBER_OF(v->Internal);i++)if(sizes[i]) {
         status=IrisMemoryAllocate(&v->Core->Memory[0],v->Internal+i,sizes[i],FALSE);
@@ -508,8 +522,7 @@ static NTSTATUS DecodeOutputStart(IRIS *v) {
        v->Settings[1][0] || (crop>>16)>width || (crop&65535)>height ||
        width-(crop>>16)!=v->Width || height-(crop&65535)!=v->Height ||
        depth!=(v->BitDepth<<16|v->BitDepth) || !v->Settings[3][0] || v->Settings[3][0]>v->DpbCount)return STATUS_NOT_SUPPORTED;
-    /* Allocate the parsed stream's buffer count rather than the codec maximum. */
-    v->DpbCount=v->Settings[3][0];
+    v->DpbCount=v->Codec==7?11:v->Settings[3][0];
     v->OutputCount=v->Surfaces?4:min(4u,v->DpbCount);
     ULONG session=v->Session,id=0,subscription[13]={1},count=1;
     for(ULONG n=0;n<RTL_NUMBER_OF(DecodeProperties);n++)if(v->SettingsMask&(1u<<n))subscription[count++]=DecodeProperties[n];
@@ -716,7 +729,6 @@ static NTSTATUS CoreDelete(IRIS *v) {
     GpuFree(&v->Metadata);GpuFree(&v->Arp);GpuFree(&v->Queues);
     if(v->Registers)MmUnmapIoSpace(v->Registers,0xf0000);
     if(v->Clocks)MmUnmapIoSpace(v->Clocks,0xa000);
-    if(v->Smmu)MmUnmapIoSpace(v->Smmu,0x100000);
     ExFreePoolWithTag(v,GPU_TAG);return STATUS_SUCCESS;
 }
 static NTSTATUS CoreCreate(GPU *gpu,PDRIVER_OBJECT driver,IRIS **out) {
@@ -725,14 +737,13 @@ static NTSTATUS CoreCreate(GPU *gpu,PDRIVER_OBJECT driver,IRIS **out) {
     v->Core=v;v->Gpu=gpu;v->Driver=driver;
     PHYSICAL_ADDRESS p;p.QuadPart=0xaa00000;v->Registers=MmMapIoSpaceEx(p,0xf0000,PAGE_READWRITE|PAGE_NOCACHE);
     p.QuadPart=0xaaf0000;v->Clocks=MmMapIoSpaceEx(p,0xa000,PAGE_READWRITE|PAGE_NOCACHE);
-    p.QuadPart=0x15000000;v->Smmu=MmMapIoSpaceEx(p,0x100000,PAGE_READWRITE|PAGE_NOCACHE);
-    NTSTATUS status=v->Registers && v->Clocks && v->Smmu?STATUS_SUCCESS:STATUS_INSUFFICIENT_RESOURCES;
+    NTSTATUS status=v->Registers && v->Clocks?STATUS_SUCCESS:STATUS_INSUFFICIENT_RESOURCES;
     ULONGLONG supported=0;
     if(NT_SUCCESS(status))status=Smc(v,0xc2000207,1,9,0,0,0,&supported);
     if(NT_SUCCESS(status) && !supported)status=STATUS_NOT_SUPPORTED;
     if(NT_SUCCESS(status))status=Power(v);
-    if(NT_SUCCESS(status))status=IrisMemoryStart(v->Memory,v->Smmu,0x1940);
-    if(NT_SUCCESS(status))status=IrisMemoryStart(v->Memory+1,v->Smmu,0x1947);
+    if(NT_SUCCESS(status))status=IrisMemoryStart(v->Memory,0x1940);
+    if(NT_SUCCESS(status))status=IrisMemoryStart(v->Memory+1,0x1947);
     if(NT_SUCCESS(status))GpuWrite(v->Registers,0xb0088,0);
     if(NT_SUCCESS(status))status=GpuAllocateContiguous(&v->Queues,0x400000,MmNonCached,0xdfffffff,0x400000);
     v->Queues.Address=v->Queues.Physical;

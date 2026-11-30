@@ -20,7 +20,7 @@
   <PropertyGroup>
     <TargetName>syna_touch</TargetName>
     <S3910VersionDate Condition="'$(S3910VersionDate)' == ''">$([System.DateTime]::Now.ToString('yyyy-MM-dd'))</S3910VersionDate>
-    <S3910Revision Condition="'$(S3910Revision)' == ''">16</S3910Revision>
+    <S3910Revision Condition="'$(S3910Revision)' == ''">100</S3910Revision>
     <S3910DriverDate>$([System.DateTime]::Parse('$(S3910VersionDate)').ToString('MM/dd/yyyy'))</S3910DriverDate>
     <S3910DriverVersion>$([System.DateTime]::Parse('$(S3910VersionDate)').ToString('yy.M.d')).$(S3910Revision)</S3910DriverVersion>
     <S3910DriverVersionComma>$([System.String]::Copy('$(S3910DriverVersion)').Replace('.', ','))</S3910DriverVersionComma>
@@ -31,7 +31,7 @@
   <ItemDefinitionGroup>
     <ClCompile><PreprocessorDefinitions>_UNICODE;UNICODE;POOL_NX_OPTIN=1;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><Optimization>MinSpace</Optimization><DebugInformationFormat>None</DebugInformationFormat></ClCompile>
     <Link><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile></Link>
-    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>$(S3910DriverDate)</DateStamp><TimeStamp>$(S3910DriverVersion)</TimeStamp></Inf>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>11/30/2026</DateStamp><TimeStamp>26.11.30.101</TimeStamp></Inf>
     <ResourceCompile><PreprocessorDefinitions>ALS_DRIVER_VERSION=$(S3910DriverVersionComma);ALS_DRIVER_VERSION_TEXT=$(S3910DriverVersion);%(PreprocessorDefinitions)</PreprocessorDefinitions></ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>

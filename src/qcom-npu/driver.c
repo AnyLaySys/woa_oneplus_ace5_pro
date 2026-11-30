@@ -11,7 +11,32 @@ EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL NpuControl;
 EVT_WDF_FILE_CLEANUP NpuFileCleanup;
 EVT_WDF_TIMER NpuTimer;
 
+static const GUID NpuAcpiInterface = { 0xb091a08a, 0xba97, 0x11d0, { 0xbd, 0x14, 0x00, 0xaa, 0x00, 0xb7, 0xb3, 0x2a } };
+
 static const GUID NpuInterface = { 0x3287d383, 0x3425, 0x4b2e, { 0x8b, 0x25, 0x9e, 0x41, 0x70, 0xd8, 0x75, 0x00 } };
+
+static NTSTATUS NpuComputeDevice(WDFDEVICE device) {
+    PNP_BUS_INFORMATION bus = { { 0xd7b46895, 0x001a, 0x4942, { 0x89, 0x1f, 0xa7, 0xd4, 0x66, 0x10, 0xa8, 0x43 } }, Internal, 0 };
+    WdfDeviceSetBusInformationForChildren(device, &bus);
+    PWDFDEVICE_INIT init = WdfPdoInitAllocate(device);
+    if (!init) return STATUS_INSUFFICIENT_RESOURCES;
+    UNICODE_STRING id = RTL_CONSTANT_STRING(L"QCOM\\NPU8750");
+    UNICODE_STRING instance = RTL_CONSTANT_STRING(L"0");
+    NTSTATUS status = WdfPdoInitAssignDeviceID(init, &id);
+    if (NT_SUCCESS(status)) status = WdfPdoInitAddHardwareID(init, &id);
+    if (NT_SUCCESS(status)) status = WdfPdoInitAssignInstanceID(init, &instance);
+    if (!NT_SUCCESS(status)) { WdfDeviceInitFree(init); return status; }
+    WDFDEVICE child;
+    status = WdfDeviceCreate(&init, WDF_NO_OBJECT_ATTRIBUTES, &child);
+    if (!NT_SUCCESS(status)) { if (init) WdfDeviceInitFree(init); return status; }
+    WDF_QUERY_INTERFACE_CONFIG query;
+    WDF_QUERY_INTERFACE_CONFIG_INIT(&query, NULL, &NpuAcpiInterface, NULL);
+    query.SendQueryToParentStack = TRUE;
+    status = WdfDeviceAddQueryInterface(child, &query);
+    if (NT_SUCCESS(status)) status = WdfFdoAddStaticChild(device, child);
+    if (!NT_SUCCESS(status)) WdfObjectDelete(child);
+    return status;
+}
 
 static NTSTATUS AcpiValue(WDFDEVICE device, const CHAR method[4], PULONG value) {
     ACPI_EVAL_INPUT_BUFFER input = { 0 };
@@ -47,20 +72,18 @@ NTSTATUS NpuPrepare(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST translated)
     UNREFERENCED_PARAMETER(raw);
     NPU *n = NpuContext(device);
     NpuMemoryInitialize(n);
-    const ULONGLONG addresses[] = { 0x81d00000, 0x01f43000, 0x00406000, 0x15000000 };
-    const ULONG sizes[] = { NPU_SMEM_SIZE, PAGE_SIZE, PAGE_SIZE, PAGE_SIZE };
-    PUCHAR *maps[] = { &n->Smem, &n->Mutex, &n->Ipcc, &n->Smmu };
+    const ULONGLONG addresses[] = { 0x81d00000, 0x01f43000, 0x00406000 };
+    const ULONG sizes[] = { NPU_SMEM_SIZE, PAGE_SIZE, PAGE_SIZE };
+    PUCHAR *maps[] = { &n->Smem, &n->Mutex, &n->Ipcc };
     ULONG found = 0;
     for (ULONG i = 0; i < WdfCmResourceListGetCount(translated); i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR r = WdfCmResourceListGetDescriptor(translated, i);
         if (!r || r->Type != CmResourceTypeMemory) continue;
         for (ULONG j = 0; j < RTL_NUMBER_OF(addresses); j++) {
             if ((ULONGLONG)r->u.Memory.Start.QuadPart != addresses[j]) continue;
-            if (j == 3 && r->u.Memory.Length == 0x100000) n->SmmuBytes = 0x100000;
-            else if (r->u.Memory.Length == sizes[j]) { if (j == 3) n->SmmuBytes = sizes[j]; }
-            else return STATUS_DEVICE_CONFIGURATION_ERROR;
+            if(r->u.Memory.Length!=sizes[j])return STATUS_DEVICE_CONFIGURATION_ERROR;
             if (*maps[j]) return STATUS_DEVICE_CONFIGURATION_ERROR;
-            *maps[j] = MmMapIoSpaceEx(r->u.Memory.Start, j == 3 ? n->SmmuBytes : sizes[j], PAGE_READWRITE | PAGE_NOCACHE);
+            *maps[j] = MmMapIoSpaceEx(r->u.Memory.Start, sizes[j], PAGE_READWRITE | PAGE_NOCACHE);
             if (!*maps[j]) return STATUS_INSUFFICIENT_RESOURCES;
             found++;
         }
@@ -79,10 +102,10 @@ NTSTATUS NpuRelease(WDFDEVICE device, WDFCMRESLIST translated) {
         n->Rpc = NULL;
         n->RpcBytes = 0;
     }
-    PUCHAR *maps[] = { &n->Smem, &n->Mutex, &n->Ipcc, &n->Smmu };
-    ULONG sizes[] = { NPU_SMEM_SIZE, PAGE_SIZE, PAGE_SIZE, PAGE_SIZE };
+    PUCHAR *maps[] = { &n->Smem, &n->Mutex, &n->Ipcc };
+    ULONG sizes[] = { NPU_SMEM_SIZE, PAGE_SIZE, PAGE_SIZE };
     for (ULONG i = 0; i < RTL_NUMBER_OF(maps); i++) {
-        if (*maps[i]) { MmUnmapIoSpace(*maps[i], i == 3 ? n->SmmuBytes : sizes[i]); *maps[i] = NULL; }
+        if (*maps[i]) { MmUnmapIoSpace(*maps[i], sizes[i]); *maps[i] = NULL; }
     }
     return STATUS_SUCCESS;
 }
@@ -98,7 +121,7 @@ NTSTATUS NpuEnter(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous) {
     n->Closed = FALSE;
     n->Poisoned = FALSE;
     n->LastStatus = n->Firmware ? NpuLinkStart(n) : STATUS_DEVICE_NOT_READY;
-    if (NT_SUCCESS((NTSTATUS)n->LastStatus) && n->SmmuBytes >= 0x100000) n->LastStatus = NpuMappingAcquire(n);
+    if (NT_SUCCESS((NTSTATUS)n->LastStatus)) n->LastStatus = NpuMappingAcquire(n);
     if (NT_SUCCESS((NTSTATUS)n->LastStatus)) WdfTimerStart(n->Timer, WDF_REL_TIMEOUT_IN_MS(1));
     // The ACPI node remains installable before its first firmware-enabled boot.
     // Readiness is reported explicitly; unavailable hardware never accepts work.
@@ -368,7 +391,9 @@ NTSTATUS NpuAdd(WDFDRIVER driver, PWDFDEVICE_INIT init) {
     WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
     attributes.ParentObject = device;
     attributes.ExecutionLevel = WdfExecutionLevelPassive;
-    return WdfTimerCreate(&timer, &attributes, &n->Timer);
+    status = WdfTimerCreate(&timer, &attributes, &n->Timer);
+    if (!NT_SUCCESS(status)) return status;
+    return NpuComputeDevice(device);
 }
 NTSTATUS DriverEntry(PDRIVER_OBJECT object, PUNICODE_STRING path) {
     NpuSchedulerInitialize();

@@ -79,7 +79,6 @@ static void APIENTRY ClearView(D3D10DDI_HDEVICE h,D3D11DDI_HANDLETYPE type,void 
  if(type!=D3D10DDI_HT_RENDERTARGETVIEW){error(dev(h),DXGI_ERROR_UNSUPPORTED);return;}
  D3D10DDI_HRENDERTARGETVIEW hv{handle};if(!count){FLOAT value[4];memcpy(value,color,sizeof(value));ClearRenderTargetView(h,hv,value);return;}
  Device *d=dev(h);auto *v=(View *)handle;Resource *r=v->resource;
- if(v->format!=DXGI_FORMAT_A8_UNORM && v->format!=DXGI_FORMAT_B8G8R8A8_UNORM && v->format!=DXGI_FORMAT_R8G8B8A8_UNORM){error(dev(h),DXGI_ERROR_UNSUPPORTED);return;}
  UINT width=std::max(1u,r->width>>v->level),height=std::max(1u,r->height>>v->level);std::vector<VkClearRect> areas;
  areas.reserve(count);
  for(UINT i=0;i<count;i++) {
@@ -94,7 +93,7 @@ static void APIENTRY ClearView(D3D10DDI_HDEVICE h,D3D11DDI_HANDLETYPE type,void 
  access(d,r->storage,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,true,v->level,1,v->layer,v->layers);
  if(!begin_pass(d,pass,views,formats,width,height,1))return;
  VkClearAttachment clear{};clear.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
- for(UINT i=0;i<4;i++)clear.clearValue.color.float32[i]=(BYTE)std::clamp(color[i]*255+0.5f,0.0f,255.0f)/255.0f;
+ memcpy(clear.clearValue.color.float32,color,sizeof(clear.clearValue.color.float32));
  d->vk.CmdClearAttachments(d->cmd,1,&clear,(UINT)areas.size(),areas.data());
 }
 void d3d11_functions(D3D11_1DDI_DEVICEFUNCS *f) {

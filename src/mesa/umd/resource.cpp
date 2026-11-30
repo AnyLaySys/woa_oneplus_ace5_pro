@@ -22,7 +22,7 @@ void APIENTRY CreateResource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE
  if(planar(r->format) && (((r->width|r->height)&1) || r->dimension!=D3D10DDIRESOURCE_TEXTURE2D || r->levels!=1 || r->depth>1)){error(d,E_INVALIDARG);return;}
  if(r->dimension==D3D10DDIRESOURCE_BUFFER) {
    r->height=r->depth=1;r->layers=r->levels=1;
-   if(!buffer_create(d,r->storage,r->width,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT))return;
+   if(!buffer_create(d,r->storage,r->width,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,!!(p->MapFlags&D3D10_DDI_CPU_ACCESS_READ)))return;
  } else {
    r->height=std::max(1u,r->height);r->depth=std::max(1u,r->depth);
    if(p->SampleDesc.Count>1){error(d,DXGI_ERROR_UNSUPPORTED);return;}
@@ -50,7 +50,12 @@ void APIENTRY CreateResource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE
      if(!image_layout(d,r,&data.Pitch,&data.Size))return;
      D3DDDI_ALLOCATIONINFO info{};info.pPrivateDriverData=&data;info.PrivateDriverDataSize=sizeof(data);info.Flags.Primary=p->pPrimaryDesc!=nullptr;
      D3DDDICB_ALLOCATE a{};a.pPrivateDriverData=&data;a.PrivateDriverDataSize=sizeof(data);a.hResource=rt.handle;a.NumAllocations=1;a.pAllocationInfo=&info;
-     HRESULT result=d->callbacks.pfnAllocateCb(d->runtime,&a);if(FAILED(result)){error(d,result);return;}
+     HRESULT result=d->callbacks.pfnAllocateCb(d->runtime,&a);
+     if(FAILED(result)) {
+       if(result==D3DDDIERR_OUTOFVIDEOMEMORY || result==E_OUTOFMEMORY)d->errors.pfnSetErrorCb(d->core,E_OUTOFMEMORY);
+       else error(d,result);
+       return;
+     }
      r->allocation=info.hAllocation;r->kmresource=a.hKMResource;r->pitch=data.Pitch;
      if(!imported_image(d,r))return;
    } else if(!image_create(d,r))return;
@@ -102,7 +107,7 @@ void APIENTRY ResourceMap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UINT sub,D3D1
  if(read && !wait && !wait_for(d,r->storage.used,false))return;
  UINT level=sub%r->levels,width=std::max(1u,r->width>>level),height=std::max(1u,r->height>>level),depth=std::max(1u,r->depth>>level);
  buffer_recycle(d,m.staging);m.sub=sub;m.mode=mode;m.row=width*pixel_bytes(r->format);m.slice=m.row*(height+(planar(r->format)?height/2:0));
- if(!buffer_create(d,m.staging,(VkDeviceSize)m.slice*depth,0))return;
+ if(!buffer_create(d,m.staging,(VkDeviceSize)m.slice*depth,0,read))return;
  if(read) {
    access(d,r->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT,false,level,1,sub/r->levels,1);access(d,m.staging,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);VkBufferImageCopy copies[2]{};UINT count=image_copies(r,sub,0,0,0,width,height,depth,copies);
    d->vk.CmdCopyImageToBuffer(d->cmd,r->storage.image,VK_IMAGE_LAYOUT_GENERAL,m.staging.buffer,count,copies);m.pending=d->next_submit;

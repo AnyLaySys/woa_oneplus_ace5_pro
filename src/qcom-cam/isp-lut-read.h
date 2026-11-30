@@ -18,12 +18,12 @@ static inline NTSTATUS CamIspLutRead(PUCHAR base,BOOLEAN gtm,ULONG selector,ULON
     ULONG beforeContext=gtm?0:CamRead(base,0x6cf4);
     /* Native FD readback uses context0. A different context could expose
        another bank behind the same selector; do not switch into it. */
-    if(!gtm&&beforeContext!=0)return STATUS_DEVICE_BUSY;
-    if(!gtm)CamWrite(base,0x6cf4,0);
+    if(!gtm&&beforeContext!=0&&beforeContext!=0x400)return STATUS_DEVICE_BUSY;
+    if(!gtm)CamWrite(base,0x6cf4,beforeContext);
     CamWrite(base,cfg,0x100000);CamWrite(base,addr,selector);
     NTSTATUS status=STATUS_SUCCESS;
     if(CamRead(base,cfg)!=0x100000||CamRead(base,addr)!=selector||
-       (!gtm&&CamRead(base,0x6cf4)!=0))status=STATUS_IO_DEVICE_ERROR;
+       (!gtm&&CamRead(base,0x6cf4)!=beforeContext))status=STATUS_IO_DEVICE_ERROR;
     if(NT_SUCCESS(status))for(ULONG i=0;i<words;i++) {
         observed[i]=CamRead(base,data);(*count)++;
         if(observed[i]!=expected[i])(*mismatch)++;

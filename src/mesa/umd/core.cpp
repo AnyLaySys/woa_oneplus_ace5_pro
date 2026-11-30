@@ -97,12 +97,12 @@ static UINT memory_type(Device *d,UINT bits,VkMemoryPropertyFlags wanted) {
  for(UINT i=0;i<d->memory.memoryTypeCount;i++)if((bits&(1u<<i)) && (d->memory.memoryTypes[i].propertyFlags&wanted)==wanted)return i;
  return ~0u;
 }
-bool buffer_create(Device *d,Storage &s,VkDeviceSize size,VkBufferUsageFlags usage) {
+bool buffer_create(Device *d,Storage &s,VkDeviceSize size,VkBufferUsageFlags usage,bool readback) {
  VkBufferUsageFlags required=usage|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
  auto best=d->buffer_cache.end();
  auto first=std::lower_bound(d->buffer_cache.begin(),d->buffer_cache.end(),std::max<VkDeviceSize>(size,256),[](const Storage &entry,VkDeviceSize capacity){return entry.capacity<capacity;});
  for(auto it=first;it!=d->buffer_cache.end() && it->capacity<=std::max<VkDeviceSize>(4096,size*2);++it) {
-   if(it->capacity<std::max<VkDeviceSize>(size,256) || it->size>std::max<VkDeviceSize>(4096,size*2) || (it->usage&required)!=required)continue;
+   if(it->capacity<std::max<VkDeviceSize>(size,256) || it->size>std::max<VkDeviceSize>(4096,size*2) || (it->usage&required)!=required || it->readback!=readback)continue;
    if(best==d->buffer_cache.end() || it->size<best->size)best=it;
  }
  if(best!=d->buffer_cache.end()) {
@@ -112,11 +112,12 @@ bool buffer_create(Device *d,Storage &s,VkDeviceSize size,VkBufferUsageFlags usa
  VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};ci.size=std::max<VkDeviceSize>(size,256);ci.usage=usage|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
  if(!check(d,d->vk.CreateBuffer(d->device,&ci,nullptr,&s.buffer)))return false;
  VkMemoryRequirements req;d->vk.GetBufferMemoryRequirements(d->device,s.buffer,&req);
- UINT type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+ UINT type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|(readback?VK_MEMORY_PROPERTY_HOST_CACHED_BIT:VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
+ if(type==~0u)type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
  if(type==~0u)type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
  if(type==~0u){error(d,E_OUTOFMEMORY);return false;}
  VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=req.size;ai.memoryTypeIndex=type;
- s.size=req.size;s.capacity=ci.size;s.usage=ci.usage;s.memory_type=type;s.coherent=!!(d->memory.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+ s.size=req.size;s.capacity=ci.size;s.usage=ci.usage;s.memory_type=type;s.readback=readback;s.coherent=!!(d->memory.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
  return check(d,d->vk.AllocateMemory(d->device,&ai,nullptr,&s.memory)) &&
    check(d,d->vk.BindBufferMemory(d->device,s.buffer,s.memory,0)) &&
    check(d,d->vk.MapMemory(d->device,s.memory,0,VK_WHOLE_SIZE,0,&s.map));
@@ -125,7 +126,7 @@ bool buffer_rename(Device *d,Resource *r) {
  if(r->storage.used<=d->completed)return true;
  if(!begin(d))return false;
  Storage next;
- if(!buffer_create(d,next,r->width,r->storage.usage)){storage_destroy(d,next);return false;}
+ if(!buffer_create(d,next,r->width,r->storage.usage,r->storage.readback)){storage_destroy(d,next);return false;}
  d->transient_bytes+=r->storage.size;d->renamed.push_back(r->storage);r->storage=next;r->generation++;d->resource_revision++;return true;
 }
 void storage_destroy(Device *d,Storage &s) {

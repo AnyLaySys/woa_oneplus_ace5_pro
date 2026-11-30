@@ -2,10 +2,11 @@
 #include <ntddk.h>
 #include <wdf.h>
 #include "uapi.h"
+#include "../qcom-smmu/client.h"
 #include "pdaf.h"
 #include "video/raw-row.h"
 
-enum { CamGcc,CamCc,CamMclk,CamCci,CamPhy,CamCsid,CamTfe,CamCpas,CamNoc,CamSmmu,CamTlmm,CamSpmi,CamOwners,CamObserve,CamChannels,CamRsc,CamDb,CamCrm,CamCdm,CamHfTbu,CamSfTbu,CamMnoc,CamRpmh,CamCci1,CamPhy1,CamPhy3,CamPhy4,CamRegionCount };
+enum { CamGcc,CamCc,CamMclk,CamCci,CamPhy,CamCsid,CamTfe,CamCpas,CamNoc,CamSmmu,CamTlmm,CamSpmi,CamOwners,CamObserve,CamChannels,CamRsc,CamDb,CamCrm,CamCdm,CamHfTbu,CamSfTbu,CamMnoc,CamRpmh,CamCci1,CamPhy1,CamPhy3,CamPhy4,CamJpeg,CamNocNrt,CamRegionCount };
 typedef struct { ULONG Address,Value,Delay; } CAM_REG;
 typedef struct { USHORT Address; UCHAR Value; } SENSOR_REG;
 typedef struct { PUCHAR Base; ULONG Offset,Original,Config; BOOLEAN Rcg; } CAM_SAVE;
@@ -24,6 +25,8 @@ typedef struct {
     ULONG PipelineLimit;
     QCAM_ISP_FD_STATE *IspFd;
     BOOLEAN IspFdOwned;
+    BOOLEAN JpegPending,JpegOwned;
+    QCAM_JPEG_DMA_PACK_STATE JpegPack;
     BOOLEAN IspFdHalf;
     BOOLEAN IspFdExact;
     BOOLEAN IspFdByte;
@@ -42,6 +45,8 @@ typedef struct {
     BOOLEAN IspFdCommonBuffer;
     BOOLEAN IspFdCommonBuffer32;
     BOOLEAN IspFdSettled;
+    BOOLEAN IspPairPreserve;
+    QCAM_ISP_TUNING_OPTIONS IspTuning;
     BOOLEAN IspFdDiscard;
     BOOLEAN IspFdDmi64;
     ULONG IspFdAddressOffset;
@@ -108,11 +113,11 @@ typedef struct {
     PUCHAR PdafSource;
     BOOLEAN PdafCopied,PdafFocusCopied;
     BOOLEAN FrameRouteOwned;
-    ULONG FrameRoute[4];
     PUCHAR ResetRead,ResetWrite;
     UCHAR ResetSaved[7];
     ULONG MclkPllSaved[11];BOOLEAN MclkPllOwned;
     BOOLEAN ResetOwned,Powered,Configured,DmaActive,RxActive,Faulted,BusOn,PhyOn,ScmAvailable;
+    BOOLEAN RawNocDiagnostic;
     volatile LONG Online;
     WDFREQUEST Request;
     WDFTIMER Timer;
@@ -126,9 +131,7 @@ typedef struct {
     BOOLEAN FrameLow;
     BOOLEAN FrameMapped;
     BOOLEAN FrameContextOwned;
-    BOOLEAN FrameContextUnassigned;
-    ULONG FrameContextBefore[12];
-    ULONG FrameContextSctlr;
+    ULONG FrameDomain,IdentityBank;
     ULONG FrameMapBank;
     PVOID FrameTables;
     PHYSICAL_ADDRESS FrameTableAddress;
@@ -179,6 +182,7 @@ NTSTATUS CamIspInputCheck(CAM *c,QCAM_ISP_INPUT_STATE *state);
 NTSTATUS CamIspPixelCheck(CAM *c,QCAM_ISP_PIXEL_STATE *state);
 NTSTATUS CamIspFdConfigure(CAM *c,QCAM_ISP_FD_STATE *state);
 NTSTATUS CamIspPixelClocksOn(CAM *c);
+NTSTATUS CamJpegClocksOn(CAM *c,QCAM_JPEG_DMA_STATE *state);
 NTSTATUS CamIspFdStart(CAM *c);
 BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status);
 NTSTATUS CamIspFdStop(CAM *c);
@@ -210,6 +214,7 @@ NTSTATUS CamNocRegisters(CAM *c);
 NTSTATUS CamScmNocFaults(CAM *c);
 NTSTATUS CamMeasureClocks(CAM *c);
 NTSTATUS CamScmIoProbe(CAM *c);
+NTSTATUS CamScmTbuRead(CAM *c,QCAM_TBU_SCM_STATE *state);
 NTSTATUS CamCdmConfigure(CAM *c);
 NTSTATUS CamCdmFetch(CAM *c);
 NTSTATUS CamCdmTranslate(CAM *c);
@@ -224,6 +229,7 @@ NTSTATUS CamCciWriteByte(CAM *c,UCHAR slave,UCHAR address,const UCHAR *buffer,UL
 NTSTATUS CamFocusInit(CAM *c);
 NTSTATUS CamFocusStop(CAM *c);
 NTSTATUS CamFocusSet(CAM *c,const QCAM_FOCUS_OPTIONS *options);
+NTSTATUS CamFocusMove(CAM *c,ULONG position,ULONG *observed);
 VOID CamFocusFrame(CAM *c);
 ULONG CamFocusState(CAM *c);
 NTSTATUS CamPdafFrame(CAM *c);
@@ -234,3 +240,6 @@ VOID CamDmaInvalidate(PVOID base,ULONG span,ULONG step,ULONG count,ULONG offset)
 static __forceinline PUCHAR CamCciBase(CAM *c) {return c->Base[c->Sensor==2?CamCci1:CamCci];}
 static __forceinline PUCHAR CamPhyBase(CAM *c) {return c->Base[c->Sensor==1?CamPhy1:c->Sensor==2?CamPhy3:c->Sensor==3?CamPhy4:CamPhy];}
 static __forceinline ULONG CamCciMaster(CAM *c) {return c->Sensor?0:1;}
+
+NTSTATUS CamJpegDmaPack(CAM *c,BOOLEAN pair);
+NTSTATUS CamJpegDmaStop(CAM *c);

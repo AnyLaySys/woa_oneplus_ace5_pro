@@ -12,12 +12,12 @@ static inline GPU_U32 GpuVideoOutputSize(GPU_U32 width,GPU_U32 height) {
 static inline GPU_U32 GpuVideoMaxBitrate(const GPU_VIDEO_CONFIG *c) {
     if(c->Level<8 || c->Level>15)return 0;
     GPU_U32 value=GpuVideoLimits[c->Level-8][2];if(c->Profile==4)value=value*5/4;
-    return value<40000000?value:40000000;
+    return value;
 }
 static inline int GpuVideoConfigValid(const GPU_VIDEO_CONFIG *c) {
     if(c->Width<128 || c->Height<128 || c->Width>4096 || c->Height>4096 || c->Width*c->Height>4096*2160 ||
-       ((c->Width|c->Height)&1) || !c->Rate || c->Rate>60 || c->Bitrate<64000 || c->Reserved ||
-       c->Profile>4 || c->Profile==3 || c->Level<8 || c->Level>15 || c->Gop>c->Rate*600)return 0;
+       ((c->Width|c->Height)&1) || !c->Rate || c->Rate>65535 || c->Bitrate<64000 || c->Reserved ||
+       c->Profile>4 || c->Profile==3 || c->Level<8 || c->Level>15)return 0;
     GPU_U32 mbs=((c->Width+15)&~15u)*((c->Height+15)&~15u)/256;
-    return mbs<=GpuVideoLimits[c->Level-8][0] && mbs*c->Rate<=GpuVideoLimits[c->Level-8][1] && c->Bitrate<=GpuVideoMaxBitrate(c);
+    return mbs<=GpuVideoLimits[c->Level-8][0] && (GPU_U64)mbs*c->Rate<=GpuVideoLimits[c->Level-8][1] && c->Bitrate<=GpuVideoMaxBitrate(c);
 }

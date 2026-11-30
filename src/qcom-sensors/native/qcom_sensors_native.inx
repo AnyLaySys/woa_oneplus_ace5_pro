@@ -13,12 +13,12 @@ DriverCopy=13
 [SourceDisksFiles]
 qcom_sensors_native.dll=1
 [Manufacturer]
-%Provider%=Devices,NT$ARCH$.10.0...22000
+%Manufacturer%=Devices,NT$ARCH$.10.0...22000
 %HallManufacturer%=HallDevices,NT$ARCH$.10.0...22000
 [Devices.NT$ARCH$.10.0...22000]
-%Description%=Install,ROOT\QCOMSENSORNATIVE
+%Description%=Install,ACPI\HMRS0002
 [HallDevices.NT$ARCH$.10.0...22000]
-%HallDescription%=Install,ROOT\AKMHALL
+%HallDescription%=Install,ACPI\HMRS0003
 [Install.NT]
 Include=WUDFRD.inf
 Needs=WUDFRD.NT
@@ -43,6 +43,7 @@ ServiceBinary=%13%\qcom_sensors_native.dll
 UmdfExtensions=SensorsCx0102
 [Strings]
 Provider="AnyLaySys"
+Manufacturer="Qualcomm"
 Description="Qualcomm Native Sensors"
 HallManufacturer="AKM"
 HallDescription="AKM AK09970 Hall Sensor"

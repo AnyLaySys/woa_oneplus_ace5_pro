@@ -54,8 +54,8 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER driver,PWDFDEVICE_INIT init) {
 }
 NTSTATUS OnPrepareHardware(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST resources) {
     UNREFERENCED_PARAMETER(raw);
-    static const ULONG bases[]={0x00A90000,0x00A14000,0x0F130000,0x00100000,0x16520000,0x81C60000,0x15000000,0x0F1A1000};
-    static const ULONG sizes[]={0x4000,0x4000,0x4000,0x60000,0x10000,0x20000,0x1000,0x2000};
+    static const ULONG bases[]={0x00A90000,0x00A14000,0x0F130000,0x00100000,0x16520000,0x81C60000,0x0F1A1000};
+    static const ULONG sizes[]={0x4000,0x4000,0x4000,0x60000,0x10000,0x20000,0x2000};
     PDEVICE_CONTEXT d=GetDeviceContext(device);d->MappedCount=0;
     for(ULONG i=0;i<WdfCmResourceListGetCount(resources);i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR r=WdfCmResourceListGetDescriptor(resources,i);
@@ -250,7 +250,7 @@ static NTSTATUS S3910BringUp(PDEVICE_CONTEXT d) {
     d->RetryInit=FALSE;if(d->Spi)return STATUS_INVALID_DEVICE_STATE;
     PHSP_CTX spi=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*spi),'PSh9');
     if(!spi)return STATUS_INSUFFICIENT_RESOURCES;
-    NTSTATUS status=HspInit(spi,d->Device,d->MappedBase[0],d->MappedBase[1],d->MappedBase[3],d->MappedBase[6]);
+    NTSTATUS status=HspInit(spi,d->Device,d->MappedBase[0],d->MappedBase[1],d->MappedBase[3]);
     if(!NT_SUCCESS(status)){ExFreePoolWithTag(spi,'PSh9');return status;}
     d->Spi=spi;
     status=HrpmhInit(&d->Rpmh,d->MappedBase[4],d->MappedBase[5]);if(!NT_SUCCESS(status))goto fail;
@@ -259,7 +259,7 @@ static NTSTATUS S3910BringUp(PDEVICE_CONTEXT d) {
     status=HrpmhVoteLdo(&d->Rpmh,16,3104);if(!NT_SUCCESS(status))goto fail;
     d->RetryInit=FALSE;
     status=HspClocksOn(spi);if(!NT_SUCCESS(status))goto fail;
-    status=HspResetAndConfigurePins(d->MappedBase[2],d->MappedBase[7]);if(!NT_SUCCESS(status))goto fail;
+    status=HspResetAndConfigurePins(d->MappedBase[2],d->MappedBase[6]);if(!NT_SUCCESS(status))goto fail;
     status=HspConfigureSmmu(spi);if(!NT_SUCCESS(status))goto fail;
     status=HspStartDma(spi);if(!NT_SUCCESS(status))goto fail;
     d->Ready=TRUE;

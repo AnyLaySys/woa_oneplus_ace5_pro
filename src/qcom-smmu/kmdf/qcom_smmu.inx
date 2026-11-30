@@ -1,0 +1,40 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=11/30/2026,26.11.30.105
+CatalogFile=qcom_smmu.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DriverCopy=13
+[SourceDisksNames]
+1=%Disk%,,,
+[SourceDisksFiles]
+qcom_smmu.sys=1
+
+[Manufacturer]
+%Manufacturer%=Qualcomm,NT$ARCH$.10.0...22000
+[Qualcomm.NT$ARCH$.10.0...22000]
+%Service%=qcom_smmu,ACPI\HMRI8750
+
+[qcom_smmu.NT]
+CopyFiles=DriverCopy
+[DriverCopy]
+qcom_smmu.sys
+[qcom_smmu.NT.Services]
+AddService=qcom_smmu,0x2,SmmuService
+[SmmuService]
+DisplayName=%Service%
+ServiceType=1
+StartType=0
+ErrorControl=1
+LoadOrderGroup="Boot Bus Extender"
+ServiceBinary=%13%\qcom_smmu.sys
+
+[Strings]
+Provider="AnyLaySys"
+Manufacturer="Qualcomm"
+Disk="Qualcomm SM8750 SMMU Driver"
+Service="Qualcomm SM8750 SMMU"

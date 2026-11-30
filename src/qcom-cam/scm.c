@@ -3,6 +3,18 @@
 
 VOID CamScmSlow(ULONGLONG *registers);
 VOID CamScmOnce(ULONGLONG *registers);
+#include "tbu-scm.h"
+
+NTSTATUS CamScmTbuRead(CAM *c,QCAM_TBU_SCM_STATE *state) {
+    if(!c->Powered||!c->BusOn||!c->CrmOwned)return STATUS_DEVICE_NOT_READY;
+    if(c->DmaActive||c->RxActive||c->IspFdOwned||c->ScmPending||c->CdmPending||c->TbuPending||c->CrmPending||
+       c->FrameRouteOwned||c->FrameContextOwned)return STATUS_DEVICE_BUSY;
+    c->Diag.Step=221;c->Diag.Region=MAXULONG;c->Diag.Address=0xc2000501;c->Diag.Offset=0;
+    c->Diag.Count=6;c->Diag.Phase=0;RtlCopyMemory(c->Diag.Resource,"tbu-scm",8);
+    NTSTATUS status=CamTbuScmQuery(state,&c->ScmPending);
+    c->Diag.Count=state->Count;c->Diag.Observed=state->SuccessMask;c->Diag.Status=status;
+    return status;
+}
 
 static NTSTATUS Complete(CAM *c,ULONGLONG *registers,BOOLEAN fastWaitq) {
     ULONGLONG deadline=KeQueryInterruptTime()+20000000;

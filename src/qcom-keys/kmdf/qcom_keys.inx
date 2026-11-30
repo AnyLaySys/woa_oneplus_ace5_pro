@@ -23,6 +23,8 @@ qcom_keys.sys=1
 %DeviceDesc%=qcom_keys, ACPI\HMRK0001
 
 [qcom_keys.NT]
+Include=MsHidKmdf.inf
+Needs=MsHidKmdf.NT
 CopyFiles=KMDriverCopy
 
 [qcom_keys.NT.Filters]
@@ -31,16 +33,14 @@ AddFilter=qcom_keys,,qcom_keys_Filter_Install
 [qcom_keys_Filter_Install]
 FilterPosition=Lower
 
-[qcom_keys.NT.Services]
-AddService=qcom_keys,0,qcom_keys_Service_Inst
-AddService=mshidkmdf,0x2,mshidkmdf_Service_Inst
+[qcom_keys.NT.HW]
+Include=MsHidKmdf.inf
+Needs=MsHidKmdf.NT.HW
 
-[mshidkmdf_Service_Inst]
-DisplayName    = %mshidkmdf.SvcName%
-ServiceType    = 1
-StartType      = 3
-ErrorControl   = 1
-ServiceBinary  = %12%\mshidkmdf.sys
+[qcom_keys.NT.Services]
+Include=MsHidKmdf.inf
+Needs=MsHidKmdf.NT.Services
+AddService=qcom_keys,0,qcom_keys_Service_Inst
 
 [qcom_keys_Service_Inst]
 DisplayName    = %ServiceDesc%
@@ -63,5 +63,4 @@ ProviderString     = "AnyLaySys"
 ManufacturerString = "Qualcomm"
 DeviceDesc         = "Qualcomm Buttons"
 ServiceDesc        = "Qualcomm Button Driver"
-mshidkmdf.SvcName  = "Pass-through HID to KMDF Filter Driver"
 DiskDesc           = "AnyLaySys Button Driver"

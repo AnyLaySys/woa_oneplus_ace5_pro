@@ -1,7 +1,15 @@
 #include <ntifs.h>
 #include "cam.h"
+#include "isp-noc.h"
+#include "raw-noc.h"
+#include "smmu-route-check.h"
+#include "isp-context-read.h"
+#include "tbu-boot.h"
+#include "dma-idle.h"
 #include "isp-registers.h"
 #include "../platform/lock.h"
+#include "jpeg-dma-read.h"
+#include "isp-pair.h"
 #include <acpiioct.h>
 #include "trace-regs.h"
 #include "csid-commit.h"
@@ -19,9 +27,9 @@ static EVT_WDF_OBJECT_CONTEXT_CLEANUP Cleanup;
 static EVT_WDF_FILE_CLEANUP FileCleanup;
 
 static const ULONG Bases[]={0x00100000,0x0ade0000,0x01760000,0x0ac7b000,0x0adb3000,0x0ad27000,0x0ac86000,0x0ac04000,0x0ad90000,
-    0x15000000,0x0f100000,0x0c400000,0x0c42d000,0x0c440000,0x0c500000,0x16520000,0x81c60000,0x0adcb000,0x0ac7f000,0x017d2000,0x017d1000,0x01780000,0x0bbf0000,0x0ac7c000,0x0adab000,0x0adaf000,0x0adb1000};
+    0x15000000,0x0f100000,0x0c400000,0x0c42d000,0x0c440000,0x0c500000,0x16520000,0x81c60000,0x0adcb000,0x0ac7f000,0x017d2000,0x017d1000,0x01780000,0x0bbf0000,0x0ac7c000,0x0adab000,0x0adaf000,0x0adb1000,0x0ac26000,0x0ac62000};
 static const ULONG Sizes[]={0x100000,0x20000,0x6000,0x1000,0x2000,0x3000,0x10000,0x1000,0x9000,
-    0x100000,0x100000,0x3000,0x4000,0x80000,0x400000,0x10000,0x20000,0x5000,0x1000,0x1000,0x1000,0x5b800,0x1f00,0x1000,0x2000,0x2000,0x2000};
+    0x100000,0x100000,0x3000,0x4000,0x80000,0x400000,0x10000,0x20000,0x5000,0x1000,0x1000,0x1000,0x5b800,0x1f00,0x1000,0x2000,0x2000,0x2000,0x1000,0x7000};
 C_ASSERT(RTL_NUMBER_OF(Bases)==CamRegionCount);
 
 static VOID VideoWorker(PVOID context) {
@@ -122,7 +130,7 @@ static NTSTATUS Prepare(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST resources
     if(count!=CamNoc-CamCc+1)return STATUS_DEVICE_CONFIGURATION_ERROR;
     for(ULONG n=0;n<CamRegionCount;n++)if(!Dedicated(n)) {
         PHYSICAL_ADDRESS address;address.QuadPart=Bases[n];
-        c->Base[n]=MmMapIoSpaceEx(address,Sizes[n],(n==CamDb||n==CamRpmh?PAGE_READONLY:PAGE_READWRITE)|PAGE_NOCACHE);
+        c->Base[n]=MmMapIoSpaceEx(address,Sizes[n],(n==CamDb||n==CamRpmh||n==CamSmmu?PAGE_READONLY:PAGE_READWRITE)|PAGE_NOCACHE);
         if(!c->Base[n])return STATUS_INSUFFICIENT_RESOURCES;
     }
     /* Stock sun-camera.dtsi pairs IFE/TFE2 with RT-CDM2. */
@@ -146,7 +154,7 @@ static NTSTATUS Release(WDFDEVICE device,WDFCMRESLIST resources) {
     NTSTATUS status=CamCaptureStop(c);
     if(NT_SUCCESS(status))status=CamPowerOff(c);
     CamDmaFree(c);
-    if(NT_SUCCESS(status)&&!c->DmaActive&&!c->CdmPending&&!c->ScmPending&&!c->CrmPending&&!c->TbuPending&&!c->FrameContextOwned)
+    if(NT_SUCCESS(status)&&!c->DmaActive&&!c->CdmPending&&!c->ScmPending&&!c->CrmPending&&!c->TbuPending&&!c->JpegPending&&!c->JpegOwned&&!c->FrameContextOwned)
         for(ULONG i=0;i<CamRegionCount;i++)if(c->Base[i]){MmUnmapIoSpace(c->Base[i],Sizes[i]);c->Base[i]=NULL;}
     WdfWaitLockRelease(c->Lock);return status;
 }
@@ -166,7 +174,7 @@ static NTSTATUS Stop(WDFDEVICE device,WDF_POWER_DEVICE_STATE next) {
 
 static VOID Cleanup(WDFOBJECT object) {
     CAM *c=CamContext(object);VideoStop(c);CamDmaFree(c);
-    if(!c->DmaActive&&!c->CdmPending&&!c->TbuPending&&!c->FrameContextOwned&&c->PowerState){ExFreePoolWithTag(c->PowerState,'pCcQ');c->PowerState=NULL;}
+    if(!c->DmaActive&&!c->CdmPending&&!c->TbuPending&&!c->JpegPending&&!c->JpegOwned&&!c->FrameContextOwned&&c->PowerState){ExFreePoolWithTag(c->PowerState,'pCcQ');c->PowerState=NULL;}
 }
 
 static VOID FileCleanup(WDFFILEOBJECT file) {
@@ -419,6 +427,29 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         QCAM_TRACE *trace;status=WdfRequestRetrieveOutputBuffer(request,sizeof(*trace),(PVOID *)&trace,NULL);
         if(NT_SUCCESS(status)){*trace=c->Trace;trace->Size=sizeof(*trace);trace->Abi=QCAM_ABI;bytes=sizeof(*trace);}goto done;
     }
+    if(code==QCAM_CAMERA_CONTEXT_QUERY) {
+        QCAM_CAMERA_CONTEXT_STATE *state;
+        if(input||output!=sizeof(*state)){status=STATUS_INVALID_PARAMETER;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,sizeof(*state),(PVOID *)&state,NULL);
+        if(!NT_SUCCESS(status))goto done;
+        RtlZeroMemory(state,sizeof(*state));state->Size=sizeof(*state);state->Abi=QCAM_ABI;
+        PLATFORM_LOCK_GUARD guard={0};status=PlatformLockAcquire(&guard,TRUE);
+        if(status!=STATUS_SUCCESS)goto done;
+        PUCHAR base=c->Base[CamSmmu];
+        if(CamRead(base,0x20)!=0x4c017e84||CamRead(base,0x24)!=0x60000053)status=STATUS_NOT_SUPPORTED;
+        else {
+            state->Slots=CamRead(base,0x20)&255;
+            for(ULONG i=0;i<4;i++) {
+                state->TailSmr[i]=CamRead(base,0x800+(128+i)*4);
+                state->TailControl[i]=CamRead(base,0xc00+(128+i)*4);
+            }
+            status=CamIspContextRead(base,state->Sample);
+        }
+        NTSTATUS released=PlatformLockRelease(&guard);
+        if(NT_SUCCESS(status))status=released;
+        state->Status=(ULONG)status;bytes=sizeof(*state);status=STATUS_SUCCESS;
+        goto done;
+    }
     if(code==QCAM_CONTEXT_READ) {
         QCAM_CONTEXT_REGISTER *reg;ULONG *value;
         status=WdfRequestRetrieveInputBuffer(request,sizeof(*reg),(PVOID *)&reg,NULL);
@@ -472,11 +503,12 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         }
         goto done;
     }
-    if(code==QCAM_ISP_FD_CAPTURE_NATIVE_DISCARD||code==QCAM_ISP_FD_CAPTURE_NATIVE_SETTLED||code==QCAM_ISP_FD_CAPTURE_NATIVE_BLACKLEVEL||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER32||code==QCAM_ISP_FD_LUT_PROBE||code==QCAM_ISP_FD_PROBE||code==QCAM_ISP_FD_CAPTURE||code==QCAM_ISP_FD_CAPTURE_HALF||code==QCAM_ISP_FD_CAPTURE_EXACT||code==QCAM_ISP_FD_CAPTURE_BYTE||code==QCAM_ISP_FD_CAPTURE_UNCACHED||code==QCAM_ISP_FD_CAPTURE_LOW||code==QCAM_ISP_FD_CAPTURE_OFFSET||code==QCAM_ISP_FD_CAPTURE_CONSTANT||code==QCAM_ISP_FD_CAPTURE_CHROMA||code==QCAM_ISP_FD_CAPTURE_CST_BIAS||code==QCAM_ISP_FD_CAPTURE_COMPAND||code==QCAM_ISP_FD_CAPTURE_GAMMA||code==QCAM_ISP_FD_CAPTURE_CC_BYPASS||code==QCAM_ISP_FD_CAPTURE_BLS_BYPASS||code==QCAM_ISP_FD_CAPTURE_WB_BYPASS||code==QCAM_ISP_FD_CAPTURE_LUMA_BIAS||code==QCAM_ISP_FD_CAPTURE_BDS2||code==QCAM_ISP_FD_CAPTURE_GTM||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2||code==QCAM_ISP_FD_CAPTURE_CB_LUMA||code==QCAM_ISP_FD_CAPTURE_INVERSE_LUMA||code==QCAM_ISP_FD_CAPTURE_NATIVE_LUMA_BIAS||code==QCAM_ISP_FD_CAPTURE_POSITIVE_GREEN||code==QCAM_ISP_FD_CAPTURE_NEGATIVE_GREEN||code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN||code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN_BDS2||code==QCAM_ISP_FD_CAPTURE_LUMA_CLAMP||code==QCAM_ISP_FD_CAPTURE_ZERO_CLAMP||code==QCAM_ISP_FD_CAPTURE_CST_BYPASS||code==QCAM_ISP_FD_CAPTURE_COHERENT||code==QCAM_ISP_FD_CAPTURE_CST_16BIT||code==QCAM_ISP_FD_CAPTURE_CST_14BIT||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER||code==QCAM_ISP_FD_CAPTURE_NATIVE_DMI64||code==QCAM_ISP_FD_CAPTURE_OFFSET128) {
+    if(code==QCAM_ISP_FD_CAPTURE_PIANO_PAIR||code==QCAM_ISP_FD_CAPTURE_PIANO_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_PADDED||code==QCAM_ISP_FD_CAPTURE_PIANO||code==QCAM_ISP_FD_CAPTURE_NATIVE_VIRTUAL||code==QCAM_ISP_FD_CAPTURE_NATIVE_CONTEXT||code==QCAM_ISP_FD_CAPTURE_NATIVE_NOC||code==QCAM_ISP_FD_CAPTURE_NATIVE_NO_PREFETCH||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI_Y_BYPASS||code==QCAM_ISP_FD_CAPTURE_GAIN16||code==QCAM_ISP_FD_CAPTURE_DEMOSAIC_BYPASS||code==QCAM_ISP_FD_CAPTURE_NATIVE_DISCARD||code==QCAM_ISP_FD_CAPTURE_NATIVE_SETTLED||code==QCAM_ISP_FD_CAPTURE_NATIVE_BLACKLEVEL||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER32||code==QCAM_ISP_FD_LUT_PROBE||code==QCAM_ISP_FD_PROBE||code==QCAM_ISP_FD_CAPTURE||code==QCAM_ISP_FD_CAPTURE_HALF||code==QCAM_ISP_FD_CAPTURE_EXACT||code==QCAM_ISP_FD_CAPTURE_BYTE||code==QCAM_ISP_FD_CAPTURE_UNCACHED||code==QCAM_ISP_FD_CAPTURE_LOW||code==QCAM_ISP_FD_CAPTURE_OFFSET||code==QCAM_ISP_FD_CAPTURE_CONSTANT||code==QCAM_ISP_FD_CAPTURE_CHROMA||code==QCAM_ISP_FD_CAPTURE_CST_BIAS||code==QCAM_ISP_FD_CAPTURE_COMPAND||code==QCAM_ISP_FD_CAPTURE_GAMMA||code==QCAM_ISP_FD_CAPTURE_CC_BYPASS||code==QCAM_ISP_FD_CAPTURE_BLS_BYPASS||code==QCAM_ISP_FD_CAPTURE_WB_BYPASS||code==QCAM_ISP_FD_CAPTURE_LUMA_BIAS||code==QCAM_ISP_FD_CAPTURE_BDS2||code==QCAM_ISP_FD_CAPTURE_GTM||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2||code==QCAM_ISP_FD_CAPTURE_CB_LUMA||code==QCAM_ISP_FD_CAPTURE_INVERSE_LUMA||code==QCAM_ISP_FD_CAPTURE_NATIVE_LUMA_BIAS||code==QCAM_ISP_FD_CAPTURE_POSITIVE_GREEN||code==QCAM_ISP_FD_CAPTURE_NEGATIVE_GREEN||code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN||code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN_BDS2||code==QCAM_ISP_FD_CAPTURE_LUMA_CLAMP||code==QCAM_ISP_FD_CAPTURE_ZERO_CLAMP||code==QCAM_ISP_FD_CAPTURE_CST_BYPASS||code==QCAM_ISP_FD_CAPTURE_COHERENT||code==QCAM_ISP_FD_CAPTURE_CST_16BIT||code==QCAM_ISP_FD_CAPTURE_CST_14BIT||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER||code==QCAM_ISP_FD_CAPTURE_NATIVE_DMI64||code==QCAM_ISP_FD_CAPTURE_OFFSET128) {
         QCAM_ISP_FD_STATE *state;
         BOOLEAN lutProbe=code==QCAM_ISP_FD_LUT_PROBE;
+        BOOLEAN pair=code==QCAM_ISP_FD_CAPTURE_PIANO_PAIR;
         BOOLEAN capture=code!=QCAM_ISP_FD_PROBE&&!lutProbe;
-        ULONG capacity=sizeof(*state)+(capture?QCAM_ISP_FD_BYTES:0);
+        ULONG capacity=sizeof(*state)+(capture?QCAM_ISP_FD_BYTES*(pair?2u:1u):0);
         if(input){status=STATUS_INVALID_PARAMETER;goto done;}
         status=WdfRequestRetrieveOutputBuffer(request,capacity,(PVOID *)&state,NULL);if(!NT_SUCCESS(status))goto done;
         RtlZeroMemory(state,sizeof(*state));state->Size=sizeof(*state);state->Abi=QCAM_ABI;
@@ -493,11 +525,11 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         c->IspFdCoherent=code==QCAM_ISP_FD_CAPTURE_COHERENT;
         c->IspFdDmi64=code==QCAM_ISP_FD_CAPTURE_NATIVE_DMI64;
         c->IspFdSettled=code==QCAM_ISP_FD_CAPTURE_NATIVE_SETTLED;
-        c->IspFdDiscard=code==QCAM_ISP_FD_CAPTURE_NATIVE_DISCARD;
+        c->IspFdDiscard=pair||code==QCAM_ISP_FD_CAPTURE_PIANO_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_PADDED||code==QCAM_ISP_FD_CAPTURE_PIANO||code==QCAM_ISP_FD_CAPTURE_NATIVE_VIRTUAL||code==QCAM_ISP_FD_CAPTURE_NATIVE_CONTEXT||code==QCAM_ISP_FD_CAPTURE_NATIVE_NOC||code==QCAM_ISP_FD_CAPTURE_NATIVE_NO_PREFETCH||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI_Y_BYPASS||code==QCAM_ISP_FD_CAPTURE_NATIVE_DISCARD||code==QCAM_ISP_FD_CAPTURE_GAIN16||code==QCAM_ISP_FD_CAPTURE_DEMOSAIC_BYPASS;
         c->IspFdCommonBuffer32=c->IspFdDiscard||c->IspFdSettled||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER32||code==QCAM_ISP_FD_CAPTURE_NATIVE_BLACKLEVEL;
         c->IspFdCommonBuffer=c->IspFdCommonBuffer32||lutProbe||c->IspFdDmi64||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER||code==QCAM_ISP_FD_CAPTURE_OFFSET128;
         c->IspFdPrecisionChain=code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN||code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN_BDS2;
-        c->IspFdLumaProfile=(c->IspFdDiscard||c->IspFdSettled||code==QCAM_ISP_FD_CAPTURE_NATIVE_BLACKLEVEL)?33:code==QCAM_ISP_FD_CAPTURE_OFFSET128?32:c->IspFdDmi64?31:c->IspFdCommonBuffer?30:code==QCAM_ISP_FD_CAPTURE_COHERENT?27:code==QCAM_ISP_FD_CAPTURE_CST_16BIT?28:code==QCAM_ISP_FD_CAPTURE_CST_14BIT?29:code==QCAM_ISP_FD_CAPTURE_CST_BYPASS?26:code==QCAM_ISP_FD_CAPTURE_LUMA_CLAMP?24:code==QCAM_ISP_FD_CAPTURE_ZERO_CLAMP?25:code==QCAM_ISP_FD_CAPTURE_NATIVE_LUMA_BIAS?19:code==QCAM_ISP_FD_CAPTURE_POSITIVE_GREEN?20:code==QCAM_ISP_FD_CAPTURE_NEGATIVE_GREEN?21:0;
+        c->IspFdLumaProfile=pair?47:code==QCAM_ISP_FD_CAPTURE_PIANO_LIMITED?44:code==QCAM_ISP_FD_CAPTURE_PIANO_AXI?45:code==QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED?46:code==QCAM_ISP_FD_CAPTURE_PIANO_PADDED?43:code==QCAM_ISP_FD_CAPTURE_PIANO?42:code==QCAM_ISP_FD_CAPTURE_NATIVE_VIRTUAL?41:code==QCAM_ISP_FD_CAPTURE_NATIVE_CONTEXT?40:code==QCAM_ISP_FD_CAPTURE_NATIVE_NOC?38:code==QCAM_ISP_FD_CAPTURE_NATIVE_NO_PREFETCH?39:code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI?36:code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI_Y_BYPASS?37:code==QCAM_ISP_FD_CAPTURE_GAIN16?34:code==QCAM_ISP_FD_CAPTURE_DEMOSAIC_BYPASS?35:(c->IspFdDiscard||c->IspFdSettled||code==QCAM_ISP_FD_CAPTURE_NATIVE_BLACKLEVEL)?33:code==QCAM_ISP_FD_CAPTURE_OFFSET128?32:c->IspFdDmi64?31:c->IspFdCommonBuffer?30:code==QCAM_ISP_FD_CAPTURE_COHERENT?27:code==QCAM_ISP_FD_CAPTURE_CST_16BIT?28:code==QCAM_ISP_FD_CAPTURE_CST_14BIT?29:code==QCAM_ISP_FD_CAPTURE_CST_BYPASS?26:code==QCAM_ISP_FD_CAPTURE_LUMA_CLAMP?24:code==QCAM_ISP_FD_CAPTURE_ZERO_CLAMP?25:code==QCAM_ISP_FD_CAPTURE_NATIVE_LUMA_BIAS?19:code==QCAM_ISP_FD_CAPTURE_POSITIVE_GREEN?20:code==QCAM_ISP_FD_CAPTURE_NEGATIVE_GREEN?21:0;
         c->IspFdCbLuma=code==QCAM_ISP_FD_CAPTURE_CB_LUMA;
         c->IspFdInverseLuma=code==QCAM_ISP_FD_CAPTURE_INVERSE_LUMA;
         c->IspFdGamma=c->IspFdPrecisionChain||c->IspFdLumaProfile||c->IspFdCbLuma||c->IspFdInverseLuma||code==QCAM_ISP_FD_CAPTURE_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2;
@@ -506,30 +538,58 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         c->IspFdWbBypass=code==QCAM_ISP_FD_CAPTURE_WB_BYPASS;
         c->IspFdLumaBias=code==QCAM_ISP_FD_CAPTURE_LUMA_BIAS;
         c->IspFdBds2=code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN_BDS2||code==QCAM_ISP_FD_CAPTURE_BDS2||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2;
-        c->IspFdGtm=c->IspFdPrecisionChain||c->IspFdLumaProfile||c->IspFdCbLuma||c->IspFdInverseLuma||code==QCAM_ISP_FD_CAPTURE_GTM||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2;
+        c->IspFdGtm=!pair&&code!=QCAM_ISP_FD_CAPTURE_PIANO_LIMITED&&code!=QCAM_ISP_FD_CAPTURE_PIANO_AXI&&code!=QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED&&code!=QCAM_ISP_FD_CAPTURE_PIANO_PADDED&&code!=QCAM_ISP_FD_CAPTURE_PIANO&&(c->IspFdPrecisionChain||c->IspFdLumaProfile||c->IspFdCbLuma||c->IspFdInverseLuma||code==QCAM_ISP_FD_CAPTURE_GTM||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2);
         c->IspFdUncached=!c->IspFdCoherent&&(code==QCAM_ISP_FD_CAPTURE_UNCACHED||c->IspFdOffset||c->IspFdConstant||c->IspFdChroma||c->IspFdCstBias||c->IspFdCompand||c->IspFdGamma||c->IspFdCcBypass||c->IspFdBlsBypass||c->IspFdWbBypass||c->IspFdLumaBias||c->IspFdBds2||c->IspFdGtm);
         c->IspFdLow=code==QCAM_ISP_FD_CAPTURE_LOW;
-        c->ProbeLimit=0;c->PipelineLimit=capture?14:15;
-        QCAM_CAPTURE_OPTIONS options={sizeof(options),QCAM_ABI,1000,0,4980000000ULL};
-        status=CamCaptureStart(c,&options);
-        if(NT_SUCCESS(status)&&!capture)status=CamIspFdConfigure(c,NULL);
-        if(NT_SUCCESS(status)&&capture)status=WaitFrame(c,request,options.TimeoutMs);
-        QCAM_DIAG diag=c->Diag;
-        NTSTATUS stopped=CamCaptureStop(c);
-        if(!NT_SUCCESS(status))c->Diag=diag;
-        if(NT_SUCCESS(status))status=stopped;
-        if(c->IspFd&&c->IspFd->Size==sizeof(*state))RtlCopyMemory(state,c->IspFd,sizeof(*state));
-        state->Status=(ULONG)status;bytes=sizeof(*state);
-        if(NT_SUCCESS(status)&&capture) {
-            if(!(state->Stage&16)||state->GuardChanged||!state->ImageChanged)status=STATUS_DATA_ERROR;
-            else if(!state->ImageBytes||state->ImageBytes>QCAM_ISP_FD_BYTES)status=STATUS_INVALID_BUFFER_SIZE;
-            else {RtlCopyMemory(state+1,(PUCHAR)c->Frame+state->BufferOffset,state->ImageBytes);bytes+=state->ImageBytes;}
+        ULONGLONG pairSof=0,pairEof=0,pairAddress=0;
+        for(ULONG part=0;part<(pair?2u:1u);part++) {
+            if(pair){c->IspFdAddressOffset=part?0:QCAM_FRAME_BYTES*3+256;c->IspPairPreserve=part==1;}
+            c->ProbeLimit=0;c->PipelineLimit=capture?14:15;
+            QCAM_CAPTURE_OPTIONS options={sizeof(options),QCAM_ABI,1000,0,4980000000ULL};
+            status=CamCaptureStart(c,&options);
+            if(NT_SUCCESS(status)&&!capture)status=CamIspFdConfigure(c,NULL);
+            if(NT_SUCCESS(status)&&capture)status=WaitFrame(c,request,options.TimeoutMs);
+            QCAM_DIAG diag=c->Diag;
+            NTSTATUS stopped=CamCaptureStop(c);
+            if(!NT_SUCCESS(status))c->Diag=diag;
+            if(NT_SUCCESS(status))status=stopped;
+            if(c->IspFd&&c->IspFd->Size==sizeof(*state))RtlCopyMemory(state,c->IspFd,sizeof(*state));
+            state->Status=(ULONG)status;bytes=sizeof(*state);
+            if(NT_SUCCESS(status)&&capture) {
+                if(!(state->Stage&16)||state->GuardChanged||!state->ImageChanged)status=STATUS_DATA_ERROR;
+                else if(!state->ImageBytes||state->ImageBytes>QCAM_ISP_FD_BYTES)status=STATUS_INVALID_BUFFER_SIZE;
+                else {RtlCopyMemory(state+1,(PUCHAR)c->Frame+state->BufferOffset,state->ImageBytes);bytes+=state->ImageBytes;}
+            }
+            diag=c->Diag;
+            if(pair&&!part&&(NT_SUCCESS(stopped)||stopped==STATUS_DATA_ERROR)&&
+               !c->Faulted&&!c->DmaActive&&!c->RxActive&&!c->IspFdOwned&&CamIspFdSparseReady(state,c->IspFdAddressOffset)) {
+                QCAM_NOC_CLEAR_OPTIONS clear={0};clear.Size=sizeof(clear);clear.Abi=QCAM_ABI;
+                clear.Control=state->NocLoggerRestored;RtlCopyMemory(clear.Words,state->NocAfter,sizeof(clear.Words));
+                NTSTATUS cleared=CamBusOn(c);
+                if(NT_SUCCESS(cleared))cleared=CamIspNocClearMatched(c->Base[CamNoc],&clear);
+                NTSTATUS busOff=CamBusOff(c);if(NT_SUCCESS(cleared))cleared=busOff;
+                if(!NT_SUCCESS(cleared))status=cleared;
+            }
+            NTSTATUS off=CamPowerOff(c);
+            if(!NT_SUCCESS(status))c->Diag=diag;
+            if(NT_SUCCESS(status))status=off;
+            state->Status=(ULONG)status;if(!NT_SUCCESS(status))bytes=sizeof(*state);
+            if(!pair)break;
+            if((!NT_SUCCESS(stopped)&&stopped!=STATUS_DATA_ERROR)||!NT_SUCCESS(off)||c->Faulted||c->DmaActive||c->RxActive||c->IspFdOwned||
+               !CamIspFdSparseReady(state,c->IspFdAddressOffset))break;
+            if(!part) {
+                pairSof=state->FrameSof;pairEof=state->FrameEof;pairAddress=state->Address;
+            } else if(pairAddress==state->Address+QCAM_FRAME_BYTES*3+256) {
+                state->PairSourceSof=pairSof;state->PairSourceEof=pairEof;state->PairCaptureCount=2;
+                if(c->IspFd){c->IspFd->PairSourceSof=pairSof;c->IspFd->PairSourceEof=pairEof;c->IspFd->PairCaptureCount=2;}
+                if(CamIspFdPairReady(state)&&CamIspPairCoverage(c->Frame,(PUCHAR)c->Frame+QCAM_FRAME_BYTES*3+256,QCAM_ISP_FD_BYTES)) {
+                    RtlCopyMemory(state+1,c->Frame,QCAM_ISP_FD_BYTES);
+                    RtlCopyMemory((PUCHAR)(state+1)+QCAM_ISP_FD_BYTES,(PUCHAR)c->Frame+QCAM_FRAME_BYTES*3+256,QCAM_ISP_FD_BYTES);
+                    bytes+=QCAM_ISP_FD_BYTES*2;
+                }
+            }
         }
-        diag=c->Diag;
-        NTSTATUS off=CamPowerOff(c);
-        if(!NT_SUCCESS(status))c->Diag=diag;
-        if(NT_SUCCESS(status))status=off;
-        state->Status=(ULONG)status;if(!NT_SUCCESS(status))bytes=sizeof(*state);
+        if(pair){c->IspPairPreserve=FALSE;c->IspFdAddressOffset=0;}
         c->Info.Status=status;c->Diag.Status=status;c->PipelineLimit=0;
         /* Return diagnostic evidence even when the native check fails. */
         status=STATUS_SUCCESS;goto done;
@@ -604,6 +664,131 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         if(NT_SUCCESS(status))bytes=sizeof(*state);
         c->Diag.Status=status;goto done;
     }
+    if(code==QCAM_JPEG_DMA_PACK||code==QCAM_JPEG_DMA_PAIR_PACK) {
+        QCAM_JPEG_DMA_PACK_STATE *state;
+        if(c->Powered||c->BusOn||c->StreamFile||c->DmaActive||c->RxActive||c->IspFdOwned||c->CdmPending||
+           c->ScmPending||c->CrmPending||c->TbuPending||c->JpegPending||c->JpegOwned||c->FrameContextOwned){status=STATUS_DEVICE_BUSY;goto done;}
+        if(input){status=STATUS_INVALID_PARAMETER;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,sizeof(*state)+(code==QCAM_JPEG_DMA_PAIR_PACK?QCAM_ISP_FD_BYTES:73728),(PVOID *)&state,NULL);
+        if(!NT_SUCCESS(status))goto done;
+        status=CamJpegDmaPack(c,code==QCAM_JPEG_DMA_PAIR_PACK);
+        QCAM_DIAG diag=c->Diag;NTSTATUS stopped=CamCaptureStop(c);
+        c->JpegPack.StopStatus=(ULONG)stopped;
+        NTSTATUS off=NT_SUCCESS(stopped)?CamPowerOff(c):STATUS_DEVICE_BUSY;
+        c->JpegPack.PowerStatus=(ULONG)off;
+        if(NT_SUCCESS(status))status=stopped;
+        if(NT_SUCCESS(status))status=off;
+        c->JpegPack.Status=(ULONG)status;RtlCopyMemory(state,&c->JpegPack,sizeof(*state));bytes=sizeof(*state);
+        if(NT_SUCCESS(status)){RtlCopyMemory(state+1,(PUCHAR)c->Frame+QCAM_FRAME_BYTES,state->ImageBytes);bytes+=state->ImageBytes;}
+        c->Diag=diag;c->Diag.Status=status;status=STATUS_SUCCESS;goto done;
+    }
+    if(code==QCAM_JPEG_DMA_QUERY) {
+        QCAM_JPEG_DMA_STATE *state;
+        if(input||c->StreamFile||c->DmaActive||c->RxActive||c->IspFdOwned||c->CdmPending||
+           c->ScmPending||c->CrmPending||c->TbuPending||c->FrameContextOwned){status=STATUS_DEVICE_BUSY;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,sizeof(*state),(PVOID *)&state,NULL);
+        if(!NT_SUCCESS(status))goto done;
+        RtlZeroMemory(state,sizeof(*state));state->Size=sizeof(*state);state->Abi=QCAM_ABI;
+        c->ProbeLimit=0;c->PipelineLimit=0;
+        status=CamPowerOn(c);
+        if(NT_SUCCESS(status)){state->Stage|=1;status=CamBusOn(c);}
+        if(NT_SUCCESS(status)){state->Stage|=2;status=CamJpegClocksOn(c,state);}
+        if(NT_SUCCESS(status)){state->Stage|=4;status=CamJpegDmaRead(c,state);}
+        if(NT_SUCCESS(status))state->Stage|=8;
+        QCAM_DIAG diag=c->Diag;state->Status=(ULONG)status;
+        state->StopStatus=(ULONG)CamCaptureStop(c);
+        if(NT_SUCCESS((NTSTATUS)state->StopStatus))state->PowerStatus=(ULONG)CamPowerOff(c);
+        else state->PowerStatus=(ULONG)STATUS_DEVICE_BUSY;
+        c->Diag=diag;c->Diag.Status=status;c->PipelineLimit=0;
+        bytes=sizeof(*state);status=STATUS_SUCCESS;goto done;
+    }
+    if(code==QCAM_HAL_INPUT_MAPPINGS) {
+        QCAM_HAL_INPUT_STATE *state;
+        if(input||output!=sizeof(*state)||c->StreamFile||c->Powered||c->DmaActive||c->RxActive||c->IspFdOwned||
+           c->ScmPending||c->CdmPending||c->TbuPending||c->CrmPending){status=STATUS_INVALID_DEVICE_STATE;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,sizeof(*state),(PVOID *)&state,NULL);
+        if(!NT_SUCCESS(status))goto done;
+        RtlZeroMemory(state,sizeof(*state));state->Size=sizeof(*state);state->Abi=QCAM_ABI;
+        state->QueryStatus=(ULONG)STATUS_NOT_SUPPORTED;
+        DMA_IOMMU_INTERFACE iface={0};INPUT_MAPPING_ELEMENT mappings[64]={0};
+        status=IoGetIommuInterface(DMA_IOMMU_INTERFACE_VERSION_1,&iface);
+        state->InterfaceStatus=(ULONG)status;state->InterfaceVersion=iface.Version;
+        if(NT_SUCCESS(status)) {
+            status=STATUS_NOT_SUPPORTED;
+            if(iface.Version==DMA_IOMMU_INTERFACE_VERSION_1&&iface.QueryInputMappings) {
+                status=iface.QueryInputMappings(WdfDeviceWdmGetPhysicalDevice(c->Device),mappings,sizeof(mappings),&state->RequiredBytes);
+                state->QueryStatus=(ULONG)status;
+                if(NT_SUCCESS(status)) {
+                    if(!state->RequiredBytes||state->RequiredBytes>sizeof(mappings)||state->RequiredBytes%sizeof(mappings[0]))status=STATUS_DATA_ERROR;
+                    else {
+                        state->Count=state->RequiredBytes/sizeof(mappings[0]);
+                        for(ULONG i=0;i<state->Count;i++)state->InputId[i]=mappings[i].InputMappingId;
+                    }
+                }
+            }
+        }
+        state->Status=(ULONG)status;c->Diag.Status=status;
+        bytes=sizeof(*state);status=STATUS_SUCCESS;goto done;
+    }
+    if(code==QCAM_TBU_SCM_QUERY) {
+        QCAM_TBU_SCM_STATE *state;
+        if(input||output!=sizeof(*state)||c->StreamFile||c->Powered||c->DmaActive||c->RxActive||c->IspFdOwned||
+           c->ScmPending||c->CdmPending||c->TbuPending||c->CrmPending){status=STATUS_INVALID_DEVICE_STATE;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,sizeof(*state),(PVOID *)&state,NULL);
+        if(!NT_SUCCESS(status))goto done;
+        RtlZeroMemory(state,sizeof(*state));state->Size=sizeof(*state);state->Abi=QCAM_ABI;
+        state->Direct.Size=sizeof(state->Direct);state->Direct.Abi=QCAM_ABI;
+        state->Direct.Status=state->StopStatus=state->PowerStatus=(ULONG)STATUS_DEVICE_NOT_READY;
+        c->ProbeLimit=0;c->PipelineLimit=1;
+        status=CamPowerOn(c);
+        if(NT_SUCCESS(status)&&!CamDmaResourcesIdle(c->Base[CamCsid],c->Base[CamTfe]))status=STATUS_DEVICE_BUSY;
+        if(NT_SUCCESS(status))status=CamBusOn(c);
+        if(NT_SUCCESS(status)) {
+            PLATFORM_LOCK_GUARD guard={0};status=PlatformLockAcquire(&guard,TRUE);
+            if(status==STATUS_SUCCESS) {
+                status=CamTbuBootRead(c->Base[CamHfTbu],c->Base[CamSfTbu],&state->Direct);
+                NTSTATUS released=PlatformLockRelease(&guard);
+                if(NT_SUCCESS(status))status=released;
+            }
+            state->Direct.Status=(ULONG)status;
+        }
+        if(NT_SUCCESS(status))status=CamScmTbuRead(c,state);
+        QCAM_DIAG diag=c->Diag;state->Status=(ULONG)status;
+        state->StopStatus=(ULONG)CamCaptureStop(c);
+        if(NT_SUCCESS((NTSTATUS)state->StopStatus))state->PowerStatus=(ULONG)CamPowerOff(c);
+        c->Diag=diag;c->PipelineLimit=0;
+        if(NT_SUCCESS(status))status=(NTSTATUS)state->StopStatus;
+        if(NT_SUCCESS(status))status=(NTSTATUS)state->PowerStatus;
+        c->Diag.Status=status;bytes=sizeof(*state);status=STATUS_SUCCESS;goto done;
+    }
+    if(code==QCAM_TBU_BOOT_QUERY) {
+        QCAM_TBU_BOOT_STATE *state;
+        if(input||output!=sizeof(*state)||c->StreamFile||c->Powered||c->DmaActive||c->RxActive||c->IspFdOwned||
+           c->ScmPending||c->CdmPending||c->TbuPending||c->CrmPending){status=STATUS_INVALID_DEVICE_STATE;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,sizeof(*state),(PVOID *)&state,NULL);
+        if(!NT_SUCCESS(status))goto done;
+        RtlZeroMemory(state,sizeof(*state));state->Size=sizeof(*state);state->Abi=QCAM_ABI;
+        state->StopStatus=state->PowerStatus=(ULONG)STATUS_DEVICE_NOT_READY;
+        c->ProbeLimit=0;c->PipelineLimit=1;
+        status=CamPowerOn(c);
+        if(NT_SUCCESS(status)&&!CamDmaResourcesIdle(c->Base[CamCsid],c->Base[CamTfe]))status=STATUS_DEVICE_BUSY;
+        if(NT_SUCCESS(status))status=CamBusOn(c);
+        if(NT_SUCCESS(status)) {
+            PLATFORM_LOCK_GUARD guard={0};status=PlatformLockAcquire(&guard,TRUE);
+            if(status==STATUS_SUCCESS) {
+                status=CamTbuBootRead(c->Base[CamHfTbu],c->Base[CamSfTbu],state);
+                NTSTATUS released=PlatformLockRelease(&guard);
+                if(NT_SUCCESS(status))status=released;
+            }
+        }
+        QCAM_DIAG diag=c->Diag;state->Status=(ULONG)status;
+        state->StopStatus=(ULONG)CamCaptureStop(c);
+        if(NT_SUCCESS((NTSTATUS)state->StopStatus))state->PowerStatus=(ULONG)CamPowerOff(c);
+        c->Diag=diag;c->PipelineLimit=0;
+        if(NT_SUCCESS(status))status=(NTSTATUS)state->StopStatus;
+        if(NT_SUCCESS(status))status=(NTSTATUS)state->PowerStatus;
+        c->Diag.Status=status;bytes=sizeof(*state);status=STATUS_SUCCESS;goto done;
+    }
     if(code==QCAM_TBU_PROBE) {
         if(input||output){status=STATUS_INVALID_PARAMETER;goto done;}
         c->ProbeLimit=0;c->PipelineLimit=1;
@@ -634,6 +819,24 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         if(NT_SUCCESS(stopped))stopped=CamPowerOff(c);
         c->Diag=diag;c->PipelineLimit=0;
         if(NT_SUCCESS(status))status=stopped;c->Diag.Status=status;goto done;
+    }
+    if(code==QCAM_ISP_NOC_CLEAR_MATCHED) {
+        QCAM_NOC_CLEAR_OPTIONS *source;
+        if(input!=sizeof(*source)||output||c->StreamFile||c->DmaActive||c->RxActive||
+           c->IspFdOwned||c->ScmPending||c->CdmPending||c->TbuPending||c->CrmPending){status=STATUS_DEVICE_BUSY;goto done;}
+        status=WdfRequestRetrieveInputBuffer(request,sizeof(*source),(PVOID *)&source,NULL);
+        if(!NT_SUCCESS(status))goto done;
+        QCAM_NOC_CLEAR_OPTIONS options=*source;
+        if(options.Size!=sizeof(options)||options.Abi!=QCAM_ABI||options.Control>1||options.Words[0]!=1){status=STATUS_INVALID_PARAMETER;goto done;}
+        c->ProbeLimit=0;c->PipelineLimit=1;
+        QCAM_CAPTURE_OPTIONS capture={sizeof(capture),QCAM_ABI,1000,0,4980000000ULL};
+        status=CamCaptureStart(c,&capture);
+        if(NT_SUCCESS(status))status=CamIspNocClearMatched(c->Base[CamNoc],&options);
+        QCAM_DIAG diag=c->Diag;NTSTATUS stopped=CamCaptureStop(c);
+        if(NT_SUCCESS(stopped))stopped=CamPowerOff(c);
+        if(!NT_SUCCESS(status))c->Diag=diag;
+        if(NT_SUCCESS(status))status=stopped;
+        c->PipelineLimit=0;c->Diag.Status=status;goto done;
     }
     if(code==QCAM_PREPARE_RELEASE) {
         if(input||output){status=STATUS_INVALID_PARAMETER;goto done;}
@@ -795,6 +998,24 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         }
         goto done;
     }
+    if(code==QCAM_ISP_TUNING) {
+        QCAM_ISP_TUNING_OPTIONS *o;
+        if(input) {
+            status=WdfRequestRetrieveInputBuffer(request,sizeof(*o),(PVOID *)&o,NULL);
+            if(!NT_SUCCESS(status))goto done;
+            if(input!=sizeof(*o)||output||o->Size!=sizeof(*o)||o->Abi!=QCAM_ABI||
+               o->Red<16||o->Red>2048||o->Green<16||o->Green>2048||o->Blue<16||o->Blue>2048||
+               o->FocusPosition<QCAM_FOCUS_MIN||o->FocusPosition>QCAM_FOCUS_MAX) {status=STATUS_INVALID_PARAMETER;goto done;}
+            if(c->Sensor||c->StreamFile||c->DmaActive||c->RxActive||c->IspFdOwned||c->JpegOwned||c->JpegPending) {status=STATUS_DEVICE_BUSY;goto done;}
+            c->IspTuning=*o;c->IspTuning.AppliedPosition=MAXULONG;
+            c->IspTuning.ApplyStatus=(ULONG)STATUS_PENDING;c->IspTuning.ApplyCount=0;status=STATUS_SUCCESS;
+        } else {
+            status=WdfRequestRetrieveOutputBuffer(request,sizeof(*o),(PVOID *)&o,NULL);
+            if(!NT_SUCCESS(status))goto done;
+            *o=c->IspTuning;o->Size=sizeof(*o);o->Abi=QCAM_ABI;bytes=sizeof(*o);
+        }
+        goto done;
+    }
     if(code==QCAM_EXPOSURE) {
         QCAM_EXPOSURE_OPTIONS *source;
         status=WdfRequestRetrieveInputBuffer(request,sizeof(*source),(PVOID *)&source,NULL);
@@ -817,8 +1038,9 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         if(!NT_SUCCESS(status)||NT_SUCCESS(off))c->Diag=diag;c->ProbeLimit=0;
         if(NT_SUCCESS(status))status=off;c->Info.Status=status;c->Diag.Status=status;goto done;
     }
-    if(code==QCAM_CAPTURE||code==QCAM_CAPTURE_PDAF||code==QCAM_CAPTURE_DIAGNOSTIC||code==QCAM_CAPTURE_FRAME_DIAGNOSTIC||code==QCAM_CAPTURE_AUTO_DIAGNOSTIC||code==QCAM_CAPTURE_PREFETCH_DIAGNOSTIC||code==QCAM_CAPTURE_PRIMED_DIAGNOSTIC||code==QCAM_CAPTURE_CONTEXT_DIAGNOSTIC||code==QCAM_CAPTURE_PACKED_DIAGNOSTIC) {
-        c->ProbeLimit=0;c->PipelineLimit=code==QCAM_CAPTURE_PDAF?13:code==QCAM_CAPTURE_PACKED_DIAGNOSTIC?12:code==QCAM_CAPTURE_CONTEXT_DIAGNOSTIC?11:code==QCAM_CAPTURE_PRIMED_DIAGNOSTIC?10:code==QCAM_CAPTURE_PREFETCH_DIAGNOSTIC?9:code==QCAM_CAPTURE_AUTO_DIAGNOSTIC?8:code==QCAM_CAPTURE_FRAME_DIAGNOSTIC?7:code==QCAM_CAPTURE_DIAGNOSTIC?6:0;
+    if(code==QCAM_CAPTURE_RAW_NOC||code==QCAM_CAPTURE||code==QCAM_CAPTURE_PDAF||code==QCAM_CAPTURE_DIAGNOSTIC||code==QCAM_CAPTURE_FRAME_DIAGNOSTIC||code==QCAM_CAPTURE_AUTO_DIAGNOSTIC||code==QCAM_CAPTURE_PREFETCH_DIAGNOSTIC||code==QCAM_CAPTURE_PRIMED_DIAGNOSTIC||code==QCAM_CAPTURE_CONTEXT_DIAGNOSTIC||code==QCAM_CAPTURE_PACKED_DIAGNOSTIC) {
+        if(c->Trace.RawNoc.Owned){status=STATUS_DEVICE_BUSY;goto done;}
+        c->ProbeLimit=0;c->PipelineLimit=code==QCAM_CAPTURE_PDAF?13:code==QCAM_CAPTURE_PACKED_DIAGNOSTIC||code==QCAM_CAPTURE_RAW_NOC?12:code==QCAM_CAPTURE_CONTEXT_DIAGNOSTIC?11:code==QCAM_CAPTURE_PRIMED_DIAGNOSTIC?10:code==QCAM_CAPTURE_PREFETCH_DIAGNOSTIC?9:code==QCAM_CAPTURE_AUTO_DIAGNOSTIC?8:code==QCAM_CAPTURE_FRAME_DIAGNOSTIC?7:code==QCAM_CAPTURE_DIAGNOSTIC?6:0;
         QCAM_CAPTURE_OPTIONS *source;PVOID buffer;
         status=WdfRequestRetrieveInputBuffer(request,sizeof(*source),(PVOID *)&source,NULL);
         if(!NT_SUCCESS(status))goto done;
@@ -828,9 +1050,11 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         if(output<QCAM_FRAME_BYTES){status=STATUS_BUFFER_TOO_SMALL;goto done;}
         status=WdfRequestRetrieveOutputBuffer(request,QCAM_FRAME_BYTES,&buffer,NULL);
         if(!NT_SUCCESS(status))goto done;
+        c->RawNocDiagnostic=code==QCAM_CAPTURE_RAW_NOC;
         status=CamCaptureStart(c,&o);
         if(NT_SUCCESS(status)) {
             status=WaitFrame(c,request,o.TimeoutMs);
+            if(NT_SUCCESS(status)&&c->RawNocDiagnostic)status=CamRawNocSample(c->Base[CamNoc],&c->Trace.RawNoc,2);
         }
         QCAM_DIAG failed=c->Diag;
         NTSTATUS stopped=CamCaptureStop(c);
@@ -849,7 +1073,7 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         if(NT_SUCCESS(status)&&!NT_SUCCESS(off)){status=off;bytes=0;}
         c->Info.Status=status;
         c->Diag.Status=status;
-        c->PipelineLimit=0;
+        c->PipelineLimit=0;c->RawNocDiagnostic=FALSE;
     }
     if(code==QCAM_PIPELINE_PROBE) {
         QCAM_PROBE_OPTIONS *o;
