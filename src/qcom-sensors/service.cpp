@@ -23,17 +23,17 @@ struct Span {
     UCHAR *Data;
     ULONG Size;
 };
-static HANDLE Stop, Device = INVALID_HANDLE_VALUE;
+static HANDLE Stop, Devices[2] = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE };
 static SERVICE_STATUS_HANDLE ServiceHandle;
 static SERVICE_STATUS ServiceStatus = { SERVICE_WIN32_OWN_PROCESS };
 static fs::path Root;
-static std::array<FILE *, 64> Files;
+static thread_local std::array<FILE *, 64> Files;
 struct Directory {
     HANDLE Find = INVALID_HANDLE_VALUE;
     WIN32_FIND_DATAW Entry{};
     bool Valid = false;
 };
-static std::array<Directory, 32> Directories;
+static thread_local std::array<Directory, 32> Directories;
 static ULONG Get(Span s, ULONG offset = 0) {
     ULONG n = 0;
     if (offset <= s.Size && sizeof(n) <= s.Size - offset) memcpy(&n, s.Data + offset, sizeof(n));
@@ -49,10 +49,13 @@ static std::string Text(Span s) {
     return std::string((char *)s.Data, s.Size - 1);
 }
 static fs::path Path(const std::string &name) {
-    fs::path p = fs::u8path(name).relative_path();
+    fs::path p = fs::u8path(name).relative_path().lexically_normal();
     for (const auto &part : p)
         if (part == "..") throw EINVAL;
-    return Root / p;
+    fs::path result = Root / p;
+    if (!fs::exists(result) && (p.parent_path().empty() ||
+        p.parent_path() == L"vendor/lib/rfsa/adsp")) result = Root / L"vendor/dsp/adsp" / p.filename();
+    return result;
 }
 static void Provision() {
     wchar_t path[MAX_PATH];
@@ -71,7 +74,7 @@ static void Provision() {
         if (name > (ULONG)(end - p) || size > (ULONG)(end - p) - name) throw EINVAL;
         fs::path file = Path(std::string((char *)p, name));
         p += name;
-        if (!fs::exists(file)) {
+        if (!fs::exists(file) || file.parent_path() == Root / L"vendor/dsp/adsp") {
             fs::create_directories(file.parent_path());
             FILE *f = nullptr;
             if (_wfopen_s(&f, file.c_str(), L"wb")) throw EINVAL;
@@ -156,7 +159,7 @@ static int FileRequest(ULONG method, const std::vector<Span> &input, const std::
         return 0;
     case 16: {
         std::string name = text(1),
-                    value = name == "ADSP_LIBRARY_PATH" ? "/vendor/lib/rfsa/adsp;/vendor/etc/sensors" : "";
+                    value = name == "ADSP_LIBRARY_PATH" ? "/vendor/dsp/adsp;/vendor/lib/rfsa/adsp;/vendor/etc/sensors" : "";
         ULONG n = (ULONG)value.size() + 1;
         Put(out(0), n);
         if (out(1).Size < n) return ERANGE;
@@ -244,7 +247,7 @@ static int FileRequest(ULONG method, const std::vector<Span> &input, const std::
             Copy(out(0), &value, sizeof(value));
             return 0;
         }
-        return ENOSYS;
+        return 20;
     }
     if (!f) return EBADF;
     switch (method) {
@@ -258,16 +261,20 @@ static int FileRequest(ULONG method, const std::vector<Span> &input, const std::
     }
     case 4: {
         Span data = out(1);
-        ULONG n = (ULONG)fread(data.Data, 1, data.Size, f);
+        ULONG size = p.Size >= 8 ? Get(p, 4) : data.Size;
+        if (size > data.Size) size = data.Size;
+        ULONG n = (ULONG)fread(data.Data, 1, size, f);
         Put(out(0), n);
         Put(out(0), (ULONG)feof(f), 4);
         return ferror(f) ? errno : 0;
     }
     case 5: {
         if (input.size() < 2) return EINVAL;
-        ULONG n = (ULONG)fwrite(input[1].Data, 1, input[1].Size, f);
+        ULONG size = p.Size >= 8 ? Get(p, 4) : input[1].Size;
+        if (size > input[1].Size) return EINVAL;
+        ULONG n = (ULONG)fwrite(input[1].Data, 1, size, f);
         Put(out(0), n);
-        Put(out(0), (ULONG)feof(f), 4);
+        Put(out(0), 0, 4);
         return ferror(f) ? errno : 0;
     }
     case 6: {
@@ -316,7 +323,7 @@ static int FileRequest(ULONG method, const std::vector<Span> &input, const std::
         return 0;
     }
     default:
-        return ENOSYS;
+        return 20;
     }
 }
 static LONG Request(ULONG handle, ULONG scalar, const UCHAR *data, ULONG size, Bytes &response) {
@@ -344,7 +351,7 @@ static LONG Request(ULONG handle, ULONG scalar, const UCHAR *data, ULONG size, B
             at += 4;
             total += 4;
             if (lengths[i]) total = (total + 7) & ~7u;
-            if (total > 0x8000 || lengths[i] > 0x8000 - total) return EINVAL;
+            if (total > 0x480000 || lengths[i] > 0x480000 - total) return EINVAL;
             offsets[i] = total;
             total += lengths[i];
         }
@@ -372,7 +379,7 @@ static LONG Request(ULONG handle, ULONG scalar, const UCHAR *data, ULONG size, B
             Text(in[1]);
             return 0;
         }
-        return ENOSYS;
+        return 20;
     } catch (...) {
         return EINVAL;
     }
@@ -382,6 +389,12 @@ struct ListenerState {
     LONG Error;
 };
 static DWORD WINAPI Listener(PVOID context) {
+    struct FileCleanup {
+        ~FileCleanup() {
+            for (auto f : Files) if (f) fclose(f);
+            for (auto &d : Directories) if (d.Find != INVALID_HANDLE_VALUE) FindClose(d.Find);
+        }
+    } cleanup;
     auto state = (ListenerState *)context;
     state->Error = Invoke(state->Device, 7, 0x05000000, {});
     SetEvent(state->Ready);
@@ -389,7 +402,7 @@ static DWORD WINAPI Listener(PVOID context) {
     ULONG previous = 0;
     LONG result = -1;
     Bytes response;
-    std::array<UCHAR, 0x4000> data{};
+    Bytes data(0x480000);
     while (WaitForSingleObject(Stop, 0) != WAIT_OBJECT_0) {
         ULONG input[] = { previous, (ULONG)result, (ULONG)response.size(), (ULONG)data.size() },
               output[4] = { 0 };
@@ -404,18 +417,24 @@ static DWORD WINAPI Listener(PVOID context) {
     }
     return 0;
 }
-static void Work() {
-    Provision();
+static void Work(bool audio) {
     while (WaitForSingleObject(Stop, 0) != WAIT_OBJECT_0) {
         HANDLE device = CreateFileW(L"\\\\.\\AlsCharge", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-        Device = device;
+        Devices[audio] = device;
         if (device == INVALID_HANDLE_VALUE) {
             WaitForSingleObject(Stop, 1000);
             continue;
         }
         ULONG pid = GetCurrentProcessId();
-        LONG error = Invoke(device, 1, 0x00010000, { { (PUCHAR)&pid, sizeof(pid) } });
+        LONG error;
+        if (audio) {
+            static const char name[] = "audiopd";
+            ULONG input[] = { pid + 0x20000, sizeof(name), 0 };
+            ULONGLONG pages[2] = {};
+            error = Invoke(device, 1, 0x08030000,
+                { { (PUCHAR)input, sizeof(input) }, { (PUCHAR)name, sizeof(name) }, { (PUCHAR)pages, sizeof(pages) } });
+        } else error = Invoke(device, 1, 0x00010000, { { (PUCHAR)&pid, sizeof(pid) } });
         HANDLE thread = nullptr;
         ListenerState state{ device, CreateEventW(nullptr, TRUE, FALSE, nullptr), 0 };
         if (!error && state.Ready) {
@@ -447,19 +466,13 @@ static void Work() {
         }
         if (state.Ready) CloseHandle(state.Ready);
         CloseHandle(device);
-        Device = INVALID_HANDLE_VALUE;
-        for (auto &f : Files)
-            if (f) {
-                fclose(f);
-                f = nullptr;
-            }
-        for (auto &d : Directories)
-            if (d.Find != INVALID_HANDLE_VALUE) {
-                FindClose(d.Find);
-                d = {};
-            }
+        Devices[audio] = INVALID_HANDLE_VALUE;
         WaitForSingleObject(Stop, 1000);
     }
+}
+static DWORD WINAPI AudioWorker(PVOID) {
+    try { Work(true); } catch (...) { return 1; }
+    return 0;
 }
 #define SENSOR_SERVICE
 #include "hall.inc"
@@ -475,7 +488,7 @@ static void WINAPI Control(DWORD code) {
     if (code == SERVICE_CONTROL_STOP || code == SERVICE_CONTROL_SHUTDOWN) {
         Status(SERVICE_STOP_PENDING);
         SetEvent(Stop);
-        if (Device != INVALID_HANDLE_VALUE) CancelIoEx(Device, nullptr);
+        for (auto device : Devices) if (device != INVALID_HANDLE_VALUE) CancelIoEx(device, nullptr);
     }
 }
 static void WINAPI Main(DWORD argc, LPWSTR *argv) {
@@ -491,12 +504,17 @@ static void WINAPI Main(DWORD argc, LPWSTR *argv) {
     HANDLE hall = CreateThread(nullptr, 0, HallWorker, nullptr, 0, nullptr);
     Status(SERVICE_RUNNING);
     DWORD error = 0;
+    HANDLE audio = nullptr;
     try {
-        Work();
+        Provision();
+        audio = CreateThread(nullptr, 0, AudioWorker, nullptr, 0, nullptr);
+        Work(false);
     } catch (...) {
         error = ERROR_GEN_FAILURE;
     }
     SetEvent(Stop);
+    for (auto device : Devices) if (device != INVALID_HANDLE_VALUE) CancelIoEx(device, nullptr);
+    if (audio) { WaitForSingleObject(audio, INFINITE); CloseHandle(audio); }
     if (hall) {
         WaitForSingleObject(hall, INFINITE);
         CloseHandle(hall);

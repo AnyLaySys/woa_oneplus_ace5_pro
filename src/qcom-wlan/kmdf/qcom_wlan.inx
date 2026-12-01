@@ -1,14 +1,9 @@
-;
-; WCN7861 (Qualcomm PEACH, 17cb:110e) on hummer, exposed by UEFI as the WLN0
-; ACPI node (ACPI\HMRW7861). Firmware is read from
-; %SystemRoot%\System32\drivers\wcn7861\ (amss.bin and friends).
-;
 [Version]
 Signature="$WINDOWS NT$"
 Class=Net
 ClassGuid={4d36e972-e325-11ce-bfc1-08002be10318}
 Provider=%ProviderString%
-DriverVer=11/30/2026,26.11.30.100
+DriverVer=12/01/2026,26.12.1.100
 CatalogFile=qcom_wlan.cat
 PnpLockdown=1
 

@@ -47,6 +47,7 @@
   </PropertyGroup>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="$(VCTargetsPath)\BuildCustomizations\marmasm.props" />
 
   <PropertyGroup>
 
@@ -62,7 +63,7 @@
     <SiaRevision Condition="'$(SiaRevision)' == '' and '$(SiaVersionDate)' == '2026-11-07'">37</SiaRevision>
     <SiaRevision Condition="'$(SiaRevision)' == '' and '$(SiaVersionDate)' == '2026-11-08'">10</SiaRevision>
     <SiaRevision Condition="'$(SiaRevision)' == '' and '$(SiaVersionDate)' == '2026-11-09'">2</SiaRevision>
-    <SiaRevision Condition="'$(SiaRevision)' == ''">100</SiaRevision>
+    <SiaRevision Condition="'$(SiaRevision)' == ''">111</SiaRevision>
 
     <SiaDriverDate>$([System.DateTime]::Parse('$(SiaVersionDate)').ToString('MM/dd/yyyy'))</SiaDriverDate>
 
@@ -123,7 +124,7 @@
   </ItemDefinitionGroup>
 
   <ItemGroup>
-
+    <MARMASM Include="..\..\qcom-modem\smc.asm" />
     <ClCompile Include="..\charge.c" />
     <ClCompile Include="..\driver.c" />
 
@@ -156,6 +157,8 @@
     <Inf Include="sia9177.inx" />
 
     <FilesToPackage Include="$(TargetPath)" />
+    <FilesToPackage Include="$(MSBuildThisFileDirectory)..\..\..\fw\sia9177\voice.bin" />
+    <FilesToPackage Include="$(MSBuildThisFileDirectory)..\..\..\fw\sia9177\speaker.bin" />
     <FilesToPackage Include="$(MSBuildThisFileDirectory)..\..\..\fw\adsp\adsp*.mdt;$(MSBuildThisFileDirectory)..\..\..\fw\adsp\adsp*.b??">
       <PackageRelativeDirectory>ADSP</PackageRelativeDirectory>
     </FilesToPackage>
@@ -169,6 +172,7 @@
     <IntDir>$(WoAProjectRoot)\out\qcom-audio\$(Platform)\$(Configuration)\obj\</IntDir>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="$(VCTargetsPath)\BuildCustomizations\marmasm.targets" />
 
 </Project>
 

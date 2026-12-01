@@ -12,6 +12,8 @@
 #include "isp-settle.h"
 #include "isp-discard.h"
 #include "isp-noc.h"
+#include "isp-hybrid.h"
+#include "isp-pair.h"
 #include "../platform/lock.h"
 
 static NTSTATUS FdContextRead(CAM *c,ULONG phase) {
@@ -23,8 +25,22 @@ static NTSTATUS FdContextRead(CAM *c,ULONG phase) {
     if(status!=STATUS_SUCCESS)return status;
     ULONG *sample=state->ContextSample[phase];
     sample[14]=CamRead(c->Base[CamNoc],0x10);
-    status=CamIspContextRead(c->Base[CamSmmu],sample);
+    if(c->IspAssist&&(phase==5||phase==6)&&(state->ContextSampleMask&1)&&c->IspRoute.domain) {
+        PUCHAR mmu=c->Base[CamSmmu];ULONG bank=c->IspRoute.bank,context=0x80000+bank*4096;
+        RtlCopyMemory(sample,state->ContextSample[0],14*sizeof(ULONG));
+        const ULONG ids[]={0x1c00,0x1860,0x18a0};
+        if(bank>=16||c->IspRoute.count!=3)status=STATUS_DEVICE_NOT_READY;
+        else {
+            for(ULONG i=0;i<3;i++)if(c->IspRoute.slots[i]>=128||
+                CamRead(mmu,0x800+c->IspRoute.slots[i]*4)!=(0x80000000u|ids[i])||
+                CamRead(mmu,0xc00+c->IspRoute.slots[i]*4)!=c->IspRoute.control)status=STATUS_DEVICE_BUSY;
+            sample[4]=CamRead(mmu,context);sample[5]=CamRead(mmu,context+0x58);
+            sample[10]=CamRead(mmu,context+0x58);sample[11]=CamRead(mmu,0x1000+bank*4);sample[12]=CamRead(mmu,0x48);sample[13]=CamRead(mmu,0x50);
+            if(sample[4]!=state->ContextSample[0][4])status=STATUS_DEVICE_BUSY;
+        }
+    } else status=CamIspContextRead(c->Base[CamSmmu],sample);
     sample[15]=CamRead(c->Base[CamNoc],0x10);
+    if(c->IspAssist&&NT_SUCCESS(status)&&(CamSmmuFault(sample[5]|sample[10])||sample[12]))status=STATUS_DATA_ERROR;
     if(NT_SUCCESS(status)&&phase&&(state->ContextSampleMask&1)) {
         for(ULONG i=0;i<5;i++)if(sample[i]!=state->ContextSample[0][i])status=STATUS_DEVICE_BUSY;
         if(sample[11]!=state->ContextSample[0][11])status=STATUS_DEVICE_BUSY;
@@ -136,7 +152,7 @@ NTSTATUS CamIspFdConfigure(CAM *c,QCAM_ISP_FD_STATE *output) {
     if(!c->IspFd)return STATUS_INSUFFICIENT_RESOURCES;
     ULONG bufferOffset=c->IspFdAddressOffset;
     if(bufferOffset!=0&&bufferOffset!=128&&bufferOffset!=256&&
-       !(c->IspFdLumaProfile==47&&!c->IspFdSettled&&bufferOffset==QCAM_FRAME_BYTES*3+256))return STATUS_INVALID_PARAMETER;
+       !(c->IspFdLumaProfile==47&&!c->IspFdSettled&&(bufferOffset==QCAM_FRAME_BYTES*3+256||bufferOffset==QCAM_ISP_HYBRID_OFFSET)))return STATUS_INVALID_PARAMETER;
     ULONGLONG address=c->FrameAddress.QuadPart+bufferOffset;
     ULONG capacity=bufferOffset>256?QCAM_FRAME_BYTES:QCAM_FRAME_BYTES-bufferOffset;
     BOOLEAN built=c->IspFdPrecisionChain?
@@ -259,6 +275,7 @@ NTSTATUS CamIspFdStart(CAM *c) {
     state->DrainStatus=state->RestoreStatus=state->StopStatus=state->ResetStatus=(ULONG)STATUS_PENDING;
     NTSTATUS armed=CamIspFdWritersArm(t,&layout,state->Profile,state->WriterEnable);
     if(!NT_SUCCESS(armed))return armed;
+    armed=CamHybridConfigure(c);if(!NT_SUCCESS(armed))return armed;
     NTSTATUS contextStatus=FdContextRead(c,1);
     if(!NT_SUCCESS(contextStatus))return contextStatus;
     if(state->NocLoggerOwned) {
@@ -323,6 +340,22 @@ static VOID FdMinimalSnapshot(CAM *c) {
     state->PreviousSof=CamRead64(s,0x6b0);state->PreviousEof=CamRead64(s,0x6c0);
 }
 
+static BOOLEAN FdAssistRegisters(CAM *c) {
+    QCAM_ISP_FD_STATE *s=c->IspFd;PUCHAR csid=c->Base[CamCsid],tfe=c->Base[CamTfe];
+    s->AtFrameCount=s->AtFrameMismatch=0;
+    for(ULONG i=0;i<s->Count;i++) {
+        ULONG offset=s->Offset[i];
+        BOOLEAN selected=s->Region[i]==CamCsid?(offset==0x600||offset==0x638):
+            offset==0x140c||offset==0x150c||offset==0x1414||offset==0x1514||offset==0x1418||offset==0x1518||offset==0x1470||offset==0x1570;
+        if(!selected)continue;
+        ULONG expected=s->Expected[i];if(s->Region[i]==CamCsid&&offset==0x600)expected|=0x80000000u;
+        s->AtFrame[i]=CamRead(s->Region[i]==CamCsid?csid:tfe,offset);
+        s->AtFrameCount++;if(s->AtFrame[i]!=expected)s->AtFrameMismatch++;
+    }
+    for(ULONG n=0;n<2;n++){s->AtFrameCount++;if(CamRead(tfe,0x1400+n*0x100)!=1)s->AtFrameMismatch++;}
+    return s->AtFrameCount==12&&!s->AtFrameMismatch;
+}
+
 BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
     QCAM_ISP_FD_STATE *state=c->IspFd;
     if(!state||!c->DmaActive){*status=STATUS_DEVICE_NOT_READY;return TRUE;}
@@ -357,6 +390,7 @@ BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
         }
         if(!NT_SUCCESS(discarded)){*status=discarded;state->Status=(ULONG)*status;return TRUE;}
         if(discarded==STATUS_SUCCESS) {
+            CamHybridResume(c);
             state->StartSof=CamRead64(c->Base[CamCsid],0x6a8);
             state->StartEof=CamRead64(c->Base[CamCsid],0x6b8);
         }
@@ -368,11 +402,25 @@ BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
     }
     ULONGLONG sof=CamIspFdFrameSof(state->Sof,state->PreviousSof,state->Eof,state->StartSof,state->StartEof);
     if(!CamIspFdFrameReady(state->BusIrq,state->IppIrq,sof,state->Eof,state->StartEof,state->YAddress,state->CAddress,&layout))return FALSE;
+    NTSTATUS hybrid=STATUS_SUCCESS;
+    if(!CamHybridReady(c,sof,state->Eof,&hybrid))return FALSE;
+    if(!NT_SUCCESS(hybrid)){*status=hybrid;state->Status=(ULONG)hybrid;return TRUE;}
+    if(c->IspAssist) {
+        if(c->IspAssistQueued){*status=STATUS_DEVICE_BUSY;return TRUE;}
+        CAM_ISP_NV12_OUTPUT next;ULONG offset=state->BufferOffset?0:QCAM_ISP_HYBRID_OFFSET;
+        if(!CamIspNv12Output(&next,1280,720,c->FrameAddress.QuadPart+offset,QCAM_FRAME_BYTES)){
+            *status=STATUS_INVALID_PARAMETER;return TRUE;
+        }
+        CamWrite(c->Base[CamCsid],0xac,CAM_ISP_FD_DONE);CamWrite(c->Base[CamCsid],0x14,1);
+        if(CamRead(c->Base[CamCsid],0xa4)&CAM_ISP_FD_DONE){*status=STATUS_IO_DEVICE_ERROR;return TRUE;}
+        CamWrite(c->Base[CamTfe],0x1404,next.ImageAddress[0]);CamWrite(c->Base[CamTfe],0x1504,next.ImageAddress[1]);
+        CamCsidCommit(c->Base[CamCsid],1);c->IspAssistQueued=TRUE;
+    }
     state->FrameSof=sof;state->FrameEof=state->Eof;
     state->Stage|=16;
     NTSTATUS contextStatus=FdContextRead(c,5);
     if(!NT_SUCCESS(contextStatus)){*status=contextStatus;state->Status=(ULONG)*status;return TRUE;}
-    if(!CamIspFdFrameRegisters(c->Base[CamCsid],c->Base[CamTfe],state)||state->AtFrameMismatch) {
+    if(!(c->IspAssist?FdAssistRegisters(c):CamIspFdFrameRegisters(c->Base[CamCsid],c->Base[CamTfe],state))||state->AtFrameMismatch) {
         *status=STATUS_DATA_ERROR;state->Status=(ULONG)*status;return TRUE;
     }
     contextStatus=FdContextRead(c,6);
@@ -390,6 +438,12 @@ BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
         return FALSE;
     }
     state->CompletedFrames++;
+    if(c->IspAssist) {
+        ULONG expected[9]={1,0x114,0,0x11,0,0,0,0,0};
+        if(CamRead(c->Base[CamNoc],0x10)!=1){*status=STATUS_DATA_ERROR;return TRUE;}
+        for(ULONG i=1;i<9;i++)if(CamRead(c->Base[CamNoc],0x1c+i*4)!=expected[i]){*status=STATUS_DATA_ERROR;return TRUE;}
+        *status=STATUS_SUCCESS;return TRUE;
+    }
     if(state->NocLoggerOwned) {
         state->NocAtFrameValid=CamRead(c->Base[CamNoc],0x10);
         if(state->NocAtFrameValid){state->NocStatus=(ULONG)STATUS_DATA_ERROR;*status=STATUS_DATA_ERROR;state->Status=(ULONG)*status;return TRUE;}
@@ -414,9 +468,13 @@ static NTSTATUS FdStop(CAM *c) {
     PUCHAR s=c->Base[CamCsid],t=c->Base[CamTfe];
     if(!(state->Stage&16))FdSnapshot(c);
     CamWrite(s,0xa8,0);
-    NTSTATUS sensor=CamSensorStream(c,FALSE),reset=CamReset(c,FALSE);
+    BOOLEAN retainSensor=c->IspStreamFile&&state->Profile==47&&c->Configured&&c->IspRoute.domain;
+    NTSTATUS sensor=CamSensorStream(c,FALSE),reset=NT_SUCCESS(sensor)&&retainSensor?STATUS_SUCCESS:CamReset(c,FALSE);
+    if(!NT_SUCCESS(sensor))retainSensor=FALSE;
     if(!NT_SUCCESS(sensor)&&!NT_SUCCESS(reset))return sensor;
     CamDelay(1000);CamWrite(s,0x604,0);CamWrite(s,0x600,CamRead(s,0x600)&~0x80000000u);
+    NTSTATUS rawDisabled=CamHybridDisable(c);
+    if(!NT_SUCCESS(rawDisabled)){c->Faulted=TRUE;return rawDisabled;}
     CamWrite(t,0x1400,0);CamWrite(t,0x1500,0);
     NTSTATUS status=CamWait(t,0x1400,1,0,50000);
     if(NT_SUCCESS(status))status=CamWait(t,0x1500,1,0,50000);
@@ -432,6 +490,7 @@ static NTSTATUS FdStop(CAM *c) {
     state->DrainStatus=(ULONG)CamDmaDrain(c->Base[CamCpas],s,t,c->Base[CamHfTbu],c->Base[CamSfTbu],50000);
     if(!NT_SUCCESS((NTSTATUS)state->DrainStatus)){c->Faulted=TRUE;return (NTSTATUS)state->DrainStatus;}
     state->Stage|=64;
+    status=CamHybridRestore(c);if(!NT_SUCCESS(status)){c->Faulted=TRUE;return status;}
     KeFlushIoBuffers(c->FrameGuardMdl,TRUE,TRUE);
     for(ULONG i=0;i<RTL_NUMBER_OF(c->FrameMdl);i++)KeFlushIoBuffers(c->FrameMdl[i],TRUE,TRUE);
     KeMemoryBarrier();
@@ -448,9 +507,18 @@ static NTSTATUS FdStop(CAM *c) {
     RtlCopyMemory(state->LastChangedRow,coverage.LastRow,sizeof(coverage.LastRow));
     RtlCopyMemory(state->ChangedBands,coverage.Bands,sizeof(coverage.Bands));
     RtlCopyMemory(state->ChangedBlockParity,coverage.BlockParity,sizeof(coverage.BlockParity));
-    for(ULONG i=state->BufferOffset>4096?state->BufferOffset-4096:0;i<state->BufferOffset;i++)
+    ULONG guardStart=c->IspStreamFile&&state->BufferOffset>4096?state->BufferOffset-4096:0;
+    for(ULONG i=guardStart;i<state->BufferOffset;i++)
         if(((PUCHAR)c->Frame)[i]!=0xa5)state->GuardChanged++;
     for(ULONG i=0;i<4096;i++)if(((PUCHAR)c->Frame)[state->BufferOffset+state->ImageBytes+i]!=0xa5)state->GuardChanged++;
+    if(c->IspAssist)for(ULONG slot=0;slot<3;slot++) {
+        ULONG offset=slot*QCAM_ISP_HYBRID_OFFSET;
+        if(offset==state->BufferOffset)continue;
+        for(ULONG i=0;i<4096;i++) {
+            if(((PUCHAR)c->Frame+offset-4096)[i]!=0xa5)state->GuardChanged++;
+            if(((PUCHAR)c->Frame)[offset+QCAM_ISP_FD_BYTES+i]!=0xa5)state->GuardChanged++;
+        }
+    }
     for(ULONG frame=0;frame<state->WarmupFrames;frame++) {
         CAM_ISP_NV12_OUTPUT layout;ULONG displacement;
         if(!CamIspFdFrameLayout(&layout,state,frame,&displacement))return STATUS_INVALID_PARAMETER;
@@ -459,7 +527,7 @@ static NTSTATUS FdStop(CAM *c) {
             if(((PUCHAR)c->Frame)[displacement+state->ImageBytes+i]!=0xa5)state->GuardChanged++;
         }
     }
-    c->DmaActive=FALSE;c->RxActive=FALSE;c->Configured=FALSE;
+    c->DmaActive=FALSE;c->RxActive=FALSE;c->Configured=retainSensor;
     status=CamIspFdRestore(c);
     if(NT_SUCCESS(status)&&!NT_SUCCESS(contextStatus))status=contextStatus;
     if(NT_SUCCESS(status))for(ULONG i=0;i<8;i++)if(state->ContextSampleMask&(1u<<i)) {
@@ -480,6 +548,24 @@ static NTSTATUS FdStop(CAM *c) {
             if(!state->ChangedBlockParity[plane][0]||!state->ChangedBlockParity[plane][1])status=STATUS_DATA_ERROR;
     }
     if(NT_SUCCESS(status)&&(state->Stage&16)&&!CamIspFdSignalValid(state->Profile,state->SignalMinimum[0],state->SignalMaximum[0]))status=STATUS_DATA_ERROR;
+    state->Status=state->StopStatus=(ULONG)status;
+    if(c->IspAssist&&status==STATUS_DATA_ERROR&&!c->Faulted&&state->Stage==0x6f&&
+       !state->GuardChanged&&!state->DrainStatus&&!state->RestoreStatus&&!state->NocRestoreStatus&&
+       !state->NocLoggerOwned&&state->NocAfterCount==9&&state->NocAfter[0]==1&&
+       state->NocAfter[1]==0x114&&state->NocAfter[3]==0x11) {
+        BOOLEAN known=TRUE;
+        for(ULONG i=2;i<9;i++)if(i!=3&&state->NocAfter[i])known=FALSE;
+        for(ULONG i=0;i<8;i++)if(state->ContextSampleMask&(1u<<i))
+            if(state->ContextSampleStatus[i]||CamSmmuFault(state->ContextSample[i][5]|state->ContextSample[i][10])||state->ContextSample[i][12])known=FALSE;
+        if(known) {
+            QCAM_NOC_CLEAR_OPTIONS clear={sizeof(clear),QCAM_ABI,state->NocLoggerRestored,{0}};
+            RtlCopyMemory(clear.Words,state->NocAfter,sizeof(clear.Words));
+            status=CamBusOn(c);
+            if(NT_SUCCESS(status))status=CamIspNocClearMatched(c->Base[CamNoc],&clear);
+            NTSTATUS off=CamBusOff(c);if(NT_SUCCESS(status))status=off;
+        }
+    }
+    if(!c->DmaActive&&!c->RxActive&&!c->IspFdOwned)c->IspAssist=FALSE;
     return status;
 }
 
@@ -488,3 +574,5 @@ NTSTATUS CamIspFdStop(CAM *c) {
     if(c->IspFd)c->IspFd->StopStatus=(ULONG)status;
     return status;
 }
+
+#include "isp-pump.h"

@@ -227,16 +227,14 @@ int QcomWmsDecodeEventInd(const dm_u8 *buf, dm_u32 len, QCOM_WMS_EVENT_IND *out)
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x10u && tlv.Len >= 5u) {
-             
             out->Kind = 1u;
             out->StorageType = tlv.Val[0];
             out->MemoryIndex = rd32(tlv.Val + 1u);
         } else if (tlv.Type == 0x11u && tlv.Len >= 8u) {
-             
             dm_u16 plen = rd16(tlv.Val + 6u);
             if ((dm_u32)8u + plen <= tlv.Len && plen <= QCOM_SMS_MAX_PDU_BYTES) {
                 out->Kind = 2u;
-                out->AckRequired = (tlv.Val[0] == 0u) ? 1u : 0u;  
+                out->AckRequired = (tlv.Val[0] == 0u) ? 1u : 0u;
                 out->TransactionId = rd32(tlv.Val + 1u);
                 out->Format = tlv.Val[5];
                 out->PduLen = plen;
@@ -247,23 +245,6 @@ int QcomWmsDecodeEventInd(const dm_u8 *buf, dm_u32 len, QCOM_WMS_EVENT_IND *out)
         }
     }
     return (out->Kind != 0u) ? 1 : 0;
-}
-
-int QcomWmsDecodeSimpleU8(const dm_u8 *buf, dm_u32 len, dm_u16 expected_msg_id,
-                          dm_u8 tlv_type, dm_u8 *val_out) {
-    QCOM_QMI_MSG q;
-    if (!val_out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != expected_msg_id) {
-        return 0;
-    }
-    dm_u16 res = 1u;
-    int got = 0;
-    dm_u32 cur = 0;
-    QCOM_QMI_TLV tlv;
-    while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
-        if (tlv.Type == 0x02u && tlv.Len == 4u) res = rd16(tlv.Val);
-        else if (tlv.Type == tlv_type && tlv.Len >= 1u) { *val_out = tlv.Val[0]; got = 1; }
-    }
-    return (res == 0u && got) ? 1 : 0;
 }
 
 static int utf8_next_cp(const char *s, dm_u32 *pos, dm_u32 *cp_out) {
@@ -346,9 +327,9 @@ int QcomSmsEncodeSubmitPdu(const char *recipient, const char *utf8_text,
                            dm_u8 *pdu_out, dm_u32 cap, dm_u16 *len_out) {
     if (!recipient || !utf8_text || !pdu_out || !len_out || cap < 32u) return 0;
 
-    dm_u8 toa = 0x81u;  
+    dm_u8 toa = 0x81u;
     const char *p = recipient;
-    if (*p == '+') { toa = 0x91u; p++; }  
+    if (*p == '+') { toa = 0x91u; p++; }
 
     char digits[24];
     dm_u32 dcnt = 0;
@@ -374,9 +355,9 @@ int QcomSmsEncodeSubmitPdu(const char *recipient, const char *utf8_text,
     }
 
     dm_u32 pos = 0;
-    pdu_out[pos++] = 0x00u;  
-    pdu_out[pos++] = 0x11u;  
-    pdu_out[pos++] = 0x00u;  
+    pdu_out[pos++] = 0x00u;
+    pdu_out[pos++] = 0x11u;
+    pdu_out[pos++] = 0x00u;
     pdu_out[pos++] = (dm_u8)dcnt;
     pdu_out[pos++] = toa;
     for (dm_u32 i = 0; i < dcnt; i += 2u) {
@@ -387,12 +368,12 @@ int QcomSmsEncodeSubmitPdu(const char *recipient, const char *utf8_text,
     }
 
     if (pos + 4u >= cap) return 0;
-    pdu_out[pos++] = 0x00u;  
-    pdu_out[pos++] = use_ucs2 ? 0x08u : 0x00u;  
-    pdu_out[pos++] = 0xAAu;  
+    pdu_out[pos++] = 0x00u;
+    pdu_out[pos++] = use_ucs2 ? 0x08u : 0x00u;
+    pdu_out[pos++] = 0xAAu;
 
     if (!use_ucs2) {
-        pdu_out[pos++] = (dm_u8)scnt;  
+        pdu_out[pos++] = (dm_u8)scnt;
         dm_u32 out_bytes = (scnt * 7u + 7u) / 8u;
         if (pos + out_bytes > cap) return 0;
         memset(pdu_out + pos, 0, out_bytes);
@@ -468,9 +449,9 @@ int QcomSmsEncodeSubmitMultipart(const char *recipient, const char *utf8_text, d
     for (dm_u32 seq = 1u; seq <= parts; seq++) {
         dm_u8 *pdu = pdus_out[seq - 1u];
         dm_u32 pos = 0;
-        pdu[pos++] = 0x00u;  
-        pdu[pos++] = 0x51u;  
-        pdu[pos++] = 0x00u;  
+        pdu[pos++] = 0x00u;
+        pdu[pos++] = 0x51u;
+        pdu[pos++] = 0x00u;
         pdu[pos++] = (dm_u8)dcnt;
         pdu[pos++] = toa;
         for (dm_u32 i = 0; i < dcnt; i += 2u) {
@@ -478,15 +459,14 @@ int QcomSmsEncodeSubmitMultipart(const char *recipient, const char *utf8_text, d
             dm_u8 hi = (i + 1u < dcnt) ? (dm_u8)(digits[i + 1u] - '0') : 0x0Fu;
             pdu[pos++] = (dm_u8)(lo | (hi << 4));
         }
-        pdu[pos++] = 0x00u;  
+        pdu[pos++] = 0x00u;
         pdu[pos++] = use_ucs2 ? 0x08u : 0x00u;
-        pdu[pos++] = 0xAAu;  
+        pdu[pos++] = 0xAAu;
 
         dm_u32 udl_pos = pos++;
-         
-        pdu[pos++] = 0x05u;  
-        pdu[pos++] = 0x00u;  
-        pdu[pos++] = 0x03u;  
+        pdu[pos++] = 0x05u;
+        pdu[pos++] = 0x00u;
+        pdu[pos++] = 0x03u;
         pdu[pos++] = concat_ref;
         pdu[pos++] = (dm_u8)parts;
         pdu[pos++] = (dm_u8)seq;
@@ -499,14 +479,13 @@ int QcomSmsEncodeSubmitMultipart(const char *recipient, const char *utf8_text, d
                 (void)ascii_to_gsm7(cp, &g);
                 septets[scnt++] = g;
             }
-             
             dm_u32 total_septets = 7u + scnt;
             pdu[udl_pos] = (dm_u8)total_septets;
             dm_u32 text_bytes = ((scnt * 7u + 1u) + 7u) / 8u;
             if (pos + text_bytes > QCOM_SMS_MAX_PDU_BYTES) return 0;
             memset(pdu + pos, 0, text_bytes);
             for (dm_u32 i = 0; i < scnt; i++) {
-                dm_u32 bit = 1u + i * 7u;  
+                dm_u32 bit = 1u + i * 7u;
                 dm_u32 bidx = bit / 8u;
                 dm_u32 sh = bit % 8u;
                 pdu[pos + bidx] |= (dm_u8)((septets[i] & 0x7Fu) << sh);
@@ -562,15 +541,13 @@ static void unpack_gsm7(const dm_u8 *src, dm_u32 src_len, dm_u32 skip_bits, dm_u
 
 static int tpdu_deliver_looks_valid(const dm_u8 *tpdu, dm_u32 len) {
     if (!tpdu || len < 12u) return 0;
-     
     if ((tpdu[0] & 0x03u) != 0x00u) return 0;
     dm_u8 oa_digits = tpdu[1];
     dm_u8 oa_toa = tpdu[2];
     if (oa_digits > 24u) return 0;
-    if ((oa_toa & 0x80u) != 0x80u) return 0;  
+    if ((oa_toa & 0x80u) != 0x80u) return 0;
     dm_u32 oa_bytes = (oa_digits + 1u) / 2u;
     if (3u + oa_bytes + 10u > len) return 0;
-     
     const dm_u8 *scts = tpdu + 3u + oa_bytes + 2u;
     for (dm_u32 i = 0; i < 6u; i++) {
         if ((scts[i] & 0x0Fu) > 9u || ((scts[i] >> 4) & 0x0Fu) > 9u) return 0;
@@ -625,7 +602,7 @@ int QcomSmsDecodeDeliverPdu(const dm_u8 *pdu, dm_u32 pdu_len, QCOM_SMS_DECODED *
 
     dm_u8 first = pdu[pos++];
     dm_u8 mti = first & 0x03u;
-    if (mti != 0x00u) return 0;  
+    if (mti != 0x00u) return 0;
     out->HasUdh = (first & 0x40u) ? 1u : 0u;
 
     dm_u8 oa_digits = pdu[pos++];
@@ -635,7 +612,6 @@ int QcomSmsDecodeDeliverPdu(const dm_u8 *pdu, dm_u32 pdu_len, QCOM_SMS_DECODED *
     if (pos + oa_bytes + 10u > pdu_len) return 0;
 
     if ((oa_toa & 0x70u) == 0x50u) {
-         
         dm_u32 septets = (oa_digits * 4u) / 7u;
         unpack_gsm7(pdu + pos, oa_bytes, 0u, septets, out->Sender, sizeof(out->Sender));
     } else {
@@ -655,7 +631,7 @@ int QcomSmsDecodeDeliverPdu(const dm_u8 *pdu, dm_u32 pdu_len, QCOM_SMS_DECODED *
     }
     pos += oa_bytes;
 
-    pos++;  
+    pos++;
     dm_u8 dcs = pdu[pos++];
     out->Dcs = dcs;
 
@@ -675,14 +651,13 @@ int QcomSmsDecodeDeliverPdu(const dm_u8 *pdu, dm_u32 pdu_len, QCOM_SMS_DECODED *
     const dm_u8 *ud = pdu + pos;
     dm_u32 ud_avail = pdu_len - pos;
 
-    dm_u8 alphabet = (dcs >> 2) & 0x03u;  
+    dm_u8 alphabet = (dcs >> 2) & 0x03u;
     if ((dcs & 0xF0u) == 0xF0u) alphabet = (dcs & 0x04u) ? 1u : 0u;
 
     dm_u32 udh_bytes = 0;
     if (out->HasUdh && ud_avail > 0u) {
         udh_bytes = (dm_u32)ud[0] + 1u;
         if (udh_bytes > ud_avail) udh_bytes = ud_avail;
-         
         dm_u32 ie = 1u;
         while (ie + 2u <= udh_bytes) {
             dm_u8 iei = ud[ie];
@@ -702,7 +677,6 @@ int QcomSmsDecodeDeliverPdu(const dm_u8 *pdu, dm_u32 pdu_len, QCOM_SMS_DECODED *
     }
 
     if (alphabet == 2u) {
-         
         dm_u32 total = udl <= ud_avail ? udl : ud_avail;
         dm_u32 opos = 0;
         for (dm_u32 i = udh_bytes; i + 1u < total; i += 2u) {
@@ -710,12 +684,10 @@ int QcomSmsDecodeDeliverPdu(const dm_u8 *pdu, dm_u32 pdu_len, QCOM_SMS_DECODED *
             utf8_append_cp(out->Text, sizeof(out->Text), &opos, cp);
         }
     } else if (alphabet == 0u) {
-         
         dm_u32 skip_septets = udh_bytes ? ((udh_bytes * 8u + 6u) / 7u) : 0u;
         dm_u32 rem_septets = (udl > skip_septets) ? (udl - skip_septets) : 0u;
         unpack_gsm7(ud, ud_avail, skip_septets * 7u, rem_septets, out->Text, sizeof(out->Text));
     } else {
-         
         dm_u32 total = udl <= ud_avail ? udl : ud_avail;
         dm_u32 opos = 0;
         for (dm_u32 i = udh_bytes; i < total && opos + 1u < sizeof(out->Text); i++) {

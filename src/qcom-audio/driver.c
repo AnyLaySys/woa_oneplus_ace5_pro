@@ -61,7 +61,7 @@ SiaWorker (PVOID Context)
         if (NT_SUCCESS (Status)) {
             UsbClockPoll(Dev,Dev->Link&&Dev->Link->Usb.Otg.Phase>=OtgEnable&&Dev->Link->Usb.Otg.Phase<=OtgDisable);
             SiaLinkPoll (Dev);
-            if (Dev->Running) SiaAudioRun (Dev);
+            if (Dev->Running || ((Dev->VoiceRequested & SIA_VOICE_ACTIVE) && KeQueryInterruptTime()/10000 >= (ULONGLONG)Dev->VoiceRetryAt)) SiaAudioRun (Dev);
         }
         if (!NT_SUCCESS(Status)) {
             InterlockedExchange (&Dev->Running, 0);
@@ -92,6 +92,7 @@ SiaHardwareStart (PSIA_DEVICE Dev,PDEVICE_OBJECT Device,PCM_PARTIAL_RESOURCE_DES
     Dev->Gain[0]=Dev->Gain[1]=SIA_GAIN_ONE;
     Dev->MicVolume=SIA_MIC_VOLUME_DEFAULT;
     KeInitializeEvent (&Dev->WorkEvent, SynchronizationEvent, FALSE);
+    KeInitializeEvent (&Dev->VoiceDone, NotificationEvent, FALSE);
     for (ULONG Index = 0; Index < 2; Index++) {
         KeInitializeEvent (&Dev->Stream[Index].IdleEvent, NotificationEvent, TRUE);
         KeInitializeEvent (&Dev->Stream[Index].ReadyEvent, NotificationEvent, FALSE);
@@ -108,7 +109,9 @@ SiaHardwareStart (PSIA_DEVICE Dev,PDEVICE_OBJECT Device,PCM_PARTIAL_RESOURCE_DES
     }
     if (!Dev->Se || !Dev->Gcc) return STATUS_INSUFFICIENT_RESOURCES;
     InitializeObjectAttributes (&Attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
-    return PsCreateSystemThread (&Dev->Thread, THREAD_ALL_ACCESS, &Attributes, NULL, NULL, SiaWorker, Dev);
+    NTSTATUS Status = PsCreateSystemThread (&Dev->Thread, THREAD_ALL_ACCESS, &Attributes, NULL, NULL, SiaWorker, Dev);
+    if (NT_SUCCESS(Status)) SiaVoiceBind(Dev);
+    return Status;
 }
 
 VOID
@@ -147,6 +150,8 @@ SiaHardwareStop (PSIA_DEVICE Dev)
 {
     PVOID ThreadObject;
     InterlockedExchange (&Dev->Stopping, 1);
+    KeSetEvent(&Dev->VoiceDone, IO_NO_INCREMENT, FALSE);
+    SiaVoiceBind(NULL);
     InterlockedExchange (&Dev->Running, 0);
     if (Dev->Thread) {
         KeSetEvent (&Dev->WorkEvent, IO_NO_INCREMENT, FALSE);

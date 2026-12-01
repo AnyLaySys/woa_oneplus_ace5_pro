@@ -27,8 +27,7 @@ typedef struct {
     PHSP_CTX Spi;
     HRPMH Rpmh;
     volatile LONG Stopping;
-    BOOLEAN Ready,RetryInit;
-    UCHAR InitAttempts;
+    BOOLEAN Ready;
     ULONG PanelMaxX,PanelMaxY,MappedCount,MappedSize[8];
     PVOID MappedBase[8];
     UCHAR Reply[HSP_DATA_BYTES];

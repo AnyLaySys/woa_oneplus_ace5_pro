@@ -1,6 +1,6 @@
 #define RPC_CID 7u
 #define RPC_SIZE 0x10000u
-#define RPC_DATA (RPC_SIZE - PAGE_SIZE)
+#define RPC_MAX 0x500000u
 typedef struct {
     ULONG Pid, Tid;
     ULONGLONG Context;
@@ -23,7 +23,7 @@ typedef struct {
     PUCHAR Data;
     PHYSICAL_ADDRESS Physical;
     RPC_MESSAGE Message;
-    ULONG Offset[16], Result, Pid;
+    ULONG Offset[16], Result, Pid, Pd, DataSize;
     BOOLEAN Sent, ReleaseSent;
     ULONGLONG Release;
 } RPC_CALL;
@@ -35,7 +35,10 @@ static struct {
     ULONG Rcid, Count, Iid[8], Size[8], LocalIid;
     BOOLEAN Opening, Acked, Requested, Free[8], Closing;
     ULONGLONG Sequence;
-    RPC_CALL Call[2];
+    RPC_CALL Call[4];
+    PUCHAR AudioHeap;
+    ULONGLONG AudioHeapPhys;
+    BOOLEAN AudioHeapSent;
 } Rpc;
 VOID QcomRpcInit(VOID) {
     KeInitializeMutex(&Rpc.Lock, 0);
@@ -56,6 +59,58 @@ static VOID RpcCancel(PDEVICE_OBJECT device, PIRP irp) {
     KeSetEvent(&c->Event, IO_NO_INCREMENT, FALSE);
     IoReleaseCancelSpinLock(irp->CancelIrql);
 }
+VOID QcomSmc(ULONGLONG *Registers);
+
+/* The static audio PD owns this heap until ADSP resets at reboot. */
+static NTSTATUS RpcAudioHeap(VOID) {
+    if (Rpc.AudioHeap) return STATUS_SUCCESS;
+    PHYSICAL_ADDRESS Low = {0}, High, Boundary = {0}; High.QuadPart = 0xffffffffULL;
+    PUCHAR Heap = MmAllocateContiguousMemorySpecifyCache(0x1000000, Low, High, Boundary, MmNonCached);
+    PUCHAR Page = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, Low, High, Boundary, MmNonCached);
+    if (!Heap || !Page) {
+        if (Heap) MmFreeContiguousMemorySpecifyCache(Heap, 0x1000000, MmNonCached);
+        if (Page) MmFreeContiguousMemorySpecifyCache(Page, PAGE_SIZE, MmNonCached);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(Heap, 0x1000000);
+    KeMemoryBarrier();
+    ULONGLONG Address = (MmGetPhysicalAddress(Heap).QuadPart + 0x3fffff) & ~0x3fffffULL;
+    ULONGLONG Physical = MmGetPhysicalAddress(Page).QuadPart;
+    RtlZeroMemory(Page, PAGE_SIZE);
+    *(ULONG *)(Page + 0) = 3;
+    *(ULONGLONG *)(Page + 0x40) = Address;
+    *(ULONGLONG *)(Page + 0x48) = 0xc00000;
+    *(ULONG *)(Page + 0x80) = 0x16; *(ULONG *)(Page + 0x84) = 7;
+    *(ULONG *)(Page + 0x98) = 0x25; *(ULONG *)(Page + 0x9c) = 7;
+    ULONGLONG *Extra = (ULONGLONG *)(Page + 0x100);
+    Extra[0] = 4; Extra[1] = Physical + 0x80; Extra[2] = 48;
+    ULONGLONG R[8] = {0};
+    for (ULONG Busy = 0; Busy < 20; Busy++) {
+        R[0] = 0x42000c16; R[1] = 0x1117; R[2] = Physical + 0x40;
+        R[3] = 16; R[4] = Physical; R[5] = Physical + 0x100; R[6] = 0;
+        for (ULONG I = 0; I < 500; I++) {
+            ULONGLONG Resume[8]; RtlCopyMemory(Resume, R, sizeof(R));
+            QcomSmc(R);
+            if ((LONG)R[0] == 1) { Resume[0] = 1; Resume[6] = R[6]; RtlCopyMemory(R, Resume, sizeof(R)); continue; }
+            if ((LONG)R[0] != 2) break;
+            ULONG Context = (ULONG)R[2];
+            ULONGLONG Wake[8] = {0xc2002403}; QcomSmc(Wake);
+            SiaSleep(2);
+            RtlZeroMemory(R, sizeof(R)); R[0] = 0x42002402; R[1] = 1; R[2] = Context;
+        }
+        if ((LONG)R[0] != -12) break;
+        SiaSleep(30);
+    }
+    if ((LONG)R[0] == 1 || (LONG)R[0] == 2) return STATUS_IO_TIMEOUT;
+    MmFreeContiguousMemorySpecifyCache(Page, PAGE_SIZE, MmNonCached);
+    if ((LONG)R[0] || R[1]) {
+        MmFreeContiguousMemorySpecifyCache(Heap, 0x1000000, MmNonCached);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    Rpc.AudioHeap = Heap; Rpc.AudioHeapPhys = Address;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
     PIO_STACK_LOCATION p = IoGetCurrentIrpStackLocation(irp);
     QCOM_RPC_PACKET *q = irp->AssociatedIrp.SystemBuffer;
@@ -72,7 +127,7 @@ NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
         if (a->Offset < base || a->Offset > limit || a->Length > limit - a->Offset)
             return STATUS_INVALID_PARAMETER;
         used = (used + 127) & ~127u;
-        if (a->Length > RPC_DATA - used) return STATUS_BUFFER_TOO_SMALL;
+        if (used > RPC_MAX - PAGE_SIZE || a->Length > RPC_MAX - PAGE_SIZE - used) return STATUS_BUFFER_TOO_SMALL;
         used += a->Length;
     }
     KeWaitForSingleObject(&Rpc.Lock, Executive, KernelMode, FALSE, NULL);
@@ -83,7 +138,7 @@ NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
         goto done;
     }
     for (ULONG i = 0; i < RTL_NUMBER_OF(Rpc.Call); i++)
-        if (Rpc.Call[i].Release) goto done;
+        if (Rpc.Call[i].Release && Rpc.Call[i].File == p->FileObject) goto done;
     for (ULONG i = 0; i < RTL_NUMBER_OF(Rpc.Call); i++)
         if ((!Rpc.Call[i].File || Rpc.Call[i].File == p->FileObject) &&
             !InterlockedCompareExchange(&Rpc.Call[i].State, -1, 0)) {
@@ -91,16 +146,16 @@ NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
             break;
         }
     if (!c) goto done;
-    if (!c->Data) {
+    ULONG Need = max(RPC_SIZE, (used + 2 * PAGE_SIZE - 1) & ~(PAGE_SIZE - 1u));
+    if (!c->Data || c->DataSize < Need) {
         status = SiaDspMemoryAcquire();
         if (!NT_SUCCESS(status)) goto reset;
         PHYSICAL_ADDRESS low = { 0 }, high, boundary = { 0 };
         high.QuadPart = 0xffffffffULL;
-        c->Data = MmAllocateContiguousMemorySpecifyCache(RPC_SIZE, low, high, boundary, MmNonCached);
-        if (!c->Data) {
-            status = STATUS_INSUFFICIENT_RESOURCES;
-            goto reset;
-        }
+        PUCHAR Data = MmAllocateContiguousMemorySpecifyCache(Need, low, high, boundary, MmNonCached);
+        if (!Data) { status = STATUS_INSUFFICIENT_RESOURCES; goto reset; }
+        if (c->Data) MmFreeContiguousMemorySpecifyCache(c->Data, c->DataSize, MmNonCached);
+        c->Data = Data; c->DataSize = Need;
         c->Physical = MmGetPhysicalAddress(c->Data);
     }
     RtlZeroMemory(c->Data, used);
@@ -120,12 +175,28 @@ NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
         if (i < in) RtlCopyMemory(c->Data + at, (PUCHAR)q + q->Arg[i].Offset, q->Arg[i].Length);
         at += q->Arg[i].Length;
     }
-    c->Message = (RPC_MESSAGE){ IoGetRequestorProcessId(irp), HandleToUlong(PsGetCurrentThreadId()),
-        (++Rpc.Sequence << 16) | ((ULONGLONG)(c - Rpc.Call + 1) << 8) | 2, q->Handle, q->Scalar,
+    ULONG Pid = IoGetRequestorProcessId(irp), Pd = 2;
+    BOOLEAN AudioInit = q->Handle == 1 && q->Scalar == 0x08030000 && q->Count == 3;
+    if (q->Handle == 1 && in && q->Arg[0].Length >= sizeof(ULONG)) {
+        Pid = *(ULONG *)(c->Data + c->Offset[0]); Pd = AudioInit ? 1 : 2;
+    } else {
+        for (ULONG I = 0; I < RTL_NUMBER_OF(Rpc.Call); I++)
+            if (Rpc.Call[I].File == p->FileObject && Rpc.Call[I].Pid) { Pid = Rpc.Call[I].Pid; Pd = Rpc.Call[I].Pd; break; }
+    }
+    if (AudioInit) {
+        if (q->Arg[0].Length != 12 || q->Arg[1].Length != 8 || q->Arg[2].Length != 16 ||
+            RtlCompareMemory(c->Data + c->Offset[1], "audiopd", 8) != 8) { status = STATUS_INVALID_PARAMETER; goto reset; }
+        status = RpcAudioHeap();
+        if (!NT_SUCCESS(status)) goto reset;
+        *(ULONG *)(c->Data + c->Offset[0] + 8) = Rpc.AudioHeapSent ? 0 : 1;
+        ULONGLONG *Heap = (ULONGLONG *)(c->Data + c->Offset[2]);
+        Heap[0] = Rpc.AudioHeapSent ? 0 : Rpc.AudioHeapPhys;
+        Heap[1] = Rpc.AudioHeapSent ? 0 : 0xc00000;
+    }
+    c->Message = (RPC_MESSAGE){ q->Handle == 1 ? 0 : Pid, HandleToUlong(PsGetCurrentThreadId()),
+        (++Rpc.Sequence << 16) | ((ULONGLONG)(c - Rpc.Call + 1) << 8) | Pd, q->Handle, q->Scalar,
         (ULONGLONG)c->Physical.QuadPart | 0x100000000ULL, (used + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u) };
-    c->File = p->FileObject;
-    c->Pid = c->Message.Pid;
-    if (q->Handle == 1) c->Message.Pid = 0;
+    c->File = p->FileObject; c->Pid = Pid; c->Pd = Pd;
     c->Result = 0;
     c->Sent = FALSE;
     KeClearEvent(&c->Event);
@@ -153,6 +224,7 @@ NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
                                       : STATUS_SUCCESS;
     if (NT_SUCCESS(status) && InterlockedCompareExchange(&c->State, 0, 0) == 3) {
         q->Result = c->Result;
+        if (AudioInit && !c->Result) Rpc.AudioHeapSent = TRUE;
         *bytes = base;
         for (ULONG i = in; i < q->Count; i++) {
             RtlCopyMemory((PUCHAR)q + q->Arg[i].Offset, c->Data + c->Offset[i], q->Arg[i].Length);
@@ -174,7 +246,7 @@ done:
 }
 static VOID RpcRelease(RPC_CALL *c) {
     if (!c->Data || !c->Pid || c->Release) return;
-    PUCHAR data = c->Data + RPC_DATA;
+    PUCHAR data = c->Data + c->DataSize - PAGE_SIZE;
     RtlZeroMemory(data, 516);
     RPC_ARGUMENT *a = (RPC_ARGUMENT *)data;
     RPC_BUFFER *b = (RPC_BUFFER *)(a + 1);
@@ -182,12 +254,12 @@ static VOID RpcRelease(RPC_CALL *c) {
     a->Pointer = (ULONGLONG)(ULONG_PTR)(data + 512);
     a->Length = 4;
     b->Count = 1;
-    p->Address = ((ULONGLONG)c->Physical.QuadPart + RPC_DATA) | 0x100000000ULL;
+    p->Address = ((ULONGLONG)c->Physical.QuadPart + c->DataSize - PAGE_SIZE) | 0x100000000ULL;
     p->Size = PAGE_SIZE;
     RtlCopyMemory(data + 512, &c->Pid, 4);
     c->ReleaseSent = FALSE;
     KeMemoryBarrier();
-    c->Release = (++Rpc.Sequence << 16) | ((ULONGLONG)(c - Rpc.Call + 3) << 8) | 2;
+    c->Release = (++Rpc.Sequence << 16) | ((ULONGLONG)(c - Rpc.Call + 5) << 8) | c->Pd;
 }
 VOID QcomRpcDetach(PFILE_OBJECT file) {
     KeWaitForSingleObject(&Rpc.Lock, Executive, KernelMode, FALSE, NULL);
@@ -232,7 +304,7 @@ static VOID RpcPoll(PSIA_LINK l) {
         RPC_CALL *c = &Rpc.Call[i];
         if (!c->Release || c->ReleaseSent) continue;
         RPC_MESSAGE m = { 0, 0, c->Release, 1, 0x01010000,
-            ((ULONGLONG)c->Physical.QuadPart + RPC_DATA) | 0x100000000ULL, PAGE_SIZE };
+            ((ULONGLONG)c->Physical.QuadPart + c->DataSize - PAGE_SIZE) | 0x100000000ULL, PAGE_SIZE };
         c->ReleaseSent = RpcSend(l, &m);
     }
     if (Rpc.Closing) return;
@@ -389,7 +461,7 @@ static VOID RpcStop(PSIA_DEVICE d) {
         if (!c->Data) continue;
         if (!c->Sent && !c->Release) {
             c->File = NULL;
-            MmFreeContiguousMemorySpecifyCache(c->Data, RPC_SIZE, MmNonCached);
+            MmFreeContiguousMemorySpecifyCache(c->Data, c->DataSize, MmNonCached);
             c->Data = NULL;
         } else d->RetainedDma = TRUE;
     }

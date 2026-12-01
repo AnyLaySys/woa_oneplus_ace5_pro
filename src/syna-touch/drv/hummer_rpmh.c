@@ -242,7 +242,6 @@ HrVote (
     ULONG IrqEn;
     ULONG IrqSt;
     ULONG Chosen = 0xFFFFFFFFu;
-    ULONG Pass;
     ULONG T;
     ULONG Base;
     ULONG Bit;
@@ -273,26 +272,19 @@ HrVote (
         return STATUS_IO_DEVICE_ERROR;
     }
 
-    for (Pass = 0; Pass < 2 && Chosen == 0xFFFFFFFFu; Pass++) {
-        for (T = 0; T < HR_ACTIVE_N; T++) {
-            ULONG B = HR_TCS_OFF + T * HR_TCS_STRIDE;
-            ULONG St = HrRd (Ctx->Rsc, B + L->Status);
-            ULONG Ctl = HrRd (Ctx->Rsc, B + L->Control);
-            ULONG En = HrRd (Ctx->Rsc, B + L->Enable);
-            ULONG Wt = HrRd (Ctx->Rsc, B + L->Wait);
-
-            if (St == MAXULONG) {
-                continue;
-            }
-            if (Ctl != 0 || En != 0 || Wt != 0 || (IrqSt & (1u << T)) != 0) {
-                continue;
-            }
-            if (Pass == 0 && (St == 0 || St == 0xFFFFFFFFu)) {
-                continue;
-            }
-            Chosen = T;
-            break;
+    ULONG Commands = (HrRd(Ctx->Rsc, 0xc) >> 27) & 31u;
+    for (T = 0; T < HR_ACTIVE_N; T++) {
+        ULONG B = HR_TCS_OFF + T * HR_TCS_STRIDE;
+        ULONG St = HrRd(Ctx->Rsc, B + L->Status);
+        ULONG Ctl = HrRd(Ctx->Rsc, B + L->Control);
+        ULONG En = HrRd(Ctx->Rsc, B + L->Enable);
+        ULONG Wt = HrRd(Ctx->Rsc, B + L->Wait);
+        for (C = 0; C < Commands; C++) {
+            ULONG Pending = HrRd(Ctx->Rsc, B + L->Addr + C * L->CmdStride);
+            if ((En & (1u << C)) && (Pending & ~15u) == (Address & ~15u))return STATUS_DEVICE_BUSY;
         }
+        if (St == MAXULONG || !(St & 1u) || Ctl || En || Wt || (IrqSt & (1u << T)))continue;
+        if (Chosen == MAXULONG)Chosen = T;
     }
 
     if (Chosen == 0xFFFFFFFFu) {
@@ -365,11 +357,11 @@ HrVote (
     NtStatus = Done ? STATUS_SUCCESS : STATUS_IO_TIMEOUT;
 
 cleanup:
-    CleanupStatus = HrSync (Ctx, Base + L->Control, 1u << 16);
-    CleanupOk = NT_SUCCESS(CleanupStatus) && CleanupOk;
-    CleanupStatus = HrSync (Ctx, Base + L->Control, 0);
-    CleanupOk = NT_SUCCESS(CleanupStatus) && CleanupOk;
     if (!Triggered || Done) {
+        CleanupStatus = HrSync (Ctx, Base + L->Control, 1u << 16);
+        CleanupOk = NT_SUCCESS(CleanupStatus) && CleanupOk;
+        CleanupStatus = HrSync (Ctx, Base + L->Control, 0);
+        CleanupOk = NT_SUCCESS(CleanupStatus) && CleanupOk;
         CleanupStatus = HrSync (Ctx, Base + L->Enable, 0);
         CleanupOk = NT_SUCCESS(CleanupStatus) && CleanupOk;
         CleanupStatus = HrSync (Ctx, Base + L->Wait, 0);
@@ -386,7 +378,9 @@ cleanup:
             CleanupOk = T < 20 && CleanupOk;
         }
         if (CleanupOk) {
-            CleanupStatus = HrSync (Ctx, HR_TCS_OFF + 0, IrqEn);
+            ULONG Current = HrRd(Ctx->Rsc, HR_TCS_OFF);
+            CleanupStatus = Current == MAXULONG ? STATUS_IO_DEVICE_ERROR :
+                HrSync(Ctx, HR_TCS_OFF, (Current & ~Bit) | (IrqEn & Bit));
             CleanupOk = NT_SUCCESS(CleanupStatus);
         }
     }

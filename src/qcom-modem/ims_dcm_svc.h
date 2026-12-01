@@ -5,8 +5,6 @@
 #include "abi.h"
 #include "ims_dcm.h"
 
-typedef void (*QCOM_IMSDCM_LOG_FN)(const char *line);
-
 #define QCOM_IMSDCM_Q_SLOTS 16u
 
 typedef struct {
@@ -31,7 +29,7 @@ typedef struct {
     dm_u32 WdsHead;
     dm_u32 WdsTail;
     volatile LONG Registered;
-    volatile LONG PrimarySlot;  
+    volatile LONG PrimarySlot;
     int Started;
     int Published;
     int WdaDone;
@@ -41,10 +39,9 @@ typedef struct {
     dm_u32 ImsPdh;
     QCOM_IMSDCM_ACTIVATE_REQ ActiveReq;
     char ActiveIp[64];
-    QCOM_IMSDCM_LOG_FN LogFn;
 } QCOM_IMSDCM_SVC;
 
-int QcomImsDcmSvcStart(QCOM_IMSDCM_SVC *s, HANDLE stop_event, QCOM_IMSDCM_LOG_FN log_fn);
+int QcomImsDcmSvcStart(QCOM_IMSDCM_SVC *s, HANDLE stop_event);
 void QcomImsDcmSvcSetRegistered(QCOM_IMSDCM_SVC *s, int registered, dm_u32 primary_slot_1based);
 void QcomImsDcmSvcDeliverDcm(QCOM_IMSDCM_SVC *s, dm_u32 src_node, dm_u32 src_port, const dm_u8 *data, dm_u32 len);
 void QcomImsDcmSvcDeliverWds(QCOM_IMSDCM_SVC *s, dm_u32 src_node, dm_u32 src_port, const dm_u8 *data, dm_u32 len);

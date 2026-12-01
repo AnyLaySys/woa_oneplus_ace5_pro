@@ -10,15 +10,14 @@ extern "C" {
 #define QCOM_QTEE_UID_REG_LISTENER_CBO  87u
 #define QCOM_QTEE_UID_PFM               119u
 #define QCOM_QTEE_UID_QWESC_SVC102      102u
-#define QCOM_QTEE_UID_MODEM_124         124u
 
-#define QCOM_QTEE_LISTENER_FS           0x000Au    
-#define QCOM_QTEE_LISTENER_RPMB         0x2000u    
-#define QCOM_QTEE_LISTENER_GPFS         0x7000u    
+#define QCOM_QTEE_LISTENER_FS           0x000Au
+#define QCOM_QTEE_LISTENER_RPMB         0x2000u
+#define QCOM_QTEE_LISTENER_GPFS         0x7000u
 
-#define QCOM_QTEE_SHM_SIZE_FS           20480u     
-#define QCOM_QTEE_SHM_SIZE_RPMB         20480u     
-#define QCOM_QTEE_SHM_SIZE_GPFS         516096u    
+#define QCOM_QTEE_SHM_SIZE_FS           20480u
+#define QCOM_QTEE_SHM_SIZE_RPMB         20480u
+#define QCOM_QTEE_SHM_SIZE_GPFS         516096u
 
 #define QCOM_RPMB_FRAME_SIZE            512u
 #define QCOM_RPMB_CMD_INIT              0x101u
@@ -27,25 +26,15 @@ extern "C" {
 #define QCOM_RPMB_CMD_PARTITION         0x104u
 #define QCOM_RPMB_DEV_TYPE_UFS          9u
 
-#define QCOM_RPMB_REQ_KEY_PROVISION     0x0001u
 #define QCOM_RPMB_REQ_READ_WR_COUNTER   0x0002u
-#define QCOM_RPMB_REQ_AUTH_WRITE        0x0003u
 #define QCOM_RPMB_REQ_AUTH_READ         0x0004u
 #define QCOM_RPMB_REQ_READ_RESULT       0x0005u
 
 typedef struct {
-    dm_u32 NumSectors;      
-    dm_u32 RelWrCount;      
-    dm_u32 DevType;         
+    dm_u32 NumSectors;
+    dm_u32 RelWrCount;
+    dm_u32 DevType;
 } QCOM_RPMB_INFO;
-
-typedef struct {
-    dm_u32 InitCalls;
-    dm_u32 ReadCalls;
-    dm_u32 ReadFrames;
-    dm_u32 RejectedWrites;
-    dm_u32 Errors;
-} QCOM_RPMB_STATS;
 
 typedef int (*QCOM_RPMB_IO_FN)(
     void *ctx,
@@ -60,8 +49,7 @@ int QcomRpmbDispatch(
     dm_u32 buf_len,
     const QCOM_RPMB_INFO *info,
     QCOM_RPMB_IO_FN io_fn,
-    void *io_ctx,
-    QCOM_RPMB_STATS *stats);
+    void *io_ctx);
 
 #define QCOM_MEMFS_MAX_FILES            32u
 #define QCOM_MEMFS_MAX_FDS              16u
@@ -132,7 +120,7 @@ dm_u32 QcomLxcomBuildSuccObj(dm_u8 *out, dm_u32 cap, dm_u32 invoke_id, dm_u16 ob
 dm_u32 QcomLxcomBuildSuccBuf(dm_u8 *out, dm_u32 cap, dm_u32 invoke_id, const dm_u8 *buf, dm_u32 len);
 
 #define QCOM_QTEELS_MAX_PAYLOAD         1024u
-#define QCOM_QTEELS_MAX_IND_LEN         1052u  
+#define QCOM_QTEELS_MAX_IND_LEN         1052u
 
 typedef struct {
     dm_u16 QmiTxn;

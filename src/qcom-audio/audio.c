@@ -7,7 +7,7 @@
 #define TLMM_I2S_LAST           124u
 #define TLMM_I2S_PINS           (TLMM_I2S_LAST - TLMM_I2S_FIRST + 1u)
 
-#define SHM_SIZE                0x20000u
+#define SHM_SIZE                0x40000u
 #define PCM_BUFFERS             2u
 #define PCM_STRIDE              0x3000u
 
@@ -18,6 +18,7 @@
 #define RPL_AMP                 3u
 #define RPL_STREAM              4u
 #define RPL_DELAY               5u
+#define RPL_VOICE               6u
 #define RPL_FLAG_OOB            1u
 
 #define GPR_PORT_APM            1u
@@ -83,6 +84,13 @@ typedef struct _SIA_AUDIO {
     ULONG Handle;
     BOOLEAN MapPending;
     BOOLEAN Cleanup;
+    BOOLEAN Voice;
+    BOOLEAN Retain;
+    ULONG VoiceControl;
+    ULONG VoicePersistEnd;
+    BOOLEAN VoiceGraphStarted;
+    BOOLEAN VoiceModule;
+    LONGLONG SilentAt;
     BOOLEAN ClockOn;
     BOOLEAN PinsOn;
     BOOLEAN AmpsOn;
@@ -94,6 +102,66 @@ typedef struct _SIA_AUDIO {
     SIA_GPR_PACKET Rx;
     UCHAR Pcm[SIA_PCM_BYTES];
 } SIA_AUDIO, *PSIA_AUDIO;
+
+static KMUTEX VoiceLock;
+static PSIA_DEVICE VoiceDevice;
+static WCHAR VoicePath[2][512];
+
+VOID SiaVoiceInit(PDRIVER_OBJECT Driver) {
+    KeInitializeMutex(&VoiceLock, 0);
+    UNICODE_STRING Image;
+    if (!NT_SUCCESS(IoQueryFullDriverPath(Driver, &Image))) return;
+    USHORT Length = Image.Length / sizeof(WCHAR);
+    while (Length && Image.Buffer[Length - 1] != L'\\') Length--;
+    static const WCHAR *Names[] = { L"voice.bin", L"speaker.bin" };
+    if (Length && Length + RTL_NUMBER_OF(L"speaker.bin") <= RTL_NUMBER_OF(VoicePath[0])) {
+        for (ULONG I = 0; I < RTL_NUMBER_OF(Names); I++) {
+            RtlCopyMemory(VoicePath[I], Image.Buffer, Length * sizeof(WCHAR));
+            RtlCopyMemory(VoicePath[I] + Length, Names[I], (wcslen(Names[I]) + 1) * sizeof(WCHAR));
+        }
+    }
+    ExFreePool(Image.Buffer);
+}
+
+VOID SiaVoiceBind(PSIA_DEVICE Dev) {
+    KeWaitForSingleObject(&VoiceLock, Executive, KernelMode, FALSE, NULL);
+    VoiceDevice = Dev;
+    KeReleaseMutex(&VoiceLock, FALSE);
+}
+
+NTSTATUS SiaVoiceControl(PIRP Irp, PULONG Bytes) {
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    ULONG Input = Stack->Parameters.DeviceIoControl.InputBufferLength;
+    if (Input && Input != sizeof(ULONG)) return STATUS_INVALID_PARAMETER;
+    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(SIA_VOICE_STATE)) return STATUS_BUFFER_TOO_SMALL;
+    ULONG Request = Input ? *(ULONG *)Irp->AssociatedIrp.SystemBuffer : 0;
+    if (Request & ~15u) return STATUS_INVALID_PARAMETER;
+    KeWaitForSingleObject(&VoiceLock, Executive, KernelMode, FALSE, NULL);
+    PSIA_DEVICE Dev = VoiceDevice;
+    NTSTATUS Status = STATUS_DEVICE_NOT_READY;
+    if (Dev && !Dev->Stopping) {
+        if (Input) {
+            KeClearEvent(&Dev->VoiceDone);
+            InterlockedExchange(&Dev->VoiceRequested, (LONG)Request);
+            KeSetEvent(&Dev->WorkEvent, IO_NO_INCREMENT, FALSE);
+        }
+        if (Input && Request != (ULONG)Dev->VoiceApplied) {
+            LARGE_INTEGER Timeout; Timeout.QuadPart = -300000000LL;
+            Status = KeWaitForSingleObject(&Dev->VoiceDone, Executive, KernelMode, FALSE, &Timeout);
+            if (Status == STATUS_TIMEOUT) Status = STATUS_IO_TIMEOUT;
+        } else Status = STATUS_SUCCESS;
+        if (Input && !Request && !Dev->VoiceApplied && !Dev->RetainedDma) Dev->VoiceStatus = STATUS_SUCCESS;
+        SIA_VOICE_STATE State = { (ULONG)Dev->VoiceRequested, (ULONG)Dev->VoiceApplied, Dev->VoiceStatus };
+        RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, &State, sizeof(State));
+        *Bytes = sizeof(State);
+    }
+    KeReleaseMutex(&VoiceLock, FALSE);
+    return Status;
+}
+
+static BOOLEAN AuRunning(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
+    return !Dev->Stopping && (Au->Voice ? (Dev->VoiceRequested & SIA_VOICE_ACTIVE) != 0 : (Dev->Running & (1u << Au->Current)) != 0);
+}
 
 static const UCHAR SiaAmpAddress[] = { 0x6C, 0x6D };
 
@@ -242,7 +310,7 @@ AuPump (
     }
     for (ULONG Direction = 0; Direction < 2; Direction++) {
         PSIA_FLOW Flow = &Au->Flow[Direction];
-        if (!Flow->Streaming || Flow->Failed || !(Dev->Running & (1u << Direction)) || Dev->Stopping) continue;
+        if (Au->Voice || !Flow->Streaming || Flow->Failed || !(Dev->Running & (1u << Direction)) || Dev->Stopping) continue;
         for (ULONG Index = 0; Index < PCM_BUFFERS; Index++)
             if (!Flow->Busy[Index] && !NT_SUCCESS(AuSubmit(Dev, Au, Direction, Index))) Flow->Failed = TRUE;
     }
@@ -277,7 +345,7 @@ AuTransact (
     if (Value != NULL) {
         *Value = 0;
     }
-    if ((Dev->Stopping != 0 || !(Dev->Running & (1u << Au->Current))) && !Au->Cleanup) {
+    if (!AuRunning(Dev, Au) && !Au->Cleanup) {
         return STATUS_CANCELLED;
     }
 
@@ -292,7 +360,7 @@ AuTransact (
         if (Wait.Matched) {
             break;
         }
-        if ((Dev->Stopping != 0 || !(Dev->Running & (1u << Au->Current))) && !Au->Cleanup) {
+        if (!AuRunning(Dev, Au) && !Au->Cleanup) {
             return STATUS_CANCELLED;
         }
         if (AuNowMs () - Start > (LONGLONG)TimeoutMs) {
@@ -431,7 +499,7 @@ AuClock (
 }
 
 static NTSTATUS
-AuLoadReplay (BOOLEAN Capture, PUCHAR *Blob, ULONG *Size)
+AuLoadReplay (ULONG Direction, PUCHAR *Blob, ULONG *Size)
 {
     HANDLE File;
     OBJECT_ATTRIBUTES Attributes;
@@ -443,7 +511,7 @@ AuLoadReplay (BOOLEAN Capture, PUCHAR *Blob, ULONG *Size)
 
     *Blob = NULL;
     *Size = 0;
-    RtlInitUnicodeString (&Name, Capture ? L"\\SystemRoot\\System32\\drivers\\wcd9395\\replay.bin" : SIA_REPLAY_PATH);
+    RtlInitUnicodeString (&Name, Direction >= 2 ? VoicePath[Direction - 2] : Direction ? L"\\SystemRoot\\System32\\drivers\\wcd9395\\replay.bin" : SIA_REPLAY_PATH);
     InitializeObjectAttributes (&Attributes, &Name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
     Status = ZwCreateFile (&File, GENERIC_READ | SYNCHRONIZE, &Attributes, &Iosb, NULL, FILE_ATTRIBUTE_NORMAL,
                           FILE_SHARE_READ, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
@@ -474,6 +542,22 @@ close:
         *Size = 0;
     }
     return Status;
+}
+
+static NTSTATUS AuLoadFlow(ULONG Direction, PSIA_FLOW Flow) {
+    NTSTATUS Status = AuLoadReplay(Direction, &Flow->Blob, &Flow->BlobSize);
+    if (!NT_SUCCESS(Status)) return Status;
+    Flow->Offset = 8;
+    ULONG Offset = 8, Count = *(ULONG UNALIGNED *)(Flow->Blob + 4);
+    for (ULONG I = 0; I < Count; I++) {
+        if (Offset > Flow->BlobSize || Flow->BlobSize - Offset < 8) return STATUS_INVALID_IMAGE_FORMAT;
+        ULONG Length = *(ULONG UNALIGNED *)(Flow->Blob + Offset + 4);
+        if (Length > Flow->BlobSize - Offset - 8 || ((Length + 3) & ~3u) > Flow->BlobSize - Offset - 8) return STATUS_INVALID_IMAGE_FORMAT;
+        ULONG Type = *(USHORT UNALIGNED *)(Flow->Blob + Offset);
+        Offset += 8 + ((Length + 3) & ~3u);
+        if (Type == RPL_AMP) { Flow->CleanupOffset = Offset; Flow->CleanupRecord = I + 1; }
+    }
+    return Flow->CleanupOffset && Offset == Flow->BlobSize ? STATUS_SUCCESS : STATUS_INVALID_IMAGE_FORMAT;
 }
 
 static NTSTATUS
@@ -592,7 +676,7 @@ AuReplayCmd (
         }
         OobOffset = *(ULONG UNALIGNED *)(Packet + Header);
         OobSize = *(ULONG UNALIGNED *)(Packet + Header + 12);
-        if ((OobOffset & 3u) || OobOffset > 0x10000u || OobSize > 0x10000u - OobOffset) {
+        if ((OobOffset & 3u) || OobOffset > (Au->Voice ? SHM_SIZE : 0x10000u) || OobSize > (Au->Voice ? SHM_SIZE : 0x10000u) - OobOffset) {
             Au->Flow[Au->Current].Failed = TRUE;
             return;
         }
@@ -602,14 +686,30 @@ AuReplayCmd (
         *(ULONG UNALIGNED *)(Packet + Header + 8) = Au->Handle;
     }
 
-    Result = AuTransact (Dev, Au, Packet, Length, 0, 3000, &Status, NULL);
+    if ((Flags & 2u) && Au->Voice) {
+        for (ULONG Offset = 40; Offset + 4 <= Length; Offset += 4)
+            if (*(ULONG UNALIGNED *)(Packet + Offset) == 0x11c05000u)
+                *(ULONG UNALIGNED *)(Packet + Offset) = (Dev->VoiceRequested & SIA_VOICE_SIM2) ? 0x11dc5000u : 0x11c05000u;
+    }
+    if (Au->Voice && Au->Cleanup &&
+        ((Opcode == 0x01001003u && !Au->VoiceGraphStarted) ||
+         (Opcode == 0x01001004u && !Au->Flow[Au->Current].Opened) ||
+         (Opcode == 0x0100101fu && !Au->VoiceModule) ||
+         (Opcode == 0x01001009u && OobOffset >= Au->VoicePersistEnd))) return;
+    Result = AuTransact (Dev, Au, Packet, Length, 0, 5000, &Status, NULL);
     if (NT_SUCCESS (Result) && Status == 0) {
         if (Opcode == 0x01001000u) Au->Flow[Au->Current].Opened = TRUE;
+        if (Au->Voice && Opcode == 0x01001008u) Au->VoicePersistEnd = OobOffset + OobSize;
+        if (Au->Voice && Opcode == 0x01001002u) Au->VoiceGraphStarted = TRUE;
+        if (Au->Voice && Opcode == 0x0100101eu) Au->VoiceModule = TRUE;
+        if (Au->Voice && Opcode == 0x0100101fu) Au->VoiceModule = FALSE;
         return;
     }
     if (!Au->Cleanup) {
         Au->Flow[Au->Current].Failed = TRUE;
+        if (Au->Voice) Dev->VoiceStatus = NT_SUCCESS(Result) ? STATUS_DEVICE_CONFIGURATION_ERROR : Result;
     }
+    if (Au->Voice && (Au->Cleanup || !NT_SUCCESS(Result))) Au->Retain = TRUE;
 }
 
 static VOID
@@ -625,15 +725,16 @@ AuReplay (PSIA_DEVICE Dev, PSIA_AUDIO Au)
         ULONG Length = *(const ULONG UNALIGNED *)(Flow->Blob + Offset + 4);
         const UCHAR *Data = Flow->Blob + Offset + 8;
         if (Length > Size - Offset - 8 || ((Length + 3) & ~3u) > Size - Offset - 8) { Flow->Failed = TRUE; return; }
+        if (Au->Voice && !Au->Cleanup && (Flow->Failed || !AuRunning(Dev, Au))) return;
         if (Type == RPL_CMD && Flow->Streaming) return;
         Flow->Offset += 8 + ((Length + 3) & ~3u);
         Flow->Record++;
-        if ((Flow->Failed || Dev->Stopping || !(Dev->Running & (1u << Au->Current))) && !Au->Cleanup && Type != RPL_STREAM && Type != RPL_AMP) continue;
+        if ((Flow->Failed || !AuRunning(Dev, Au)) && !Au->Cleanup && Type != RPL_STREAM && Type != RPL_AMP) continue;
         switch (Type) {
         case RPL_OOB:
             if (Length < 4) { Flow->Failed = TRUE; break; }
             Offset = *(const ULONG UNALIGNED *)Data;
-            if ((Offset & 3u) || Offset > 0x10000u || Length - 4 > 0x10000u - Offset) { Flow->Failed = TRUE; break; }
+            if ((Offset & 3u) || Offset > (Au->Voice ? SHM_SIZE : 0x10000u) || Length - 4 > (Au->Voice ? SHM_SIZE : 0x10000u) - Offset) { Flow->Failed = TRUE; break; }
             AuShmWrite(Au, Au->Current * 0x10000u + Offset, Data + 4, Length - 4);
             break;
         case RPL_CMD: AuReplayCmd(Dev, Au, Data, Length, Flags); break;
@@ -641,8 +742,12 @@ AuReplay (PSIA_DEVICE Dev, PSIA_AUDIO Au)
             if (!Flow->Failed && !Dev->Stopping && (Dev->Running & (1u << Au->Current))) AuStreamStart(Dev, Au, Data, Length);
             break;
         case RPL_AMP:
-            if (!Au->Current && !Flow->Failed && !Dev->Stopping && (Dev->Running & 1)) AuAmpsStart(Dev, Au, Data, Length);
+            if (!Au->Current && !Flow->Failed && AuRunning(Dev, Au)) AuAmpsStart(Dev, Au, Data, Length);
             Au->Cleanup = TRUE;
+            break;
+        case RPL_VOICE:
+            if (!Au->Voice || Length) Flow->Failed = TRUE;
+            else if (!Flow->Failed) Flow->Streaming = AuRunning(Dev, Au);
             break;
         case RPL_DELAY: if (Length == 4) SiaSleep(*(const ULONG UNALIGNED *)Data); else Flow->Failed = TRUE; break;
         default: Flow->Failed = TRUE; break;
@@ -685,14 +790,16 @@ AuStopFlow(PSIA_DEVICE Dev, PSIA_AUDIO Au)
     Au->Cleanup=TRUE;
     Flow->Streaming=FALSE;
     Flow->Failed=TRUE;
-    if(Flow->Blob && Flow->Opened) {
+    if(Au->Voice) AuAmpsMute(Dev,Au);
+    if(Flow->Blob && (Flow->Opened || (Au->Voice && Au->VoiceModule))) {
         if(Flow->Offset < Flow->CleanupOffset) { Flow->Offset=Flow->CleanupOffset; Flow->Record=Flow->CleanupRecord; }
         AuReplay(Dev,Au);
     }
-    if(Au->Current) {
+    if(Au->Current || Au->Voice) {
         if(Au->Mic) { SiaMicStop(Dev,Au->Mic); Au->Mic=NULL; }
         AuMicClocks(Dev,Au,FALSE);
-    } else {
+    }
+    if(!Au->Current) {
         AuAmpsMute(Dev,Au);
         if(Au->ClockOn) AuClock(Dev,Au,FALSE);
         if(Au->PinsOn) AuPins(Dev,Au,FALSE);
@@ -702,12 +809,15 @@ AuStopFlow(PSIA_DEVICE Dev, PSIA_AUDIO Au)
     Au->Cleanup=FALSE;
 }
 
+#include "voice.inc"
+
 VOID
 SiaAudioRun(PSIA_DEVICE Dev)
 {
     PSIA_AUDIO Au=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*Au),SIA_AUDIO_TAG);
     NTSTATUS Status=STATUS_INSUFFICIENT_RESOURCES;
     if(!Au) goto failed;
+    if(Dev->RetainedDma) { Status=STATUS_DEVICE_NOT_READY; goto done; }
     Status=SiaDspMemoryAcquire();
     if(!NT_SUCCESS(Status)) goto done;
     PHYSICAL_ADDRESS Low={0}, High, Boundary={0}; High.QuadPart=0xffffffffLL;
@@ -718,9 +828,12 @@ SiaAudioRun(PSIA_DEVICE Dev)
     Au->DspAddress=(ULONGLONG)Au->ShmPhys.LowPart|((ULONGLONG)1u<<32);
     AuShmWrite(Au,0,NULL,SHM_SIZE);
     Au->Current=(Dev->Running&1)?0:1;
+    Au->Voice=(Dev->VoiceRequested & SIA_VOICE_ACTIVE)!=0;
     Status=AuMap(Dev,Au);
     if(!NT_SUCCESS(Status)) goto done;
-    while(Dev->Running && !Dev->Stopping) {
+    while((Dev->Running || (Dev->VoiceRequested & SIA_VOICE_ACTIVE)) && !Dev->Stopping) {
+        if (AuVoiceStep(Dev, Au)) { AuPump(Dev, Au, NULL); SiaSleep(1); continue; }
+        if (Au->Retain) break;
         for(ULONG Direction=0;Direction<2;Direction++) {
             PSIA_FLOW Flow=&Au->Flow[Direction]; PSIA_PCM Pcm=&Dev->Stream[Direction];
             Au->Current=Direction;
@@ -728,20 +841,7 @@ SiaAudioRun(PSIA_DEVICE Dev)
                 Flow->Bytes=Direction?SIA_CAPTURE_BYTES:SIA_PCM_BYTES;
                 Flow->Port=Direction?0x2011u:GPR_PORT_STREAM;
                 Flow->Endpoint=Direction?0x46F7u:GPR_PORT_WR_EP;
-                Flow->Offset=8;
-                NTSTATUS StartStatus=AuLoadReplay((BOOLEAN)Direction,&Flow->Blob,&Flow->BlobSize);
-                if(NT_SUCCESS(StartStatus)) {
-                    ULONG Offset=8, Count=*(ULONG UNALIGNED *)(Flow->Blob+4);
-                    for(ULONG I=0;I<Count;I++) {
-                        if(Offset>Flow->BlobSize || Flow->BlobSize-Offset<8) { StartStatus=STATUS_INVALID_IMAGE_FORMAT; break; }
-                        ULONG Length=*(ULONG UNALIGNED *)(Flow->Blob+Offset+4);
-                        if(Length>Flow->BlobSize-Offset-8 || ((Length+3)&~3u)>Flow->BlobSize-Offset-8) { StartStatus=STATUS_INVALID_IMAGE_FORMAT; break; }
-                        ULONG Type=*(USHORT UNALIGNED *)(Flow->Blob+Offset);
-                        Offset+=8+((Length+3)&~3u);
-                        if(Type==RPL_AMP) { Flow->CleanupOffset=Offset; Flow->CleanupRecord=I+1; }
-                    }
-                    if(!Flow->CleanupOffset) StartStatus=STATUS_INVALID_IMAGE_FORMAT;
-                }
+                NTSTATUS StartStatus=AuLoadFlow(Direction,Flow);
                 if(NT_SUCCESS(StartStatus) && Direction) { StartStatus=AuMicClocks(Dev,Au,TRUE); if(NT_SUCCESS(StartStatus)) StartStatus=SiaMicStart(Dev,&Au->Mic,AuService,Au); }
                 if(NT_SUCCESS(StartStatus) && !Direction) { StartStatus=SiaAmpsProbe(Dev); if(NT_SUCCESS(StartStatus)) { AuPins(Dev,Au,TRUE); StartStatus=AuClock(Dev,Au,TRUE); } }
                 if(NT_SUCCESS(StartStatus)) { AuReplay(Dev,Au); if(Flow->Failed||!Flow->Streaming) StartStatus=STATUS_DEVICE_NOT_READY; }
@@ -763,7 +863,7 @@ done:
     if(Au) {
         for(ULONG Direction=0;Direction<2;Direction++) { Au->Current=Direction; if(Au->Flow[Direction].Blob) AuStopFlow(Dev,Au); }
         Au->Cleanup=TRUE;
-        if(Au->Handle) AuUnmap(Dev,Au);
+        if(Au->Handle && !Au->Retain) AuUnmap(Dev,Au);
         if(Au->Shm) {
             if(!Au->Handle&&!Au->MapPending) MmFreeContiguousMemorySpecifyCache(Au->Shm,SHM_SIZE,MmNonCached);
             else Dev->RetainedDma=TRUE;
@@ -771,6 +871,12 @@ done:
         ExFreePoolWithTag(Au,SIA_AUDIO_TAG);
     }
 failed:
+    InterlockedExchange(&Dev->VoiceApplied, 0);
+    if (!NT_SUCCESS(Status)) {
+        Dev->VoiceStatus = Status;
+        Dev->VoiceRetryAt = AuNowMs() + 1000;
+    } else if (!(Dev->VoiceRequested & SIA_VOICE_ACTIVE) && !Dev->RetainedDma) Dev->VoiceStatus = STATUS_SUCCESS;
+    KeSetEvent(&Dev->VoiceDone, IO_NO_INCREMENT, FALSE);
     for(ULONG I=0;I<2;I++) {
         if(!NT_SUCCESS(Status)) {
             InterlockedAnd(&Dev->Running,~(1L<<I));

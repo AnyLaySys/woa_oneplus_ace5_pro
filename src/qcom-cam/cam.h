@@ -13,6 +13,8 @@ typedef struct { PUCHAR Base; ULONG Offset,Original,Config; BOOLEAN Rcg; } CAM_S
 typedef struct { PVOID Owner; ULONG Index,First,End; HANDLE Thread; KEVENT Ready,Done; USHORT Workspace[QCAM_VIDEO_MAX_WIDTH*6]; } CAM_VIDEO_WORKER;
 typedef struct {
     WDFDEVICE Device;
+    PULONGLONG IspRouteTables;
+    QCOM_SMMU_REPLY IspRoute;
     ULONG Sensor;
     PUCHAR Base[CamRegionCount];
     WDFWAITLOCK Lock;
@@ -25,6 +27,12 @@ typedef struct {
     ULONG PipelineLimit;
     QCAM_ISP_FD_STATE *IspFd;
     BOOLEAN IspFdOwned;
+    BOOLEAN IspHybrid,IspAssist,IspAssistQueued;
+    QCAM_ISP_ASSIST_STATE IspAssistState;
+    struct CAM_ISP_PUMP *IspPump;
+    ULONG IspHybridSaved[2][33];
+    ULONG IspHybridSaveCount;
+    QCAM_ISP_HYBRID_STATE IspHybridState;
     BOOLEAN JpegPending,JpegOwned;
     QCAM_JPEG_DMA_PACK_STATE JpegPack;
     BOOLEAN IspFdHalf;
@@ -70,7 +78,7 @@ typedef struct {
     BOOLEAN ScmWaitqKnown,ScmFastWaitq;
     BOOLEAN ScmIoKnown,ScmIoAvailable,ScmNocReadable;
     BOOLEAN ReceiverVerified;
-    WDFFILEOBJECT StreamFile;
+    WDFFILEOBJECT StreamFile,IspStreamFile;
     BOOLEAN LensReady;
     ULONG FocusPosition,FocusTarget,FocusFlags,FocusWait;
     LONG FocusStatus;
@@ -243,3 +251,12 @@ static __forceinline ULONG CamCciMaster(CAM *c) {return c->Sensor?0:1;}
 
 NTSTATUS CamJpegDmaPack(CAM *c,BOOLEAN pair);
 NTSTATUS CamJpegDmaStop(CAM *c);
+
+NTSTATUS CamIspRouteStart(CAM *c);
+NTSTATUS CamIspRouteStop(CAM *c);
+NTSTATUS CamSmmuRoute(CAM *c,ULONG tag,ULONG count,const QCOM_SMMU_STREAM *streams,QCOM_SMMU_REPLY *reply);
+
+NTSTATUS CamIspPumpStart(CAM *c);
+NTSTATUS CamIspPumpAcquire(CAM *c,WDFREQUEST request,QCAM_ISP_ASSIST_STATE *result);
+VOID CamIspPumpRelease(CAM *c);
+VOID CamIspPumpStop(CAM *c);

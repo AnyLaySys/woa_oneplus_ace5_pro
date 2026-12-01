@@ -17,6 +17,7 @@ static inline BOOLEAN CamIspNv12CoverageWidth(CAM_ISP_NV12_COVERAGE *coverage,
     const unsigned char *image,ULONG capacity,ULONG stride,ULONG width,ULONG height) {
     if(!coverage||!image||!stride||!width||width>stride||!height||(height&1)||stride>4096||height>3072||
        stride*height+stride*height/2>capacity)return FALSE;
+    BOOLEAN aligned=(((size_t)image|stride)&7)==0;
     CAM_ISP_NV12_COVERAGE result={0};
     result.Minimum[0]=result.Minimum[1]=255;
     result.WrittenMinimum[0]=result.WrittenMinimum[1]=255;
@@ -25,9 +26,10 @@ static inline BOOLEAN CamIspNv12CoverageWidth(CAM_ISP_NV12_COVERAGE *coverage,
         ULONG rows=height>>plane,start=plane?stride*height:0;
         ULONG markerRun=0;
         for(ULONG row=0;row<rows;row++) {
-            ULONG changed=0;
+            ULONG changed=0;ULONGLONG packed=0;
             for(ULONG column=0;column<stride;column++) {
-                ULONG value=image[start+row*stride+column];
+                if(aligned&&!(column&7))packed=*(volatile const ULONGLONG *)(image+start+row*stride+column);
+                ULONG value=aligned?(ULONG)(packed>>((column&7)*8))&255:image[start+row*stride+column];
                 if(column>=width){if(value!=0xa5)result.PaddingChanged++;continue;}
                 if(value<result.Minimum[plane])result.Minimum[plane]=value;
                 if(value>result.Maximum[plane])result.Maximum[plane]=value;

@@ -137,7 +137,6 @@ static int parse_json_string(const char *s, dm_u32 len, dm_u32 *pos, char *out, 
                 if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) return 0;
                 *pos += 4u;
                 dm_u32 cp = (dm_u32)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
-                 
                 if (cp >= 0xD800u && cp <= 0xDBFFu && *pos + 6u <= len &&
                     s[*pos] == '\\' && s[*pos + 1u] == 'u') {
                     int l0 = hex_val(s[*pos + 2u]), l1 = hex_val(s[*pos + 3u]),
@@ -334,6 +333,7 @@ dm_u32 QcomPhoneFormatState(char *out, dm_u32 cap, int is_event, dm_u32 req_id,
     jb_raw(&j, ",\"sms_ready\":"); jb_bool(&j, st->SmsReady != 0u);
     jb_raw(&j, ",\"audio\":{\"route\":"); jb_str(&j, st->AudioRoute[0] ? st->AudioRoute : "earpiece");
     jb_raw(&j, ",\"mute\":"); jb_bool(&j, st->AudioMute != 0u);
+    jb_raw(&j, ",\"ready\":"); jb_bool(&j, st->AudioReady != 0u);
     jb_raw(&j, "},\"sims\":[");
     for (dm_u32 i = 0; i < QCOM_PHONE_MAX_SIMS; i++) {
         const QCOM_PHONE_SIM_SNAPSHOT *s = &st->Sims[i];

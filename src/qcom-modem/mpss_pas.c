@@ -17,7 +17,6 @@ VOID QcomSmc(ULONGLONG *regs);
 #define RSC_IRQ_CLEAR           0x08u
 #define RSC_AMC_ENABLE          (1u << 16)
 #define RSC_AMC_TRIGGER         (1u << 24)
-#define RSC_MSGID_WRITE_ACK     (8u | (1u << 8) | (1u << 16))
 #define RSC_CMD_DONE            ((1u << 8) | (1u << 16))
 
 #define QMP_PHYS                0x0C300000ULL
@@ -37,13 +36,13 @@ VOID QcomSmc(ULONGLONG *regs);
 #define QCOM_SCM_STD_FNID(s, c)  (0x42000000ULL | (((ULONGLONG)(s) & 0xFFULL) << 8) | ((ULONGLONG)(c) & 0xFFULL))
 #define QCOM_SCM_FAST_FNID(s, c) (0xC2000000ULL | (((ULONGLONG)(s) & 0xFFULL) << 8) | ((ULONGLONG)(c) & 0xFFULL))
 
-#define QCOM_SCM_FN_PAS_INIT_IMAGE      QCOM_SCM_STD_FNID(0x02u, 0x01u)  
-#define QCOM_SCM_FN_PAS_MEM_SETUP       QCOM_SCM_STD_FNID(0x02u, 0x02u)  
-#define QCOM_SCM_FN_PAS_AUTH_AND_RESET  QCOM_SCM_STD_FNID(0x02u, 0x05u)  
-#define QCOM_SCM_FN_PAS_SHUTDOWN        QCOM_SCM_STD_FNID(0x02u, 0x06u)  
-#define QCOM_SCM_FN_MP_ASSIGN           QCOM_SCM_STD_FNID(0x0Cu, 0x16u)  
-#define QCOM_SCM_FN_WAITQ_RESUME        QCOM_SCM_STD_FNID(0x24u, 0x02u)  
-#define QCOM_SCM_FN_WAITQ_GET_WQ_CTX    QCOM_SCM_FAST_FNID(0x24u, 0x03u)  
+#define QCOM_SCM_FN_PAS_INIT_IMAGE      QCOM_SCM_STD_FNID(0x02u, 0x01u)
+#define QCOM_SCM_FN_PAS_MEM_SETUP       QCOM_SCM_STD_FNID(0x02u, 0x02u)
+#define QCOM_SCM_FN_PAS_AUTH_AND_RESET  QCOM_SCM_STD_FNID(0x02u, 0x05u)
+#define QCOM_SCM_FN_PAS_SHUTDOWN        QCOM_SCM_STD_FNID(0x02u, 0x06u)
+#define QCOM_SCM_FN_MP_ASSIGN           QCOM_SCM_STD_FNID(0x0Cu, 0x16u)
+#define QCOM_SCM_FN_WAITQ_RESUME        QCOM_SCM_STD_FNID(0x24u, 0x02u)
+#define QCOM_SCM_FN_WAITQ_GET_WQ_CTX    QCOM_SCM_FAST_FNID(0x24u, 0x03u)
 
 #define QCOM_SCM_MP_ASSIGN_ARGINFO      0x1117ULL
 
@@ -157,61 +156,6 @@ static VOID PasSleepMs(ULONG ms) {
     KeDelayExecutionThread(KernelMode, FALSE, &delay);
 }
 
-static ULONG Crc32Compute(const UCHAR *data, ULONG len) {
-    ULONG crc = 0xFFFFFFFFu;
-    for (ULONG i = 0; i < len; i++) {
-        crc ^= data[i];
-        for (ULONG b = 0; b < 8; b++) {
-            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
-        }
-    }
-    return ~crc;
-}
-
-static VOID AppendHex(CHAR *buf, ULONG cap, ULONG *pos, ULONGLONG v, ULONG digits) {
-    static const CHAR hex[] = "0123456789abcdef";
-    if (*pos + 2 + digits >= cap) return;
-    buf[(*pos)++] = '0';
-    buf[(*pos)++] = 'x';
-    for (ULONG i = 0; i < digits; i++) {
-        buf[(*pos)++] = hex[(v >> ((digits - 1u - i) * 4u)) & 0xFu];
-    }
-}
-
-static VOID AppendStr(CHAR *buf, ULONG cap, ULONG *pos, const CHAR *s) {
-    while (*s && *pos + 1 < cap) buf[(*pos)++] = *s++;
-}
-
-static VOID TraceStep(const CHAR *tag, ULONG step, ULONGLONG arg0, ULONGLONG arg1, LONG status) {
-    CHAR line[192];
-    ULONG pos = 0;
-    AppendStr(line, sizeof(line), &pos, "step=");
-    AppendHex(line, sizeof(line), &pos, step, 2);
-    AppendStr(line, sizeof(line), &pos, " ");
-    AppendStr(line, sizeof(line), &pos, tag);
-    AppendStr(line, sizeof(line), &pos, " a0=");
-    AppendHex(line, sizeof(line), &pos, arg0, 8);
-    AppendStr(line, sizeof(line), &pos, " a1=");
-    AppendHex(line, sizeof(line), &pos, arg1, 16);
-    AppendStr(line, sizeof(line), &pos, " st=");
-    AppendHex(line, sizeof(line), &pos, (ULONG)status, 8);
-    AppendStr(line, sizeof(line), &pos, "\r\n");
-
-    DECLARE_CONST_UNICODE_STRING(path, L"\\??\\C:\\ProgramData\\Qcom\\Modem\\mpss-boot-trace.txt");
-    OBJECT_ATTRIBUTES oa;
-    InitializeObjectAttributes(&oa, (PUNICODE_STRING)&path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    HANDLE h = NULL;
-    IO_STATUS_BLOCK iosb;
-    RtlZeroMemory(&iosb, sizeof(iosb));
-    NTSTATUS st = ZwCreateFile(&h, FILE_APPEND_DATA | SYNCHRONIZE, &oa, &iosb, NULL,
-                               FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_OPEN_IF,
-                               FILE_SYNCHRONOUS_IO_NONALERT | FILE_WRITE_THROUGH, NULL, 0);
-    if (NT_SUCCESS(st)) {
-        ZwWriteFile(h, NULL, NULL, NULL, &iosb, line, pos, NULL, NULL);
-        ZwClose(h);
-    }
-}
-
 static __declspec(noinline) VOID SmcccSmcQuirk(
     ULONGLONG fn_id,
     ULONGLONG arginfo,
@@ -238,8 +182,7 @@ static VOID SmcDoQuirkLoop(
     ULONGLONG arg1,
     ULONGLONG arg2,
     ULONGLONG arg3,
-    QCOM_SMC_RES *res,
-    dm_u32 *interrupted_count)
+    QCOM_SMC_RES *res)
 {
     ULONGLONG cur_fn = fn_id;
     ULONGLONG a6 = 0;
@@ -248,11 +191,10 @@ static VOID SmcDoQuirkLoop(
         if ((LONG)res->a0 != QCOM_SCM_INTERRUPTED) return;
         cur_fn = res->a0;
         a6 = res->a6;
-        if (interrupted_count) (*interrupted_count)++;
     }
 }
 
-static BOOLEAN PollWaitqReady(ULONG target_wq, ULONG max_polls, dm_u32 *interrupted_count) {
+static BOOLEAN PollWaitqReady(ULONG target_wq, ULONG max_polls) {
     const LONG64 bit = (LONG64)(1ULL << (target_wq & 63u));
     for (ULONG poll = 0; poll < max_polls; poll++) {
         if ((InterlockedOr64(&gWokenWqMask, 0) & bit) != 0) {
@@ -263,7 +205,7 @@ static BOOLEAN PollWaitqReady(ULONG target_wq, ULONG max_polls, dm_u32 *interrup
         for (ULONG drain = 0; drain < 16u; drain++) {
             QCOM_SMC_RES wq_res;
             RtlZeroMemory(&wq_res, sizeof(wq_res));
-            SmcDoQuirkLoop(QCOM_SCM_FN_WAITQ_GET_WQ_CTX, 0, 0, 0, 0, 0, &wq_res, interrupted_count);
+            SmcDoQuirkLoop(QCOM_SCM_FN_WAITQ_GET_WQ_CTX, 0, 0, 0, 0, 0, &wq_res);
             if ((LONG)wq_res.a0 != 0) break;
             ULONG woken_wq = (ULONG)wq_res.a1;
             ULONG more = (ULONG)wq_res.a3;
@@ -280,7 +222,7 @@ static BOOLEAN PollWaitqReady(ULONG target_wq, ULONG max_polls, dm_u32 *interrup
     return FALSE;
 }
 
-NTSTATUS QcomScmCall4Ex(
+NTSTATUS QcomScmCall4(
     ULONGLONG fn_id,
     ULONGLONG arginfo,
     ULONGLONG arg0,
@@ -290,14 +232,9 @@ NTSTATUS QcomScmCall4Ex(
     ULONGLONG *res_a0,
     ULONGLONG *res_a1,
     ULONGLONG *res_a2,
-    ULONGLONG *res_a3,
-    ULONG *wq_sleeps_out,
-    ULONG *wq_timeouts_out,
-    ULONG *last_wq_ctx_out)
+    ULONGLONG *res_a3)
 {
-    ULONG wq_sleeps = 0;
     ULONG wq_timeouts = 0;
-    ULONG last_wq_ctx = 0;
 
     for (ULONG busy_try = 0; busy_try <= 20u; busy_try++) {
         ULONGLONG cur_fn = fn_id;
@@ -307,14 +244,12 @@ NTSTATUS QcomScmCall4Ex(
         RtlZeroMemory(&res, sizeof(res));
 
         for (ULONG wq_try = 0; wq_try < 500u; wq_try++) {
-            SmcDoQuirkLoop(cur_fn, cur_info, c0, c1, c2, c3, &res, NULL);
+            SmcDoQuirkLoop(cur_fn, cur_info, c0, c1, c2, c3, &res);
             if ((LONG)res.a0 != QCOM_SCM_WAITQ_SLEEP) break;
 
-            wq_sleeps++;
             ULONG wq_ctx = (ULONG)res.a1;
             ULONG smc_call_ctx = (ULONG)res.a2;
-            last_wq_ctx = wq_ctx;
-            if (!PollWaitqReady(wq_ctx, 500u, NULL)) {
+            if (!PollWaitqReady(wq_ctx, 500u)) {
                 wq_timeouts++;
                 PasSleepMs(2);
             }
@@ -331,9 +266,6 @@ NTSTATUS QcomScmCall4Ex(
         if (res_a1) *res_a1 = res.a1;
         if (res_a2) *res_a2 = res.a2;
         if (res_a3) *res_a3 = res.a3;
-        if (wq_sleeps_out) *wq_sleeps_out = wq_sleeps;
-        if (wq_timeouts_out) *wq_timeouts_out = wq_timeouts;
-        if (last_wq_ctx_out) *last_wq_ctx_out = last_wq_ctx;
 
         if ((LONG)res.a0 == QCOM_SCM_V2_EBUSY) {
             PasSleepMs(30);
@@ -344,27 +276,7 @@ NTSTATUS QcomScmCall4Ex(
         }
         return STATUS_SUCCESS;
     }
-    if (wq_sleeps_out) *wq_sleeps_out = wq_sleeps;
-    if (wq_timeouts_out) *wq_timeouts_out = wq_timeouts;
-    if (last_wq_ctx_out) *last_wq_ctx_out = last_wq_ctx;
     return STATUS_DEVICE_BUSY;
-}
-
-NTSTATUS QcomScmCall4(
-    ULONGLONG fn_id,
-    ULONGLONG arginfo,
-    ULONGLONG arg0,
-    ULONGLONG arg1,
-    ULONGLONG arg2,
-    ULONGLONG arg3,
-    ULONGLONG *res_a0,
-    ULONGLONG *res_a1,
-    ULONGLONG *res_a2,
-    ULONGLONG *res_a3)
-{
-    return QcomScmCall4Ex(fn_id, arginfo, arg0, arg1, arg2, arg3,
-                          res_a0, res_a1, res_a2, res_a3,
-                          NULL, NULL, NULL);
 }
 
 static NTSTATUS MpssScmCall4(
@@ -384,14 +296,11 @@ static NTSTATUS MpssScmCall4(
         RtlZeroMemory(&res, sizeof(res));
 
         for (ULONG wq_try = 0; wq_try < 500u; wq_try++) {
-            SmcDoQuirkLoop(cur_fn, cur_info, c0, c1, c2, c3, &res,
-                           reply ? &reply->InterruptedRetries : NULL);
+            SmcDoQuirkLoop(cur_fn, cur_info, c0, c1, c2, c3, &res);
             if ((LONG)res.a0 != QCOM_SCM_WAITQ_SLEEP) break;
-
-            if (reply) reply->WaitqSleeps++;
             ULONG wq_ctx = (ULONG)res.a1;
             ULONG smc_call_ctx = (ULONG)res.a2;
-            if (!PollWaitqReady(wq_ctx, 3000u, reply ? &reply->InterruptedRetries : NULL)) {
+            if (!PollWaitqReady(wq_ctx, 3000u)) {
                 PasSleepMs(2);
             }
             cur_fn = QCOM_SCM_FN_WAITQ_RESUME;
@@ -403,10 +312,9 @@ static NTSTATUS MpssScmCall4(
         }
 
         if (reply) {
-            reply->ScmRet = (dm_i32)res.a0;
+
             reply->ScmRes0 = res.a1;
-            reply->ScmRes1 = res.a2;
-            reply->ScmRes2 = res.a3;
+
         }
 
         if ((LONG)res.a0 == QCOM_SCM_V2_EBUSY) {
@@ -500,18 +408,14 @@ static NTSTATUS EnsureRmtfsSharedMemory(QCOM_MODEM_BOOT_REPLY *reply) {
     dst3[1].Vmid = QCOM_SCM_VMID_MSS_MSA; dst3[1].Perm = QCOM_SCM_PERM_RW;
     dst3[2].Vmid = QCOM_SCM_VMID_NAV;     dst3[2].Perm = QCOM_SCM_PERM_RW;
 
-    TraceStep("before_RMTFS_assign3", 6u, (ULONG)gRmtfsPhys, MPSS_RMTFS_SIZE, 0);
     NTSTATUS st = QcomScmAssignMem(gRmtfsPhys, MPSS_RMTFS_SIZE, src_vm, 1u, dst3, 3u, reply);
-    TraceStep("after_RMTFS_assign3", 6u, (ULONG)gRmtfsPhys, reply ? reply->ScmRes0 : 0, (LONG)st);
     if (NT_SUCCESS(st)) {
         gRmtfsAssigned = 1u;
         gRmtfsVmCount = 3u;
         return STATUS_SUCCESS;
     }
 
-    TraceStep("before_RMTFS_assign2", 7u, (ULONG)gRmtfsPhys, MPSS_RMTFS_SIZE, 0);
     st = QcomScmAssignMem(gRmtfsPhys, MPSS_RMTFS_SIZE, src_vm, 1u, dst3, 2u, reply);
-    TraceStep("after_RMTFS_assign2", 7u, (ULONG)gRmtfsPhys, reply ? reply->ScmRes0 : 0, (LONG)st);
     if (NT_SUCCESS(st)) {
         gRmtfsAssigned = 1u;
         gRmtfsVmCount = 2u;
@@ -528,16 +432,12 @@ static NTSTATUS AssignDsmPartitions(QCOM_MODEM_BOOT_REPLY *reply) {
     dst[0].Vmid = QCOM_SCM_VMID_MSS_MSA;
     dst[0].Perm = QCOM_SCM_PERM_RW;
 
-    TraceStep("before_DSM1_assign", 8u, (ULONG)MPSS_DSM1_PHYS, MPSS_DSM1_SIZE, 0);
     NTSTATUS st = QcomScmAssignMem(MPSS_DSM1_PHYS, MPSS_DSM1_SIZE, src_vm, 1u, dst, 1u, reply);
-    TraceStep("after_DSM1_assign", 8u, (ULONG)MPSS_DSM1_PHYS, reply ? reply->ScmRes0 : 0, (LONG)st);
     if (!NT_SUCCESS(st)) return st;
 
-    TraceStep("before_DSM2_assign", 9u, (ULONG)MPSS_DSM2_PHYS, MPSS_DSM2_SIZE, 0);
     st = QcomScmAssignMem(MPSS_DSM2_PHYS, MPSS_DSM2_SIZE, src_vm, 1u, dst, 1u, reply);
-    TraceStep("after_DSM2_assign", 9u, (ULONG)MPSS_DSM2_PHYS, reply ? reply->ScmRes0 : 0, (LONG)st);
     if (!NT_SUCCESS(st)) {
-         
+
         const ULONG rb_src[1] = { QCOM_SCM_VMID_MSS_MSA };
         QCOM_SCM_DST_VM_PERM rb_dst[1];
         RtlZeroMemory(rb_dst, sizeof(rb_dst));
@@ -613,81 +513,123 @@ static BOOLEAN RscWriteSync(PUCHAR rsc, ULONG off, ULONG val) {
     return FALSE;
 }
 
-static NTSTATUS RpmhWriteSingle(MPSS_HW_MAP *hw, ULONG address, ULONG value) {
-    PLATFORM_LOCK_GUARD guard = { 0 };
-    NTSTATUS lock_st = PlatformLockAcquire(&guard, FALSE);
-    if (!NT_SUCCESS(lock_st)) return lock_st;
-
-    if (InterlockedCompareExchange(&gRpmhFaulted, 0, 0)) {
-        PlatformLockRelease(&guard);
-        return STATUS_DEVICE_HARDWARE_ERROR;
-    }
-
-    const RSC_LAYOUT *layout = (((MmioRd32(hw->Rsc, 0) >> 16) & 0xFFu) >= 3u) ? &kRscV3 : &kRscV2;
-    ULONG chosen = RSC_ACTIVE_TCS;
-    ULONG base = 0;
-    for (ULONG pass = 0; pass < 2u && chosen == RSC_ACTIVE_TCS; pass++) {
-        for (ULONG tcs = 0; tcs < RSC_ACTIVE_TCS; tcs++) {
-            ULONG b = RSC_TCS_OFF + tcs * RSC_TCS_STRIDE;
-            ULONG st = MmioRd32(hw->Rsc, b + layout->Status);
-            if (st != MAXULONG && (pass == 1u || st != 0) &&
-                MmioRd32(hw->Rsc, b + layout->Control) == 0 &&
-                MmioRd32(hw->Rsc, b + layout->Enable) == 0 &&
-                MmioRd32(hw->Rsc, b + layout->Wait) == 0 &&
-                (MmioRd32(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_STATUS) & (1u << tcs)) == 0) {
-                chosen = tcs;
-                base = b;
-                break;
-            }
+static NTSTATUS RpmhTransferLocked(MPSS_HW_MAP *hw, ULONG address, ULONG *value, BOOLEAN write) {
+    if (InterlockedCompareExchange(&gRpmhFaulted, 0, 0)) return STATUS_DEVICE_HARDWARE_ERROR;
+    ULONG major = (MmioRd32(hw->Rsc, 0) >> 16) & 0xFFu;
+    ULONG config = MmioRd32(hw->Rsc, 0x0Cu);
+    ULONG commands = (config >> 27) & 0x1Fu;
+    if ((major != 2u && major != 3u) || config == MAXULONG ||
+        ((config >> 12) & 0x3Fu) < RSC_ACTIVE_TCS || !commands || commands > 16u)
+        return STATUS_REVISION_MISMATCH;
+    const RSC_LAYOUT *layout = major == 3u ? &kRscV3 : &kRscV2;
+    ULONG irq_en = MmioRd32(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_ENABLE);
+    ULONG pending = MmioRd32(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_STATUS);
+    if (irq_en == MAXULONG || pending == MAXULONG) return STATUS_IO_DEVICE_ERROR;
+    ULONG chosen = RSC_ACTIVE_TCS, base = 0;
+    for (ULONG tcs = 0; tcs < RSC_ACTIVE_TCS; tcs++) {
+        ULONG b = RSC_TCS_OFF + tcs * RSC_TCS_STRIDE;
+        ULONG enabled = MmioRd32(hw->Rsc, b + layout->Enable);
+        if (enabled == MAXULONG) return STATUS_IO_DEVICE_ERROR;
+        for (ULONG cmd = 0; cmd < commands; cmd++) {
+            if ((enabled & (1u << cmd)) &&
+                MmioRd32(hw->Rsc, b + layout->MsgId + 4u + cmd * layout->CmdStride) == address)
+                return STATUS_DEVICE_BUSY;
+        }
+        ULONG state = MmioRd32(hw->Rsc, b + layout->Status);
+        if (chosen == RSC_ACTIVE_TCS && !enabled && state != MAXULONG && (state & 1u) &&
+            !MmioRd32(hw->Rsc, b + layout->Control) &&
+            !MmioRd32(hw->Rsc, b + layout->Wait) && !(pending & (1u << tcs))) {
+            chosen = tcs; base = b;
         }
     }
-    if (chosen == RSC_ACTIVE_TCS) {
-        PlatformLockRelease(&guard);
-        return STATUS_DEVICE_BUSY;
-    }
-
-    ULONG irq_en = MmioRd32(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_ENABLE);
-    if (irq_en == MAXULONG) {
-        PlatformLockRelease(&guard);
-        return STATUS_IO_DEVICE_ERROR;
-    }
-    BOOLEAN ok = RscWriteSync(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_ENABLE, irq_en & ~(1u << chosen));
-    ok = ok && RscWriteSync(hw->Rsc, base + layout->Control, 0);
-    ok = ok && RscWriteSync(hw->Rsc, base + layout->Enable, 0);
-    ok = ok && RscWriteSync(hw->Rsc, base + layout->MsgId, RSC_MSGID_WRITE_ACK);
+    if (chosen == RSC_ACTIVE_TCS) return STATUS_DEVICE_BUSY;
+    ULONG bit = 1u << chosen;
+    BOOLEAN ok = RscWriteSync(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_ENABLE, irq_en & ~bit);
+    ok = ok && RscWriteSync(hw->Rsc, base + layout->MsgId, 8u | (1u << 8) | (write ? (1u << 16) : 0));
     ok = ok && RscWriteSync(hw->Rsc, base + layout->MsgId + 4u, address);
-    ok = ok && RscWriteSync(hw->Rsc, base + layout->MsgId + 8u, value);
+    ok = ok && RscWriteSync(hw->Rsc, base + layout->MsgId + 8u, write ? *value : 0);
     ok = ok && RscWriteSync(hw->Rsc, base + layout->Wait, 1u);
     ok = ok && RscWriteSync(hw->Rsc, base + layout->Enable, 1u);
     ok = ok && RscWriteSync(hw->Rsc, base + layout->Control, RSC_AMC_ENABLE);
-
-    BOOLEAN done = FALSE;
-    BOOLEAN triggered = ok;
-    if (ok) {
+    ULONG before = MmioRd32(hw->Rsc, base + layout->MsgId + 12u);
+    ok = ok && before != MAXULONG && !(before & RSC_CMD_DONE);
+    BOOLEAN done = FALSE, triggered = ok;
+    if (triggered) {
         MmioWr32(hw->Rsc, base + layout->Control, RSC_AMC_ENABLE | RSC_AMC_TRIGGER);
-        for (ULONG retry = 0; retry < 200u && !done; retry++) {
+        for (ULONG retry = 0; retry < 1000u && !done; retry++) {
             KeStallExecutionProcessor(100);
-            ULONG current = MmioRd32(hw->Rsc, base + layout->Status);
+            ULONG state = MmioRd32(hw->Rsc, base + layout->Status);
             ULONG command = MmioRd32(hw->Rsc, base + layout->MsgId + 12u);
-            done = current != 0 && current != MAXULONG && command != MAXULONG &&
+            done = state != MAXULONG && (state & 1u) && command != MAXULONG &&
                    (command & RSC_CMD_DONE) == RSC_CMD_DONE;
         }
     }
+    NTSTATUS status = ok ? (done ? STATUS_SUCCESS : STATUS_IO_TIMEOUT) : STATUS_IO_DEVICE_ERROR;
 
-    BOOLEAN clean = RscWriteSync(hw->Rsc, base + layout->Control, RSC_AMC_ENABLE);
-    clean = RscWriteSync(hw->Rsc, base + layout->Control, 0) && clean;
+    if (done && !write) {
+        *value = MmioRd32(hw->Rsc, base + layout->MsgId + 16u);
+        if (*value == MAXULONG) status = STATUS_IO_DEVICE_ERROR;
+    }
+    BOOLEAN clean = TRUE;
     if (!triggered || done) {
+        clean = RscWriteSync(hw->Rsc, base + layout->Control, RSC_AMC_ENABLE);
+        clean = RscWriteSync(hw->Rsc, base + layout->Control, 0) && clean;
         clean = RscWriteSync(hw->Rsc, base + layout->Enable, 0) && clean;
         clean = RscWriteSync(hw->Rsc, base + layout->Wait, 0) && clean;
-        if (done) MmioWr32(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_CLEAR, 1u << chosen);
-        ULONG restore = (MmioRd32(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_ENABLE) & ~(1u << chosen)) | (irq_en & (1u << chosen));
-        clean = RscWriteSync(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_ENABLE, restore) && clean;
+        if (done) {
+            MmioWr32(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_CLEAR, bit);
+            BOOLEAN cleared = FALSE;
+            for (ULONG i = 0; i < 1000u; i++) {
+                ULONG irq = MmioRd32(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_STATUS);
+                if (irq != MAXULONG && !(irq & bit)) { cleared = TRUE; break; }
+                KeStallExecutionProcessor(1);
+            }
+            clean = clean && cleared;
+        }
+        if (clean) {
+            ULONG current = MmioRd32(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_ENABLE);
+            clean = current != MAXULONG && RscWriteSync(hw->Rsc, RSC_TCS_OFF + RSC_IRQ_ENABLE,
+                                                       (current & ~bit) | (irq_en & bit));
+        }
     }
-    if ((triggered && !done) || !clean) InterlockedExchange(&gRpmhFaulted, 1);
-    NTSTATUS released = PlatformLockRelease(&guard);
-    NTSTATUS status = (ok && done && clean) ? released : STATUS_IO_TIMEOUT;
-    TraceStep("RPMH_WRITE", chosen, address, value, (LONG)status);
+    if (!NT_SUCCESS(status) || !clean) InterlockedExchange(&gRpmhFaulted, 1);
+    if (!clean && NT_SUCCESS(status)) status = STATUS_IO_DEVICE_ERROR;
     return status;
+}
+
+static NTSTATUS RpmhWriteSingle(MPSS_HW_MAP *hw, ULONG address, ULONG value) {
+    PLATFORM_LOCK_GUARD guard = { 0 };
+    NTSTATUS status = PlatformLockAcquire(&guard, FALSE);
+    if (!NT_SUCCESS(status)) return status;
+    ULONG previous = 0;
+    status = RpmhTransferLocked(hw, address, &previous, FALSE);
+    if (NT_SUCCESS(status)) {
+        ULONG slave = (address >> 16) & 0xFu;
+        if (slave == 3u) value = max(value, previous);
+        else if (slave == 5u) {
+            ULONG x = max((value >> 14) & 0x3FFFu, (previous >> 14) & 0x3FFFu);
+            ULONG y = max(value & 0x3FFFu, previous & 0x3FFFu);
+
+            value = ((value | previous) & 0x60000000u) | (x << 14) | y;
+        } else status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        if (NT_SUCCESS(status)) status = RpmhTransferLocked(hw, address, &value, TRUE);
+        if (NT_SUCCESS(status)) {
+            ULONG observed = 0;
+            status = RpmhTransferLocked(hw, address, &observed, FALSE);
+            if (NT_SUCCESS(status)) {
+                BOOLEAN valid = slave == 3u ? observed >= value :
+                    (!(value & (1u << 29)) || (observed & (1u << 29))) &&
+                    ((observed >> 14) & 0x3FFFu) >= ((value >> 14) & 0x3FFFu) &&
+                    (observed & 0x3FFFu) >= (value & 0x3FFFu);
+                if (!valid) {
+                    status = STATUS_IO_DEVICE_ERROR;
+                    InterlockedExchange(&gRpmhFaulted, 1);
+                }
+            }
+        }
+    }
+    NTSTATUS released = PlatformLockRelease(&guard);
+    return NT_SUCCESS(status) ? released : status;
 }
 
 static NTSTATUS VoteArcRail(MPSS_HW_MAP *hw, const CHAR *name) {
@@ -711,7 +653,7 @@ static BOOLEAN QmpWait32(PUCHAR qmp, ULONG off, ULONG val) {
     return FALSE;
 }
 
-static NTSTATUS QmpSendMessage(MPSS_HW_MAP *hw, const CHAR *msg) {
+static NTSTATUS QmpSendMessageLocked(MPSS_HW_MAP *hw, const CHAR *msg) {
     if (MmioRd32(hw->Qmp, 0) != QMP_MAGIC || MmioRd32(hw->Qmp, 4u) != 1u) {
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
@@ -753,6 +695,15 @@ static NTSTATUS QmpSendMessage(MPSS_HW_MAP *hw, const CHAR *msg) {
     MmioWr32(hw->Ipcc, QCOM_IPCC_SEND_ID, 0);
     if (!QmpWait32(hw->Qmp, mbox, 0)) return STATUS_IO_TIMEOUT;
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS QmpSendMessage(MPSS_HW_MAP *hw, const CHAR *msg) {
+    PLATFORM_LOCK_GUARD guard = { 0 };
+    NTSTATUS status = PlatformLockAcquire(&guard, FALSE);
+    if (!NT_SUCCESS(status)) return status;
+    status = QmpSendMessageLocked(hw, msg);
+    NTSTATUS released = PlatformLockRelease(&guard);
+    return NT_SUCCESS(status) ? released : status;
 }
 
 static NTSTATUS QmpSendModemLoadState(MPSS_HW_MAP *hw, BOOLEAN on) {
@@ -812,7 +763,7 @@ static NTSTATUS StreamSegmentToMapped(const WCHAR *dir_prefix, const WCHAR *stem
         return STATUS_DATA_ERROR;
     }
 
-    const ULONG chunk_cap = 0x40000u;  
+    const ULONG chunk_cap = 0x40000u;
     PUCHAR scratch = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, min(expected_size, chunk_cap), 'MdaD');
     if (!scratch) {
         ZwClose(h);
@@ -844,7 +795,6 @@ static NTSTATUS PilLoadAndAuth(
     ULONG pas_id,
     ULONGLONG mem_phys,
     ULONG mem_size,
-    ULONG base_step,
     PUCHAR *retained_meta,
     ULONG *retained_meta_size,
     QCOM_MODEM_BOOT_REPLY *reply)
@@ -858,7 +808,6 @@ static NTSTATUS PilLoadAndAuth(
     mdt_name[pos++] = L'.'; mdt_name[pos++] = L'm'; mdt_name[pos++] = L'd'; mdt_name[pos++] = L't';
     mdt_name[pos] = 0;
 
-    reply->Step = base_step;
     HANDLE h_mdt = NULL;
     ULONGLONG mdt_fsize = 0;
     NTSTATUS st = OpenFirmwareFile(dir_prefix, mdt_name, &h_mdt, &mdt_fsize);
@@ -882,10 +831,6 @@ static NTSTATUS PilLoadAndAuth(
         ExFreePoolWithTag(mdt, 'MdaD');
         return NT_SUCCESS(st) ? STATUS_DATA_ERROR : st;
     }
-
-    ULONG crc = Crc32Compute(mdt, mdt_size);
-    if (pas_id == MPSS_DTB_PAS_ID) reply->DtbCrc32 = crc;
-    else reply->ModemCrc32 = crc;
 
     const MPSS_ELF32_EHDR *ehdr = (const MPSS_ELF32_EHDR *)mdt;
     if (*(const ULONG *)ehdr->Ident != 0x464C457Fu || ehdr->Ident[4] != 1u || ehdr->Ident[5] != 1u ||
@@ -967,21 +912,15 @@ static NTSTATUS PilLoadAndAuth(
     KeMemoryBarrier();
     PHYSICAL_ADDRESS meta_phys = MmGetPhysicalAddress(meta_buf);
 
-    reply->Step = base_step + 1u;
-    TraceStep("before_PAS_INIT", reply->Step, pas_id, (ULONGLONG)meta_phys.QuadPart, 0);
     st = MpssScmCall4(QCOM_SCM_FN_PAS_INIT_IMAGE, 0x82ULL, pas_id, (ULONGLONG)meta_phys.QuadPart, 0, 0, reply);
-    TraceStep("after_PAS_INIT", reply->Step, pas_id, reply->ScmRes0, reply->ScmRet);
     if (!NT_SUCCESS(st)) goto out;
 
     if (relocate) {
-        reply->Step = base_step + 2u;
-        TraceStep("before_PAS_MEM_SETUP", reply->Step, pas_id, mem_phys, 0);
+
         st = MpssScmCall4(QCOM_SCM_FN_PAS_MEM_SETUP, 0x03ULL, pas_id, mem_phys, max_addr - min_addr, 0, reply);
-        TraceStep("after_PAS_MEM_SETUP", reply->Step, pas_id, max_addr - min_addr, reply->ScmRet);
         if (!NT_SUCCESS(st)) goto out;
     }
 
-    reply->Step = base_step + 3u;
     PHYSICAL_ADDRESS seg_pa = { .QuadPart = (LONGLONG)mem_phys };
     PUCHAR mapped = (PUCHAR)MmMapIoSpaceEx(seg_pa, mem_size, PAGE_READWRITE | PAGE_WRITECOMBINE);
     if (!mapped) {
@@ -1007,13 +946,9 @@ static NTSTATUS PilLoadAndAuth(
     }
     KeMemoryBarrier();
     MmUnmapIoSpace(mapped, mem_size);
-    TraceStep("after_segments", reply->Step, pas_id, mem_phys, (LONG)st);
     if (!NT_SUCCESS(st)) goto out;
 
-    reply->Step = base_step + 4u;
-    TraceStep("before_PAS_AUTH_RESET", reply->Step, pas_id, 0, 0);
     st = MpssScmCall4(QCOM_SCM_FN_PAS_AUTH_AND_RESET, 0x01ULL, pas_id, 0, 0, 0, reply);
-    TraceStep("after_PAS_AUTH_RESET", reply->Step, pas_id, reply->ScmRes0, reply->ScmRet);
 
 out:
     if (NT_SUCCESS(st)) {
@@ -1026,27 +961,51 @@ out:
     return st;
 }
 
+NTSTATUS QcomModemValidateMemory(VOID) {
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_LEVEL;
+    static const struct { ULONGLONG Base, Size; } reserved[] = {
+        { MPSS_DSM1_PHYS, MPSS_DSM1_SIZE }, { MPSS_DSM2_PHYS, MPSS_DSM2_SIZE },
+        { MPSS_MEM_PHYS, MPSS_MEM_SIZE }, { MPSS_DTB_MEM_PHYS, MPSS_DTB_MEM_SIZE },
+        { QCOM_IPA_GSI_MEM_PHYS, QCOM_IPA_GSI_MEM_SIZE }, { QCOM_SMEM_PHYS, QCOM_SMEM_SIZE }
+    };
+    PPHYSICAL_MEMORY_RANGE ranges = MmGetPhysicalMemoryRangesEx2(NULL, 0);
+    if (!ranges) return STATUS_INSUFFICIENT_RESOURCES;
+    NTSTATUS status = STATUS_SUCCESS;
+    for (PPHYSICAL_MEMORY_RANGE r = ranges; r->NumberOfBytes.QuadPart; r++) {
+        ULONGLONG start = (ULONGLONG)r->BaseAddress.QuadPart;
+        ULONGLONG bytes = (ULONGLONG)r->NumberOfBytes.QuadPart;
+        if (r->BaseAddress.QuadPart < 0 || r->NumberOfBytes.QuadPart < 0 || bytes > ~0ULL - start) {
+            status = STATUS_DATA_ERROR; break;
+        }
+        for (ULONG i = 0; i < RTL_NUMBER_OF(reserved); i++) {
+            if (start < reserved[i].Base + reserved[i].Size && start + bytes > reserved[i].Base) {
+                status = STATUS_CONFLICTING_ADDRESSES; break;
+            }
+        }
+        if (!NT_SUCCESS(status)) break;
+    }
+    ExFreePool(ranges);
+    return status;
+}
+
 NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     RtlZeroMemory(reply, sizeof(*reply));
-    reply->Size = sizeof(*reply);
 
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
-        reply->Step = 1u;
+
         reply->NtStatus = (dm_i32)STATUS_INVALID_LEVEL;
         return STATUS_INVALID_LEVEL;
     }
-    if (QcomModemTransportIsAlive() && InterlockedCompareExchange(&gMpssBooted, 0, 0) != 0) {
-        reply->Step = 100u;
+    NTSTATUS memory_status = QcomModemValidateMemory();
+    if (!NT_SUCCESS(memory_status)) {  reply->NtStatus = (dm_i32)memory_status; return memory_status; }
+    if (InterlockedCompareExchange(&gMpssBooted, 0, 0) != 0) {
+
         reply->NtStatus = (dm_i32)STATUS_SUCCESS;
-        reply->DsmAssigned = (dm_u32)InterlockedCompareExchange(&gDsmAssigned, 0, 0);
-        reply->RmtfsAssigned = gRmtfsAssigned;
-        reply->RmtfsPhys = gRmtfsPhys;
-        reply->RmtfsSize = gRmtfsBuf ? MPSS_RMTFS_SIZE : 0u;
-        reply->GlinkVersionReady = 1u;
+
         return STATUS_SUCCESS;
     }
     if (InterlockedCompareExchange(&gMpssBusy, 1, 0) != 0) {
-        reply->Step = 2u;
+
         reply->NtStatus = (dm_i32)STATUS_DEVICE_BUSY;
         return STATUS_DEVICE_BUSY;
     }
@@ -1070,7 +1029,7 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     }
     if (!chosen_dir) {
         InterlockedExchange(&gMpssBusy, 0);
-        reply->Step = 3u;
+
         reply->NtStatus = (dm_i32)STATUS_OBJECT_NAME_NOT_FOUND;
         return STATUS_OBJECT_NAME_NOT_FOUND;
     }
@@ -1092,74 +1051,53 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
 
     NTSTATUS st = STATUS_SUCCESS;
     if (!hw.CmdDb || !hw.Rsc || !hw.Qmp || !hw.Ipcc) {
-        reply->Step = 4u;
+
         st = STATUS_INSUFFICIENT_RESOURCES;
         goto cleanup;
     }
 
-    reply->Step = 5u;
     st = EnsureRmtfsSharedMemory(reply);
-    reply->RmtfsAssigned = gRmtfsAssigned;
-    reply->RmtfsPhys = gRmtfsPhys;
-    reply->RmtfsSize = gRmtfsBuf ? MPSS_RMTFS_SIZE : 0u;
+
     if (!NT_SUCCESS(st)) goto cleanup;
 
-    reply->Step = 8u;
     st = AssignDsmPartitions(reply);
-    reply->DsmAssigned = (dm_u32)InterlockedCompareExchange(&gDsmAssigned, 0, 0);
+
     if (!NT_SUCCESS(st)) goto cleanup;
 
-    reply->Step = 10u;
-    TraceStep("before_QMP_load_state", reply->Step, 0, 0, 0);
     st = QmpSendModemLoadState(&hw, TRUE);
-    TraceStep("after_QMP_load_state", reply->Step, 0, 0, (LONG)st);
     if (!NT_SUCCESS(st)) goto cleanup;
 
-    reply->Step = 11u;
     st = VoteArcRail(&hw, "cx.lvl");
-    TraceStep("after_cx", reply->Step, 0, 0, (LONG)st);
     if (!NT_SUCCESS(st)) goto cleanup;
 
-    reply->Step = 12u;
     st = VoteArcRail(&hw, "mss.lvl");
-    TraceStep("after_mss", reply->Step, 0, 0, (LONG)st);
     if (!NT_SUCCESS(st)) goto cleanup;
 
     static const struct { const CHAR *Name; ULONG Val; } kBcms[] = {
         { "CE0", 0x80u }, { "SN3", 0x80u }, { "SH1", 1u }, { "MC0", 0x80u }
     };
-    reply->Step = 13u;
+
     for (ULONG i = 0; i < RTL_NUMBER_OF(kBcms); i++) {
         ULONG addr = CmdDbAddr(hw.CmdDb, kBcms[i].Name);
-        if (!addr) continue;  
+        if (!addr) continue;
         st = RpmhWriteSingle(&hw, addr, BCM_TCS_CMD(kBcms[i].Val, kBcms[i].Val));
         if (!NT_SUCCESS(st)) break;
     }
-    TraceStep("after_BCMs", reply->Step, 0, 0, (LONG)st);
     if (!NT_SUCCESS(st)) goto cleanup;
 
-    st = PilLoadAndAuth(chosen_dir, L"modem_dtb", MPSS_DTB_PAS_ID, MPSS_DTB_MEM_PHYS, MPSS_DTB_MEM_SIZE,
-                        20u, &dtb_meta, &dtb_meta_sz, reply);
+    st = PilLoadAndAuth(chosen_dir, L"modem_dtb", MPSS_DTB_PAS_ID, MPSS_DTB_MEM_PHYS, MPSS_DTB_MEM_SIZE, &dtb_meta, &dtb_meta_sz, reply);
     if (!NT_SUCCESS(st)) goto cleanup;
 
-    st = PilLoadAndAuth(chosen_dir, L"modem", MPSS_PAS_ID, MPSS_MEM_PHYS, MPSS_MEM_SIZE,
-                        30u, &modem_meta, &modem_meta_sz, reply);
+    st = PilLoadAndAuth(chosen_dir, L"modem", MPSS_PAS_ID, MPSS_MEM_PHYS, MPSS_MEM_SIZE, &modem_meta, &modem_meta_sz, reply);
     if (!NT_SUCCESS(st)) goto cleanup;
 
     InterlockedExchange(&gMpssBooted, 1);
-    reply->Step = 40u;
+
     QcomModemTransportWake();
 
     for (ULONG w = 0; w < 250u && !QcomModemTransportIsAlive(); w++) {
         PasSleepMs(20);
     }
-
-    QCOM_MODEM_SNAPSHOT snap;
-    QcomModemFillSnapshot(&snap);
-    reply->Smp2pSlaveBits = snap.Smp2pSlaveBits;
-    reply->GlinkVersionReady = snap.GlinkVersionReady;
-    TraceStep("MPSS_PAS_COMPLETE", reply->Step, reply->DtbCrc32, reply->ModemCrc32,
-              (LONG)((snap.GlinkVersionReady << 16) | (snap.Smp2pSlaveBits & 0xFFFFu)));
 
 cleanup:
     if (modem_meta) MmFreeContiguousMemorySpecifyCache(modem_meta, modem_meta_sz, MmNonCached);
@@ -1175,7 +1113,7 @@ cleanup:
 
 NTSTATUS QcomMpssShutdownFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     RtlZeroMemory(reply, sizeof(*reply));
-    reply->Size = sizeof(*reply);
+
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
         reply->NtStatus = (dm_i32)STATUS_INVALID_LEVEL;
         return STATUS_INVALID_LEVEL;
@@ -1185,15 +1123,11 @@ NTSTATUS QcomMpssShutdownFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
         return STATUS_DEVICE_BUSY;
     }
 
-    reply->Step = 90u;
     NTSTATUS st = MpssScmCall4(QCOM_SCM_FN_PAS_SHUTDOWN, 0x01ULL, MPSS_PAS_ID, 0, 0, 0, reply);
     (VOID)MpssScmCall4(QCOM_SCM_FN_PAS_SHUTDOWN, 0x01ULL, MPSS_DTB_PAS_ID, 0, 0, 0, NULL);
     UnassignDsmPartitions(NULL);
     InterlockedExchange(&gMpssBooted, 0);
-    reply->DsmAssigned = (dm_u32)InterlockedCompareExchange(&gDsmAssigned, 0, 0);
-    reply->RmtfsAssigned = gRmtfsAssigned;
-    reply->RmtfsPhys = gRmtfsPhys;
-    reply->RmtfsSize = gRmtfsBuf ? MPSS_RMTFS_SIZE : 0u;
+
     reply->NtStatus = (dm_i32)st;
     InterlockedExchange(&gMpssBusy, 0);
     return st;
@@ -1210,10 +1144,6 @@ VOID QcomMpssGetRmtfsInfo(QCOM_MODEM_RMTFS_INFO *info) {
 
 BOOLEAN QcomMpssIsBooted(VOID) {
     return InterlockedCompareExchange(&gMpssBooted, 0, 0) != 0;
-}
-
-BOOLEAN QcomMpssIsDsmAssigned(VOID) {
-    return InterlockedCompareExchange(&gDsmAssigned, 0, 0) != 0;
 }
 
 NTSTATUS QcomMpssRmtfsRead(ULONG offset, UCHAR *dst, ULONG len) {
@@ -1245,7 +1175,7 @@ NTSTATUS QcomMpssRmtfsWrite(ULONG offset, const UCHAR *src, ULONG len) {
 }
 
 VOID QcomMpssCleanup(VOID) {
-     
+
     if (gRmtfsBuf && !gRmtfsAssigned) {
         MmFreeContiguousMemorySpecifyCache(gRmtfsBuf, MPSS_RMTFS_SIZE, MmNonCached);
         gRmtfsBuf = NULL;
@@ -1291,9 +1221,8 @@ NTSTATUS QcomPasVoteIpaPower(BOOLEAN enable, ULONG *ip0_vote_out) {
         if (vote > 0x3FFFu) vote = 0x3FFFu;
     }
     if (ip0_vote_out) *ip0_vote_out = vote;
-    ULONG tcs_data = enable ? BCM_TCS_CMD(0u, vote) : (1u << 30);  
+    ULONG tcs_data = enable ? BCM_TCS_CMD(0u, vote) : (1u << 30);
     st = RpmhWriteSingle(&hw, ip0_addr, tcs_data);
-    TraceStep("IPA_BCM_IP0", 50u, ip0_addr, tcs_data, (LONG)st);
     if (!NT_SUCCESS(st)) goto cleanup;
 
     if (enable) {
@@ -1303,14 +1232,14 @@ NTSTATUS QcomPasVoteIpaPower(BOOLEAN enable, ULONG *ip0_vote_out) {
         for (ULONG i = 0; i < RTL_NUMBER_OF(kIpaBcms); i++) {
             ULONG addr = CmdDbAddr(hw.CmdDb, kIpaBcms[i].Name);
             if (!addr) continue;
-            (VOID)RpmhWriteSingle(&hw, addr, BCM_TCS_CMD(kIpaBcms[i].Val, kIpaBcms[i].Val));
+            st = RpmhWriteSingle(&hw, addr, BCM_TCS_CMD(kIpaBcms[i].Val, kIpaBcms[i].Val));
+            if (!NT_SUCCESS(st)) goto cleanup;
         }
     }
 
     st = QmpSendMessage(&hw, enable
         ? "{class: bcm, res: ipa_pc, val: 0}"
         : "{class: bcm, res: ipa_pc, val: 1}");
-    TraceStep("IPA_QMP_PC", 51u, enable ? 0u : 1u, 0u, (LONG)st);
 
 cleanup:
     if (hw.Ipcc) MmUnmapIoSpace(hw.Ipcc, PAGE_SIZE);
@@ -1322,7 +1251,7 @@ cleanup:
 
 NTSTATUS QcomPasBootIpaFws(QCOM_MODEM_BOOT_REPLY *reply) {
     RtlZeroMemory(reply, sizeof(*reply));
-    reply->Size = sizeof(*reply);
+
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
         reply->NtStatus = (dm_i32)STATUS_INVALID_LEVEL;
         return STATUS_INVALID_LEVEL;
@@ -1343,7 +1272,7 @@ NTSTATUS QcomPasBootIpaFws(QCOM_MODEM_BOOT_REPLY *reply) {
         }
     }
     if (!chosen_dir) {
-        reply->Step = 60u;
+
         reply->NtStatus = (dm_i32)STATUS_OBJECT_NAME_NOT_FOUND;
         return STATUS_OBJECT_NAME_NOT_FOUND;
     }
@@ -1351,8 +1280,7 @@ NTSTATUS QcomPasBootIpaFws(QCOM_MODEM_BOOT_REPLY *reply) {
     PUCHAR meta = NULL;
     ULONG meta_sz = 0;
     NTSTATUS st = PilLoadAndAuth(chosen_dir, L"ipa_fws", QCOM_IPA_PAS_ID,
-                                 QCOM_IPA_GSI_MEM_PHYS, QCOM_IPA_GSI_MEM_SIZE,
-                                 60u, &meta, &meta_sz, reply);
+                                 QCOM_IPA_GSI_MEM_PHYS, QCOM_IPA_GSI_MEM_SIZE, &meta, &meta_sz, reply);
     if (meta) MmFreeContiguousMemorySpecifyCache(meta, meta_sz, MmNonCached);
     reply->NtStatus = (dm_i32)st;
     return st;

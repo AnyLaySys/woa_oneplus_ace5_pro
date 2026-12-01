@@ -34,6 +34,8 @@ Sia.Adsp=13,ADSP
 
 sia9177.sys=1
 credential.bin=1
+voice.bin=1
+speaker.bin=1
 adsp.b00=1,ADSP
 adsp.b01=1,ADSP
 adsp.b02=1,ADSP
@@ -123,6 +125,8 @@ AddReg=Sia.Registry
 
 sia9177.sys
 credential.bin
+voice.bin
+speaker.bin
 
 
 

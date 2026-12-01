@@ -2,54 +2,21 @@
 #include "proto.h"
 #include "wms.h"
 #include "voice.h"
+#include "../qcom-audio/voice.h"
 #include "ims_dcm.h"
 #include "phone_ipc.h"
+#include <stdio.h>
 #include "../qcom-wwan/wwan_abi.h"
 
 void *memcpy(void *dst, const void *src, size_t n);
 void *memset(void *dst, int v, size_t n);
 int memcmp(const void *a, const void *b, size_t n);
+int strcmp(const char *a, const char *b);
 size_t strlen(const char *s);
 
-typedef struct {
-    char Buf[384];
-    dm_u32 Len;
-} MBLOG;
-
-static void ml_str(MBLOG *b, const char *s) {
-    if (!s) return;
-    while (*s && b->Len + 1u < sizeof(b->Buf)) b->Buf[b->Len++] = *s++;
-    b->Buf[b->Len] = '\0';
-}
-
-static void ml_u32(MBLOG *b, dm_u32 v) {
-    char tmp[16];
-    int n = 0;
-    if (v == 0u) tmp[n++] = '0';
-    else while (v > 0u) { tmp[n++] = (char)('0' + (v % 10u)); v /= 10u; }
-    while (n-- > 0 && b->Len + 1u < sizeof(b->Buf)) b->Buf[b->Len++] = tmp[n];
-    b->Buf[b->Len] = '\0';
-}
-
-static void ml_ipv4(MBLOG *b, dm_u32 ip) {
-    ml_u32(b, (ip >> 24) & 0xFFu); ml_str(b, ".");
-    ml_u32(b, (ip >> 16) & 0xFFu); ml_str(b, ".");
-    ml_u32(b, (ip >> 8) & 0xFFu); ml_str(b, ".");
-    ml_u32(b, ip & 0xFFu);
-}
-
-static void ml_hex(MBLOG *b, const dm_u8 *p, dm_u32 len) {
-    static const char kHex[] = "0123456789abcdef";
-    for (dm_u32 i = 0; i < len && b->Len + 2u < sizeof(b->Buf); i++) {
-        b->Buf[b->Len++] = kHex[(p[i] >> 4) & 0xFu];
-        b->Buf[b->Len++] = kHex[p[i] & 0xFu];
-    }
-    b->Buf[b->Len] = '\0';
-}
-
-static void mb_log(QCOM_MBIM_BRIDGE *b, const char *s) {
-    if (b && b->LogFn && s) b->LogFn(s);
-}
+static int qmi_response_ok(const dm_u8 *buf, dm_u32 len);
+static dm_u32 qmi_response_error(const dm_u8 *buf, dm_u32 len);
+static int refresh_voice_calls_locked(QCOM_MBIM_BRIDGE *b);
 
 static void mb_strcpy(char *dst, dm_u32 cap, const char *src) {
     dm_u32 i = 0;
@@ -84,6 +51,12 @@ void QcomMbimBridgeSetImsDcm(QCOM_MBIM_BRIDGE *b, QCOM_IMSDCM_SVC *ims_dcm) {
 
 void QcomMbimBridgeDeliverQrtr(QCOM_MBIM_BRIDGE *b, dm_u32 src_node, dm_u32 src_port, const dm_u8 *data, dm_u32 len) {
     if (!b || !b->Started || !data || len == 0u || len > 2048u) return;
+    QCOM_QMI_MSG q;
+    if (QcomQmiDecode(data, len, &q) && q.Flags == QCOM_QMI_INDICATION) {
+        InterlockedExchange(&b->DynamicDirty, 1);
+        SetEvent(b->WorkEvent);
+        return;
+    }
     EnterCriticalSection(&b->QrtrLock);
     dm_u32 next = (b->QrtrHead + 1u) % QCOM_MBIM_QRTR_Q_SLOTS;
     if (next != b->QrtrTail) {
@@ -100,6 +73,13 @@ void QcomMbimBridgeDeliverQrtr(QCOM_MBIM_BRIDGE *b, dm_u32 src_node, dm_u32 src_
 
 void QcomMbimBridgeDeliverWms(QCOM_MBIM_BRIDGE *b, dm_u32 src_node, dm_u32 src_port, const dm_u8 *data, dm_u32 len) {
     if (!b || !b->Started || !data || len == 0u || len > 2048u) return;
+    QCOM_QMI_MSG q;
+    int indication = QcomQmiDecode(data, len, &q) && q.Flags == QCOM_QMI_INDICATION;
+    if (indication && (q.MsgId == 0x0023u || q.MsgId == 0x0024u)) {
+        InterlockedExchange(&b->ImsaDirty, 1);
+        SetEvent(b->WorkEvent);
+        return;
+    }
     EnterCriticalSection(&b->WmsLock);
     dm_u32 next = (b->WmsHead + 1u) % QCOM_MBIM_QRTR_Q_SLOTS;
     if (next != b->WmsTail) {
@@ -112,6 +92,7 @@ void QcomMbimBridgeDeliverWms(QCOM_MBIM_BRIDGE *b, dm_u32 src_node, dm_u32 src_p
         SetEvent(b->WmsRxEvent);
     }
     LeaveCriticalSection(&b->WmsLock);
+    if (indication) SetEvent(b->WorkEvent);
 }
 
 void QcomMbimBridgeDeliverVoice(QCOM_MBIM_BRIDGE *b, dm_u32 src_node, dm_u32 src_port, const dm_u8 *data, dm_u32 len) {
@@ -128,6 +109,8 @@ void QcomMbimBridgeDeliverVoice(QCOM_MBIM_BRIDGE *b, dm_u32 src_node, dm_u32 src
         SetEvent(b->VoiceRxEvent);
     }
     LeaveCriticalSection(&b->VoiceLock);
+    QCOM_QMI_MSG q;
+    if (QcomQmiDecode(data, len, &q) && q.Flags == QCOM_QMI_INDICATION) SetEvent(b->WorkEvent);
 }
 
 static int find_qmi_server(QCOM_MBIM_BRIDGE *b, dm_u32 svc, dm_u32 *node_out, dm_u32 *port_out) {
@@ -173,17 +156,11 @@ static int mbim_qmi_transact_to(QCOM_MBIM_BRIDGE *b, dm_u32 svc, dm_u16 msg_id,
 
     DWORD deadline = GetTickCount() + timeout_ms;
     while (WaitForSingleObject(b->StopEvent, 0) != WAIT_OBJECT_0) {
-        QCOM_MBIM_QRTR_SLOT item;
-        int got = 0;
         EnterCriticalSection(&b->QrtrLock);
         if (b->QrtrTail != b->QrtrHead) {
-            item = b->QrtrQ[b->QrtrTail];
+            QCOM_MBIM_QRTR_SLOT item = b->QrtrQ[b->QrtrTail];
             b->QrtrTail = (b->QrtrTail + 1u) % QCOM_MBIM_QRTR_Q_SLOTS;
-            got = 1;
-        }
-        LeaveCriticalSection(&b->QrtrLock);
-
-        if (got) {
+            LeaveCriticalSection(&b->QrtrLock);
             QCOM_QMI_MSG q;
             if (QcomQmiDecode(item.Data, item.Len, &q) &&
                 q.Flags == QCOM_QMI_RESPONSE && q.TxnId == txn_id && q.MsgId == msg_id) {
@@ -194,6 +171,7 @@ static int mbim_qmi_transact_to(QCOM_MBIM_BRIDGE *b, dm_u32 svc, dm_u16 msg_id,
             }
             continue;
         }
+        LeaveCriticalSection(&b->QrtrLock);
 
         DWORD now = GetTickCount();
         if ((int)(deadline - now) <= 0) break;
@@ -210,11 +188,43 @@ static int mbim_qmi_transact(QCOM_MBIM_BRIDGE *b, dm_u32 svc, dm_u16 msg_id,
     return mbim_qmi_transact_to(b, svc, msg_id, req_qmi, req_len, txn_id, resp_out, resp_cap, resp_len_out, 1200u);
 }
 
+/* Subscribe once, before the initial snapshot. No periodic state queries. */
+static int register_state_events(QCOM_MBIM_BRIDGE *b) {
+    dm_u8 req[96], resp[128], on = 1u;
+    dm_u32 rlen = 0u, n;
+    dm_u16 txn = ++b->NextQmiTxn;
+    n = QcomQmiBegin(req, sizeof(req), QCOM_QMI_REQUEST, txn, 0x0003u);
+    n = QcomQmiAddTlv(req, sizeof(req), n, 0x13u, &on, 1u); /* NAS serving system */
+    n = QcomQmiAddTlv(req, sizeof(req), n, 0x18u, &on, 1u); /* NAS system info */
+    n = QcomQmiAddTlv(req, sizeof(req), n, 0x19u, &on, 1u); /* NAS signal info */
+    QcomQmiFinish(req, n);
+    int nas = mbim_qmi_transact(b, QCOM_QMI_SVC_NAS, 0x0003u, req, n, txn, resp, sizeof(resp), &rlen);
+    dm_u32 nas_err = nas ? qmi_response_error(resp, rlen) : 0xFFFFu;
+    nas = nas && (qmi_response_ok(resp, rlen) || nas_err == 26u); /* Already subscribed. */
+    txn = ++b->NextQmiTxn;
+    n = QcomQmiBegin(req, sizeof(req), QCOM_QMI_REQUEST, txn, 0x0001u);
+    n = QcomQmiAddTlv(req, sizeof(req), n, 0x14u, &on, 1u); /* DMS operating mode */
+    QcomQmiFinish(req, n);
+    int dms = mbim_qmi_transact(b, QCOM_QMI_SVC_DMS, 0x0001u, req, n, txn, resp, sizeof(resp), &rlen);
+    dm_u32 dms_err = dms ? qmi_response_error(resp, rlen) : 0xFFFFu;
+    dms = dms && (qmi_response_ok(resp, rlen) || dms_err == 26u);
+    txn = ++b->NextQmiTxn;
+    const dm_u8 mask[4] = { 1u, 0u, 0u, 0u }; /* UIM card status */
+    n = QcomQmiBegin(req, sizeof(req), QCOM_QMI_REQUEST, txn, 0x002Eu);
+    n = QcomQmiAddTlv(req, sizeof(req), n, 0x01u, mask, sizeof(mask));
+    QcomQmiFinish(req, n);
+    int uim = mbim_qmi_transact(b, QCOM_QMI_SVC_UIM, 0x002Eu, req, n, txn, resp, sizeof(resp), &rlen);
+    dm_u32 uim_err = uim ? qmi_response_error(resp, rlen) : 0xFFFFu;
+    uim = uim && (qmi_response_ok(resp, rlen) || uim_err == 26u);
+    return nas && dms && uim;
+}
+
 static void wms_stash_indication(QCOM_MBIM_BRIDGE *b, const QCOM_MBIM_QRTR_SLOT *item) {
     dm_u32 next = (b->WmsIndHead + 1u) % QCOM_MBIM_WMS_IND_SLOTS;
     if (next != b->WmsIndTail) {
         b->WmsIndQ[b->WmsIndHead] = *item;
         b->WmsIndHead = next;
+        SetEvent(b->WorkEvent);
     }
 }
 
@@ -274,31 +284,6 @@ static int wms_qmi_transact_to(QCOM_MBIM_BRIDGE *b, dm_u32 svc, dm_u16 msg_id,
     return 0;
 }
 
-static void append_sms_inbox_file(const QCOM_SMS_DECODED *dec, dm_u32 msg_idx, dm_u8 on_ims) {
-    HANDLE h = CreateFileW(L"C:\\ProgramData\\Qcom\\Modem\\sms-inbox.txt",
-                           FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return;
-    static char line[768];
-    MBLOG hdr = { { 0 }, 0 };
-    ml_str(&hdr, "[#"); ml_u32(&hdr, msg_idx);
-    ml_str(&hdr, " ims="); ml_u32(&hdr, on_ims);
-    ml_str(&hdr, " "); ml_str(&hdr, dec->Timestamp);
-    ml_str(&hdr, "] From "); ml_str(&hdr, dec->Sender);
-    ml_str(&hdr, ": ");
-    dm_u32 pos = 0;
-    for (dm_u32 i = 0; hdr.Buf[i] && pos + 4u < sizeof(line); i++) line[pos++] = hdr.Buf[i];
-    for (dm_u32 i = 0; dec->Text[i] && pos + 4u < sizeof(line); i++) {
-        char c = dec->Text[i];
-        line[pos++] = (c == '\r' || c == '\n') ? ' ' : c;
-    }
-    line[pos++] = '\r';
-    line[pos++] = '\n';
-    DWORD wr = 0;
-    WriteFile(h, line, pos, &wr, NULL);
-    CloseHandle(h);
-}
-
 static int wwan_send_mbim(QCOM_MBIM_BRIDGE *b, const dm_u8 *data, dm_u32 len) {
     if (b->WwanDev == INVALID_HANDLE_VALUE || !data || len == 0u || len > QCOM_WWAN_MBIM_MAX_FRAG) return 0;
     static QCOM_WWAN_MBIM_MSG msg;
@@ -324,6 +309,17 @@ static int qmi_response_ok(const dm_u8 *buf, dm_u32 len) {
     return 0;
 }
 
+static dm_u32 qmi_response_error(const dm_u8 *buf, dm_u32 len) {
+    QCOM_QMI_MSG q;
+    if (!QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE) return 0xFFFFu;
+    dm_u32 cur = 0;
+    QCOM_QMI_TLV tlv;
+    while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
+        if (tlv.Type == 2u && tlv.Len == 4u) return (dm_u32)tlv.Val[2] | ((dm_u32)tlv.Val[3] << 8);
+    }
+    return 0xFFFFu;
+}
+
 static void ensure_sim_provisioned(QCOM_MBIM_BRIDGE *b, const dm_u8 *card_resp, dm_u32 card_rlen) {
     if (b->SimProvisioned) return;
     QCOM_QMI_MSG q;
@@ -337,10 +333,10 @@ static void ensure_sim_provisioned(QCOM_MBIM_BRIDGE *b, const dm_u8 *card_resp, 
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x10u && tlv.Len >= 22u) {
             gw_pri = (dm_u16)((dm_u16)tlv.Val[0] | ((dm_u16)tlv.Val[1] << 8));
-            const dm_u8 *p = tlv.Val + 9u;  
+            const dm_u8 *p = tlv.Val + 9u;
             const dm_u8 *end = tlv.Val + tlv.Len;
             if (p + 6u <= end && p[5] >= 1u) {
-                p += 6u;  
+                p += 6u;
                 if (p + 7u <= end) {
                     dm_u8 al = p[6];
                     if (al > 0u && al <= sizeof(aid) && p + 7u + al <= end) {
@@ -374,11 +370,7 @@ static void ensure_sim_provisioned(QCOM_MBIM_BRIDGE *b, const dm_u8 *card_resp, 
 
     int ok = mbim_qmi_transact(b, QCOM_QMI_SVC_UIM, 0x0038u, req, pos, txn, resp, sizeof(resp), &rlen) &&
              qmi_response_ok(resp, rlen);
-    MBLOG lb = { { 0 }, 0 };
-    ml_str(&lb, "MBIM_AUTO_PROVISION_SIM slot="); ml_u32(&lb, app_tlv[0]);
-    ml_str(&lb, " aidLen="); ml_u32(&lb, aid_len);
-    ml_str(&lb, " ok="); ml_u32(&lb, (dm_u32)ok);
-    mb_log(b, lb.Buf);
+
     if (ok) b->SimProvisioned = 1;
 }
 
@@ -391,8 +383,34 @@ static void refresh_modem_identity(QCOM_MBIM_BRIDGE *b) {
     dm_u32 n = QcomQmiBuildEmptyReq(req, sizeof(req), txn, QCOM_DMS_GET_REV);
     if (mbim_qmi_transact(b, QCOM_QMI_SVC_DMS, QCOM_DMS_GET_REV, req, n, txn, resp, sizeof(resp), &rlen)) {
         QCOM_DMS_INFO dms;
-        if (QcomDmsDecodeStringResp(resp, rlen, QCOM_DMS_GET_REV, &dms) && dms.Text[0]) {
+        if (qmi_response_ok(resp, rlen) && QcomDmsDecodeStringResp(resp, rlen, QCOM_DMS_GET_REV, &dms) && dms.Text[0]) {
             mb_strcpy(b->State.FirmwareInfo, sizeof(b->State.FirmwareInfo), dms.Text);
+        }
+    }
+
+    txn = ++b->NextQmiTxn;
+    n = QcomQmiBuildEmptyReq(req, sizeof(req), txn, QCOM_DMS_GET_HW_REV);
+    if (mbim_qmi_transact(b, QCOM_QMI_SVC_DMS, QCOM_DMS_GET_HW_REV, req, n, txn, resp, sizeof(resp), &rlen)) {
+        QCOM_DMS_INFO dms;
+        if (qmi_response_ok(resp, rlen) && QcomDmsDecodeStringResp(resp, rlen, QCOM_DMS_GET_HW_REV, &dms)) {
+            mb_strcpy(b->State.HardwareInfo, sizeof(b->State.HardwareInfo), dms.Text);
+        }
+    }
+
+    txn = ++b->NextQmiTxn;
+    n = QcomQmiBuildEmptyReq(req, sizeof(req), txn, QCOM_NAS_GET_HOME_NETWORK);
+    if (mbim_qmi_transact(b, QCOM_QMI_SVC_NAS, QCOM_NAS_GET_HOME_NETWORK, req, n, txn, resp, sizeof(resp), &rlen)) {
+        QCOM_NAS_HOME_NETWORK home;
+        if (qmi_response_ok(resp, rlen) && QcomNasDecodeHomeNetwork(resp, rlen, &home) && home.HasPlmn && home.Mcc) {
+            format_plmn(home.Mcc, home.Mnc, b->State.HomeProviderId, sizeof(b->State.HomeProviderId));
+            if (home.MncThreeDigits && home.Mnc < 100u) {
+                b->State.HomeProviderId[3] = '0';
+                b->State.HomeProviderId[4] = (char)('0' + home.Mnc / 10u);
+                b->State.HomeProviderId[5] = (char)('0' + home.Mnc % 10u);
+                b->State.HomeProviderId[6] = '\0';
+            }
+            mb_strcpy(b->State.HomeProviderName, sizeof(b->State.HomeProviderName), home.OperatorName);
+
         }
     }
 
@@ -437,6 +455,9 @@ static void refresh_dynamic_state(QCOM_MBIM_BRIDGE *b, int push_ind) {
     dm_u32 rlen = 0;
     dm_u16 txn;
 
+    char old_provider[sizeof(b->State.ProviderName)], old_plmn[sizeof(b->State.ProviderId)];
+    mb_strcpy(old_provider, sizeof(old_provider), b->State.ProviderName);
+    mb_strcpy(old_plmn, sizeof(old_plmn), b->State.ProviderId);
     dm_u32 old_ready = b->State.ReadyState;
     int old_had_id = (b->State.SimIccId[0] != '\0' && b->State.SubscriberId[0] != '\0') ? 1 : 0;
     dm_u32 old_sw = b->State.SwRadioState;
@@ -458,7 +479,6 @@ static void refresh_dynamic_state(QCOM_MBIM_BRIDGE *b, int push_ind) {
                 if (mbim_qmi_transact(b, QCOM_QMI_SVC_DMS, QCOM_DMS_SET_OP_MODE, req, on_n, otxn, resp, sizeof(resp), &rlen) &&
                     qmi_response_ok(resp, rlen)) {
                     dms.OperatingMode = 0u;
-                    mb_log(b, "MBIM_AUTO_ONLINE ok=1");
                 }
             }
             b->State.SwRadioState = (dms.OperatingMode == 0u) ? 1u : 0u;
@@ -517,12 +537,12 @@ static void refresh_dynamic_state(QCOM_MBIM_BRIDGE *b, int push_ind) {
             b->State.FrequencyRange = (dc == QCOM_MBIM_DC_5G_SA || dc == QCOM_MBIM_DC_5G_NSA) ? 1u : 0u;
             if (ss.HasPlmn && ss.Mcc > 0u) {
                 format_plmn(ss.Mcc, ss.Mnc, b->State.ProviderId, sizeof(b->State.ProviderId));
+                /* Use the network's own description for every PLMN, without a
+                 * carrier whitelist. An unnamed network falls back to its ID. */
+                const char *name = ss.OperatorName[0] ? ss.OperatorName : b->State.ProviderId;
+
                 mb_strcpy(b->State.ProviderName, sizeof(b->State.ProviderName),
-                          QcomMbimProviderNameForPlmn(b->State.ProviderId));
-                if (!b->State.Apn[0]) {
-                    mb_strcpy(b->State.Apn, sizeof(b->State.Apn),
-                              QcomMbimDefaultApnForPlmn(b->State.ProviderId));
-                }
+                          name);
             }
         }
     }
@@ -571,7 +591,8 @@ static void refresh_dynamic_state(QCOM_MBIM_BRIDGE *b, int push_ind) {
         ilen = QcomMbimBuildIndSubscriberReady(&b->State, ind, sizeof(ind));
         if (ilen) wwan_send_mbim(b, ind, ilen);
     }
-    if (b->State.RegisterState != old_reg || b->State.DataClass != old_dc) {
+    if (b->State.RegisterState != old_reg || b->State.DataClass != old_dc ||
+        strcmp(old_provider, b->State.ProviderName) || strcmp(old_plmn, b->State.ProviderId)) {
         ilen = QcomMbimBuildIndRegisterState(&b->State, ind, sizeof(ind));
         if (ilen) wwan_send_mbim(b, ind, ilen);
     }
@@ -628,6 +649,7 @@ static void build_phone_state_snapshot(QCOM_MBIM_BRIDGE *b, QCOM_PHONE_STATE_SNA
     out->SmsReady = b->State.SmsReady ? 1u : 0u;
     mb_strcpy(out->AudioRoute, sizeof(out->AudioRoute), b->AudioRoute[0] ? b->AudioRoute : "earpiece");
     out->AudioMute = b->AudioMute;
+    out->AudioReady = b->AudioReady;
 
     const char *rat = "NoService";
     if (b->State.DataClass & QCOM_MBIM_DC_5G) rat = "5G";
@@ -656,7 +678,6 @@ static void build_phone_state_snapshot(QCOM_MBIM_BRIDGE *b, QCOM_PHONE_STATE_SNA
             s->ImsVoip = (dm_u8)b->LastImsVoip;
             mb_strcpy(s->Smsc, sizeof(s->Smsc), b->State.SmsScAddress);
         } else {
-            mb_strcpy(s->Carrier, sizeof(s->Carrier), s->Present ? "Standby SIM" : "");
             mb_strcpy(s->Rat, sizeof(s->Rat), s->Present ? "Standby" : "Absent");
         }
     }
@@ -674,7 +695,6 @@ static void broadcast_phone_state(QCOM_MBIM_BRIDGE *b) {
     static QCOM_PHONE_STATE_SNAPSHOT snap;
     static char jbuf[4096];
     EnterCriticalSection(&b->StateLock);
-     
     build_phone_state_snapshot(b, &snap);
     dm_u32 jlen = QcomPhoneFormatState(jbuf, sizeof(jbuf), 1, 0u, &snap);
     LeaveCriticalSection(&b->StateLock);
@@ -701,6 +721,7 @@ static void voice_stash_indication(QCOM_MBIM_BRIDGE *b, const QCOM_MBIM_QRTR_SLO
     if (next != b->VoiceIndTail) {
         b->VoiceIndQ[b->VoiceIndHead] = *item;
         b->VoiceIndHead = next;
+        SetEvent(b->WorkEvent);
     }
 }
 
@@ -760,9 +781,55 @@ static int voice_qmi_transact_to(QCOM_MBIM_BRIDGE *b, dm_u16 msg_id,
     return 0;
 }
 
+static int sync_voice_audio(QCOM_MBIM_BRIDGE *b) {
+    ULONG request = 0;
+    EnterCriticalSection(&b->StateLock);
+    for (dm_u32 i = 0; WaitForSingleObject(b->StopEvent, 0) != WAIT_OBJECT_0 && i < b->CurrentCalls.Count; i++) {
+        dm_u8 state = b->CurrentCalls.Calls[i].State;
+        if (state == QCOM_VOICE_STATE_CONVERSATION || state == QCOM_VOICE_STATE_ALERTING) request = SIA_VOICE_ACTIVE;
+    }
+    if (request) {
+        if (b->State.ActiveSlot == 1) request |= SIA_VOICE_SIM2;
+        if (!strcmp(b->AudioRoute, "speaker")) request |= SIA_VOICE_SPEAKER;
+        if (b->AudioMute) request |= SIA_VOICE_MUTE;
+    }
+    LeaveCriticalSection(&b->StateLock);
+    if (request == b->AudioRequest) return b->AudioReady;
+    HANDLE device = CreateFileW(L"\\\\.\\AlsCharge", GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    SIA_VOICE_STATE state = {0};
+    DWORD returned = 0;
+    int ok = device != INVALID_HANDLE_VALUE && DeviceIoControl(device, SIA_VOICE_IOCTL,
+        &request, sizeof(request), &state, sizeof(state), &returned, NULL) &&
+        returned == sizeof(state) && state.Status >= 0 && state.Applied == request;
+    if (device != INVALID_HANDLE_VALUE) CloseHandle(device);
+    b->AudioRequest = ok ? request : ~0u;
+    EnterCriticalSection(&b->StateLock);
+    b->AudioReady = ok ? 1u : 0u;
+    LeaveCriticalSection(&b->StateLock);
+    return ok;
+}
+
+static DWORD WINAPI voice_audio_thread(LPVOID context) {
+    QCOM_MBIM_BRIDGE *b = context;
+    HANDLE events[] = { b->StopEvent, b->AudioEvent };
+    DWORD timeout = 0;
+    while (WaitForMultipleObjects(2, events, FALSE, timeout) != WAIT_OBJECT_0) {
+        timeout = sync_voice_audio(b) ? INFINITE : 1000u;
+        broadcast_phone_state(b);
+    }
+    sync_voice_audio(b);
+    return 0;
+}
+
 static void handle_voice_indication_packet(QCOM_MBIM_BRIDGE *b, const dm_u8 *data, dm_u32 len) {
     static QCOM_VOICE_ALL_CALLS calls;
     if (!QcomVoiceDecodeAllCallStatus(data, len, &calls)) return;
+    for (dm_u32 i = 0; b->VoiceFailedDial && i < calls.Count; i++) {
+        if (calls.Calls[i].Direction == QCOM_VOICE_DIR_MO &&
+            (calls.Calls[i].State == QCOM_VOICE_STATE_ORIGINATION ||
+             calls.Calls[i].State == QCOM_VOICE_STATE_CC_IN_PROGRESS)) b->VoiceNeedsReconcile = 1;
+    }
 
     dm_u8 slot = 0u;
     EnterCriticalSection(&b->StateLock);
@@ -770,21 +837,9 @@ static void handle_voice_indication_packet(QCOM_MBIM_BRIDGE *b, const dm_u8 *dat
     slot = (dm_u8)(b->State.ActiveSlot < 2u ? b->State.ActiveSlot : 0u);
     LeaveCriticalSection(&b->StateLock);
 
-    MBLOG lb = { { 0 }, 0 };
-    ml_str(&lb, "VOICE_CALL_STATUS cnt="); ml_u32(&lb, calls.Count);
-    for (dm_u32 i = 0; i < calls.Count && i < 2u; i++) {
-        ml_str(&lb, " [#"); ml_u32(&lb, calls.Calls[i].CallId);
-        ml_str(&lb, " "); ml_str(&lb, QcomVoiceStateName(calls.Calls[i].State));
-        ml_str(&lb, " "); ml_str(&lb, QcomVoiceDirectionName(calls.Calls[i].Direction));
-        ml_str(&lb, " "); ml_str(&lb, QcomVoiceModeName(calls.Calls[i].Mode));
-        if (calls.Calls[i].Number[0]) { ml_str(&lb, " "); ml_str(&lb, calls.Calls[i].Number); }
-        if (calls.Calls[i].EndReason) { ml_str(&lb, " end="); ml_u32(&lb, calls.Calls[i].EndReason); }
-        ml_str(&lb, "]");
-    }
-    mb_log(b, lb.Buf);
+    SetEvent(b->AudioEvent);
 
-
-    if (b->PhoneIpc.Started) {
+    if (b->PhoneIpc.Started && !b->VoiceNeedsReconcile) {
         static char jbuf[2048];
         dm_u32 jlen = QcomPhoneFormatCallEvent(jbuf, sizeof(jbuf), slot, calls.Calls, calls.Count);
         if (jlen > 0u) QcomPhoneIpcBroadcast(&b->PhoneIpc, jbuf, jlen);
@@ -812,7 +867,35 @@ static void drain_voice_indications(QCOM_MBIM_BRIDGE *b) {
         if (!got) break;
         handle_voice_indication_packet(b, item.Data, item.Len);
     }
+    if (b->VoiceNeedsReconcile) {
+        b->VoiceNeedsReconcile = 0;
+        if (refresh_voice_calls_locked(b)) broadcast_phone_state(b);
+    }
     LeaveCriticalSection(&b->VoiceOpLock);
+}
+
+/* Caller owns VoiceOpLock. Apply earlier indications before the newer response
+ * snapshot so a failed dial cannot resurrect a cached origination event. */
+static int refresh_voice_calls_locked(QCOM_MBIM_BRIDGE *b) {
+    dm_u8 req[32], resp[1024];
+    dm_u32 rlen = 0u;
+    dm_u16 txn = ++b->NextVoiceTxn;
+    dm_u32 n = QcomVoiceBuildGetAllCallInfo(req, sizeof(req), txn);
+    int tx = voice_qmi_transact_to(b, QCOM_VOICE_GET_ALL_CALL_INFO, req, n, txn, resp, sizeof(resp), &rlen, 2500u);
+    while (b->VoiceIndTail != b->VoiceIndHead) {
+        QCOM_MBIM_QRTR_SLOT *item = &b->VoiceIndQ[b->VoiceIndTail];
+        handle_voice_indication_packet(b, item->Data, item->Len);
+        b->VoiceIndTail = (b->VoiceIndTail + 1u) % QCOM_MBIM_WMS_IND_SLOTS;
+    }
+    QCOM_VOICE_ALL_CALLS calls;
+    if (!tx || !QcomVoiceDecodeAllCallStatus(resp, rlen, &calls) || calls.QmiResult != 0u) return 0;
+    EnterCriticalSection(&b->StateLock);
+    b->CurrentCalls = calls;
+    b->VoiceNeedsReconcile = 0;
+    if (calls.Count > 0u) b->VoiceFailedDial = 0;
+    LeaveCriticalSection(&b->StateLock);
+    SetEvent(b->AudioEvent);
+    return 1;
 }
 
 static void ensure_voice_initialized(QCOM_MBIM_BRIDGE *b) {
@@ -829,11 +912,13 @@ static void ensure_voice_initialized(QCOM_MBIM_BRIDGE *b) {
     dm_u8 sub = (dm_u8)(b->State.ActiveSlot < 2u ? b->State.ActiveSlot : 0u);
     txn = ++b->NextVoiceTxn;
     dm_u32 n = QcomVoiceBuildBindSub(req, sizeof(req), txn, sub);
-    int bind_ok = voice_qmi_transact_to(b, QCOM_VOICE_BIND_SUBSCRIPTION, req, n, txn, resp, sizeof(resp), &rlen, 1200u);
+    int bind_ok = voice_qmi_transact_to(b, QCOM_VOICE_BIND_SUBSCRIPTION, req, n, txn, resp, sizeof(resp), &rlen, 1200u) &&
+                  qmi_response_ok(resp, rlen);
 
     txn = ++b->NextVoiceTxn;
     n = QcomVoiceBuildIndRegister(req, sizeof(req), txn);
-    int ind_ok = voice_qmi_transact_to(b, QCOM_VOICE_IND_REGISTER, req, n, txn, resp, sizeof(resp), &rlen, 1500u);
+    int ind_ok = voice_qmi_transact_to(b, QCOM_VOICE_IND_REGISTER, req, n, txn, resp, sizeof(resp), &rlen, 1500u) &&
+                 qmi_response_ok(resp, rlen);
 
     txn = ++b->NextVoiceTxn;
     n = QcomVoiceBuildGetAllCallInfo(req, sizeof(req), txn);
@@ -843,21 +928,15 @@ static void ensure_voice_initialized(QCOM_MBIM_BRIDGE *b) {
         if (QcomVoiceDecodeAllCallStatus(resp, rlen, &calls) && calls.QmiResult == 0u) {
             EnterCriticalSection(&b->StateLock);
             b->CurrentCalls = calls;
-            dm_u32 slot = b->State.ActiveSlot < 2u ? b->State.ActiveSlot : 0u;
+
             LeaveCriticalSection(&b->StateLock);
         }
     }
 
-    if (ind_ok || info_ok) {
-        b->VoiceInitialized = 1;
-        MBLOG lb = { { 0 }, 0 };
-        ml_str(&lb, "VOICE_INIT ok=1 bind="); ml_u32(&lb, (dm_u32)bind_ok);
-        ml_str(&lb, " ind="); ml_u32(&lb, (dm_u32)ind_ok);
-        ml_str(&lb, " info="); ml_u32(&lb, (dm_u32)info_ok);
-        mb_log(b, lb.Buf);
-    }
+    b->VoiceInitialized = bind_ok && ind_ok && info_ok && qmi_response_ok(resp, rlen);
+
     LeaveCriticalSection(&b->VoiceOpLock);
-    if (b->VoiceInitialized) broadcast_phone_state(b);
+    if (b->VoiceInitialized) { SetEvent(b->AudioEvent); broadcast_phone_state(b); }
 }
 
 static void ensure_wms_initialized(QCOM_MBIM_BRIDGE *b) {
@@ -890,7 +969,7 @@ static void ensure_wms_initialized(QCOM_MBIM_BRIDGE *b) {
 
     txn = ++b->NextWmsTxn;
     n = QcomWmsBuildSetEventReport(req, sizeof(req), txn, 1u);
-    int ev_ok = wms_qmi_transact_to(b, QCOM_QMI_SVC_WMS, QCOM_WMS_SET_EVENT_REPORT, req, n, txn, resp, sizeof(resp), &rlen, 2000u);
+    (void)wms_qmi_transact_to(b, QCOM_QMI_SVC_WMS, QCOM_WMS_SET_EVENT_REPORT, req, n, txn, resp, sizeof(resp), &rlen, 2000u);
 
     wms_sync_storage(b, QCOM_WMS_STORAGE_NV);
     wms_sync_storage(b, QCOM_WMS_STORAGE_UIM);
@@ -903,10 +982,6 @@ static void ensure_wms_initialized(QCOM_MBIM_BRIDGE *b) {
     dm_u32 ilen = QcomMbimBuildIndSmsConfig(&b->State, cfg_ind, sizeof(cfg_ind));
     if (ilen) wwan_send_mbim(b, cfg_ind, ilen);
 
-    MBLOG lb = { { 0 }, 0 };
-    ml_str(&lb, "WMS_INIT ok=1 evOk="); ml_u32(&lb, (dm_u32)ev_ok);
-    ml_str(&lb, " smsc="); ml_str(&lb, b->State.SmsScAddress[0] ? b->State.SmsScAddress : "none");
-    mb_log(b, lb.Buf);
     broadcast_phone_state(b);
 }
 
@@ -932,16 +1007,19 @@ static void refresh_wms_smsc_if_empty(QCOM_MBIM_BRIDGE *b) {
         static dm_u8 cfg_ind[256];
         dm_u32 ilen = QcomMbimBuildIndSmsConfig(&b->State, cfg_ind, sizeof(cfg_ind));
         if (ilen) wwan_send_mbim(b, cfg_ind, ilen);
-        MBLOG lb = { { 0 }, 0 };
-        ml_str(&lb, "WMS_SMSC_REFRESHED smsc="); ml_str(&lb, b->State.SmsScAddress);
-        mb_log(b, lb.Buf);
+
         broadcast_phone_state(b);
     }
 }
 
-static void poll_imsa_status(QCOM_MBIM_BRIDGE *b) {
+static void refresh_imsa_status(QCOM_MBIM_BRIDGE *b) {
     if (b->State.RegisterState != QCOM_MBIM_REG_HOME &&
         b->State.RegisterState != QCOM_MBIM_REG_ROAMING) {
+        if (b->LastImsReg != 0 || b->LastImsSms || b->LastImsVoip) {
+            b->LastImsReg = 0;
+            b->LastImsSms = b->LastImsVoip = 0u;
+            broadcast_phone_state(b);
+        }
         return;
     }
     refresh_wms_smsc_if_empty(b);
@@ -952,12 +1030,19 @@ static void poll_imsa_status(QCOM_MBIM_BRIDGE *b) {
     if (!b->ImsaBound) {
         txn = ++b->NextWmsTxn;
         dm_u32 n = QcomImsaBuildBindSub(req, sizeof(req), txn, b->State.ActiveSlot < 2u ? b->State.ActiveSlot : 0u);
-        if (wms_qmi_transact_to(b, QCOM_QMI_SVC_IMSA, QCOM_IMSA_BIND_SUBSCRIPTION, req, n, txn, resp, sizeof(resp), &rlen, 1500u)) {
-            b->ImsaBound = 1;
-        } else {
+        if (!wms_qmi_transact_to(b, QCOM_QMI_SVC_IMSA, QCOM_IMSA_BIND_SUBSCRIPTION, req, n, txn, resp, sizeof(resp), &rlen, 1500u) ||
+            !qmi_response_ok(resp, rlen)) {
             LeaveCriticalSection(&b->WmsOpLock);
             return;
         }
+        dm_u8 on = 1u;
+        txn = ++b->NextWmsTxn;
+        n = QcomQmiBegin(req, sizeof(req), QCOM_QMI_REQUEST, txn, 0x0022u);
+        n = QcomQmiAddTlv(req, sizeof(req), n, 0x10u, &on, 1u);
+        n = QcomQmiAddTlv(req, sizeof(req), n, 0x11u, &on, 1u);
+        QcomQmiFinish(req, n);
+        b->ImsaBound = wms_qmi_transact_to(b, QCOM_QMI_SVC_IMSA, 0x0022u, req, n, txn, resp, sizeof(resp), &rlen, 1500u) &&
+                       qmi_response_ok(resp, rlen);
     }
     txn = ++b->NextWmsTxn;
     dm_u32 n = QcomQmiBuildEmptyReq(req, sizeof(req), txn, QCOM_IMSA_GET_REG_STATUS);
@@ -983,12 +1068,7 @@ static void poll_imsa_status(QCOM_MBIM_BRIDGE *b) {
         b->LastImsReg = rval;
         b->LastImsSms = svc.SmsStatus;
         b->LastImsVoip = svc.VoipStatus;
-        MBLOG lb = { { 0 }, 0 };
-        ml_str(&lb, "IMSA_STATUS reg="); ml_u32(&lb, (dm_u32)(rval >= 0 ? rval : 99));
-        ml_str(&lb, " err="); ml_u32(&lb, reg.RegError);
-        ml_str(&lb, " sms="); ml_u32(&lb, svc.SmsStatus);
-        ml_str(&lb, " voip="); ml_u32(&lb, svc.VoipStatus);
-        mb_log(b, lb.Buf);
+
         broadcast_phone_state(b);
     }
 }
@@ -1001,7 +1081,6 @@ static void handle_wms_indication_packet(QCOM_MBIM_BRIDGE *b, const dm_u8 *data,
     dm_u32 rlen = 0;
 
     if (ev.Kind == 2u && ev.PduLen > 0u) {
-         
         if (ev.AckRequired) {
             dm_u16 txn = ++b->NextWmsTxn;
             dm_u32 n = QcomWmsBuildSendAck(req, sizeof(req), txn, ev.TransactionId, QCOM_WMS_PROTO_WCDMA, 1u);
@@ -1016,28 +1095,15 @@ static void handle_wms_indication_packet(QCOM_MBIM_BRIDGE *b, const dm_u8 *data,
         dm_u32 idx = QcomMbimSmsStoreAdd(&b->State, QCOM_MBIM_SMS_STATUS_NEW,
                                          QCOM_WMS_STORAGE_NONE, 0u, norm_pdu, norm_len);
         static QCOM_SMS_DECODED dec;
-        int dec_ok = QcomSmsDecodeDeliverPdu(norm_pdu, norm_len, &dec);
-        if (dec_ok) {
-            append_sms_inbox_file(&dec, idx, ev.SmsOnIms);
+        if (QcomSmsDecodeDeliverPdu(norm_pdu, norm_len, &dec)) {
             broadcast_phone_sms(b, &dec, ev.SmsOnIms);
         }
-        MBLOG lb = { { 0 }, 0 };
-        ml_str(&lb, "SMS_RX_MT_ROUTE idx="); ml_u32(&lb, idx);
-        ml_str(&lb, " fmt="); ml_u32(&lb, ev.Format);
-        ml_str(&lb, " ims="); ml_u32(&lb, ev.SmsOnIms);
-        ml_str(&lb, " ack="); ml_u32(&lb, ev.AckRequired);
-        ml_str(&lb, " raw="); ml_u32(&lb, ev.PduLen);
-        ml_str(&lb, " norm="); ml_u32(&lb, norm_len);
-        ml_str(&lb, " dec="); ml_u32(&lb, (dm_u32)dec_ok);
-        if (dec_ok) { ml_str(&lb, " from="); ml_str(&lb, dec.Sender); }
-        ml_str(&lb, " hdr="); ml_hex(&lb, ev.Pdu, ev.PduLen < 16u ? ev.PduLen : 16u);
-        mb_log(b, lb.Buf);
+
         if (idx > 0u) {
             dm_u32 ilen = QcomMbimBuildIndSmsRead(&b->State, idx, mbim_ind, sizeof(mbim_ind));
             if (ilen) wwan_send_mbim(b, mbim_ind, ilen);
         }
     } else if (ev.Kind == 1u) {
-         
         dm_u16 txn = ++b->NextWmsTxn;
         dm_u32 n = QcomWmsBuildRawRead(req, sizeof(req), txn, ev.StorageType, ev.MemoryIndex);
         if (wms_qmi_transact_to(b, QCOM_QMI_SVC_WMS, QCOM_WMS_RAW_READ, req, n, txn, resp, sizeof(resp), &rlen, 2500u)) {
@@ -1052,19 +1118,10 @@ static void handle_wms_indication_packet(QCOM_MBIM_BRIDGE *b, const dm_u8 *data,
                 dm_u32 idx = QcomMbimSmsStoreAdd(&b->State, QCOM_MBIM_SMS_STATUS_NEW,
                                                  ev.StorageType, ev.MemoryIndex, norm_pdu, norm_len);
                 static QCOM_SMS_DECODED dec;
-                int dec_ok = QcomSmsDecodeDeliverPdu(norm_pdu, norm_len, &dec);
-                if (dec_ok) {
-                    append_sms_inbox_file(&dec, idx, ev.SmsOnIms);
+                if (QcomSmsDecodeDeliverPdu(norm_pdu, norm_len, &dec)) {
                     broadcast_phone_sms(b, &dec, ev.SmsOnIms);
                 }
-                MBLOG lb = { { 0 }, 0 };
-                ml_str(&lb, "SMS_RX_MT_STORED idx="); ml_u32(&lb, idx);
-                ml_str(&lb, " st="); ml_u32(&lb, ev.StorageType);
-                ml_str(&lb, " memIdx="); ml_u32(&lb, ev.MemoryIndex);
-                ml_str(&lb, " raw="); ml_u32(&lb, rr.PduLen);
-                ml_str(&lb, " norm="); ml_u32(&lb, norm_len);
-                if (dec_ok) { ml_str(&lb, " from="); ml_str(&lb, dec.Sender); }
-                mb_log(b, lb.Buf);
+
                 if (idx > 0u) {
                     dm_u32 ilen = QcomMbimBuildIndSmsRead(&b->State, idx, mbim_ind, sizeof(mbim_ind));
                     if (ilen) wwan_send_mbim(b, mbim_ind, ilen);
@@ -1076,14 +1133,12 @@ static void handle_wms_indication_packet(QCOM_MBIM_BRIDGE *b, const dm_u8 *data,
 
 static void drain_wms_indications(QCOM_MBIM_BRIDGE *b) {
     EnterCriticalSection(&b->WmsOpLock);
-     
     while (b->WmsIndTail != b->WmsIndHead) {
         static QCOM_MBIM_QRTR_SLOT stashed;
         stashed = b->WmsIndQ[b->WmsIndTail];
         b->WmsIndTail = (b->WmsIndTail + 1u) % QCOM_MBIM_WMS_IND_SLOTS;
         handle_wms_indication_packet(b, stashed.Data, stashed.Len);
     }
-     
     for (;;) {
         static QCOM_MBIM_QRTR_SLOT item;
         int got = 0;
@@ -1111,10 +1166,7 @@ static int mbim_op_set_radio(void *ctx, dm_u32 radio_on, QCOM_MBIM_STATE *st) {
     int ok = mbim_qmi_transact(b, QCOM_QMI_SVC_DMS, QCOM_DMS_SET_OP_MODE, req, n, txn, resp, sizeof(resp), &rlen) &&
              qmi_response_ok(resp, rlen);
     if (ok) st->SwRadioState = radio_on ? 1u : 0u;
-    MBLOG lb = { { 0 }, 0 };
-    ml_str(&lb, "MBIM_SET_RADIO on="); ml_u32(&lb, radio_on);
-    ml_str(&lb, " ok="); ml_u32(&lb, (dm_u32)ok);
-    mb_log(b, lb.Buf);
+
     return ok;
 }
 
@@ -1141,11 +1193,10 @@ static int mbim_op_connect(void *ctx, dm_u32 session_id, dm_u32 activate, const 
         }
         st->ActivationState = QCOM_MBIM_ACT_DEACTIVATED;
         st->Ipv4HostOrder = 0u;
-        mb_log(b, "MBIM_CONNECT deactivate ok");
         return 1;
     }
 
-    const char *use_apn = (apn && apn[0]) ? apn : QcomMbimDefaultApnForPlmn(st->ProviderId);
+    const char *use_apn = apn ? apn : ""; /* Empty selects the modem's default profile. */
     mb_strcpy(st->Apn, sizeof(st->Apn), use_apn);
     st->IpType = ip_type ? ip_type : 1u;
 
@@ -1191,15 +1242,7 @@ static int mbim_op_connect(void *ctx, dm_u32 session_id, dm_u32 activate, const 
     int got_ip = (gs_dec && ws.HasIpv4 && ws.Ipv4Addr != 0u) ? 1 : 0;
 
     if (!got_ip) {
-        MBLOG lb = { { 0 }, 0 };
-        ml_str(&lb, "MBIM_CONNECT FAILED apn="); ml_str(&lb, use_apn);
-        ml_str(&lb, " startOk="); ml_u32(&lb, (dm_u32)start_ok);
-        ml_str(&lb, " qmiRes="); ml_u32(&lb, sr.QmiResult);
-        ml_str(&lb, " qmiErr="); ml_u32(&lb, sr.QmiError);
-        ml_str(&lb, " gsTx="); ml_u32(&lb, (dm_u32)gs_tx);
-        ml_str(&lb, " gsDec="); ml_u32(&lb, (dm_u32)gs_dec);
-        ml_str(&lb, " gsLen="); ml_u32(&lb, rlen);
-        mb_log(b, lb.Buf);
+
         st->ActivationState = QCOM_MBIM_ACT_DEACTIVATED;
         return 0;
     }
@@ -1211,7 +1254,7 @@ static int mbim_op_connect(void *ctx, dm_u32 session_id, dm_u32 activate, const 
     st->Ipv4HostOrder = ws.Ipv4Addr;
     st->Ipv4PrefixLen = pref;
     st->Ipv4GwHostOrder = (ws.Gateway && ws.Gateway != ws.Ipv4Addr) ? ws.Gateway : synth_gw;
-    st->Ipv4Dns1HostOrder = ws.Dns1 ? ws.Dns1 : 0xDF050505u;  
+    st->Ipv4Dns1HostOrder = ws.Dns1 ? ws.Dns1 : 0xDF050505u;
     st->Ipv4Dns2HostOrder = ws.Dns2;
     st->Mtu = (ws.Mtu >= 576u && ws.Mtu <= 1500u) ? ws.Mtu : 1500u;
 
@@ -1228,14 +1271,6 @@ static int mbim_op_connect(void *ctx, dm_u32 session_id, dm_u32 activate, const 
     DWORD lret = 0;
     DeviceIoControl(b->WwanDev, QCOM_WWAN_SET_LINK_IOCTL, &lcfg, sizeof(lcfg), NULL, 0, &lret, NULL);
 
-    MBLOG lb = { { 0 }, 0 };
-    ml_str(&lb, "MBIM_CONNECT OK apn="); ml_str(&lb, use_apn);
-    ml_str(&lb, " ip="); ml_ipv4(&lb, st->Ipv4HostOrder);
-    ml_str(&lb, "/"); ml_u32(&lb, st->Ipv4PrefixLen);
-    ml_str(&lb, " gw="); ml_ipv4(&lb, st->Ipv4GwHostOrder);
-    ml_str(&lb, " dns="); ml_ipv4(&lb, st->Ipv4Dns1HostOrder);
-    ml_str(&lb, " mtu="); ml_u32(&lb, st->Mtu);
-    mb_log(b, lb.Buf);
     return 1;
 }
 
@@ -1250,11 +1285,13 @@ static int mbim_op_switch_slot(void *ctx, dm_u32 slot_index, QCOM_MBIM_STATE *st
         st->ActiveSlot = slot_index;
         st->SimIccId[0] = '\0';
         st->SubscriberId[0] = '\0';
+        st->HomeProviderId[0] = '\0';
+        st->HomeProviderName[0] = '\0';
+        st->ProviderId[0] = '\0';
+        st->ProviderName[0] = '\0';
+        st->Apn[0] = '\0';
     }
-    MBLOG lb = { { 0 }, 0 };
-    ml_str(&lb, "MBIM_SWITCH_SLOT slot="); ml_u32(&lb, slot_index);
-    ml_str(&lb, " ok="); ml_u32(&lb, (dm_u32)ok);
-    mb_log(b, lb.Buf);
+
     return ok;
 }
 
@@ -1293,15 +1330,6 @@ static int mbim_op_sms_send(void *ctx, const dm_u8 *pdu, dm_u16 pdu_len, dm_u32 
     if (ok && msg_ref_out) *msg_ref_out = sr.MessageId;
     LeaveCriticalSection(&b->WmsOpLock);
 
-    MBLOG lb = { { 0 }, 0 };
-    ml_str(&lb, "MBIM_SMS_SEND ok="); ml_u32(&lb, (dm_u32)ok);
-    ml_str(&lb, " pduLen="); ml_u32(&lb, pdu_len);
-    ml_str(&lb, " msgId="); ml_u32(&lb, sr.MessageId);
-    ml_str(&lb, " ims="); ml_u32(&lb, sr.SmsOnIms);
-    ml_str(&lb, " qErr="); ml_u32(&lb, sr.QmiError);
-    if (sr.HasRpCause) { ml_str(&lb, " rp="); ml_u32(&lb, sr.RpCause); }
-    if (sr.HasTpCause) { ml_str(&lb, " tp="); ml_u32(&lb, sr.TpCause); }
-    mb_log(b, lb.Buf);
     return ok;
 }
 
@@ -1371,6 +1399,8 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
 
     if (req->Cmd == QCOM_PHONE_CMD_DIAL) {
         if (!req->Number[0]) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "empty_number", 0u, 0u, 0u);
+        if (!b->State.SwRadioState) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "radio_off", 0u, 0u, 0u);
+        if (req->Slot != b->State.ActiveSlot) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "inactive_slot", 0u, 0u, 0u);
         ensure_voice_initialized(b);
         EnterCriticalSection(&b->VoiceOpLock);
         static dm_u8 qreq[128], qresp[256];
@@ -1385,16 +1415,13 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
             QcomVoiceDecodeCallResp(qresp, rlen, QCOM_VOICE_DIAL_CALL, &vr) && vr.QmiResult == 0u) {
             ok = 1;
         }
+        b->VoiceFailedDial = !ok;
+        (void)refresh_voice_calls_locked(b);
         LeaveCriticalSection(&b->VoiceOpLock);
+        broadcast_phone_state(b);
 
-        MBLOG lb = { { 0 }, 0 };
-        ml_str(&lb, "PHONE_DIAL slot="); ml_u32(&lb, req->Slot);
-        ml_str(&lb, " num="); ml_str(&lb, req->Number);
-        ml_str(&lb, " ok="); ml_u32(&lb, (dm_u32)ok);
-        ml_str(&lb, " cid="); ml_u32(&lb, vr.CallId);
-        ml_str(&lb, " qErr="); ml_u32(&lb, vr.QmiError);
-        mb_log(b, lb.Buf);
-        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "dial_failed", vr.CallId, 0u, 0u);
+        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok,
+                                   ok ? NULL : (vr.QmiError == 13u ? "no_network" : "dial_failed"), vr.CallId, 0u, 0u);
     }
 
     if (req->Cmd == QCOM_PHONE_CMD_ANSWER) {
@@ -1420,13 +1447,10 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
         memset(&vr, 0, sizeof(vr));
         int ok = (n && voice_qmi_transact_to(b, QCOM_VOICE_ANSWER_CALL, qreq, n, txn, qresp, sizeof(qresp), &rlen, 4000u) &&
                   QcomVoiceDecodeCallResp(qresp, rlen, QCOM_VOICE_ANSWER_CALL, &vr) && vr.QmiResult == 0u) ? 1 : 0;
+        (void)refresh_voice_calls_locked(b);
         LeaveCriticalSection(&b->VoiceOpLock);
+        broadcast_phone_state(b);
 
-        MBLOG lb = { { 0 }, 0 };
-        ml_str(&lb, "PHONE_ANSWER cid="); ml_u32(&lb, cid);
-        ml_str(&lb, " ok="); ml_u32(&lb, (dm_u32)ok);
-        ml_str(&lb, " qErr="); ml_u32(&lb, vr.QmiError);
-        mb_log(b, lb.Buf);
         return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "answer_failed", cid, 0u, 0u);
     }
 
@@ -1442,7 +1466,7 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
             }
             LeaveCriticalSection(&b->StateLock);
         }
-        if (cid == 0u) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "no_active_call", 0u, 0u, 0u);
+        if (cid == 0u) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 1, NULL, 0u, 0u, 0u);
         EnterCriticalSection(&b->VoiceOpLock);
         static dm_u8 qreq[64], qresp[256];
         dm_u32 rlen = 0;
@@ -1452,13 +1476,18 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
         memset(&vr, 0, sizeof(vr));
         int ok = (n && voice_qmi_transact_to(b, QCOM_VOICE_END_CALL, qreq, n, txn, qresp, sizeof(qresp), &rlen, 4000u) &&
                   QcomVoiceDecodeCallResp(qresp, rlen, QCOM_VOICE_END_CALL, &vr) && vr.QmiResult == 0u) ? 1 : 0;
+        int synced = refresh_voice_calls_locked(b);
+        if (!ok && vr.QmiError == 41u && synced) {
+            int active = 0;
+            EnterCriticalSection(&b->StateLock);
+            for (dm_u32 i = 0; i < b->CurrentCalls.Count; i++)
+                if (b->CurrentCalls.Calls[i].CallId == cid && b->CurrentCalls.Calls[i].State != QCOM_VOICE_STATE_END) active = 1;
+            LeaveCriticalSection(&b->StateLock);
+            if (!active) ok = 1; /* Idempotent hangup: modem confirms the call is gone. */
+        }
         LeaveCriticalSection(&b->VoiceOpLock);
+        broadcast_phone_state(b);
 
-        MBLOG lb = { { 0 }, 0 };
-        ml_str(&lb, "PHONE_HANGUP cid="); ml_u32(&lb, cid);
-        ml_str(&lb, " ok="); ml_u32(&lb, (dm_u32)ok);
-        ml_str(&lb, " qErr="); ml_u32(&lb, vr.QmiError);
-        mb_log(b, lb.Buf);
         return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "hangup_failed", cid, 0u, 0u);
     }
 
@@ -1483,24 +1512,24 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
         return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "dtmf_failed", cid, 0u, 0u);
     }
 
+    if (req->Cmd == QCOM_PHONE_CMD_SET_AUDIO) {
+        if (req->Route[0] && strcmp(req->Route, "earpiece") && strcmp(req->Route, "speaker"))
+            return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "invalid_audio_route", 0u, 0u, 0u);
+        EnterCriticalSection(&b->VoiceOpLock);
+        EnterCriticalSection(&b->StateLock);
+        if (req->Route[0]) mb_strcpy(b->AudioRoute, sizeof(b->AudioRoute), req->Route);
+        if (req->HasMute) b->AudioMute = req->Mute;
+        LeaveCriticalSection(&b->StateLock);
+        int ok = SetEvent(b->AudioEvent) != 0;
+        LeaveCriticalSection(&b->VoiceOpLock);
+        broadcast_phone_state(b);
+        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "audio_unavailable", 0u, 0u, 0u);
+    }
+
     if (req->Cmd == QCOM_PHONE_CMD_REFRESH_CALLS) {
         ensure_voice_initialized(b);
         EnterCriticalSection(&b->VoiceOpLock);
-        static dm_u8 qreq[32], qresp[512];
-        dm_u32 rlen = 0;
-        dm_u16 txn = ++b->NextVoiceTxn;
-        dm_u32 n = QcomVoiceBuildGetAllCallInfo(qreq, sizeof(qreq), txn);
-        int ok = 0;
-        if (voice_qmi_transact_to(b, QCOM_VOICE_GET_ALL_CALL_INFO, qreq, n, txn, qresp, sizeof(qresp), &rlen, 2500u)) {
-            static QCOM_VOICE_ALL_CALLS calls;
-            if (QcomVoiceDecodeAllCallStatus(qresp, rlen, &calls) && calls.QmiResult == 0u) {
-                EnterCriticalSection(&b->StateLock);
-                b->CurrentCalls = calls;
-                dm_u32 rslot = b->State.ActiveSlot < 2u ? b->State.ActiveSlot : 0u;
-                LeaveCriticalSection(&b->StateLock);
-                ok = 1;
-            }
-        }
+        int ok = refresh_voice_calls_locked(b);
         LeaveCriticalSection(&b->VoiceOpLock);
         if (ok) broadcast_phone_state(b);
         return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "refresh_failed", 0u, 0u, 0u);
@@ -1561,12 +1590,8 @@ static DWORD WINAPI wwansvc_refresh_thread(LPVOID param) {
                 }
                 if (QueryServiceStatus(svc, &ss) && ss.dwCurrentState == SERVICE_STOPPED) break;
             }
-            BOOL ok = StartServiceW(svc, 0, NULL);
-            if (b->Started) {
-                MBLOG lb = { { 0 }, 0 };
-                ml_str(&lb, "MBIM_WWANSVC_REFRESH startOk="); ml_u32(&lb, (dm_u32)ok);
-                mb_log(b, lb.Buf);
-            }
+            (void)StartServiceW(svc, 0, NULL);
+
         }
         CloseServiceHandle(svc);
     }
@@ -1587,6 +1612,39 @@ static void maybe_refresh_wwansvc_after_fallback(QCOM_MBIM_BRIDGE *b) {
     }
 }
 
+/* The driver receive IOCTL waits on its command event. Its bounded timeout is
+ * transport cancellation, never a trigger for querying modem state. */
+static DWORD WINAPI mbim_receive_thread(LPVOID param) {
+    QCOM_MBIM_BRIDGE *b = (QCOM_MBIM_BRIDGE *)param;
+    HANDLE waits[2] = { b->StopEvent, b->MbimRxConsumed };
+    HANDLE rx_dev = CreateFileW(QCOM_WWAN_USER_PATH_W, GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (rx_dev == INVALID_HANDLE_VALUE) {
+        b->MbimRxError = GetLastError();
+        SetEvent(b->MbimRxReady);
+        return 0;
+    }
+    while (WaitForSingleObject(b->StopEvent, 0) != WAIT_OBJECT_0) {
+        QCOM_WWAN_MBIM_WAIT_REQ req = { 500u, 0u };
+        DWORD got = 0u;
+        BOOL ok = DeviceIoControl(rx_dev, QCOM_WWAN_MBIM_RX_IOCTL,
+            &req, sizeof(req), &b->MbimRx, sizeof(b->MbimRx), &got, NULL);
+        if (!ok) {
+            DWORD error = GetLastError();
+            if (error == ERROR_SEM_TIMEOUT || error == WAIT_TIMEOUT || error == ERROR_IO_PENDING) continue;
+            b->MbimRxError = error;
+            SetEvent(b->MbimRxReady);
+            break;
+        }
+        if (got < sizeof(b->MbimRx) || b->MbimRx.Length < 12u) continue;
+        b->MbimRxError = 0u;
+        SetEvent(b->MbimRxReady);
+        if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0 + 1u) break;
+    }
+    CloseHandle(rx_dev);
+    return 0;
+}
+
 static DWORD WINAPI mbim_thread_fn(LPVOID param) {
     QCOM_MBIM_BRIDGE *b = (QCOM_MBIM_BRIDGE *)param;
     static const QCOM_MBIM_OPS kOps = {
@@ -1601,8 +1659,6 @@ static DWORD WINAPI mbim_thread_fn(LPVOID param) {
     static QCOM_WWAN_MBIM_MSG rx_msg;
     static dm_u8 rsp_buf[QCOM_WWAN_MBIM_MAX_FRAG];
 
-    mb_log(b, "MBIM_BRIDGE thread started");
-
     while (WaitForSingleObject(b->StopEvent, 0) != WAIT_OBJECT_0) {
         if (b->WwanDev == INVALID_HANDLE_VALUE) {
             b->WwanDev = CreateFileW(QCOM_WWAN_USER_PATH_W, GENERIC_READ | GENERIC_WRITE,
@@ -1613,17 +1669,16 @@ static DWORD WINAPI mbim_thread_fn(LPVOID param) {
             }
             QCOM_WWAN_MBIM_ATTACH_REQ att = { 1u, 0u };
             DWORD aret = 0;
-            BOOL aok = DeviceIoControl(b->WwanDev, QCOM_WWAN_MBIM_ATTACH_IOCTL,
+            (void)DeviceIoControl(b->WwanDev, QCOM_WWAN_MBIM_ATTACH_IOCTL,
                                        &att, sizeof(att), NULL, 0, &aret, NULL);
-            MBLOG lb = { { 0 }, 0 };
-            ml_str(&lb, "MBIM_BRIDGE attached \\\\.\\QcomWwan ok="); ml_u32(&lb, (dm_u32)aok);
-            mb_log(b, lb.Buf);
 
+            while (!register_state_events(b) && WaitForSingleObject(b->StopEvent, 500u) == WAIT_TIMEOUT) { }
+            if (WaitForSingleObject(b->StopEvent, 0) == WAIT_OBJECT_0) break;
             refresh_modem_identity(b);
             refresh_dynamic_state(b, 0);
             ensure_wms_initialized(b);
             ensure_voice_initialized(b);
-            poll_imsa_status(b);
+            refresh_imsa_status(b);
             b->StateInitialized = 1;
             maybe_refresh_wwansvc_after_fallback(b);
             dm_u32 ilen;
@@ -1636,27 +1691,18 @@ static DWORD WINAPI mbim_thread_fn(LPVOID param) {
             if ((ilen = QcomMbimBuildIndSignalState(&b->State, rsp_buf, sizeof(rsp_buf))) > 0u) wwan_send_mbim(b, rsp_buf, ilen);
             if (b->State.SmsReady && (ilen = QcomMbimBuildIndSmsConfig(&b->State, rsp_buf, sizeof(rsp_buf))) > 0u) wwan_send_mbim(b, rsp_buf, ilen);
             broadcast_phone_state(b);
+            b->MbimRxThread = CreateThread(NULL, 0, mbim_receive_thread, b, 0, NULL);
+            if (!b->MbimRxThread) break;
         }
 
-        DWORD last_poll = GetTickCount();
+        HANDLE work_waits[3] = { b->StopEvent, b->WorkEvent, b->MbimRxReady };
         while (WaitForSingleObject(b->StopEvent, 0) != WAIT_OBJECT_0 && b->WwanDev != INVALID_HANDLE_VALUE) {
-            QCOM_WWAN_MBIM_WAIT_REQ wreq = { 50u, 0u };
-            DWORD got = 0;
-            BOOL ok = DeviceIoControl(b->WwanDev, QCOM_WWAN_MBIM_RX_IOCTL,
-                                      &wreq, sizeof(wreq), &rx_msg, sizeof(rx_msg), &got, NULL);
+            DWORD wake = WaitForMultipleObjects(3, work_waits, FALSE, INFINITE);
+            if (wake == WAIT_OBJECT_0 || wake == WAIT_FAILED) break;
+            int received = wake == WAIT_OBJECT_0 + 2u;
+            BOOL ok = received && b->MbimRxError == 0u;
+            if (ok) rx_msg = b->MbimRx;
             if (ok && rx_msg.Length >= 12u) {
-                DWORD t0 = GetTickCount();
-                dm_u32 mtype = (dm_u32)rx_msg.Data[0] | ((dm_u32)rx_msg.Data[1] << 8) |
-                               ((dm_u32)rx_msg.Data[2] << 16) | ((dm_u32)rx_msg.Data[3] << 24);
-                dm_u32 cid = (rx_msg.Length >= 40u)
-                    ? ((dm_u32)rx_msg.Data[36] | ((dm_u32)rx_msg.Data[37] << 8) |
-                       ((dm_u32)rx_msg.Data[38] << 16) | ((dm_u32)rx_msg.Data[39] << 24))
-                    : 0u;
-                dm_u32 ctype = (rx_msg.Length >= 44u)
-                    ? ((dm_u32)rx_msg.Data[40] | ((dm_u32)rx_msg.Data[41] << 8) |
-                       ((dm_u32)rx_msg.Data[42] << 16) | ((dm_u32)rx_msg.Data[43] << 24))
-                    : 0u;
-
                 if (!b->StateInitialized) {
                     refresh_modem_identity(b);
                     refresh_dynamic_state(b, 0);
@@ -1670,56 +1716,42 @@ static DWORD WINAPI mbim_thread_fn(LPVOID param) {
                     wwan_send_mbim(b, rsp_buf, rlen);
                 }
 
-                DWORD dt = GetTickCount() - t0;
-                const char *sname = "OTH";
-                int is_oth = 1;
-                if (rx_msg.Length >= 36u) {
-                    if (memcmp(rx_msg.Data + 20u, QCOM_MBIM_UUID_BASIC_CONNECT, 16u) == 0) { sname = "BC"; is_oth = 0; }
-                    else if (memcmp(rx_msg.Data + 20u, QCOM_MBIM_UUID_SMS, 16u) == 0) { sname = "SMS"; is_oth = 0; }
-                    else if (memcmp(rx_msg.Data + 20u, QCOM_MBIM_UUID_MS_BC_EXT, 16u) == 0) { sname = "EXT"; is_oth = 0; }
-                }
-                dm_u32 rst = (rlen >= 44u && mtype == QCOM_MBIM_COMMAND_MSG)
-                    ? ((dm_u32)rsp_buf[40] | ((dm_u32)rsp_buf[41] << 8) | ((dm_u32)rsp_buf[42] << 16) | ((dm_u32)rsp_buf[43] << 24))
-                    : 0u;
-                MBLOG lb = { { 0 }, 0 };
-                ml_str(&lb, "MBIM_CMD svc="); ml_str(&lb, sname);
-                ml_str(&lb, " type="); ml_u32(&lb, mtype);
-                ml_str(&lb, " cid="); ml_u32(&lb, cid);
-                ml_str(&lb, " set="); ml_u32(&lb, ctype);
-                ml_str(&lb, " st="); ml_u32(&lb, rst);
-                ml_str(&lb, " rlen="); ml_u32(&lb, rlen);
-                ml_str(&lb, " dt="); ml_u32(&lb, (dm_u32)dt);
-                if (is_oth && rx_msg.Length >= 36u) {
-                    ml_str(&lb, " uuid="); ml_hex(&lb, rx_msg.Data + 20u, 16u);
-                }
-                mb_log(b, lb.Buf);
-            } else if (!ok) {
-                DWORD err = GetLastError();
+            } else if (received && !ok) {
+                DWORD err = b->MbimRxError;
                 if (err != ERROR_SEM_TIMEOUT && err != WAIT_TIMEOUT && err != ERROR_IO_PENDING) {
+                    WaitForSingleObject(b->MbimRxThread, INFINITE);
+                    CloseHandle(b->MbimRxThread);
+                    b->MbimRxThread = NULL;
                     CloseHandle(b->WwanDev);
                     b->WwanDev = INVALID_HANDLE_VALUE;
                     break;
                 }
             }
 
+            if (received) SetEvent(b->MbimRxConsumed);
             drain_wms_indications(b);
             drain_voice_indications(b);
 
-            DWORD now = GetTickCount();
-            if ((now - last_poll) >= 5000u) {
-                last_poll = now;
+            if (InterlockedExchange(&b->DynamicDirty, 0)) {
                 if (!b->State.DeviceId[0] || !b->State.SimIccId[0] || !b->State.SubscriberId[0]) {
                     refresh_modem_identity(b);
                 }
                 refresh_dynamic_state(b, 1);
                 ensure_wms_initialized(b);
                 ensure_voice_initialized(b);
-                poll_imsa_status(b);
+                refresh_imsa_status(b);
                 maybe_refresh_wwansvc_after_fallback(b);
+                broadcast_phone_state(b);
             }
+            if (InterlockedExchange(&b->ImsaDirty, 0)) refresh_imsa_status(b);
         }
     }
 
+    if (b->MbimRxThread) {
+        WaitForSingleObject(b->MbimRxThread, INFINITE);
+        CloseHandle(b->MbimRxThread);
+        b->MbimRxThread = NULL;
+    }
     if (b->WwanDev != INVALID_HANDLE_VALUE) {
         QCOM_WWAN_MBIM_ATTACH_REQ det = { 0u, 0u };
         DWORD dret = 0;
@@ -1732,27 +1764,28 @@ static DWORD WINAPI mbim_thread_fn(LPVOID param) {
         b->ModemTxDev = INVALID_HANDLE_VALUE;
         b->OwnsModemTxDev = 0;
     }
-    mb_log(b, "MBIM_BRIDGE thread exiting");
     return 0;
 }
 
-int QcomMbimBridgeStart(QCOM_MBIM_BRIDGE *b, HANDLE modem_dev, HANDLE stop_event, QCOM_MBIM_LOG_FN log_fn) {
+int QcomMbimBridgeStart(QCOM_MBIM_BRIDGE *b, HANDLE modem_dev, HANDLE stop_event) {
     if (!b || modem_dev == INVALID_HANDLE_VALUE) return 0;
     memset(b, 0, sizeof(*b));
     b->ModemDev = modem_dev;
-     
     b->ModemTxDev = CreateFileW(L"\\\\.\\QcomModem", GENERIC_READ | GENERIC_WRITE,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     b->OwnsModemTxDev = (b->ModemTxDev != INVALID_HANDLE_VALUE) ? 1 : 0;
     b->WwanDev = INVALID_HANDLE_VALUE;
     b->StopEvent = stop_event;
-    b->LogFn = log_fn;
     b->NextQmiTxn = 500u;
     b->NextWmsTxn = 900u;
     b->NextVoiceTxn = 1300u;
     b->LastImsReg = -1;
+    b->AudioRequest = ~0u;
     mb_strcpy(b->AudioRoute, sizeof(b->AudioRoute), "earpiece");
     QcomMbimStateInit(&b->State);
+    b->WorkEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    b->MbimRxReady = CreateEventW(NULL, FALSE, FALSE, NULL);
+    b->MbimRxConsumed = CreateEventW(NULL, FALSE, FALSE, NULL);
     InitializeCriticalSection(&b->QrtrLock);
     b->QrtrRxEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
     InitializeCriticalSection(&b->WmsLock);
@@ -1762,8 +1795,11 @@ int QcomMbimBridgeStart(QCOM_MBIM_BRIDGE *b, HANDLE modem_dev, HANDLE stop_event
     InitializeCriticalSection(&b->VoiceOpLock);
     b->VoiceRxEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
     InitializeCriticalSection(&b->StateLock);
+    b->AudioEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
     b->Started = 1;
-    (void)QcomPhoneIpcStart(&b->PhoneIpc, stop_event, phone_ipc_on_req, b, log_fn);
+    if (b->AudioEvent) b->AudioThread = CreateThread(NULL, 0, voice_audio_thread, b, 0, NULL);
+    if (!b->AudioEvent || !b->AudioThread) return 0;
+    (void)QcomPhoneIpcStart(&b->PhoneIpc, stop_event, phone_ipc_on_req, b);
     b->Thread = CreateThread(NULL, 0, mbim_thread_fn, b, 0, NULL);
     return b->Thread != NULL ? 1 : 0;
 }
@@ -1772,11 +1808,12 @@ void QcomMbimBridgeStop(QCOM_MBIM_BRIDGE *b) {
     if (!b || !b->Started) return;
     b->Started = 0;
     QcomPhoneIpcStop(&b->PhoneIpc);
+
     if (b->QrtrRxEvent) SetEvent(b->QrtrRxEvent);
     if (b->WmsRxEvent) SetEvent(b->WmsRxEvent);
     if (b->VoiceRxEvent) SetEvent(b->VoiceRxEvent);
     if (b->Thread) {
-        WaitForSingleObject(b->Thread, 2500u);
+        WaitForSingleObject(b->Thread, INFINITE);
         CloseHandle(b->Thread);
         b->Thread = NULL;
     }
@@ -1792,6 +1829,11 @@ void QcomMbimBridgeStop(QCOM_MBIM_BRIDGE *b) {
         CloseHandle(b->VoiceRxEvent);
         b->VoiceRxEvent = NULL;
     }
+    if (b->AudioThread) { WaitForSingleObject(b->AudioThread, INFINITE); CloseHandle(b->AudioThread); }
+    if (b->AudioEvent) CloseHandle(b->AudioEvent);
+    CloseHandle(b->WorkEvent);
+    CloseHandle(b->MbimRxReady);
+    CloseHandle(b->MbimRxConsumed);
     DeleteCriticalSection(&b->QrtrLock);
     DeleteCriticalSection(&b->WmsLock);
     DeleteCriticalSection(&b->WmsOpLock);

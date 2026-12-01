@@ -27,10 +27,12 @@ static inline BOOLEAN CamIspPairCoverage(const UCHAR *even,const UCHAR *odd,ULON
     if(!even||!odd||bytes!=1382400)return FALSE;
     for(ULONG offset=0;offset<bytes;offset+=256) {
         ULONG changed=0;BOOLEAN second=(offset&256)!=0;
-        for(ULONG i=0;i<256;i++) {
-            UCHAR valid=second?odd[offset+i]:even[offset+i],missing=second?even[offset+i]:odd[offset+i];
-            if(missing!=0xa5)return FALSE;
-            if(valid!=0xa5)changed++;
+        for(ULONG i=0;i<256;i+=8) {
+            ULONGLONG valid=0,missing=0;
+            RtlCopyMemory(&valid,(second?odd:even)+offset+i,sizeof(valid));
+            RtlCopyMemory(&missing,(second?even:odd)+offset+i,sizeof(missing));
+            if(missing!=0xa5a5a5a5a5a5a5a5ULL)return FALSE;
+            if(valid!=0xa5a5a5a5a5a5a5a5ULL)changed++;
         }
         if(!changed)return FALSE;
     }

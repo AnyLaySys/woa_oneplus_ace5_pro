@@ -58,7 +58,6 @@ dm_u32 QcomVoiceBuildIndRegister(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id) {
     dm_u32 pos = QcomQmiBegin(buf, cap, QCOM_QMI_REQUEST, txn_id, QCOM_VOICE_IND_REGISTER);
     if (!pos) return 0;
     dm_u8 on = 1u;
-     
     pos = QcomQmiAddTlv(buf, cap, pos, 0x10u, &on, 1u);
     if (!pos) return 0;
     pos = QcomQmiAddTlv(buf, cap, pos, 0x12u, &on, 1u);
@@ -93,7 +92,6 @@ dm_u32 QcomVoiceBuildDialCall(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const char 
     if (!pos) return 0;
     pos = QcomQmiAddTlv(buf, cap, pos, 0x01u, clean, (dm_u16)nlen);
     if (!pos) return 0;
-     
     if (call_type != 0xFFu) {
         pos = QcomQmiAddTlv(buf, cap, pos, 0x10u, &call_type, 1u);
         if (!pos) return 0;
@@ -242,7 +240,6 @@ int QcomVoiceDecodeAllCallStatus(const dm_u8 *buf, dm_u32 len, QCOM_VOICE_ALL_CA
                 if (c) c->AlertingType = tlv.Val[off + 1u];
             }
         } else if (is_ind && tlv.Type == 0x16u && tlv.Len >= 1u) {
-             
             dm_u8 cnt = tlv.Val[0];
             dm_u32 off = 1u;
             for (dm_u8 i = 0; i < cnt && off + 3u <= tlv.Len; i++, off += 3u) {

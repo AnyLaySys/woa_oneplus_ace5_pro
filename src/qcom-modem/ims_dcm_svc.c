@@ -4,30 +4,6 @@
 void *memcpy(void *dst, const void *src, size_t n);
 void *memset(void *dst, int v, size_t n);
 
-typedef struct {
-    char Buf[384];
-    dm_u32 Len;
-} IMLOG;
-
-static void il_str(IMLOG *b, const char *s) {
-    if (!s) return;
-    while (*s && b->Len + 1u < sizeof(b->Buf)) b->Buf[b->Len++] = *s++;
-    b->Buf[b->Len] = '\0';
-}
-
-static void il_u32(IMLOG *b, dm_u32 v) {
-    char tmp[16];
-    int n = 0;
-    if (v == 0u) tmp[n++] = '0';
-    else while (v > 0u) { tmp[n++] = (char)('0' + (v % 10u)); v /= 10u; }
-    while (n-- > 0 && b->Len + 1u < sizeof(b->Buf)) b->Buf[b->Len++] = tmp[n];
-    b->Buf[b->Len] = '\0';
-}
-
-static void im_log(QCOM_IMSDCM_SVC *s, const char *msg) {
-    if (s && s->LogFn && msg) s->LogFn(msg);
-}
-
 static int im_send_qrtr(QCOM_IMSDCM_SVC *s, const dm_u8 *pkt, dm_u32 len) {
     if (!s || s->ModemTxDev == INVALID_HANDLE_VALUE || !pkt || !len) return 0;
     DWORD ret = 0;
@@ -69,17 +45,11 @@ static int im_wds_transact(QCOM_IMSDCM_SVC *s, dm_u32 svc, dm_u16 msg_id,
 
     DWORD deadline = GetTickCount() + timeout_ms;
     while (WaitForSingleObject(s->StopEvent, 0) != WAIT_OBJECT_0) {
-        QCOM_IMSDCM_QRTR_ITEM item;
-        int got = 0;
         EnterCriticalSection(&s->WdsLock);
         if (s->WdsTail != s->WdsHead) {
-            item = s->WdsQ[s->WdsTail];
+            QCOM_IMSDCM_QRTR_ITEM item = s->WdsQ[s->WdsTail];
             s->WdsTail = (s->WdsTail + 1u) % QCOM_IMSDCM_Q_SLOTS;
-            got = 1;
-        }
-        LeaveCriticalSection(&s->WdsLock);
-
-        if (got) {
+            LeaveCriticalSection(&s->WdsLock);
             QCOM_QMI_MSG q;
             if (QcomQmiDecode(item.Data, item.Len, &q) &&
                 q.Flags == QCOM_QMI_RESPONSE && q.TxnId == txn_id && q.MsgId == msg_id) {
@@ -90,6 +60,7 @@ static int im_wds_transact(QCOM_IMSDCM_SVC *s, dm_u32 svc, dm_u16 msg_id,
             }
             continue;
         }
+        LeaveCriticalSection(&s->WdsLock);
 
         DWORD now = GetTickCount();
         if ((int)(deadline - now) <= 0) break;
@@ -141,7 +112,6 @@ static void im_wds_disconnect(QCOM_IMSDCM_SVC *s) {
     (void)im_wds_transact(s, QCOM_QMI_SVC_WDS, QCOM_WDS_STOP_NET, req, n, txn, resp, sizeof(resp), &rlen, 3000u);
     s->ImsPdh = 0u;
     s->ActiveIp[0] = '\0';
-    im_log(s, "IMS_DCM wds disconnected own handle");
 }
 
 static int im_wds_start_ims(QCOM_IMSDCM_SVC *s, const QCOM_IMSDCM_ACTIVATE_REQ *r, char *ip_out, dm_u32 ip_cap) {
@@ -169,9 +139,7 @@ static int im_wds_start_ims(QCOM_IMSDCM_SVC *s, const QCOM_IMSDCM_ACTIVATE_REQ *
     dm_u32 n = QcomWdsBuildBindSubscription(req, sizeof(req), txn, r->Subscription + 1u);
     if (!im_wds_transact(s, QCOM_QMI_SVC_WDS, QCOM_WDS_BIND_SUBSCRIPTION, req, n, txn, resp, sizeof(resp), &rlen, 3000u) ||
         !qmi_resp_ok(resp, rlen, &qerr)) {
-        IMLOG lb = { { 0 }, 0 };
-        il_str(&lb, "IMS_DCM WDS_BIND_SUB failed err="); il_u32(&lb, qerr);
-        im_log(s, lb.Buf);
+
         return 0;
     }
 
@@ -179,9 +147,7 @@ static int im_wds_start_ims(QCOM_IMSDCM_SVC *s, const QCOM_IMSDCM_ACTIVATE_REQ *
     n = QcomWdsBuildBindMux(req, sizeof(req), txn, 1u, QCOM_IMSDCM_MUX_ID);
     if (!im_wds_transact(s, QCOM_QMI_SVC_WDS, QCOM_WDS_BIND_MUX_DATA_PORT, req, n, txn, resp, sizeof(resp), &rlen, 3000u) ||
         !qmi_resp_ok(resp, rlen, &qerr)) {
-        IMLOG lb = { { 0 }, 0 };
-        il_str(&lb, "IMS_DCM WDS_BIND_MUX failed err="); il_u32(&lb, qerr);
-        im_log(s, lb.Buf);
+
         return 0;
     }
 
@@ -189,9 +155,7 @@ static int im_wds_start_ims(QCOM_IMSDCM_SVC *s, const QCOM_IMSDCM_ACTIVATE_REQ *
     n = QcomWdsBuildSetIpFamily(req, sizeof(req), txn, ip_fam);
     if (!im_wds_transact(s, QCOM_QMI_SVC_WDS, QCOM_WDS_SET_IP_FAMILY, req, n, txn, resp, sizeof(resp), &rlen, 3000u) ||
         !qmi_resp_ok(resp, rlen, &qerr)) {
-        IMLOG lb = { { 0 }, 0 };
-        il_str(&lb, "IMS_DCM WDS_SET_IP_FAMILY failed err="); il_u32(&lb, qerr);
-        im_log(s, lb.Buf);
+
         return 0;
     }
 
@@ -201,13 +165,7 @@ static int im_wds_start_ims(QCOM_IMSDCM_SVC *s, const QCOM_IMSDCM_ACTIVATE_REQ *
     memset(&sr, 0, sizeof(sr));
     if (!im_wds_transact(s, QCOM_QMI_SVC_WDS, QCOM_WDS_START_NET, req, n, txn, resp, sizeof(resp), &rlen, 25000u) ||
         !QcomWdsDecodeStartNet(resp, rlen, &sr) || sr.QmiResult != 0u || sr.PacketDataHandle == 0u) {
-        IMLOG lb = { { 0 }, 0 };
-        il_str(&lb, "IMS_DCM WDS_START_NET failed res="); il_u32(&lb, sr.QmiResult);
-        il_str(&lb, " err="); il_u32(&lb, sr.QmiError);
-        il_str(&lb, " cer="); il_u32(&lb, sr.CallEndReason);
-        il_str(&lb, " vtype="); il_u32(&lb, sr.VerboseType);
-        il_str(&lb, " vcode="); il_u32(&lb, sr.VerboseReason);
-        im_log(s, lb.Buf);
+
         return 0;
     }
     s->ImsPdh = sr.PacketDataHandle;
@@ -219,7 +177,6 @@ static int im_wds_start_ims(QCOM_IMSDCM_SVC *s, const QCOM_IMSDCM_ACTIVATE_REQ *
     memset(&ws, 0, sizeof(ws));
     if (!im_wds_transact(s, QCOM_QMI_SVC_WDS, QCOM_WDS_GET_SETTINGS, req, n, txn, resp, sizeof(resp), &rlen, 5000u) ||
         !QcomWdsDecodeSettings(resp, rlen, &ws) || ws.QmiResult != 0u) {
-        im_log(s, "IMS_DCM WDS_GET_SETTINGS failed");
         im_wds_disconnect(s);
         return 0;
     }
@@ -231,11 +188,7 @@ static int im_wds_start_ims(QCOM_IMSDCM_SVC *s, const QCOM_IMSDCM_ACTIVATE_REQ *
         if (ws.HasIpv4) fmt_ok = QcomImsFormatIpv4(ws.Ipv4Addr, ip_out, ip_cap);
     }
     if (!fmt_ok) {
-        IMLOG lb = { { 0 }, 0 };
-        il_str(&lb, "IMS_DCM invalid/missing IP fam="); il_u32(&lb, ip_fam);
-        il_str(&lb, " hasV6="); il_u32(&lb, ws.HasIpv6);
-        il_str(&lb, " hasV4="); il_u32(&lb, ws.HasIpv4);
-        im_log(s, lb.Buf);
+
         im_wds_disconnect(s);
         return 0;
     }
@@ -244,13 +197,6 @@ static int im_wds_start_ims(QCOM_IMSDCM_SVC *s, const QCOM_IMSDCM_ACTIVATE_REQ *
     while (ip_out[i] && i + 1u < sizeof(s->ActiveIp)) { s->ActiveIp[i] = ip_out[i]; i++; }
     s->ActiveIp[i] = '\0';
 
-    IMLOG lb = { { 0 }, 0 };
-    il_str(&lb, "IMS_PDN_READY fam="); il_u32(&lb, ip_fam);
-    il_str(&lb, " profile="); il_u32(&lb, r->Profile);
-    il_str(&lb, " pdh="); il_u32(&lb, s->ImsPdh);
-    il_str(&lb, " pcscf="); il_u32(&lb, ws.HasPcscf);
-    il_str(&lb, " ip="); il_str(&lb, s->ActiveIp);
-    im_log(s, lb.Buf);
     return 1;
 }
 
@@ -276,7 +222,6 @@ static void im_publish(QCOM_IMSDCM_SVC *s, int pub) {
                                 QCOM_QRTR_LOCAL_NODE, QCOM_MODEM_PORT_IMSDCM, s->MpssNode);
     if (n && im_send_qrtr(s, pkt, n)) {
         s->Published = pub ? 1 : 0;
-        im_log(s, pub ? "IMS_DCM published QRTR 0x302/0x101" : "IMS_DCM unpublished QRTR 0x302/0x101");
     }
 }
 
@@ -295,18 +240,10 @@ static void im_handle_dcm_msg(QCOM_IMSDCM_SVC *s, const QCOM_IMSDCM_QRTR_ITEM *i
     dm_u8 rsp[256];
     dm_u32 rlen = 0u;
 
-    IMLOG lb = { { 0 }, 0 };
-    il_str(&lb, "IMS_DCM_RX msg="); il_u32(&lb, m.MsgId);
-    il_str(&lb, " txn="); il_u32(&lb, m.TxnId);
-    il_str(&lb, " src="); il_u32(&lb, item->SrcNode);
-    il_str(&lb, ":"); il_u32(&lb, item->SrcPort);
-    im_log(s, lb.Buf);
-
     if (m.MsgId == QCOM_IMSDCM_RAT_PREF ||
         m.MsgId == QCOM_IMSDCM_LINK_LOCAL ||
         m.MsgId == QCOM_IMSDCM_MODEM_LINK_ADD ||
         m.MsgId == QCOM_IMSDCM_WIFI_DISCONNECT) {
-         
         rlen = QcomImsDcmBuildSimpleResp(rsp, sizeof(rsp), m.TxnId, m.MsgId, 0u);
         if (rlen) im_send_dcm_reply(s, item->SrcNode, item->SrcPort, rsp, rlen);
         return;
@@ -316,16 +253,13 @@ static void im_handle_dcm_msg(QCOM_IMSDCM_SVC *s, const QCOM_IMSDCM_QRTR_ITEM *i
         QCOM_IMSDCM_ACTIVATE_REQ areq;
         dm_u16 txn = 0;
         if (!QcomImsDcmParseActivate(item->Data, item->Len, &txn, &areq)) {
-            im_log(s, "IMS_DCM_RX 0x20 rejected: invalid/unsupported parameters");
             rlen = QcomImsDcmBuildSimpleResp(rsp, sizeof(rsp), m.TxnId, m.MsgId, 0x0030u);
             if (rlen) im_send_dcm_reply(s, item->SrcNode, item->SrcPort, rsp, rlen);
             return;
         }
         LONG pslot = InterlockedCompareExchange(&s->PrimarySlot, 0, 0);
         if (pslot > 0 && (dm_u32)pslot != areq.Slot) {
-            IMLOG slb = { { 0 }, 0 };
-            il_str(&slb, "IMS_DCM_RX 0x20 rejected: non-primary slot="); il_u32(&slb, areq.Slot);
-            im_log(s, slb.Buf);
+
             rlen = QcomImsDcmBuildSimpleResp(rsp, sizeof(rsp), m.TxnId, m.MsgId, 0x0030u);
             if (rlen) im_send_dcm_reply(s, item->SrcNode, item->SrcPort, rsp, rlen);
             return;
@@ -365,7 +299,6 @@ static void im_handle_dcm_msg(QCOM_IMSDCM_SVC *s, const QCOM_IMSDCM_QRTR_ITEM *i
 
 static DWORD WINAPI ims_dcm_thread(LPVOID param) {
     QCOM_IMSDCM_SVC *s = (QCOM_IMSDCM_SVC *)param;
-    im_log(s, "IMS_DCM thread started (waiting for NAS registration)");
 
     DWORD last_check = GetTickCount();
     while (WaitForSingleObject(s->StopEvent, 0) != WAIT_OBJECT_0) {
@@ -402,7 +335,6 @@ static DWORD WINAPI ims_dcm_thread(LPVOID param) {
         if (s->ImsPdh && (now - last_check) >= 30000u) {
             last_check = now;
             if (!im_wds_is_connected(s)) {
-                im_log(s, "IMS_DCM owned IMS PDN lost; republishing 0x302/0x101");
                 s->ImsPdh = 0u;
                 s->ActiveIp[0] = '\0';
                 im_publish(s, 0);
@@ -417,18 +349,16 @@ static DWORD WINAPI ims_dcm_thread(LPVOID param) {
 
     if (s->Published) im_publish(s, 0);
     im_wds_disconnect(s);
-    im_log(s, "IMS_DCM thread exiting");
     return 0;
 }
 
-int QcomImsDcmSvcStart(QCOM_IMSDCM_SVC *s, HANDLE stop_event, QCOM_IMSDCM_LOG_FN log_fn) {
+int QcomImsDcmSvcStart(QCOM_IMSDCM_SVC *s, HANDLE stop_event) {
     if (!s) return 0;
     memset(s, 0, sizeof(*s));
     s->ModemTxDev = CreateFileW(L"\\\\.\\QcomModem", GENERIC_READ | GENERIC_WRITE,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (s->ModemTxDev == INVALID_HANDLE_VALUE) return 0;
     s->StopEvent = stop_event;
-    s->LogFn = log_fn;
     s->NextWdsTxn = 100u;
     s->PrimarySlot = 1;
     InitializeCriticalSection(&s->DcmLock);

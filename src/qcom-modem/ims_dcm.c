@@ -36,7 +36,6 @@ int QcomImsFormatIpv6(const dm_u8 addr[16], char *out, dm_u32 cap) {
         if (addr[i] != 0u) { all_zero = 0; break; }
     }
     if (all_zero) return 0;
-     
     if (addr[0] == 0xFEu && (addr[1] & 0xC0u) == 0x80u) return 0;
 
     dm_u16 w[8];
@@ -90,7 +89,6 @@ int QcomImsFormatIpv6(const dm_u8 addr[16], char *out, dm_u32 cap) {
 
 int QcomImsFormatIpv4(dm_u32 ipv4_host, char *out, dm_u32 cap) {
     if (!out || cap < 16u || ipv4_host == 0u) return 0;
-     
     if ((ipv4_host & 0xFFFF0000u) == 0xA9FE0000u) return 0;
 
     dm_u32 pos = 0;

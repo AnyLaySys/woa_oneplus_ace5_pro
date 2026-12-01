@@ -262,3 +262,7 @@ VOID SiaMicPoll(PSIA_MIC Mic)
     for(ULONG I=0;I<RTL_NUMBER_OF(MicSettled);I++)SiaWrite32(Mic->Tx,MicSettled[I].Reg,MicSettled[I].Value);
     Mic->SettleAt=0;
 }
+
+VOID SiaMicMute(PSIA_MIC Mic, BOOLEAN Mute) {
+    for (ULONG I = 0; I < 3; I++) SiaWrite32(Mic->Tx, 0x400 + I * 0x80, Mute ? 0x34 : 0x24);
+}

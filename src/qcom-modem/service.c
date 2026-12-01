@@ -54,183 +54,54 @@ static void ensure_dirs_for_file(const WCHAR *full) {
     }
 }
 
-static void log_line(const char *msg) {
-    HANDLE h = CreateFileW(L"C:\\ProgramData\\Qcom\\Modem\\service-log.txt",
-                           FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h != INVALID_HANDLE_VALUE) {
-        DWORD wr = 0;
-        WriteFile(h, msg, (DWORD)strlen(msg), &wr, NULL);
-        WriteFile(h, "\r\n", 2, &wr, NULL);
-        CloseHandle(h);
+static int file_matches(const WCHAR *path, const dm_u8 *data, DWORD size) {
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER length;
+    int same = GetFileSizeEx(file, &length) && length.QuadPart == size;
+    if (same && size) {
+        HANDLE map = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
+        const void *view = map ? MapViewOfFile(map, FILE_MAP_READ, 0, 0, size) : NULL;
+        same = view && !memcmp(view, data, size);
+        if (view) UnmapViewOfFile(view);
+        if (map) CloseHandle(map);
     }
+    CloseHandle(file);
+    return same;
 }
 
-typedef struct {
-    char Buf[512];
-    size_t Len;
-} LOG_BUF;
-
-static void lb_str(LOG_BUF *b, const char *s) {
-    if (!s) return;
-    while (*s && b->Len + 1 < sizeof(b->Buf)) {
-        char c = *s++;
-        b->Buf[b->Len++] = (c >= 0x20 && c < 0x7F) ? c : '.';
-    }
-    b->Buf[b->Len] = '\0';
-}
-
-static void lb_u32(LOG_BUF *b, dm_u32 v) {
-    char tmp[16];
-    int n = 0;
-    if (v == 0) tmp[n++] = '0';
-    else while (v > 0 && n < 16) { tmp[n++] = (char)('0' + (v % 10u)); v /= 10u; }
-    while (n > 0 && b->Len + 1 < sizeof(b->Buf)) b->Buf[b->Len++] = tmp[--n];
-    b->Buf[b->Len] = '\0';
-}
-
-static void lb_hex(LOG_BUF *b, const dm_u8 *data, dm_u32 len, dm_u32 max_bytes) {
-    static const char kHex[] = "0123456789abcdef";
-    dm_u32 n = len < max_bytes ? len : max_bytes;
-    for (dm_u32 i = 0; i < n && b->Len + 2 < sizeof(b->Buf); i++) {
-        b->Buf[b->Len++] = kHex[data[i] >> 4];
-        b->Buf[b->Len++] = kHex[data[i] & 0xFu];
-    }
-    b->Buf[b->Len] = '\0';
-}
-
-static void log_tqftp_event(dm_u32 src_port, const dm_u8 *req, dm_u32 req_len,
-                            const dm_u8 *resp, dm_u32 resp_len) {
-    if (req_len < 2u) return;
-    dm_u16 op = (dm_u16)(((dm_u16)req[0] << 8) | req[1]);
-    dm_u16 rop = (resp_len >= 2u) ? (dm_u16)(((dm_u16)resp[0] << 8) | resp[1]) : 0u;
-
-    if (op == QCOM_TFTP_OP_ACK && resp_len > 0 && rop == QCOM_TFTP_OP_DATA) {
-        dm_u16 ack_blk = (req_len >= 4u) ? (dm_u16)(((dm_u16)req[2] << 8) | req[3]) : 0u;
-        if (ack_blk != 0u && resp_len >= 516u) return;
-    }
-    if (op == QCOM_TFTP_OP_DATA && resp_len > 0 && rop == QCOM_TFTP_OP_ACK) {
-        dm_u16 blk = (req_len >= 4u) ? (dm_u16)(((dm_u16)req[2] << 8) | req[3]) : 0u;
-        if (blk > 1u && req_len >= 516u) return;
-    }
-
-    LOG_BUF lb = { { 0 }, 0 };
-    lb_str(&lb, "TQFTP p="); lb_u32(&lb, src_port);
-    if (op == QCOM_TFTP_OP_RRQ || op == QCOM_TFTP_OP_WRQ) {
-        lb_str(&lb, op == QCOM_TFTP_OP_RRQ ? " RRQ " : " WRQ ");
-        const char *p = (const char *)(req + 2);
-        const char *end = (const char *)(req + req_len);
-        const char *z = (const char *)memchr(p, '\0', (size_t)(end - p));
-        if (z) {
-            lb_str(&lb, p);
-            p = z + 1;
-            z = (const char *)memchr(p, '\0', (size_t)(end - p));
-            if (z) p = z + 1;
-            lb_str(&lb, " [");
-            int first = 1;
-            while (p < end) {
-                const char *kz = (const char *)memchr(p, '\0', (size_t)(end - p));
-                if (!kz) break;
-                const char *k = p;
-                p = kz + 1;
-                if (p >= end) break;
-                const char *vz = (const char *)memchr(p, '\0', (size_t)(end - p));
-                if (!vz) break;
-                if (!first) lb_str(&lb, ",");
-                first = 0;
-                lb_str(&lb, k); lb_str(&lb, "="); lb_str(&lb, p);
-                p = vz + 1;
+static int provision_firmware(MODEM_SVC_CTX *ctx) {
+    for (WORD id = 101; id <= 102; id++) {
+        HRSRC resource = FindResourceW(NULL, MAKEINTRESOURCEW(id), RT_RCDATA);
+        const dm_u8 *p = (const dm_u8 *)LockResource(LoadResource(NULL, resource));
+        DWORD remaining = SizeofResource(NULL, resource);
+        if (!p || !remaining) return 0;
+        while (remaining >= 8) {
+            DWORD name, size;
+            memcpy(&name, p, 4); memcpy(&size, p + 4, 4);
+            p += 8; remaining -= 8;
+            if (!name || name >= MAX_PATH || name > remaining || size > remaining - name) return 0;
+            char relative[MAX_PATH]; WCHAR path[MAX_PATH];
+            memcpy(relative, p, name); relative[name] = 0;
+            p += name; remaining -= name;
+            if (!join_path_ascii(ctx->RoRoot, relative, path, MAX_PATH)) return 0;
+            if (!file_matches(path, p, size)) {
+                ensure_dirs_for_file(path);
+                HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+                if (file == INVALID_HANDLE_VALUE) return 0;
+                DWORD written = 0;
+                int ok = WriteFile(file, p, size, &written, NULL) && written == size;
+                CloseHandle(file);
+                if (!ok) return 0;
             }
-            lb_str(&lb, "]");
+            p += size; remaining -= size;
         }
-    } else if (op == QCOM_TFTP_OP_DATA) {
-        dm_u16 blk = (req_len >= 4u) ? (dm_u16)(((dm_u16)req[2] << 8) | req[3]) : 0u;
-        lb_str(&lb, " DATA blk="); lb_u32(&lb, blk);
-        lb_str(&lb, " dlen="); lb_u32(&lb, req_len >= 4u ? req_len - 4u : 0u);
-    } else if (op == QCOM_TFTP_OP_ACK) {
-        dm_u16 blk = (req_len >= 4u) ? (dm_u16)(((dm_u16)req[2] << 8) | req[3]) : 0u;
-        lb_str(&lb, " ACK blk="); lb_u32(&lb, blk);
-    } else {
-        lb_str(&lb, " OP="); lb_u32(&lb, op);
-        lb_str(&lb, " len="); lb_u32(&lb, req_len);
-        lb_str(&lb, " hex="); lb_hex(&lb, req, req_len, 24u);
+        if (remaining) return 0;
     }
-
-    lb_str(&lb, " -> ");
-    if (resp_len == 0u) {
-        lb_str(&lb, "NONE");
-    } else if (rop == QCOM_TFTP_OP_OACK) {
-        lb_str(&lb, "OACK("); lb_u32(&lb, resp_len); lb_str(&lb, ")");
-    } else if (rop == QCOM_TFTP_OP_DATA) {
-        dm_u16 rblk = (resp_len >= 4u) ? (dm_u16)(((dm_u16)resp[2] << 8) | resp[3]) : 0u;
-        lb_str(&lb, "DATA blk="); lb_u32(&lb, rblk);
-        lb_str(&lb, " dlen="); lb_u32(&lb, resp_len >= 4u ? resp_len - 4u : 0u);
-    } else if (rop == QCOM_TFTP_OP_ACK) {
-        dm_u16 rblk = (resp_len >= 4u) ? (dm_u16)(((dm_u16)resp[2] << 8) | resp[3]) : 0u;
-        lb_str(&lb, "ACK blk="); lb_u32(&lb, rblk);
-    } else if (rop == QCOM_TFTP_OP_ERROR) {
-        dm_u16 ec = (resp_len >= 4u) ? (dm_u16)(((dm_u16)resp[2] << 8) | resp[3]) : 0u;
-        lb_str(&lb, "ERR("); lb_u32(&lb, ec); lb_str(&lb, "):");
-        if (resp_len > 4u) lb_str(&lb, (const char *)(resp + 4));
-    } else {
-        lb_str(&lb, "OP="); lb_u32(&lb, rop);
-    }
-    log_line(lb.Buf);
+    return 1;
 }
 
-static void log_qmi_event(const char *tag, dm_u32 src_port, const dm_u8 *req, dm_u32 req_len,
-                          const dm_u8 *resp, dm_u32 resp_len) {
-    QCOM_QMI_MSG q;
-    LOG_BUF lb = { { 0 }, 0 };
-    lb_str(&lb, tag); lb_str(&lb, " p="); lb_u32(&lb, src_port);
-    if (QcomQmiDecode(req, req_len, &q)) {
-        lb_str(&lb, " msg="); lb_u32(&lb, q.MsgId);
-        lb_str(&lb, " txn="); lb_u32(&lb, q.TxnId);
-        dm_u32 cur = 0;
-        QCOM_QMI_TLV tlv;
-        while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
-            if (tlv.Type == 0x01u && tlv.Len > 0 && tlv.Len < 64u &&
-                ((q.MsgId == QCOM_RMTFS_OPEN && tag[0] == 'R') ||
-                 (q.MsgId == QCOM_SERVREG_GET_DOMAIN_LIST && tag[0] == 'P'))) {
-                char tmp[65];
-                memcpy(tmp, tlv.Val, tlv.Len);
-                tmp[tlv.Len] = '\0';
-                lb_str(&lb, " arg="); lb_str(&lb, tmp);
-            } else if (tag[0] == 'R' && q.MsgId == QCOM_RMTFS_RW_IOVEC) {
-                if (tlv.Type == 0x01u && tlv.Len == 4u) {
-                    dm_u32 cid = (dm_u32)tlv.Val[0] | ((dm_u32)tlv.Val[1] << 8) | ((dm_u32)tlv.Val[2] << 16) | ((dm_u32)tlv.Val[3] << 24);
-                    lb_str(&lb, " cid="); lb_u32(&lb, cid);
-                } else if (tlv.Type == 0x02u && tlv.Len == 1u) {
-                    lb_str(&lb, " dir="); lb_u32(&lb, tlv.Val[0]);
-                } else if (tlv.Type == 0x03u && tlv.Len >= 13u) {
-                    dm_u32 sec = (dm_u32)tlv.Val[1] | ((dm_u32)tlv.Val[2] << 8) | ((dm_u32)tlv.Val[3] << 16) | ((dm_u32)tlv.Val[4] << 24);
-                    dm_u32 nsec = (dm_u32)tlv.Val[9] | ((dm_u32)tlv.Val[10] << 8) | ((dm_u32)tlv.Val[11] << 16) | ((dm_u32)tlv.Val[12] << 24);
-                    lb_str(&lb, " cnt="); lb_u32(&lb, tlv.Val[0]);
-                    lb_str(&lb, " sec="); lb_u32(&lb, sec);
-                    lb_str(&lb, " nsec="); lb_u32(&lb, nsec);
-                }
-            }
-        }
-    }
-    lb_str(&lb, " -> rlen="); lb_u32(&lb, resp_len);
-    QCOM_QMI_MSG rq;
-    if (resp_len > 0 && QcomQmiDecode(resp, resp_len, &rq)) {
-        dm_u32 cur = 0;
-        QCOM_QMI_TLV tlv;
-        while (QcomQmiTlvNext(rq.Tlvs, rq.TlvLen, &cur, &tlv)) {
-            if (tlv.Type == 0x02u && tlv.Len == 4u) {
-                dm_u16 res = (dm_u16)((dm_u16)tlv.Val[0] | ((dm_u16)tlv.Val[1] << 8));
-                dm_u16 err = (dm_u16)((dm_u16)tlv.Val[2] | ((dm_u16)tlv.Val[3] << 8));
-                lb_str(&lb, " res="); lb_u32(&lb, res);
-                lb_str(&lb, " err="); lb_u32(&lb, err);
-                break;
-            }
-        }
-    }
-    log_line(lb.Buf);
-}
-
-static void seed_cow_efs(MODEM_SVC_CTX *ctx) {
+static int seed_cow_efs(MODEM_SVC_CTX *ctx) {
     static const char *const kParts[] = { "modemst1", "modemst2", "fsg", "fsc", "oplusstanvbk", "oplusdycnvbk" };
     for (size_t i = 0; i < sizeof(kParts) / sizeof(kParts[0]); i++) {
         char rel[32];
@@ -241,14 +112,16 @@ static void seed_cow_efs(MODEM_SVC_CTX *ctx) {
         WCHAR ro_p[MAX_PATH], rw_p[MAX_PATH];
         if (!join_path_ascii(ctx->RoRoot, rel, ro_p, MAX_PATH) ||
             !join_path_ascii(ctx->RwRoot, rel, rw_p, MAX_PATH)) {
-            continue;
+            return 0;
         }
+        WIN32_FILE_ATTRIBUTE_DATA attributes;
+        if (!GetFileAttributesExW(ro_p, GetFileExInfoStandard, &attributes) ||
+            (attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (!attributes.nFileSizeHigh && !attributes.nFileSizeLow)) return 0;
         ensure_dirs_for_file(rw_p);
-        if (GetFileAttributesW(rw_p) == INVALID_FILE_ATTRIBUTES &&
-            GetFileAttributesW(ro_p) != INVALID_FILE_ATTRIBUTES) {
-            CopyFileW(ro_p, rw_p, TRUE);
-        }
+        if (GetFileAttributesW(rw_p) == INVALID_FILE_ATTRIBUTES && !CopyFileW(ro_p, rw_p, TRUE)) return 0;
     }
+    return 1;
 }
 
 static int svc_efs_path(MODEM_SVC_CTX *ctx, const char *part_name, WCHAR *out, size_t cap) {
@@ -447,12 +320,7 @@ static void load_pd_jsons(MODEM_SVC_CTX *ctx, QCOM_PDMAP_DB *db) {
 static void send_qrtr(HANDLE dev, const dm_u8 *pkt, dm_u32 len) {
     if (!len) return;
     DWORD ret = 0;
-    if (!DeviceIoControl(dev, QCOM_MODEM_QRTR_TX_IOCTL, (LPVOID)pkt, len, NULL, 0, &ret, NULL)) {
-        LOG_BUF lb = { { 0 }, 0 };
-        lb_str(&lb, "QRTR_TX_FAIL len="); lb_u32(&lb, len);
-        lb_str(&lb, " err="); lb_u32(&lb, GetLastError());
-        log_line(lb.Buf);
-    }
+    DeviceIoControl(dev, QCOM_MODEM_QRTR_TX_IOCTL, (LPVOID)pkt, len, NULL, 0, &ret, NULL);
 }
 
 static void publish_local_services(HANDLE dev, dm_u32 mpss_node, int include_ipa) {
@@ -465,11 +333,9 @@ static void publish_local_services(HANDLE dev, dm_u32 mpss_node, int include_ipa
     n = QcomQrtrPackNewServer(pkt, sizeof(pkt), QCOM_QRTR_SVC_TQFTP, 1u, QCOM_QRTR_LOCAL_NODE, QCOM_MODEM_PORT_TQFTP, mpss_node);
     send_qrtr(dev, pkt, n);
     if (include_ipa) {
-         
         n = QcomQrtrPackNewServer(pkt, sizeof(pkt), QCOM_QMI_SVC_IPA, 0x0101u, QCOM_QRTR_LOCAL_NODE, QCOM_MODEM_PORT_IPA, mpss_node);
         send_qrtr(dev, pkt, n);
     }
-     
     n = QcomQrtrPackNewServer(pkt, sizeof(pkt), QCOM_QRTR_SVC_MINK_MODEM, 1u, QCOM_QRTR_LOCAL_NODE, QCOM_MODEM_PORT_MINK, mpss_node);
     send_qrtr(dev, pkt, n);
     n = QcomQrtrPackNewServer(pkt, sizeof(pkt), QCOM_QRTR_SVC_QTEELS, 1u, QCOM_QRTR_LOCAL_NODE, QCOM_MODEM_PORT_QTEELS, mpss_node);
@@ -482,34 +348,22 @@ typedef struct {
 } MINK_BRIDGE_STATE;
 
 static dm_u32 handle_mink_5013(QCOM_QTEE_SVC *qtee, MINK_BRIDGE_STATE *mb,
-                               dm_u32 src_node, dm_u32 src_port,
                                const dm_u8 *req_buf, dm_u32 req_len,
                                dm_u8 *resp_buf, dm_u32 resp_cap) {
     QCOM_LXCOM_REQ lr;
-    LOG_BUF lb = { { 0 }, 0 };
-    lb_str(&lb, "MINK5013 src="); lb_u32(&lb, src_node); lb_str(&lb, ":"); lb_u32(&lb, src_port);
-    lb_str(&lb, " len="); lb_u32(&lb, req_len);
+
     if (!QcomLxcomParseReq(req_buf, req_len, &lr)) {
-        lb_str(&lb, " parse=FAIL hex="); lb_hex(&lb, req_buf, req_len, 32u);
-        log_line(lb.Buf);
         return 0u;
     }
-    lb_str(&lb, " type="); lb_u32(&lb, lr.Type);
-    lb_str(&lb, " inv="); lb_u32(&lb, lr.InvokeId);
-    lb_str(&lb, " h="); lb_u32(&lb, (dm_u32)lr.Handle);
-    lb_str(&lb, " op="); lb_u32(&lb, (dm_u32)lr.Op);
-    lb_str(&lb, " cnt="); lb_u32(&lb, (dm_u32)lr.Counts);
 
     if (lr.Type == QCOM_LXCOM_CLOSE) {
         if (lr.Handle > 0 && (dm_u32)lr.Handle < MINK_MAX_HANDLES && mb->QteeObjId[lr.Handle]) {
             QcomQteeSvcReleaseObj(qtee, mb->QteeObjId[lr.Handle]);
             mb->QteeObjId[lr.Handle] = 0u;
         }
-        log_line(lb.Buf);
         return 0u;
     }
     if (lr.Type != QCOM_LXCOM_REQUEST) {
-        log_line(lb.Buf);
         return 0u;
     }
 
@@ -519,10 +373,6 @@ static dm_u32 handle_mink_5013(QCOM_QTEE_SVC *qtee, MINK_BRIDGE_STATE *mb,
         dm_u32 qobj = 0;
         dm_i32 qres = -1;
         int ok = QcomQteeSvcOpenUid(qtee, uid, &qobj, &qres);
-        lb_str(&lb, " MODEM_OPEN uid="); lb_u32(&lb, uid);
-        lb_str(&lb, " ok="); lb_u32(&lb, (dm_u32)ok);
-        lb_str(&lb, " obj="); lb_u32(&lb, qobj);
-        lb_str(&lb, " res="); lb_u32(&lb, (dm_u32)qres);
         if (ok && qobj != 0) {
             dm_u16 slot = 0;
             for (dm_u16 i = 1; i < MINK_MAX_HANDLES; i++) {
@@ -533,15 +383,11 @@ static dm_u32 handle_mink_5013(QCOM_QTEE_SVC *qtee, MINK_BRIDGE_STATE *mb,
                 }
             }
             if (slot != 0) {
-                lb_str(&lb, " slot="); lb_u32(&lb, slot);
-                log_line(lb.Buf);
                 return QcomLxcomBuildSuccObj(resp_buf, resp_cap, lr.InvokeId, 0u, slot);
             }
             QcomQteeSvcReleaseObj(qtee, qobj);
-            log_line(lb.Buf);
             return QcomLxcomBuildErr(resp_buf, resp_cap, lr.InvokeId, -93);
         }
-        log_line(lb.Buf);
         return QcomLxcomBuildErr(resp_buf, resp_cap, lr.InvokeId, qres ? qres : 1);
     }
 
@@ -551,8 +397,6 @@ static dm_u32 handle_mink_5013(QCOM_QTEE_SVC *qtee, MINK_BRIDGE_STATE *mb,
         if (op == 0xFFFFu) {
             QcomQteeSvcReleaseObj(qtee, qobj);
             mb->QteeObjId[lr.Handle] = 0u;
-            lb_str(&lb, " RELEASE=0");
-            log_line(lb.Buf);
             return QcomLxcomBuildSuccBuf(resp_buf, resp_cap, lr.InvokeId, NULL, 0u);
         }
         static dm_u8 out_tmp[4096];
@@ -561,45 +405,23 @@ static dm_u32 handle_mink_5013(QCOM_QTEE_SVC *qtee, MINK_BRIDGE_STATE *mb,
         dm_i32 qres = -1;
         int ok = QcomQteeSvcInvokeObj(qtee, qobj, op, lr.Ib0, lr.Ib0Len,
                                       out_cap ? out_tmp : NULL, out_cap, &out_len, &qres);
-        lb_str(&lb, " FWD ok="); lb_u32(&lb, (dm_u32)ok);
-        lb_str(&lb, " res="); lb_u32(&lb, (dm_u32)qres);
-        lb_str(&lb, " out="); lb_u32(&lb, out_len);
-        log_line(lb.Buf);
         if (ok && qres == 0) {
             return QcomLxcomBuildSuccBuf(resp_buf, resp_cap, lr.InvokeId, out_cap ? out_tmp : NULL, out_len);
         }
         return QcomLxcomBuildErr(resp_buf, resp_cap, lr.InvokeId, qres ? qres : 1);
     }
 
-    lb_str(&lb, " UNHANDLED hex="); lb_hex(&lb, req_buf, req_len, 32u);
-    log_line(lb.Buf);
     return QcomLxcomBuildErr(resp_buf, resp_cap, lr.InvokeId, 2);
 }
 
 static void handle_qteels_1059(HANDLE dev, QCOM_QTEE_SVC *qtee,
                                dm_u32 src_node, dm_u32 src_port,
                                const dm_u8 *req_buf, dm_u32 req_len) {
-    LOG_BUF lb = { { 0 }, 0 };
-    lb_str(&lb, "QTEELS_RX src="); lb_u32(&lb, src_node); lb_str(&lb, ":"); lb_u32(&lb, src_port);
-    lb_str(&lb, " len="); lb_u32(&lb, req_len);
-    lb_str(&lb, " hex="); lb_hex(&lb, req_buf, req_len, 48u);
-    log_line(lb.Buf);
 
     QCOM_QTEELS_REQ qr;
     if (!QcomQteelsParseReq(req_buf, req_len, &qr)) {
-        log_line("QTEELS_RX not QMI");
         return;
     }
-
-    LOG_BUF tlb = { { 0 }, 0 };
-    lb_str(&tlb, "QTEELS_PARSED msg="); lb_u32(&tlb, qr.MsgId);
-    lb_str(&tlb, " qmiTxn="); lb_u32(&tlb, qr.QmiTxn);
-    lb_str(&tlb, " f0="); lb_u32(&tlb, qr.Field0);
-    lb_str(&tlb, " txn="); lb_u32(&tlb, qr.Transaction);
-    lb_str(&tlb, " sec="); lb_u32(&tlb, qr.Secure);
-    lb_str(&tlb, " tag="); lb_u32(&tlb, qr.BlobTag);
-    lb_str(&tlb, " inLen="); lb_u32(&tlb, qr.PayloadLen);
-    log_line(tlb.Buf);
 
     dm_u8 ack_qmi[64], qrtr_pkt[1400];
     dm_u32 apos = QcomQmiBegin(ack_qmi, sizeof(ack_qmi), QCOM_QMI_RESPONSE, qr.QmiTxn, qr.MsgId);
@@ -624,14 +446,7 @@ static void handle_qteels_1059(HANDLE dev, QCOM_QTEE_SVC *qtee,
                                          status_val, qr.Transaction, qr.Secure,
                                          (ok && pfm_res == 0) ? pfm_out : NULL,
                                          (ok && pfm_res == 0) ? pfm_out_len : 0u);
-        LOG_BUF plb = { { 0 }, 0 };
-        lb_str(&plb, "QTEELS_PFM op="); lb_u32(&plb, pfm_op);
-        lb_str(&plb, " ok="); lb_u32(&plb, (dm_u32)ok);
-        lb_str(&plb, " res="); lb_u32(&plb, (dm_u32)pfm_res);
-        lb_str(&plb, " in="); lb_u32(&plb, qr.PayloadLen);
-        lb_str(&plb, " out="); lb_u32(&plb, pfm_out_len);
-        lb_str(&plb, " indLen="); lb_u32(&plb, ipos);
-        log_line(plb.Buf);
+
         if (ipos > 0) {
             qlen = QcomQrtrPackV1(qrtr_pkt, sizeof(qrtr_pkt), QCOM_QRTR_TYPE_DATA,
                                   QCOM_QRTR_LOCAL_NODE, QCOM_MODEM_PORT_QTEELS,
@@ -654,12 +469,7 @@ static void maybe_finish_ipa_handshake(HANDLE dev, QCOM_IPA_QMI_SERVER *ipaqmi, 
     DWORD iret = 0;
     memset(&ist, 0, sizeof(ist));
     DeviceIoControl(dev, QCOM_MODEM_IPA_ENABLE_DATA_IOCTL, NULL, 0, &ist, sizeof(ist), &iret, NULL);
-    LOG_BUF lb = { { 0 }, 0 };
-    lb_str(&lb, "IPA_HANDSHAKE_COMPLETE dataEnabled="); lb_u32(&lb, ist.DataEnabled);
-    lb_str(&lb, " chTx="); lb_u32(&lb, ist.ChStateModemTx);
-    lb_str(&lb, " chRx="); lb_u32(&lb, ist.ChStateModemRx);
-    lb_str(&lb, " ucResp="); lb_u32(&lb, ist.UcRespWord & 0xFFu);
-    log_line(lb.Buf);
+
 }
 
 static void maybe_send_ipa_init_driver(HANDLE dev, QCOM_IPA_QMI_SERVER *ipaqmi, dm_u32 mem_offset,
@@ -673,16 +483,11 @@ static void maybe_send_ipa_init_driver(HANDLE dev, QCOM_IPA_QMI_SERVER *ipaqmi, 
     if (qlen) {
         send_qrtr(dev, qrtr_pkt, qlen);
         ipaqmi->InitDriverSent = 1;
-        LOG_BUF lb = { { 0 }, 0 };
-        lb_str(&lb, "IPA_CLI sent INIT_DRIVER to "); lb_u32(&lb, dst_node);
-        lb_str(&lb, ":"); lb_u32(&lb, dst_port);
-        lb_str(&lb, " memOff="); lb_u32(&lb, mem_offset);
-        lb_str(&lb, " qmiLen="); lb_u32(&lb, qmilen);
-        log_line(lb.Buf);
+
     }
 }
 
-static void run_modem_loop(int no_boot) {
+static DWORD run_modem_loop(void) {
     static MODEM_SVC_CTX ctx;
     static QCOM_RMTFS_SERVER rmtfs;
     static QCOM_PDMAP_DB pdmap;
@@ -708,24 +513,23 @@ static void run_modem_loop(int no_boot) {
     CreateDirectoryW(ctx.RoRoot, NULL);
     CreateDirectoryW(ctx.RwRoot, NULL);
 
-    seed_cow_efs(&ctx);
+    if (!provision_firmware(&ctx)) return ERROR_FILE_NOT_FOUND;
+    if (!seed_cow_efs(&ctx)) return ERROR_FILE_NOT_FOUND;
     QcomPdMapInit(&pdmap);
     load_pd_jsons(&ctx, &pdmap);
     QcomTqftpServerInit(&tqftp);
     QcomIpaQmiServerInit(&ipaqmi);
 
-    log_line("qcom_modem_service starting");
-
     while (WaitForSingleObject(gStopEvent, 0) != WAIT_OBJECT_0) {
         gDev = CreateFileW(L"\\\\.\\QcomModem", GENERIC_READ | GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
         if (gDev == INVALID_HANDLE_VALUE) {
-            Sleep(500);
+            WaitForSingleObject(gStopEvent, 500);
             continue;
         }
         ctx.Dev = gDev;
 
-        int effective_no_boot = no_boot;
+        int effective_no_boot = 0;
         if (!effective_no_boot) {
             static QCOM_MODEM_SNAPSHOT pre_snap;
             DWORD pret = 0;
@@ -733,38 +537,35 @@ static void run_modem_loop(int no_boot) {
             if (DeviceIoControl(gDev, QCOM_MODEM_SNAPSHOT_IOCTL, NULL, 0, &pre_snap, sizeof(pre_snap), &pret, NULL) &&
                 pre_snap.MpssAlive && pre_snap.IpcrtrOpen) {
                 effective_no_boot = 1;
-                log_line("Detected live MPSS (mpssAlive=1, ipcrtrOpen=1); attaching without re-booting");
             }
         }
 
         if (!qtee_svc.Started) {
-            (void)QcomQteeSvcStart(&qtee_svc, L"C:\\ProgramData\\Qcom\\Modem\\ro\\pfm\\licenses", gStopEvent, log_line);
+            if (!QcomQteeSvcStart(&qtee_svc, L"C:\\ProgramData\\Qcom\\Modem\\ro\\pfm\\licenses", gStopEvent)) goto failed;
         }
 
         int ipa_started = 0;
         dm_u32 ipa_mem_off = 0;
         if (!effective_no_boot) {
-             
             QCOM_MODEM_IPA_STATUS ipa_st;
             DWORD iret = 0;
             memset(&ipa_st, 0, sizeof(ipa_st));
             if (DeviceIoControl(gDev, QCOM_MODEM_IPA_START_IOCTL, NULL, 0, &ipa_st, sizeof(ipa_st), &iret, NULL)) {
                 ipa_started = ipa_st.Started ? 1 : 0;
                 ipa_mem_off = ipa_st.MemOffset;
-                LOG_BUF lb = { { 0 }, 0 };
-                lb_str(&lb, "IPA_START started="); lb_u32(&lb, ipa_st.Started);
-                lb_str(&lb, " step="); lb_u32(&lb, ipa_st.Step);
-                lb_str(&lb, " smmu="); lb_u32(&lb, ipa_st.SmmuReady);
-                lb_str(&lb, " s2cr="); lb_u32(&lb, ipa_st.SmmuS2cr);
-                lb_str(&lb, " gsi="); lb_u32(&lb, ipa_st.GsiStatus);
-                log_line(lb.Buf);
+
+                if (ipa_st.NtStatus != 0) {
+                    goto failed;
+                }
+            } else {
+                goto failed;
             }
 
             QCOM_MODEM_BOOT_REPLY boot_rep;
             DWORD ret = 0;
-            if (DeviceIoControl(gDev, QCOM_MODEM_BOOT_MPSS_IOCTL, NULL, 0, &boot_rep, sizeof(boot_rep), &ret, NULL)) {
-                log_line(boot_rep.NtStatus == 0 ? "MPSS boot IOCTL succeeded" : "MPSS boot IOCTL returned error (see mpss-boot-trace.txt)");
-            }
+            if (!DeviceIoControl(gDev, QCOM_MODEM_BOOT_MPSS_IOCTL, NULL, 0,
+                                 &boot_rep, sizeof(boot_rep), &ret, NULL) || boot_rep.NtStatus != 0)
+                goto failed;
         } else {
             QCOM_MODEM_IPA_STATUS ipa_st;
             DWORD iret = 0;
@@ -779,8 +580,8 @@ static void run_modem_loop(int no_boot) {
             }
         }
 
-        (void)QcomImsDcmSvcStart(&ims_dcm, gStopEvent, log_line);
-        (void)QcomMbimBridgeStart(&mbim_bridge, gDev, gStopEvent, log_line);
+        (void)QcomImsDcmSvcStart(&ims_dcm, gStopEvent);
+        if (!QcomMbimBridgeStart(&mbim_bridge, gDev, gStopEvent)) goto failed;
         QcomMbimBridgeSetImsDcm(&mbim_bridge, &ims_dcm);
 
         QCOM_MODEM_RMTFS_INFO rinfo;
@@ -805,7 +606,6 @@ static void run_modem_loop(int no_boot) {
                     if (!broadcast_sent && snap.IpcrtrOpen) {
                         publish_local_services(gDev, 0xFFFFFFFFu, ipa_started);
                         broadcast_sent = 1;
-                        log_line("Broadcasted local QRTR services on IPCRTR open");
                     }
                     if (ipa_started && !ipaqmi.InitDriverSent) {
                         for (dm_u32 i = 0; i < snap.ServerCount; i++) {
@@ -834,7 +634,6 @@ static void run_modem_loop(int no_boot) {
             if (pkt.Type == QCOM_QRTR_TYPE_HELLO || (!published && pkt.SrcNode != QCOM_QRTR_LOCAL_NODE)) {
                 publish_local_services(gDev, pkt.SrcNode, ipa_started);
                 published = 1;
-                log_line("Published local QRTR services to MPSS");
                 if (pkt.Type == QCOM_QRTR_TYPE_HELLO) continue;
             }
             if (pkt.Type == QCOM_QRTR_TYPE_NEW_SERVER && pkt.Size >= 20u) {
@@ -850,32 +649,9 @@ static void run_modem_loop(int no_boot) {
                     dm_u32 obj102 = 0;
                     dm_i32 res102 = -1;
                     int ok102 = QcomQteeSvcOpenUid(&qtee_svc, QCOM_QTEE_UID_QWESC_SVC102, &obj102, &res102);
-                    LOG_BUF qlb = { { 0 }, 0 };
-                    lb_str(&qlb, "QWESC_NEW_SERVER node="); lb_u32(&qlb, node);
-                    lb_str(&qlb, " port="); lb_u32(&qlb, port);
-                    lb_str(&qlb, " svc102_ok="); lb_u32(&qlb, (dm_u32)ok102);
-                    lb_str(&qlb, " obj102="); lb_u32(&qlb, obj102);
-                    lb_str(&qlb, " res102="); lb_u32(&qlb, (dm_u32)res102);
-                    log_line(qlb.Buf);
+
                     if (ok102 && obj102) QcomQteeSvcReleaseObj(&qtee_svc, obj102);
                 }
-                continue;
-            }
-            if (pkt.Type == QCOM_QRTR_TYPE_NEW_LOOKUP && pkt.Size >= 20u) {
-                dm_u32 svc = (dm_u32)pkt.Payload[4] | ((dm_u32)pkt.Payload[5] << 8) |
-                             ((dm_u32)pkt.Payload[6] << 16) | ((dm_u32)pkt.Payload[7] << 24);
-                dm_u32 inst = (dm_u32)pkt.Payload[8] | ((dm_u32)pkt.Payload[9] << 8) |
-                              ((dm_u32)pkt.Payload[10] << 16) | ((dm_u32)pkt.Payload[11] << 24);
-                dm_u32 node = (dm_u32)pkt.Payload[12] | ((dm_u32)pkt.Payload[13] << 8) |
-                              ((dm_u32)pkt.Payload[14] << 16) | ((dm_u32)pkt.Payload[15] << 24);
-                dm_u32 port = (dm_u32)pkt.Payload[16] | ((dm_u32)pkt.Payload[17] << 8) |
-                              ((dm_u32)pkt.Payload[18] << 16) | ((dm_u32)pkt.Payload[19] << 24);
-                LOG_BUF lb = { { 0 }, 0 };
-                lb_str(&lb, "QRTR_LOOKUP svc="); lb_u32(&lb, svc);
-                lb_str(&lb, " inst="); lb_u32(&lb, inst);
-                lb_str(&lb, " from="); lb_u32(&lb, node);
-                lb_str(&lb, ":"); lb_u32(&lb, port);
-                log_line(lb.Buf);
                 continue;
             }
             if (pkt.Type != QCOM_QRTR_TYPE_DATA) continue;
@@ -883,19 +659,15 @@ static void run_modem_loop(int no_boot) {
             dm_u32 rlen = 0;
             if (pkt.DstPort == QCOM_MODEM_PORT_RMTFS) {
                 rlen = QcomRmtfsHandleQmi(&rmtfs, pkt.Payload, pkt.Size, resp_qmi, sizeof(resp_qmi));
-                log_qmi_event("RMTFS", pkt.SrcPort, pkt.Payload, pkt.Size, resp_qmi, rlen);
             } else if (pkt.DstPort == QCOM_MODEM_PORT_PDMAP) {
                 rlen = QcomPdMapHandleQmi(&pdmap, pkt.Payload, pkt.Size, resp_qmi, sizeof(resp_qmi));
-                log_qmi_event("PDMAP", pkt.SrcPort, pkt.Payload, pkt.Size, resp_qmi, rlen);
             } else if (pkt.DstPort == QCOM_MODEM_PORT_TQFTP) {
                 rlen = QcomTqftpServerHandlePacket(&tqftp, &kTqftpOps, &ctx, pkt.SrcNode, pkt.SrcPort,
                                                    pkt.Payload, pkt.Size, resp_qmi, sizeof(resp_qmi));
-                log_tqftp_event(pkt.SrcPort, pkt.Payload, pkt.Size, resp_qmi, rlen);
             } else if (pkt.DstPort == QCOM_MODEM_PORT_IPA) {
                 int send_ind = 0;
                 rlen = QcomIpaHandleServerQmi(&ipaqmi, pkt.SrcNode, pkt.SrcPort,
                                               pkt.Payload, pkt.Size, resp_qmi, sizeof(resp_qmi), &send_ind);
-                log_qmi_event("IPA_SRV", pkt.SrcPort, pkt.Payload, pkt.Size, resp_qmi, rlen);
                 if (rlen > 0) {
                     dm_u32 qlen = QcomQrtrPackV1(resp_qrtr, sizeof(resp_qrtr), QCOM_QRTR_TYPE_DATA,
                                                  QCOM_QRTR_LOCAL_NODE, pkt.DstPort,
@@ -908,17 +680,11 @@ static void run_modem_loop(int no_boot) {
                 dm_u16 qres = 0xFFFFu, qerr = 0xFFFFu;
                 int send_ind = 0;
                 if (QcomIpaHandleClientResp(&ipaqmi, pkt.Payload, pkt.Size, &qres, &qerr, &send_ind)) {
-                    LOG_BUF lb = { { 0 }, 0 };
-                    lb_str(&lb, "IPA_CLI INIT_DRIVER_RSP res="); lb_u32(&lb, qres);
-                    lb_str(&lb, " err="); lb_u32(&lb, qerr);
-                    lb_str(&lb, " modemReady="); lb_u32(&lb, (dm_u32)ipaqmi.ModemReady);
-                    lb_str(&lb, " ucReady="); lb_u32(&lb, (dm_u32)ipaqmi.UcReady);
-                    lb_str(&lb, " indReg="); lb_u32(&lb, (dm_u32)ipaqmi.IndRegistered);
-                    log_line(lb.Buf);
+
                     maybe_finish_ipa_handshake(gDev, &ipaqmi, send_ind);
                 }
             } else if (pkt.DstPort == QCOM_MODEM_PORT_MINK) {
-                rlen = handle_mink_5013(&qtee_svc, &mink_bridge, pkt.SrcNode, pkt.SrcPort,
+                rlen = handle_mink_5013(&qtee_svc, &mink_bridge,
                                         pkt.Payload, pkt.Size, resp_qmi, sizeof(resp_qmi));
             } else if (pkt.DstPort == QCOM_MODEM_PORT_QTEELS) {
                 handle_qteels_1059(gDev, &qtee_svc, pkt.SrcNode, pkt.SrcPort, pkt.Payload, pkt.Size);
@@ -932,13 +698,6 @@ static void run_modem_loop(int no_boot) {
                 QcomMbimBridgeDeliverWms(&mbim_bridge, pkt.SrcNode, pkt.SrcPort, pkt.Payload, pkt.Size);
             } else if (pkt.DstPort == QCOM_MODEM_PORT_VOICE_CLI) {
                 QcomMbimBridgeDeliverVoice(&mbim_bridge, pkt.SrcNode, pkt.SrcPort, pkt.Payload, pkt.Size);
-            } else {
-                LOG_BUF lb = { { 0 }, 0 };
-                lb_str(&lb, "QRTR_OTHER src="); lb_u32(&lb, pkt.SrcNode);
-                lb_str(&lb, ":"); lb_u32(&lb, pkt.SrcPort);
-                lb_str(&lb, " dst="); lb_u32(&lb, pkt.DstPort);
-                lb_str(&lb, " len="); lb_u32(&lb, pkt.Size);
-                log_line(lb.Buf);
             }
             if (rlen > 0) {
                 dm_u32 qlen = QcomQrtrPackV1(resp_qrtr, sizeof(resp_qrtr), QCOM_QRTR_TYPE_DATA,
@@ -953,6 +712,14 @@ static void run_modem_loop(int no_boot) {
         CloseHandle(gDev);
         gDev = INVALID_HANDLE_VALUE;
     }
+    return ERROR_SUCCESS;
+failed:
+    SetEvent(gStopEvent);
+    QcomMbimBridgeStop(&mbim_bridge);
+    QcomImsDcmSvcStop(&ims_dcm);
+    QcomQteeSvcStop(&qtee_svc);
+    if (gDev != INVALID_HANDLE_VALUE) { CloseHandle(gDev); gDev = INVALID_HANDLE_VALUE; }
+    return ERROR_NOT_READY;
 }
 
 static void WINAPI svc_ctrl_handler(DWORD ctrl) {
@@ -970,33 +737,18 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv) {
     gSvcStatus.dwCurrentState = SERVICE_RUNNING;
     gSvcStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
     SetServiceStatus(gSvcStatusHandle, &gSvcStatus);
-    run_modem_loop(0);
+    gSvcStatus.dwWin32ExitCode = run_modem_loop();
     gSvcStatus.dwCurrentState = SERVICE_STOPPED;
     SetServiceStatus(gSvcStatusHandle, &gSvcStatus);
 }
 
 int wmain(void) {
     gStopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
-    LPWSTR cmd = GetCommandLineW();
-    int console = 0, no_boot = 0;
-    if (cmd) {
-        for (size_t i = 0; cmd[i]; i++) {
-            if (cmd[i] == L'-' && cmd[i + 1] == L'-') {
-                if (cmd[i + 2] == L'c') console = 1;
-                if (cmd[i + 2] == L'n') no_boot = 1;
-            }
-        }
-    }
-    if (console) {
-        run_modem_loop(no_boot);
-    } else {
-        SERVICE_TABLE_ENTRYW tbl[2] = {
-            { (LPWSTR)L"qcom_modem_service", svc_main },
-            { NULL, NULL }
-        };
-        if (!StartServiceCtrlDispatcherW(tbl)) {
-            run_modem_loop(no_boot);
-        }
-    }
-    ExitProcess(0);
+    if (!gStopEvent) return (int)GetLastError();
+    SERVICE_TABLE_ENTRYW table[] = {
+        { L"qcom_modem_service", svc_main }, { NULL, NULL }
+    };
+    DWORD result = StartServiceCtrlDispatcherW(table) ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(gStopEvent);
+    return (int)result;
 }

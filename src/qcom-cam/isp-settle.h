@@ -9,7 +9,7 @@
 static inline BOOLEAN CamIspFdFrameLayout(CAM_ISP_NV12_OUTPUT *layout,
     const QCAM_ISP_FD_STATE *state,ULONG frame,ULONG *offset) {
     if(!layout||!state||!offset||(state->BufferOffset!=0&&state->BufferOffset!=128&&state->BufferOffset!=256&&
-       !(state->Profile==47&&!state->WarmupFrames&&state->BufferOffset==QCAM_FRAME_BYTES*3+256))||
+       !(state->Profile==47&&!state->WarmupFrames&&(state->BufferOffset==QCAM_FRAME_BYTES*3+256||state->BufferOffset==QCAM_ISP_HYBRID_OFFSET)))||
        (state->WarmupFrames!=0&&state->WarmupFrames!=3)||
        frame>state->WarmupFrames||(state->WarmupFrames&&
        ((state->Profile!=33&&state->Profile!=47)||state->BufferOffset||state->Width!=1280||state->Height!=720)))return FALSE;

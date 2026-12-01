@@ -16,7 +16,6 @@
 
 #define QCOM_MPSS_LOCAL_PID         0u
 #define QCOM_MPSS_REMOTE_PID        1u
-#define QCOM_MPSS_CRASH_SMEM_ITEM   421u
 
 #define QCOM_IPCC_SEND_ID           0x0Cu
 #define QCOM_IPCC_CLIENT_MPSS       2u
@@ -24,8 +23,8 @@
 #define QCOM_IPCC_SIGNAL_SMP2P      2u
 
 #define QCOM_SMP2P_MAGIC            0x504D5324u
-#define QCOM_MPSS_SMP2P_IN_ITEM     435u  
-#define QCOM_MPSS_SMP2P_OUT_ITEM    428u  
+#define QCOM_MPSS_SMP2P_IN_ITEM     435u
+#define QCOM_MPSS_SMP2P_OUT_ITEM    428u
 #define QCOM_SMP2P_ITEM_SIZE        0x158u
 
 #define QCOM_GLINK_DESC_ITEM        478u
@@ -46,11 +45,9 @@
 #define GLINK_CMD_TX_DATA_CONT      12u
 #define GLINK_CMD_READ_NOTIF        13u
 #define GLINK_CMD_RX_DONE_REUSE     14u
-#define GLINK_CMD_SIGNALS           15u
 #define GLINK_FEATURES              1u
 
 #define QCOM_MODEM_IPCRTR_CID       1u
-#define QCOM_MODEM_DS_CID           2u
 
 #define MPSS_DTB_PAS_ID             0x26u
 #define MPSS_DTB_MEM_PHYS           0x9B000000ULL
@@ -73,40 +70,26 @@
 #define QCOM_IPA_MEM_SIZE           0x00005000u
 #define QCOM_IPA_GSI_PHYS           0x03E04000ULL
 #define QCOM_IPA_GSI_SIZE           0x000FC000u
-#define QCOM_IPA_PAS_ID             15u  
+#define QCOM_IPA_PAS_ID             15u
 #define QCOM_IPA_GSI_MEM_PHYS       0x9B090000ULL
 #define QCOM_IPA_GSI_MEM_SIZE       0x0000A000u
 #define QCOM_IPA_SMEM_ITEM          497u
 #define QCOM_IPA_SMEM_SIZE          0x0000D800u
 #define QCOM_IPA_SMMU_SID_0         0x4A0u
 #define QCOM_IPA_SMMU_SID_1         0x4A2u
+#define QCOM_IPA_MODEM_IMEM_PHYS    0x14683000ULL
+#define QCOM_IPA_MODEM_IMEM_SIZE    0x00002000u
 
+NTSTATUS QcomModemValidateMemory(VOID);
 NTSTATUS QcomModemTransportStart(VOID);
 VOID QcomModemTransportStop(VOID);
 VOID QcomModemTransportWake(VOID);
 BOOLEAN QcomModemTransportIsAlive(VOID);
 VOID QcomModemFillSnapshot(QCOM_MODEM_SNAPSHOT *snap);
-VOID QcomModemDumpSmem(QCOM_MODEM_SMEM_DUMP *dump);
 NTSTATUS QcomModemSmemAllocItem(ULONG item, ULONG size, ULONGLONG *phys_out);
 NTSTATUS QcomModemQrtrSend(const UCHAR *data, ULONG len);
 NTSTATUS QcomModemQrtrRecv(ULONG timeout_ms, ULONG filter_port, QCOM_MODEM_QRTR_RX_REP *rep);
-NTSTATUS QcomModemAtSend(const UCHAR *data, ULONG len);
-NTSTATUS QcomModemAtRecv(ULONG timeout_ms, QCOM_MODEM_AT_RX_REP *rep);
 
-NTSTATUS QcomScmCall4Ex(
-    ULONGLONG fn_id,
-    ULONGLONG arginfo,
-    ULONGLONG arg0,
-    ULONGLONG arg1,
-    ULONGLONG arg2,
-    ULONGLONG arg3,
-    ULONGLONG *res_a0,
-    ULONGLONG *res_a1,
-    ULONGLONG *res_a2,
-    ULONGLONG *res_a3,
-    ULONG *wq_sleeps_out,
-    ULONG *wq_timeouts_out,
-    ULONG *last_wq_ctx_out);
 NTSTATUS QcomScmCall4(
     ULONGLONG fn_id,
     ULONGLONG arginfo,
@@ -124,7 +107,6 @@ NTSTATUS QcomPasVoteIpaPower(BOOLEAN enable, ULONG *ip0_vote_out);
 NTSTATUS QcomPasBootIpaFws(QCOM_MODEM_BOOT_REPLY *reply);
 VOID QcomMpssGetRmtfsInfo(QCOM_MODEM_RMTFS_INFO *info);
 BOOLEAN QcomMpssIsBooted(VOID);
-BOOLEAN QcomMpssIsDsmAssigned(VOID);
 NTSTATUS QcomMpssRmtfsRead(ULONG offset, UCHAR *dst, ULONG len);
 NTSTATUS QcomMpssRmtfsWrite(ULONG offset, const UCHAR *src, ULONG len);
 VOID QcomMpssCleanup(VOID);
@@ -144,6 +126,6 @@ NTSTATUS QcomIpaEnableData(QCOM_MODEM_IPA_STATUS *status_out);
 VOID QcomIpaGetStatus(QCOM_MODEM_IPA_STATUS *status_out);
 NTSTATUS QcomIpaTx(const UCHAR *data, ULONG len);
 NTSTATUS QcomIpaRx(ULONG timeout_ms, QCOM_MODEM_IPA_RX_REP *rep);
-VOID QcomIpaStop(VOID);
+NTSTATUS QcomIpaStop(VOID);
 
 #endif

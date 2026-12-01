@@ -2,10 +2,8 @@
 
 #define MODEM_QRTR_RX_SLOTS         64u
 #define MODEM_CLIENT_QRTR_RX_SLOTS  16u
-#define MODEM_AT_RX_SLOTS           16u
 #define MODEM_GLINK_INTENT_SLOTS    64u
 #define MODEM_IPCRTR_INTENT_SIZE    QCOM_MODEM_MAX_QRTR_PKT
-#define MODEM_DS_INTENT_SIZE        QCOM_MODEM_MAX_AT_BYTES
 
 #define QRTR_PROTO_VER_1            1u
 #define QRTR_PROTO_VER_2            3u
@@ -25,11 +23,6 @@ typedef struct {
 } QRTR_RX_SLOT;
 
 typedef struct {
-    ULONG Length;
-    UCHAR Data[QCOM_MODEM_MAX_AT_BYTES];
-} AT_RX_SLOT;
-
-typedef struct {
     ULONG Cid;
     const CHAR *Name;
     ULONG MaxIntentSize;
@@ -43,7 +36,6 @@ typedef struct {
     ULONG RemoteSize[MODEM_GLINK_INTENT_SLOTS];
     BOOLEAN RemoteFree[MODEM_GLINK_INTENT_SLOTS];
     ULONG LocalIid;
-     
     ULONG ReasmLiid;
     ULONG ReasmLen;
     ULONG ReasmExpected;
@@ -59,7 +51,6 @@ static struct {
     KEVENT WakeEvent;
     KEVENT QrtrRxEvent;
     KEVENT ClientQrtrRxEvent;
-    KEVENT AtRxEvent;
     PKTHREAD Thread;
 
     PUCHAR Smem;
@@ -83,17 +74,11 @@ static struct {
     BOOLEAN VersionSent;
     BOOLEAN VersionReady;
     BOOLEAN QrtrHelloSent;
-    NTSTATUS LinkStatus;
 
     ULONG Smp2pInValid;
-    ULONG Smp2pInEntries;
     ULONG Smp2pSlaveBits;
-    ULONG Smp2pIpaBits;
-    ULONG Smp2pOutBits;
-    CHAR CrashReason[QCOM_MODEM_CRASH_REASON_MAX];
 
     GLINK_CHAN Ipcrtr;
-    GLINK_CHAN Ds;
 
     ULONG QrtrTxPackets;
     ULONG QrtrRxPackets;
@@ -107,13 +92,6 @@ static struct {
     ULONG ClientQrtrRxTail;
     ULONG ClientQrtrRxCount;
     QRTR_RX_SLOT *ClientQrtrRxRing;
-
-    ULONG AtTxPackets;
-    ULONG AtRxPackets;
-    ULONG AtRxHead;
-    ULONG AtRxTail;
-    ULONG AtRxCount;
-    AT_RX_SLOT *AtRxRing;
 
     ULONG ServerCount;
     QCOM_MODEM_QRTR_SERVER Servers[QCOM_MODEM_MAX_QRTR_SERVERS];
@@ -173,7 +151,6 @@ static PUCHAR SmemFindIn(ULONG part_off, ULONG part_size, ULONG cacheline, ULONG
         }
         cursor += 16u + pad_hdr + item_size;
     }
-     
     ULONG cached = Rd32(gModem.Smem, part_off + 16u);
     if (cached < free_off || cached > part_size || !cacheline) return NULL;
     ULONG hdr_sz = (16u + cacheline - 1u) & ~(cacheline - 1u);
@@ -265,13 +242,12 @@ static BOOLEAN GlinkCmd(USHORT cmd, USHORT param1, ULONG param2) {
     return GlinkSend((const UCHAR *)msg, sizeof(msg));
 }
 
-static VOID UpdateSmp2pAndCrashReason(VOID) {
+static VOID UpdateSmp2p(VOID) {
     if (!gModem.Smem || !gModem.Partition) return;
     if (!gModem.Smp2pIn) {
         gModem.Smp2pIn = SmemFind(QCOM_MPSS_SMP2P_IN_ITEM, &gModem.Smp2pInSize);
     }
     if (gModem.Smp2pIn && gModem.Smp2pInSize >= 20u && Rd32(gModem.Smp2pIn, 0) == QCOM_SMP2P_MAGIC) {
-         
         ULONG peer_ver = Rd32(gModem.Smp2pIn, 4u);
         if (gModem.Smp2pOut && (peer_ver & 0xFFu) >= 1u && (peer_ver & 0xFFu) <= 2u) {
             ULONG out_ver = Rd32(gModem.Smp2pOut, 4u);
@@ -293,7 +269,6 @@ static VOID UpdateSmp2pAndCrashReason(VOID) {
         if (valid_entries > total_entries) valid_entries = total_entries;
         if (valid_entries > 16u) valid_entries = 16u;
         gModem.Smp2pInValid = 1u;
-        gModem.Smp2pInEntries = valid_entries;
 
         for (USHORT i = 0; i < valid_entries; i++) {
             ULONG off = 20u + (ULONG)i * 20u;
@@ -308,12 +283,9 @@ static VOID UpdateSmp2pAndCrashReason(VOID) {
             if (strcmp(name, "slave-kernel") == 0) {
                 gModem.Smp2pSlaveBits = val;
             } else if (strcmp(name, "ipa") == 0) {
-                gModem.Smp2pIpaBits = val;
-                 
                 if ((val & 1u) != 0u && gModem.Smp2pOut && Rd16(gModem.Smp2pOut, 14u) >= 2u) {
                     if ((Rd32(gModem.Smp2pOut, 56u) & 3u) != 3u) {
                         Wr32(gModem.Smp2pOut, 56u, 3u);
-                        gModem.Smp2pOutBits = 3u;
                         KickIpcc(QCOM_IPCC_SIGNAL_SMP2P);
                     }
                 }
@@ -321,24 +293,6 @@ static VOID UpdateSmp2pAndCrashReason(VOID) {
         }
     }
 
-    ULONG crash_sz = 0;
-    PUCHAR crash = SmemFind(QCOM_MPSS_CRASH_SMEM_ITEM, &crash_sz);
-    if (!crash && gModem.GlobalPartition) {
-        crash = SmemFindIn(gModem.GlobalPartition, gModem.GlobalPartitionSize, gModem.GlobalCacheline,
-                           QCOM_MPSS_CRASH_SMEM_ITEM, &crash_sz);
-    }
-    if (crash && crash_sz > 0) {
-        ULONG copy_n = min(crash_sz, QCOM_MODEM_CRASH_REASON_MAX - 1u);
-        KIRQL irql;
-        KeAcquireSpinLock(&gModem.StateLock, &irql);
-        for (ULONG i = 0; i < copy_n; i++) {
-            UCHAR ch = READ_REGISTER_UCHAR(crash + i);
-            gModem.CrashReason[i] = (ch >= 0x20u && ch < 0x7Fu) ? (CHAR)ch : (ch == 0 ? '\0' : ' ');
-            if (ch == 0) break;
-        }
-        gModem.CrashReason[copy_n] = '\0';
-        KeReleaseSpinLock(&gModem.StateLock, irql);
-    }
 }
 
 static VOID QrtrRecordServer(ULONG service, ULONG instance, ULONG node, ULONG port, BOOLEAN add) {
@@ -466,7 +420,6 @@ static VOID SendQrtrHello(ULONG dst_node) {
 }
 
 static VOID InspectAndEnqueueQrtr(const UCHAR *pkt, ULONG len) {
-     
     ULONG type = 0, src_node = 0, src_port = 0, dst_port = 0, confirm_rx = 0, payload_len = 0;
     const UCHAR *body = NULL;
     if (len >= 32u && *(const ULONG UNALIGNED *)(pkt + 0) == QRTR_PROTO_VER_1) {
@@ -550,22 +503,6 @@ static VOID InspectAndEnqueueQrtr(const UCHAR *pkt, ULONG len) {
     KeReleaseSpinLock(&gModem.RxLock, irql);
 }
 
-static VOID EnqueueAtRx(const UCHAR *pkt, ULONG len) {
-    KIRQL irql;
-    KeAcquireSpinLock(&gModem.RxLock, &irql);
-    gModem.AtRxPackets++;
-    if (gModem.AtRxRing && gModem.AtRxCount < MODEM_AT_RX_SLOTS) {
-        AT_RX_SLOT *slot = &gModem.AtRxRing[gModem.AtRxTail];
-        ULONG copy_n = min(len, QCOM_MODEM_MAX_AT_BYTES);
-        slot->Length = copy_n;
-        RtlCopyMemory(slot->Data, pkt, copy_n);
-        gModem.AtRxTail = (gModem.AtRxTail + 1u) % MODEM_AT_RX_SLOTS;
-        gModem.AtRxCount++;
-        KeSetEvent(&gModem.AtRxEvent, IO_NO_INCREMENT, FALSE);
-    }
-    KeReleaseSpinLock(&gModem.RxLock, irql);
-}
-
 static VOID ChanPollOpen(GLINK_CHAN *ch) {
     if (!gModem.VersionReady || ch->Opening || gModem.Stopping) return;
     ULONG nlen = (ULONG)strlen(ch->Name) + 1u;
@@ -582,7 +519,6 @@ static VOID ChanPollOpen(GLINK_CHAN *ch) {
 
 static VOID ChanMaybeAdvertiseIntents(GLINK_CHAN *ch) {
     if (!ch->Acked || !ch->Rcid || ch->IntentsAdvertised) return;
-     
     if (ch->Cid == QCOM_MODEM_IPCRTR_CID) {
         static const ULONG kSizes[] = { 2048u, 2048u, 2048u, 2048u, 8192u, 8192u, 16384u, 16384u };
         for (ULONG k = 0; k < RTL_NUMBER_OF(kSizes); k++) {
@@ -703,8 +639,6 @@ static BOOLEAN ChanHandleGlink(GLINK_CHAN *ch, USHORT cmd, USHORT p1, ULONG p2, 
             if (remain == 0) {
                 if (ch->Cid == QCOM_MODEM_IPCRTR_CID) {
                     InspectAndEnqueueQrtr(ch->ReasmBuf, ch->ReasmLen);
-                } else if (ch->Cid == QCOM_MODEM_DS_CID) {
-                    EnqueueAtRx(ch->ReasmBuf, ch->ReasmLen);
                 }
                 ch->ReasmLen = 0;
                 ch->ReasmLiid = 0;
@@ -732,13 +666,11 @@ static BOOLEAN ChanHandleGlink(GLINK_CHAN *ch, USHORT cmd, USHORT p1, ULONG p2, 
 
 static BOOLEAN EnsureSmemAndGlinkReady(VOID) {
     if (!gModem.Smem || !gModem.Mutex || !gModem.Ipcc) {
-        gModem.LinkStatus = STATUS_INSUFFICIENT_RESOURCES;
         return FALSE;
     }
     if (!gModem.Partition) {
         ULONG toc = QCOM_SMEM_SIZE - 0x1000u;
         if (Rd32(gModem.Smem, toc) != QCOM_SMEM_TOC_MAGIC) {
-            gModem.LinkStatus = STATUS_DEVICE_NOT_READY;
             return FALSE;
         }
         ULONG count = Rd32(gModem.Smem, toc + 8u);
@@ -765,20 +697,17 @@ static BOOLEAN EnsureSmemAndGlinkReady(VOID) {
         if (!gModem.Partition || gModem.Partition + gModem.PartitionSize > QCOM_SMEM_SIZE ||
             Rd32(gModem.Smem, gModem.Partition) != QCOM_SMEM_PART_MAGIC) {
             gModem.Partition = 0;
-            gModem.LinkStatus = STATUS_DEVICE_NOT_READY;
             return FALSE;
         }
     }
 
-    UpdateSmp2pAndCrashReason();
+    UpdateSmp2p();
 
     if (!QcomMpssIsBooted()) {
-        gModem.LinkStatus = STATUS_DEVICE_NOT_READY;
         return FALSE;
     }
 
     if (!gModem.Smp2pOut) {
-         
         ULONG old_in_sz = 0;
         PUCHAR old_in = SmemFind(QCOM_MPSS_SMP2P_IN_ITEM, &old_in_sz);
         if (old_in && old_in_sz >= 20u && !QcomMpssIsBooted() &&
@@ -790,7 +719,6 @@ static BOOLEAN EnsureSmemAndGlinkReady(VOID) {
         gModem.Smp2pOut = SmemAlloc(QCOM_MPSS_SMP2P_OUT_ITEM, QCOM_SMP2P_ITEM_SIZE, &out_sz);
         if (!gModem.Smp2pOut || out_sz < 40u) {
             gModem.Smp2pOut = NULL;
-            gModem.LinkStatus = STATUS_DEVICE_NOT_READY;
             return FALSE;
         }
         if (Rd32(gModem.Smp2pOut, 0) != QCOM_SMP2P_MAGIC || !QcomMpssIsBooted()) {
@@ -824,7 +752,6 @@ static BOOLEAN EnsureSmemAndGlinkReady(VOID) {
         if (!gModem.Desc || desc_len < 16u || !gModem.TxFifo || gModem.TxLength < 32u) {
             gModem.Desc = NULL;
             gModem.TxFifo = NULL;
-            gModem.LinkStatus = STATUS_DEVICE_NOT_READY;
             return FALSE;
         }
         if (!QcomMpssIsBooted()) {
@@ -842,11 +769,9 @@ static BOOLEAN EnsureSmemAndGlinkReady(VOID) {
         gModem.RxFifo = SmemFind(QCOM_GLINK_RX_ITEM, &gModem.RxLength);
         if (!gModem.RxFifo || gModem.RxLength < 32u) {
             gModem.RxFifo = NULL;
-            gModem.LinkStatus = STATUS_DEVICE_NOT_READY;
             return FALSE;
         }
     }
-    gModem.LinkStatus = gModem.VersionReady ? STATUS_SUCCESS : STATUS_PENDING;
     return TRUE;
 }
 
@@ -892,14 +817,10 @@ static VOID PollGlinkOnce(VOID) {
         } else if (cmd == GLINK_CMD_VERSION_ACK) {
             if (p1 == 1u && (p2 & GLINK_FEATURES) == GLINK_FEATURES) {
                 gModem.VersionReady = TRUE;
-                gModem.LinkStatus = STATUS_SUCCESS;
             }
         } else if (ChanHandleGlink(&gModem.Ipcrtr, cmd, p1, p2, tail, frame)) {
             handled_cid = QCOM_MODEM_IPCRTR_CID;
-        } else if (ChanHandleGlink(&gModem.Ds, cmd, p1, p2, tail, frame)) {
-            handled_cid = QCOM_MODEM_DS_CID;
         } else if (cmd == GLINK_CMD_OPEN) {
-             
             GlinkCmd(GLINK_CMD_OPEN_ACK, p1, 0u);
         } else if (cmd == GLINK_CMD_CLOSE) {
             GlinkCmd(GLINK_CMD_CLOSE_ACK, p1, 0u);
@@ -923,7 +844,6 @@ static VOID TransportThread(PVOID ctx) {
     while (!InterlockedCompareExchange(&gModem.Stopping, 0, 0)) {
         PollGlinkOnce();
         LARGE_INTEGER timeout;
-         
         timeout.QuadPart = gModem.VersionReady ? -20000LL : -500000LL;
         KeWaitForSingleObject(&gModem.WakeEvent, Executive, KernelMode, FALSE, &timeout);
     }
@@ -939,21 +859,15 @@ NTSTATUS QcomModemTransportStart(VOID) {
     KeInitializeEvent(&gModem.WakeEvent, SynchronizationEvent, FALSE);
     KeInitializeEvent(&gModem.QrtrRxEvent, SynchronizationEvent, FALSE);
     KeInitializeEvent(&gModem.ClientQrtrRxEvent, SynchronizationEvent, FALSE);
-    KeInitializeEvent(&gModem.AtRxEvent, SynchronizationEvent, FALSE);
 
     gModem.Ipcrtr.Cid = QCOM_MODEM_IPCRTR_CID;
     gModem.Ipcrtr.Name = "IPCRTR";
     gModem.Ipcrtr.MaxIntentSize = MODEM_IPCRTR_INTENT_SIZE;
-    gModem.Ds.Cid = QCOM_MODEM_DS_CID;
-    gModem.Ds.Name = "DS";
-    gModem.Ds.MaxIntentSize = MODEM_DS_INTENT_SIZE;
 
     gModem.Ipcrtr.ReasmBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, MODEM_IPCRTR_INTENT_SIZE, 'MdaD');
-    gModem.Ds.ReasmBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, MODEM_DS_INTENT_SIZE, 'MdaD');
     gModem.QrtrRxRing = (QRTR_RX_SLOT *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(QRTR_RX_SLOT) * MODEM_QRTR_RX_SLOTS, 'MdaD');
     gModem.ClientQrtrRxRing = (QRTR_RX_SLOT *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(QRTR_RX_SLOT) * MODEM_CLIENT_QRTR_RX_SLOTS, 'MdaD');
-    gModem.AtRxRing = (AT_RX_SLOT *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(AT_RX_SLOT) * MODEM_AT_RX_SLOTS, 'MdaD');
-    if (!gModem.Ipcrtr.ReasmBuf || !gModem.Ds.ReasmBuf || !gModem.QrtrRxRing || !gModem.ClientQrtrRxRing || !gModem.AtRxRing) {
+    if (!gModem.Ipcrtr.ReasmBuf || !gModem.QrtrRxRing || !gModem.ClientQrtrRxRing) {
         QcomModemTransportStop();
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -969,8 +883,6 @@ NTSTATUS QcomModemTransportStart(VOID) {
         QcomModemTransportStop();
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-
-    gModem.LinkStatus = STATUS_DEVICE_NOT_READY;
     HANDLE th = NULL;
     NTSTATUS st = PsCreateSystemThread(&th, THREAD_ALL_ACCESS, NULL, NULL, NULL, TransportThread, NULL);
     if (!NT_SUCCESS(st)) {
@@ -986,8 +898,8 @@ NTSTATUS QcomModemTransportStart(VOID) {
 
 VOID QcomModemTransportStop(VOID) {
     if (!gModem.Initialized && !gModem.Thread && !gModem.Smem && !gModem.Mutex && !gModem.Ipcc &&
-        !gModem.QrtrRxRing && !gModem.ClientQrtrRxRing && !gModem.AtRxRing &&
-        !gModem.Ipcrtr.ReasmBuf && !gModem.Ds.ReasmBuf) {
+        !gModem.QrtrRxRing && !gModem.ClientQrtrRxRing &&
+        !gModem.Ipcrtr.ReasmBuf) {
         return;
     }
     InterlockedExchange(&gModem.Stopping, 1);
@@ -995,7 +907,6 @@ VOID QcomModemTransportStop(VOID) {
         KeSetEvent(&gModem.WakeEvent, IO_NO_INCREMENT, FALSE);
         KeSetEvent(&gModem.QrtrRxEvent, IO_NO_INCREMENT, FALSE);
         KeSetEvent(&gModem.ClientQrtrRxEvent, IO_NO_INCREMENT, FALSE);
-        KeSetEvent(&gModem.AtRxEvent, IO_NO_INCREMENT, FALSE);
     }
     if (gModem.Thread) {
         KeWaitForSingleObject(gModem.Thread, Executive, KernelMode, FALSE, NULL);
@@ -1006,10 +917,8 @@ VOID QcomModemTransportStop(VOID) {
     if (gModem.Mutex) { MmUnmapIoSpace(gModem.Mutex, PAGE_SIZE); gModem.Mutex = NULL; }
     if (gModem.Smem) { MmUnmapIoSpace(gModem.Smem, QCOM_SMEM_SIZE); gModem.Smem = NULL; }
     if (gModem.Ipcrtr.ReasmBuf) { ExFreePoolWithTag(gModem.Ipcrtr.ReasmBuf, 'MdaD'); gModem.Ipcrtr.ReasmBuf = NULL; }
-    if (gModem.Ds.ReasmBuf) { ExFreePoolWithTag(gModem.Ds.ReasmBuf, 'MdaD'); gModem.Ds.ReasmBuf = NULL; }
     if (gModem.QrtrRxRing) { ExFreePoolWithTag(gModem.QrtrRxRing, 'MdaD'); gModem.QrtrRxRing = NULL; }
     if (gModem.ClientQrtrRxRing) { ExFreePoolWithTag(gModem.ClientQrtrRxRing, 'MdaD'); gModem.ClientQrtrRxRing = NULL; }
-    if (gModem.AtRxRing) { ExFreePoolWithTag(gModem.AtRxRing, 'MdaD'); gModem.AtRxRing = NULL; }
     gModem.Initialized = FALSE;
 }
 
@@ -1035,95 +944,14 @@ NTSTATUS QcomModemSmemAllocItem(ULONG item, ULONG size, ULONGLONG *phys_out) {
 
 VOID QcomModemFillSnapshot(QCOM_MODEM_SNAPSHOT *snap) {
     RtlZeroMemory(snap, sizeof(*snap));
-    snap->Size = sizeof(*snap);
-    snap->Version = QCOM_MODEM_ABI_VERSION;
-    if (!gModem.Initialized) {
-        snap->LinkStatus = (dm_i32)STATUS_DEVICE_NOT_READY;
-        return;
-    }
-    snap->MpssBooted = QcomMpssIsBooted() ? 1u : 0u;
+    if (!gModem.Initialized) return;
     snap->MpssAlive = QcomModemTransportIsAlive() ? 1u : 0u;
-    snap->DsmAssigned = QcomMpssIsDsmAssigned() ? 1u : 0u;
-
-    QCOM_MODEM_RMTFS_INFO rinfo;
-    QcomMpssGetRmtfsInfo(&rinfo);
-    snap->RmtfsAssigned = rinfo.Assigned;
-    snap->RmtfsPhys = rinfo.PhysAddr;
-    snap->RmtfsSize = rinfo.BufferSize;
-    snap->RmtfsVmCount = rinfo.VmCount;
-
-    snap->SmemPartitionOff = gModem.Partition;
-    snap->SmemPartitionSize = gModem.PartitionSize;
-    snap->Smp2pInValid = gModem.Smp2pInValid;
-    snap->Smp2pInEntries = gModem.Smp2pInEntries;
-    snap->Smp2pSlaveBits = gModem.Smp2pSlaveBits;
-    snap->Smp2pIpaBits = gModem.Smp2pIpaBits;
-    snap->Smp2pOutBits = gModem.Smp2pOutBits;
-
-    snap->GlinkVersionReady = gModem.VersionReady ? 1u : 0u;
-    snap->LinkStatus = (dm_i32)gModem.LinkStatus;
     snap->IpcrtrOpen = (gModem.Ipcrtr.Acked && gModem.Ipcrtr.Rcid) ? 1u : 0u;
-    snap->IpcrtrRcid = gModem.Ipcrtr.Rcid;
-    snap->DsOpen = (gModem.Ds.Acked && gModem.Ds.Rcid) ? 1u : 0u;
-    snap->DsRcid = gModem.Ds.Rcid;
-
     KIRQL irql;
-    KeAcquireSpinLock(&gModem.RxLock, &irql);
-    snap->QrtrTxPackets = gModem.QrtrTxPackets;
-    snap->QrtrRxPackets = gModem.QrtrRxPackets;
-    snap->QrtrRxDropped = gModem.QrtrRxDropped;
-    snap->QrtrRxQueued = gModem.QrtrRxCount;
-    snap->AtTxPackets = gModem.AtTxPackets;
-    snap->AtRxPackets = gModem.AtRxPackets;
-    snap->AtRxQueued = gModem.AtRxCount;
-    KeReleaseSpinLock(&gModem.RxLock, irql);
-
     KeAcquireSpinLock(&gModem.StateLock, &irql);
     snap->ServerCount = min(gModem.ServerCount, QCOM_MODEM_MAX_QRTR_SERVERS);
-    for (ULONG i = 0; i < snap->ServerCount; i++) {
-        snap->Servers[i] = gModem.Servers[i];
-    }
-    RtlCopyMemory(snap->CrashReason, gModem.CrashReason, sizeof(snap->CrashReason));
+    RtlCopyMemory(snap->Servers, gModem.Servers, snap->ServerCount * sizeof(snap->Servers[0]));
     KeReleaseSpinLock(&gModem.StateLock, irql);
-}
-
-static VOID ReadSmemBytes(PUCHAR src, ULONG src_len, UCHAR *dst, ULONG cap) {
-    if (!src || !src_len) return;
-    ULONG n = min(src_len, cap);
-    for (ULONG i = 0; i < n; i++) dst[i] = READ_REGISTER_UCHAR(src + i);
-}
-
-VOID QcomModemDumpSmem(QCOM_MODEM_SMEM_DUMP *dump) {
-    RtlZeroMemory(dump, sizeof(*dump));
-    dump->Size = sizeof(*dump);
-    if (!gModem.Smem) return;
-    if (!gModem.Partition) {
-        ULONG toc = QCOM_SMEM_SIZE - 0x1000u;
-        if (Rd32(gModem.Smem, toc) == QCOM_SMEM_TOC_MAGIC) {
-            ULONG count = Rd32(gModem.Smem, toc + 8u);
-            for (ULONG i = 0; i < count && i < 64u; i++) {
-                ULONG entry = toc + 32u + i * 48u;
-                USHORT h0 = Rd16(gModem.Smem, entry + 12u);
-                USHORT h1 = Rd16(gModem.Smem, entry + 14u);
-                if ((h0 == QCOM_MPSS_LOCAL_PID && h1 == QCOM_MPSS_REMOTE_PID) ||
-                    (h0 == QCOM_MPSS_REMOTE_PID && h1 == QCOM_MPSS_LOCAL_PID)) {
-                    gModem.Partition = Rd32(gModem.Smem, entry);
-                    gModem.PartitionSize = Rd32(gModem.Smem, entry + 4u);
-                    gModem.Cacheline = Rd32(gModem.Smem, entry + 16u);
-                }
-            }
-        }
-    }
-    dump->PartitionOff = gModem.Partition;
-    dump->PartitionSize = gModem.PartitionSize;
-    if (!gModem.Partition) return;
-    ULONG l = 0;
-    PUCHAR p;
-    p = SmemFind(QCOM_GLINK_DESC_ITEM, &l); dump->DescLen = l; ReadSmemBytes(p, l, dump->Desc, sizeof(dump->Desc));
-    l = 0; p = SmemFind(QCOM_GLINK_TX_ITEM, &l); dump->TxLen = l; ReadSmemBytes(p, l, dump->TxHead, sizeof(dump->TxHead));
-    l = 0; p = SmemFind(QCOM_GLINK_RX_ITEM, &l); dump->RxLen = l; ReadSmemBytes(p, l, dump->RxHead, sizeof(dump->RxHead));
-    l = 0; p = SmemFind(QCOM_MPSS_SMP2P_IN_ITEM, &l); dump->Smp2pInLen = l; ReadSmemBytes(p, l, dump->Smp2pIn, sizeof(dump->Smp2pIn));
-    l = 0; p = SmemFind(QCOM_MPSS_SMP2P_OUT_ITEM, &l); dump->Smp2pOutLen = l; ReadSmemBytes(p, l, dump->Smp2pOut, sizeof(dump->Smp2pOut));
 }
 
 NTSTATUS QcomModemQrtrSend(const UCHAR *data, ULONG len) {
@@ -1134,7 +962,7 @@ NTSTATUS QcomModemQrtrSend(const UCHAR *data, ULONG len) {
         if (st != STATUS_DEVICE_BUSY) break;
         QcomModemTransportWake();
         LARGE_INTEGER delay;
-        delay.QuadPart = -100000LL;  
+        delay.QuadPart = -100000LL;
         KeDelayExecutionThread(KernelMode, FALSE, &delay);
     }
     if (NT_SUCCESS(st)) {
@@ -1179,51 +1007,6 @@ NTSTATUS QcomModemQrtrRecv(ULONG timeout_ms, ULONG filter_port, QCOM_MODEM_QRTR_
             LARGE_INTEGER wait;
             wait.QuadPart = -(LONGLONG)min(timeout_ms, 5000u) * 10000LL;
             NTSTATUS wst = KeWaitForSingleObject(evt, Executive, KernelMode, FALSE, &wait);
-            if (wst == STATUS_TIMEOUT) return STATUS_TIMEOUT;
-        } else {
-            break;
-        }
-    }
-    return STATUS_TIMEOUT;
-}
-
-NTSTATUS QcomModemAtSend(const UCHAR *data, ULONG len) {
-    if (!gModem.Initialized) return STATUS_DEVICE_NOT_READY;
-    NTSTATUS st = GlinkChanSend(&gModem.Ds, data, len);
-    if (NT_SUCCESS(st)) {
-        KIRQL irql;
-        KeAcquireSpinLock(&gModem.RxLock, &irql);
-        gModem.AtTxPackets++;
-        KeReleaseSpinLock(&gModem.RxLock, irql);
-        QcomModemTransportWake();
-    }
-    return st;
-}
-
-NTSTATUS QcomModemAtRecv(ULONG timeout_ms, QCOM_MODEM_AT_RX_REP *rep) {
-    RtlZeroMemory(rep, sizeof(*rep));
-    if (!gModem.Initialized) return STATUS_DEVICE_NOT_READY;
-    for (ULONG pass = 0; pass < 2u; pass++) {
-        KIRQL irql;
-        KeAcquireSpinLock(&gModem.RxLock, &irql);
-        if (gModem.AtRxRing && gModem.AtRxCount > 0) {
-            AT_RX_SLOT *slot = &gModem.AtRxRing[gModem.AtRxHead];
-            rep->Bytes = slot->Length;
-            RtlCopyMemory(rep->Data, slot->Data, slot->Length);
-            gModem.AtRxHead = (gModem.AtRxHead + 1u) % MODEM_AT_RX_SLOTS;
-            gModem.AtRxCount--;
-            rep->Remaining = gModem.AtRxCount;
-            rep->RxPackets = gModem.AtRxPackets;
-            KeReleaseSpinLock(&gModem.RxLock, irql);
-            return STATUS_SUCCESS;
-        }
-        rep->RxPackets = gModem.AtRxPackets;
-        KeReleaseSpinLock(&gModem.RxLock, irql);
-
-        if (pass == 0 && timeout_ms > 0 && !gModem.Stopping) {
-            LARGE_INTEGER wait;
-            wait.QuadPart = -(LONGLONG)min(timeout_ms, 5000u) * 10000LL;
-            NTSTATUS wst = KeWaitForSingleObject(&gModem.AtRxEvent, Executive, KernelMode, FALSE, &wait);
             if (wst == STATUS_TIMEOUT) return STATUS_TIMEOUT;
         } else {
             break;

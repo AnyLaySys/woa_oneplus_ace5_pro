@@ -1,13 +1,12 @@
 #include "modem.h"
 #include "../qcom-smmu/client.h"
+#include "dma-map.h"
 
-#define IPA_REG_FLAVOR_0                    0x00000000u
 #define IPA_REG_COMP_CFG                    0x00000048u
 #define IPA_REG_ROUTE                       0x00000054u
 #define IPA_REG_SHARED_MEM_SIZE             0x0000005Cu
 #define IPA_REG_QSB_MAX_WRITES              0x00000070u
 #define IPA_REG_QSB_MAX_READS               0x00000074u
-#define IPA_REG_FILT_ROUT_CACHE_FLUSH       0x00000404u
 #define IPA_REG_LOCAL_PKT_PROC_CNTXT        0x00000478u
 #define IPA_REG_IDLE_INDICATION_CFG         0x000004A8u
 #define IPA_REG_QTIME_TIMESTAMP_CFG         0x000004ACu
@@ -37,6 +36,9 @@
 #define IPA_REG_IRQ_STTS                    0x0000C008u
 #define IPA_REG_IRQ_EN                      0x0000C00Cu
 #define IPA_REG_IRQ_CLR                     0x0000C010u
+#define IPA_REG_FATAL_ADDR                  0x0000C020u
+#define IPA_REG_FATAL_ADDR_MSB              0x0000C024u
+#define IPA_REG_FATAL_STTS                  0x0000C144u
 
 #define GSI_REG_INTER_EE_CH_IRQ_MSK         0x0000C01Cu
 #define GSI_REG_INTER_EE_EV_IRQ_MSK         0x0000C028u
@@ -65,19 +67,14 @@
 #define GSI_REG_STATUS                      0x00025000u
 #define GSI_REG_CH_CMD                      0x00025008u
 #define GSI_REG_EV_CMD                      0x00025010u
-#define GSI_REG_HW_PARAM_2                  0x00025040u
-#define GSI_REG_HW_PARAM_4                  0x00025050u
 #define GSI_REG_TYPE_IRQ_MSK                0x00025088u
 #define GSI_REG_SRC_CH_IRQ_MSK              0x00025094u
 #define GSI_REG_SRC_CH_IRQ_CLR              0x00025098u
 #define GSI_REG_SRC_EV_IRQ_MSK              0x000250A0u
 #define GSI_REG_SRC_EV_IRQ_CLR              0x000250A4u
 #define GSI_REG_SRC_IEOB_IRQ_MSK            0x000250ACu
-#define GSI_REG_SRC_IEOB_IRQ_CLR            0x000250B0u
 #define GSI_REG_GLOB_IRQ_EN                 0x00025204u
-#define GSI_REG_GLOB_IRQ_CLR                0x00025208u
 #define GSI_REG_GSI_IRQ_EN                  0x00025210u
-#define GSI_REG_GSI_IRQ_CLR                 0x00025214u
 #define GSI_REG_INTSET                      0x00025220u
 #define GSI_REG_ERROR_LOG                   0x00025240u
 #define GSI_REG_ERROR_LOG_CLR               0x00025244u
@@ -110,8 +107,8 @@
 #define IPA_LAN_RX_BUFS                     16u
 #define IPA_MODEM_RX_BUFS                   128u
 #define IPA_MODEM_TX_BUFS                   128u
-#define IPA_RX_BUF_SIZE                     QCOM_MODEM_MAX_IPA_RX  
-#define IPA_TX_BUF_SIZE                     QCOM_MODEM_MAX_IPA_TX  
+#define IPA_RX_BUF_SIZE                     QCOM_MODEM_MAX_IPA_RX
+#define IPA_TX_BUF_SIZE                     QCOM_MODEM_MAX_IPA_TX
 #define IPA_RX_QUEUE_SLOTS                  256u
 
 #define GSI_CH_TYPE_GPI                     2u
@@ -192,6 +189,8 @@ typedef struct {
     ULONG TlvCount;
     BOOLEAN TowardIpa;
     BOOLEAN IsCommand;
+    BOOLEAN ChannelOwned;
+    BOOLEAN EventOwned;
     GSI_TRE *TreVirt;
     ULONGLONG TrePhys;
     ULONG TreIdx;
@@ -218,14 +217,14 @@ static struct {
 
     BOOLEAN Started;
     BOOLEAN DataEnabled;
-    ULONG LastStep;
     NTSTATUS LastStatus;
-    LONG LastScmRet;
     ULONG SmmuReady;
     ULONG SmmuReason;
     ULONG SmmuS2cr;
+    ULONG SmmuDomain;
+    IPA_DMA_MAP DmaMap;
+    BOOLEAN Quarantined;
     ULONG Ip0Vote;
-    ULONG LastIpaIrqStts;
     ULONG MemOffset;
     ULONG MemSize;
     ULONGLONG Smem497Phys;
@@ -286,7 +285,7 @@ static VOID IpaSleepMs(ULONG ms) {
 }
 
 static PUCHAR IpaAllocDma(ULONG bytes, ULONGLONG *phys_out) {
-    PHYSICAL_ADDRESS low = { .QuadPart = 0 };
+    PHYSICAL_ADDRESS low = { .QuadPart = 0x80000000ULL };
     PHYSICAL_ADDRESS high = { .QuadPart = 0xFFFFFFFFULL };
     PHYSICAL_ADDRESS boundary = { .QuadPart = 0 };
     PUCHAR p = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(bytes, low, high, boundary, MmNonCached);
@@ -294,6 +293,11 @@ static PUCHAR IpaAllocDma(ULONG bytes, ULONGLONG *phys_out) {
     RtlZeroMemory(p, bytes);
     KeMemoryBarrier();
     *phys_out = (ULONGLONG)MmGetPhysicalAddress(p).QuadPart;
+    if (gIpa.SmmuDomain || !IpaDmaMapRange(&gIpa.DmaMap, *phys_out, bytes)) {
+        MmFreeContiguousMemorySpecifyCache(p, bytes, MmNonCached);
+        *phys_out = 0;
+        return NULL;
+    }
     return p;
 }
 
@@ -317,12 +321,42 @@ static VOID IpaEnsureLocks(VOID) {
 static NTSTATUS EnsureIpaSmmuMapped(VOID) {
     if(gIpa.SmmuReady)return STATUS_SUCCESS;
     const QCOM_SMMU_STREAM streams[]={{QCOM_IPA_SMMU_SID_0,0},{QCOM_IPA_SMMU_SID_1,0}};
-    QCOM_SMMU_REPLY reply;NTSTATUS status=QcomSmmuRoute(' API',2,streams,&reply);
+    QCOM_SMMU_REPLY reply;
+    KeMemoryBarrier();
+    NTSTATUS status=QcomSmmuCreate(' API',gIpa.DmaMap.physical,2,streams,&reply);
+
+    gIpa.SmmuDomain=reply.domain;
     gIpa.SmmuReason=NT_SUCCESS(status)?0:11;
     if(NT_SUCCESS(status)){gIpa.SmmuS2cr=reply.control;gIpa.SmmuReady=1;}
     return status;
 }
 
+static NTSTATUS IpaAllocateBuffers(VOID) {
+    PHYSICAL_ADDRESS low = { .QuadPart = 0x80000000ULL };
+    PHYSICAL_ADDRESS high = { .QuadPart = 0xFFFFFFFFULL }, boundary = { 0 };
+    ULONG table_bytes = IPA_DMA_TABLE_PAGES * PAGE_SIZE;
+    gIpa.DmaMap.tables = MmAllocateContiguousMemorySpecifyCache(table_bytes, low, high, boundary, MmNonCached);
+    if (!gIpa.DmaMap.tables) return STATUS_INSUFFICIENT_RESOURCES;
+    RtlZeroMemory(gIpa.DmaMap.tables, table_bytes);
+    gIpa.DmaMap.physical = (ULONGLONG)MmGetPhysicalAddress(gIpa.DmaMap.tables).QuadPart;
+    gIpa.DmaMap.count = 0;
+    gIpa.ZeroVirt = IpaAllocDma(PAGE_SIZE, &gIpa.ZeroPhys);
+    gIpa.TableVirt = IpaAllocDma(PAGE_SIZE, &gIpa.TablePhys);
+    gIpa.CmdPayloadVirt = IpaAllocDma(PAGE_SIZE, &gIpa.CmdPayloadPhys);
+    gIpa.LanRxPoolVirt = IpaAllocDma(IPA_LAN_RX_BUFS * IPA_RX_BUF_SIZE, &gIpa.LanRxPoolPhys);
+    gIpa.ModemRxPoolVirt = IpaAllocDma(IPA_MODEM_RX_BUFS * IPA_RX_BUF_SIZE, &gIpa.ModemRxPoolPhys);
+    gIpa.ModemTxPoolVirt = IpaAllocDma(IPA_MODEM_TX_BUFS * IPA_TX_BUF_SIZE, &gIpa.ModemTxPoolPhys);
+    IPA_GSI_CHAN *channels[] = { &gIpa.ChCmdTx, &gIpa.ChLanRx, &gIpa.ChModemTx, &gIpa.ChModemRx };
+    for (ULONG i = 0; i < RTL_NUMBER_OF(channels); i++) {
+        channels[i]->TreVirt = (GSI_TRE *)IpaAllocDma(IPA_RING_BYTES, &channels[i]->TrePhys);
+        channels[i]->EvVirt = (GSI_EVENT *)IpaAllocDma(IPA_RING_BYTES, &channels[i]->EvPhys);
+        if (!channels[i]->TreVirt || !channels[i]->EvVirt) return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    gIpa.RxQueue = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(IPA_RX_QSLOT) * IPA_RX_QUEUE_SLOTS, 'IpaD');
+    if (!gIpa.ZeroVirt || !gIpa.TableVirt || !gIpa.CmdPayloadVirt || !gIpa.LanRxPoolVirt ||
+        !gIpa.ModemRxPoolVirt || !gIpa.ModemTxPoolVirt || !gIpa.RxQueue) return STATUS_INSUFFICIENT_RESOURCES;
+    return STATUS_SUCCESS;
+}
 
 static ULONG GsiEvState(ULONG ev) {
     return (IpaRd32(gIpa.Gsi, GSI_REG_EV_CNTXT_0(ev)) >> 20) & 0xFu;
@@ -367,7 +401,6 @@ static NTSTATUS GsiChCmdWait(ULONG ch, ULONG op, ULONG want_state) {
 
 static NTSTATUS GsiSetupChannel(IPA_GSI_CHAN *c, ULONG ch_id, ULONG ev_id, ULONG ep_id,
                                 ULONG tlv_count, BOOLEAN toward_ipa, BOOLEAN is_cmd) {
-    RtlZeroMemory(c, sizeof(*c));
     c->ChId = ch_id;
     c->EvId = ev_id;
     c->EpId = ep_id;
@@ -375,25 +408,21 @@ static NTSTATUS GsiSetupChannel(IPA_GSI_CHAN *c, ULONG ch_id, ULONG ev_id, ULONG
     c->TowardIpa = toward_ipa;
     c->IsCommand = is_cmd;
 
-    c->TreVirt = (GSI_TRE *)IpaAllocDma(IPA_RING_BYTES, &c->TrePhys);
-    c->EvVirt  = (GSI_EVENT *)IpaAllocDma(IPA_RING_BYTES, &c->EvPhys);
     if (!c->TreVirt || !c->EvVirt) return STATUS_INSUFFICIENT_RESOURCES;
 
     ULONG ev_st = GsiEvState(ev_id);
     if (ev_st == GSI_STATE_NOT_ALLOC) {
+        c->EventOwned = TRUE;
         NTSTATUS st = GsiEvCmdWait(ev_id, GSI_OP_ALLOC, GSI_STATE_ALLOC);
         if (!NT_SUCCESS(st)) return st;
-    } else if (ev_st != GSI_STATE_ALLOC) {
-        NTSTATUS st = GsiEvCmdWait(ev_id, GSI_OP_RESET, GSI_STATE_ALLOC);
-        if (!NT_SUCCESS(st)) return st;
-    }
+    } else return STATUS_DEVICE_BUSY;
 
     IpaWr32(gIpa.Gsi, GSI_REG_EV_CNTXT_0(ev_id),
             GSI_CH_TYPE_GPI | (1u << 7) | (IPA_RING_ELEM_SIZE << 24));
     IpaWr32(gIpa.Gsi, GSI_REG_EV_CNTXT_1(ev_id), IPA_RING_BYTES);
     IpaWr32(gIpa.Gsi, GSI_REG_EV_CNTXT_2(ev_id), (ULONG)c->EvPhys);
     IpaWr32(gIpa.Gsi, GSI_REG_EV_CNTXT_3(ev_id), (ULONG)(c->EvPhys >> 32));
-     
+
     IpaWr32(gIpa.Gsi, GSI_REG_EV_CNTXT_8(ev_id), 32u | (1u << 16));
     IpaWr32(gIpa.Gsi, GSI_REG_EV_CNTXT_9(ev_id), 0u);
     IpaWr32(gIpa.Gsi, GSI_REG_EV_CNTXT_10(ev_id), 0u);
@@ -404,29 +433,21 @@ static NTSTATUS GsiSetupChannel(IPA_GSI_CHAN *c, ULONG ch_id, ULONG ev_id, ULONG
 
     ULONG ch_st = GsiChState(ch_id);
     if (ch_st == GSI_STATE_NOT_ALLOC) {
+        c->ChannelOwned = TRUE;
         NTSTATUS st = GsiChCmdWait(ch_id, GSI_OP_ALLOC, GSI_STATE_ALLOC);
         if (!NT_SUCCESS(st)) return st;
-    } else if (ch_st == GSI_STATE_STARTED) {
-        (VOID)GsiChCmdWait(ch_id, GSI_OP_STOP, GSI_STATE_STOPPED);
-        IpaSleepMs(2);
-        NTSTATUS st = GsiChCmdWait(ch_id, GSI_OP_RESET, GSI_STATE_ALLOC);
-        if (!NT_SUCCESS(st)) return st;
-    } else if (ch_st != GSI_STATE_ALLOC) {
-        IpaSleepMs(2);
-        NTSTATUS st = GsiChCmdWait(ch_id, GSI_OP_RESET, GSI_STATE_ALLOC);
-        if (!NT_SUCCESS(st)) return st;
-    }
+    } else return STATUS_DEVICE_BUSY;
 
     ULONG c0 = GSI_CH_TYPE_GPI | (toward_ipa ? (1u << 7) : 0u) | (IPA_RING_ELEM_SIZE << 24);
     IpaWr32(gIpa.Gsi, GSI_REG_CH_CNTXT_0(ch_id), c0);
-     
+
     IpaWr32(gIpa.Gsi, GSI_REG_CH_CNTXT_1(ch_id), IPA_RING_BYTES | ((ev_id & 0xFFu) << 24));
     IpaWr32(gIpa.Gsi, GSI_REG_CH_CNTXT_2(ch_id), (ULONG)c->TrePhys);
     IpaWr32(gIpa.Gsi, GSI_REG_CH_CNTXT_3(ch_id), (ULONG)(c->TrePhys >> 32));
 
-    ULONG qos = (1u << 24);  
+    ULONG qos = (1u << 24);
     if (is_cmd) qos |= 0xFu;
-    else qos |= (1u << 10);  
+    else qos |= (1u << 10);
     IpaWr32(gIpa.Gsi, GSI_REG_CH_QOS(ch_id), qos);
 
     IpaWr32(gIpa.Gsi, GSI_REG_CH_SCRATCH_0(ch_id), 0u);
@@ -469,29 +490,29 @@ typedef struct {
 } IPA_MEM_REGION;
 
 static const IPA_MEM_REGION kSm8750Mem[] = {
-    { 0x0000u, 0x1000u, 0u },  
-    { 0x1000u, 0x0080u, 0u },  
-    { 0x1080u, 0x0200u, 0u },  
-    { 0x1288u, 0x0078u, 2u },  
-    { 0x1308u, 0x0078u, 2u },  
-    { 0x1388u, 0x0078u, 2u },  
-    { 0x1408u, 0x0078u, 2u },  
-    { 0x1488u, 0x0098u, 2u },  
-    { 0x1528u, 0x0098u, 2u },  
-    { 0x15C8u, 0x0098u, 2u },  
-    { 0x1668u, 0x0098u, 2u },  
-    { 0x1708u, 0x0240u, 2u },  
-    { 0x1948u, 0x01E0u, 0u },  
-    { 0x1B40u, 0x0B20u, 2u },  
-    { 0x2660u, 0x0200u, 0u },  
-    { 0x2868u, 0x0060u, 2u },  
-    { 0x28C8u, 0x0048u, 0u },  
-    { 0x2910u, 0x03C0u, 0u },  
-    { 0x2CD0u, 0x0C40u, 0u },  
-    { 0x3910u, 0x0020u, 0u },  
-    { 0x3938u, 0x0D48u, 2u },  
-    { 0x4680u, 0x0900u, 0u },  
-    { 0x4F88u, 0x0050u, 2u },  
+    { 0x0000u, 0x1000u, 0u },
+    { 0x1000u, 0x0080u, 0u },
+    { 0x1080u, 0x0200u, 0u },
+    { 0x1288u, 0x0078u, 2u },
+    { 0x1308u, 0x0078u, 2u },
+    { 0x1388u, 0x0078u, 2u },
+    { 0x1408u, 0x0078u, 2u },
+    { 0x1488u, 0x0098u, 2u },
+    { 0x1528u, 0x0098u, 2u },
+    { 0x15C8u, 0x0098u, 2u },
+    { 0x1668u, 0x0098u, 2u },
+    { 0x1708u, 0x0240u, 2u },
+    { 0x1948u, 0x01E0u, 0u },
+    { 0x1B40u, 0x0B20u, 2u },
+    { 0x2660u, 0x0200u, 0u },
+    { 0x2868u, 0x0060u, 2u },
+    { 0x28C8u, 0x0048u, 0u },
+    { 0x2910u, 0x03C0u, 0u },
+    { 0x2CD0u, 0x0C40u, 0u },
+    { 0x3910u, 0x0020u, 0u },
+    { 0x3938u, 0x0D48u, 2u },
+    { 0x4680u, 0x0900u, 0u },
+    { 0x4F88u, 0x0050u, 2u },
 };
 
 static ULONG PackRsrcLimits(ULONG xmin, ULONG xmax, ULONG ymin, ULONG ymax) {
@@ -499,7 +520,7 @@ static ULONG PackRsrcLimits(ULONG xmin, ULONG xmax, ULONG ymin, ULONG ymax) {
 }
 
 static VOID IpaConfigureResources(VOID) {
-     
+
     static const ULONG kSrc[5][3] = {
               { (3u | (9u << 8) | (4u << 16) | (10u << 24)), 0u, (1u | (63u << 8) | (0u << 16) | (63u << 24)) },
                 { (9u | (9u << 8) | (12u << 16) | (12u << 24)), 0u, (10u | (10u << 8)) },
@@ -530,7 +551,7 @@ static VOID IpaConfigureResources(VOID) {
 }
 
 static VOID IpaConfigureHardware(VOID) {
-     
+
     ULONG comp = IpaRd32(gIpa.Reg, IPA_REG_COMP_CFG);
     comp |= (1u << 7) | (1u << 8);
     IpaWr32(gIpa.Reg, IPA_REG_COMP_CFG, comp);
@@ -570,7 +591,7 @@ static VOID IpaConfigureHardware(VOID) {
 }
 
 static VOID IpaProgramEndpoints(VOID) {
-     
+
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_CFG(IPA_EP_AP_CMD_TX), 0u);
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_NAT(IPA_EP_AP_CMD_TX), 0u);
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_HDR(IPA_EP_AP_CMD_TX), 0u);
@@ -595,12 +616,12 @@ static VOID IpaProgramEndpoints(VOID) {
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_CFG(IPA_EP_AP_MODEM_TX), (1u << 1) | (1u << 3));
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_NAT(IPA_EP_AP_MODEM_TX), 0u);
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_HDR(IPA_EP_AP_MODEM_TX), 8u | (1u << 6));
-    IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_HDR_EXT(IPA_EP_AP_MODEM_TX), 1u);  
-    IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_MODE(IPA_EP_AP_MODEM_TX), 0u);  
-    IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_AGGR(IPA_EP_AP_MODEM_TX), 0u);  
+    IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_HDR_EXT(IPA_EP_AP_MODEM_TX), 1u);
+    IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_MODE(IPA_EP_AP_MODEM_TX), 0u);
+    IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_AGGR(IPA_EP_AP_MODEM_TX), 0u);
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_DEAGGR(IPA_EP_AP_MODEM_TX), 0u);
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_RSRC_GRP(IPA_EP_AP_MODEM_TX), 0u);
-    IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_SEQ(IPA_EP_AP_MODEM_TX), 0x04u);  
+    IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_SEQ(IPA_EP_AP_MODEM_TX), 0x04u);
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_STATUS(IPA_EP_AP_MODEM_TX), 1u | (IPA_EP_MODEM_AP_RX << 1));
 
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_CFG(IPA_EP_AP_MODEM_RX), (1u << 1));
@@ -612,12 +633,12 @@ static VOID IpaProgramEndpoints(VOID) {
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_AGGR(IPA_EP_AP_MODEM_RX),
             1u | (4u << 2) | (7u << 5) | (2u << 12) | (1u << 23));
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_HOLB_EN(IPA_EP_AP_MODEM_RX), 0u);
-    IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_RSRC_GRP(IPA_EP_AP_MODEM_RX), 1u);  
+    IpaWr32(gIpa.Reg, IPA_REG_ENDP_INIT_RSRC_GRP(IPA_EP_AP_MODEM_RX), 1u);
     IpaWr32(gIpa.Reg, IPA_REG_ENDP_STATUS(IPA_EP_AP_MODEM_RX), 0u);
 }
 
 static NTSTATUS IpaMemAndTablesSetup(VOID) {
-     
+
     PUCHAR pbase = gIpa.CmdPayloadVirt;
     ULONGLONG pphys = gIpa.CmdPayloadPhys;
     RtlZeroMemory(pbase, PAGE_SIZE);
@@ -629,9 +650,9 @@ static NTSTATUS IpaMemAndTablesSetup(VOID) {
     hdr->Flags = (hdr_sz & 0xFFFu) | ((hdr_off & 0xFFFFu) << 12);
 
     static const struct { ULONG Off; USHORT Sz; } kZeroRegs[3] = {
-        { 0x1B40u, 0x0B20u },  
-        { 0x2660u, 0x0200u },  
-        { 0x3938u, 0x0D48u },  
+        { 0x1B40u, 0x0B20u },
+        { 0x2660u, 0x0200u },
+        { 0x3938u, 0x0D48u },
     };
     GsiPushCmdTre(&gIpa.ChCmdTx, pphys + 0u, IPA_CMD_HDR_INIT_LOCAL, FALSE);
     for (ULONG i = 0; i < 3u; i++) {
@@ -640,7 +661,7 @@ static NTSTATUS IpaMemAndTablesSetup(VOID) {
         dma->ClearAfterRead = 0u;
         dma->Size = kZeroRegs[i].Sz;
         dma->LocalAddr = (USHORT)(gIpa.MemOffset + kZeroRegs[i].Off);
-        dma->Flags = 0u;  
+        dma->Flags = 0u;
         dma->SystemAddr = gIpa.ZeroPhys;
         GsiPushCmdTre(&gIpa.ChCmdTx, pphys + slot_off, IPA_CMD_DMA_SHARED_MEM, i == 2u);
     }
@@ -650,8 +671,8 @@ static NTSTATUS IpaMemAndTablesSetup(VOID) {
     IpaWr32(gIpa.Reg, IPA_REG_LOCAL_PKT_PROC_CNTXT, (gIpa.MemOffset + 0x1B40u) & 0x3FFFFu);
 
     ULONGLONG *tbl = (ULONGLONG *)gIpa.TableVirt;
-    tbl[0] = 0ULL;                     
-    tbl[1] = IPA_FILTERED_BITMAP;      
+    tbl[0] = 0ULL;
+    tbl[1] = IPA_FILTERED_BITMAP;
     for (ULONG i = 0; i < 24u; i++) tbl[2u + i] = gIpa.TablePhys;
     KeMemoryBarrier();
 
@@ -678,7 +699,7 @@ static NTSTATUS IpaMemAndTablesSetup(VOID) {
         slot++;
 
         if (i >= 2u) {
-             
+
             ULONG z1 = slot * 64u;
             IPA_CMD_DMA_MEM *d1 = (IPA_CMD_DMA_MEM *)(pbase + z1);
             d1->Size = 0x58u;
@@ -780,7 +801,7 @@ static ULONG IpaPollModemTxCompletions(VOID) {
 
 static VOID IpaPollThreadFn(PVOID ctx) {
     UNREFERENCED_PARAMETER(ctx);
-    KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
+    KeSetPriorityThread(KeGetCurrentThread(), 8);
 
     ULONGLONG last_active = 0ULL;
     ULONG burst_spins = 0u;
@@ -789,9 +810,19 @@ static VOID IpaPollThreadFn(PVOID ctx) {
         ULONG work = 0u;
         if (gIpa.Started && gIpa.Gsi) {
             if (gIpa.Reg) {
+                ULONG fatal = IpaRd32(gIpa.Reg, IPA_REG_FATAL_STTS);
+                if (fatal & 0x7Fu) {
+                    ULONGLONG address = IpaRd32(gIpa.Reg, IPA_REG_FATAL_ADDR) |
+                        ((ULONGLONG)IpaRd32(gIpa.Reg, IPA_REG_FATAL_ADDR_MSB) << 32);
+                    gIpa.LastStatus = STATUS_DEVICE_HARDWARE_ERROR;
+                    gIpa.Quarantined = TRUE;
+                    gIpa.DataEnabled = FALSE;
+                    gIpa.Started = FALSE;
+
+                    break;
+                }
                 ULONG irq_stts = IpaRd32(gIpa.Reg, IPA_REG_IRQ_STTS);
                 if (irq_stts) {
-                    gIpa.LastIpaIrqStts |= irq_stts;
                     IpaWr32(gIpa.Reg, IPA_REG_IRQ_CLR, irq_stts);
                 }
             }
@@ -807,8 +838,7 @@ static VOID IpaPollThreadFn(PVOID ctx) {
             stall_spins = 0u;
             burst_spins++;
             if ((burst_spins & 31u) == 0u) {
-                LARGE_INTEGER zero = { .QuadPart = 0 };
-                KeDelayExecutionThread(KernelMode, FALSE, &zero);
+                IpaSleepMs(1);
             }
             continue;
         }
@@ -816,7 +846,7 @@ static VOID IpaPollThreadFn(PVOID ctx) {
         burst_spins = 0u;
         if (gIpa.DataEnabled && last_active != 0ULL) {
             ULONGLONG now = KeQueryInterruptTime();
-             
+
             if (now >= last_active && (now - last_active) < 40000ULL) {
                 KeStallExecutionProcessor(50);
                 stall_spins++;
@@ -830,7 +860,7 @@ static VOID IpaPollThreadFn(PVOID ctx) {
         stall_spins = 0u;
 
         LARGE_INTEGER timeout;
-        timeout.QuadPart = gIpa.DataEnabled ? -10000LL : -200000LL;  
+        timeout.QuadPart = gIpa.DataEnabled ? -10000LL : -200000LL;
         KeWaitForSingleObject(&gIpa.WakeEvent, Executive, KernelMode, FALSE, &timeout);
     }
     PsTerminateSystemThread(STATUS_SUCCESS);
@@ -841,56 +871,20 @@ VOID QcomIpaSetDevice(WDFDEVICE device) {
 }
 
 VOID QcomIpaGetStatus(QCOM_MODEM_IPA_STATUS *out) {
-    RtlZeroMemory(out, sizeof(*out));
-    out->Size = sizeof(*out);
     out->Started = gIpa.Started ? 1u : 0u;
     out->DataEnabled = gIpa.DataEnabled ? 1u : 0u;
-    out->Step = gIpa.LastStep;
     out->NtStatus = (dm_i32)gIpa.LastStatus;
-    out->ScmRet = (dm_i32)gIpa.LastScmRet;
-    out->SmmuReady = gIpa.SmmuReady;
-    out->SmmuReason = gIpa.SmmuReason;
-    out->SmmuS2cr = gIpa.SmmuS2cr;
-    out->Ip0Vote = gIpa.Ip0Vote;
     out->MemOffset = gIpa.MemOffset;
-    out->MemSize = gIpa.MemSize;
-    out->Smem497Phys = gIpa.Smem497Phys;
-    out->TxPackets = gIpa.TxPackets;
-    out->TxCompleted = gIpa.TxCompleted;
-    out->RxPackets = gIpa.RxPackets;
-    out->RxDropped = gIpa.RxDropped;
-    out->RxQueued = gIpa.RxCount;
-    out->LanRxPackets = gIpa.LanRxPackets;
-
-    if (gIpa.Reg) {
-        out->HwFlavor0 = IpaRd32(gIpa.Reg, IPA_REG_FLAVOR_0);
-        out->IpaIrqStts = gIpa.LastIpaIrqStts | IpaRd32(gIpa.Reg, IPA_REG_IRQ_STTS);
-    }
-    if (gIpa.Sram) {
-        ULONG uc_base = gIpa.MemOffset + 0x1000u;
-        if (uc_base + 0x28u <= QCOM_IPA_MEM_SIZE) {
-            out->UcRespWord  = IpaRd32(gIpa.Sram, uc_base + 0x0Cu);
-            out->UcEventWord = IpaRd32(gIpa.Sram, uc_base + 0x14u);
-            out->UcStateWord = IpaRd32(gIpa.Sram, uc_base + 0x20u);
-            out->UcVerWord   = IpaRd32(gIpa.Sram, uc_base + 0x24u);
-        }
-    }
-    if (gIpa.Gsi) {
-        out->GsiStatus = IpaRd32(gIpa.Gsi, GSI_REG_STATUS);
-        out->HwParam2 = IpaRd32(gIpa.Gsi, GSI_REG_HW_PARAM_2);
-        out->HwParam4 = IpaRd32(gIpa.Gsi, GSI_REG_HW_PARAM_4);
-        out->ChStateCmdTx = GsiChState(IPA_CH_AP_CMD_TX);
-        out->ChStateLanRx = GsiChState(IPA_CH_AP_LAN_RX);
-        out->ChStateModemTx = GsiChState(IPA_CH_AP_MODEM_TX);
-        out->ChStateModemRx = GsiChState(IPA_CH_AP_MODEM_RX);
-        out->GsiErrorLog = IpaRd32(gIpa.Gsi, GSI_REG_ERROR_LOG);
-    }
 }
 
 NTSTATUS QcomIpaStart(QCOM_MODEM_IPA_STATUS *status_out) {
     IpaEnsureLocks();
+    if (gIpa.Quarantined) {
+        gIpa.LastStatus = STATUS_DEVICE_HARDWARE_ERROR;
+        QcomIpaGetStatus(status_out);
+        return STATUS_DEVICE_HARDWARE_ERROR;
+    }
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
-        gIpa.LastStep = 1u;
         gIpa.LastStatus = STATUS_INVALID_LEVEL;
         QcomIpaGetStatus(status_out);
         return STATUS_INVALID_LEVEL;
@@ -905,24 +899,26 @@ NTSTATUS QcomIpaStart(QCOM_MODEM_IPA_STATUS *status_out) {
     }
 
     NTSTATUS st = STATUS_SUCCESS;
-
-    gIpa.LastStep = 1u;
+    st = QcomModemValidateMemory();
+    if (!NT_SUCCESS(st)) goto fail;
     st = QcomModemTransportStart();
     if (!NT_SUCCESS(st)) goto fail;
-
-    gIpa.LastStep = 2u;
-    st = EnsureIpaSmmuMapped();
+    st = IpaAllocateBuffers();
     if (!NT_SUCCESS(st)) goto fail;
-
-    gIpa.LastStep = 3u;
     st = QcomModemSmemAllocItem(QCOM_IPA_SMEM_ITEM, QCOM_IPA_SMEM_SIZE, &gIpa.Smem497Phys);
     if (!NT_SUCCESS(st)) goto fail;
-
-    gIpa.LastStep = 4u;
+    ULONGLONG smem_page = gIpa.Smem497Phys & ~0xFFFULL;
+    ULONG smem_bytes = (ULONG)((gIpa.Smem497Phys - smem_page + QCOM_IPA_SMEM_SIZE + 0xFFFu) & ~0xFFFu);
+    if (!IpaDmaMapRange(&gIpa.DmaMap, smem_page, smem_bytes) ||
+        !IpaDmaMapRange(&gIpa.DmaMap, QCOM_IPA_GSI_MEM_PHYS, QCOM_IPA_GSI_MEM_SIZE) ||
+        !IpaDmaMapRange(&gIpa.DmaMap, QCOM_IPA_MODEM_IMEM_PHYS, QCOM_IPA_MODEM_IMEM_SIZE)) {
+        st = STATUS_INSUFFICIENT_RESOURCES;
+        goto fail;
+    }
+    st = EnsureIpaSmmuMapped();
+    if (!NT_SUCCESS(st)) goto fail;
     st = QcomPasVoteIpaPower(TRUE, &gIpa.Ip0Vote);
     if (!NT_SUCCESS(st)) goto fail;
-
-    gIpa.LastStep = 5u;
     PHYSICAL_ADDRESS pa;
     pa.QuadPart = (LONGLONG)QCOM_IPA_REG_PHYS;
     gIpa.Reg = (PUCHAR)MmMapIoSpaceEx(pa, QCOM_IPA_REG_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
@@ -934,33 +930,12 @@ NTSTATUS QcomIpaStart(QCOM_MODEM_IPA_STATUS *status_out) {
         st = STATUS_INSUFFICIENT_RESOURCES;
         goto fail;
     }
-
-    gIpa.LastStep = 6u;
     IpaConfigureHardware();
     IpaWr32(gIpa.Reg, IPA_REG_IRQ_EN, 0u);
     IpaWr32(gIpa.Reg, IPA_REG_IRQ_CLR, 0xFFFFFFFFu);
-
-    gIpa.LastStep = 7u;
     QCOM_MODEM_BOOT_REPLY pas_rep;
     st = QcomPasBootIpaFws(&pas_rep);
-    gIpa.LastScmRet = pas_rep.ScmRet;
     if (!NT_SUCCESS(st)) goto fail;
-
-    gIpa.LastStep = 8u;
-    gIpa.ZeroVirt       = IpaAllocDma(PAGE_SIZE, &gIpa.ZeroPhys);
-    gIpa.TableVirt      = IpaAllocDma(PAGE_SIZE, &gIpa.TablePhys);
-    gIpa.CmdPayloadVirt = IpaAllocDma(PAGE_SIZE, &gIpa.CmdPayloadPhys);
-    gIpa.LanRxPoolVirt  = IpaAllocDma(IPA_LAN_RX_BUFS * IPA_RX_BUF_SIZE, &gIpa.LanRxPoolPhys);
-    gIpa.ModemRxPoolVirt = IpaAllocDma(IPA_MODEM_RX_BUFS * IPA_RX_BUF_SIZE, &gIpa.ModemRxPoolPhys);
-    gIpa.ModemTxPoolVirt = IpaAllocDma(IPA_MODEM_TX_BUFS * IPA_TX_BUF_SIZE, &gIpa.ModemTxPoolPhys);
-    gIpa.RxQueue = (IPA_RX_QSLOT *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(IPA_RX_QSLOT) * IPA_RX_QUEUE_SLOTS, 'IpaD');
-    if (!gIpa.ZeroVirt || !gIpa.TableVirt || !gIpa.CmdPayloadVirt ||
-        !gIpa.LanRxPoolVirt || !gIpa.ModemRxPoolVirt || !gIpa.ModemTxPoolVirt || !gIpa.RxQueue) {
-        st = STATUS_INSUFFICIENT_RESOURCES;
-        goto fail;
-    }
-
-    gIpa.LastStep = 9u;
     BOOLEAN gsi_en = FALSE;
     for (ULONG w = 0; w < 250u; w++) {
         if ((IpaRd32(gIpa.Gsi, GSI_REG_STATUS) & 1u) != 0u) {
@@ -984,8 +959,6 @@ NTSTATUS QcomIpaStart(QCOM_MODEM_IPA_STATUS *status_out) {
     IpaWr32(gIpa.Gsi, GSI_REG_GSI_IRQ_EN, 0u);
     IpaWr32(gIpa.Gsi, GSI_REG_ERROR_LOG, 0u);
     IpaWr32(gIpa.Gsi, GSI_REG_ERROR_LOG_CLR, 0xFFFFFFFFu);
-
-    gIpa.LastStep = 10u;
     st = GsiSetupChannel(&gIpa.ChCmdTx, IPA_CH_AP_CMD_TX, IPA_EV_AP_CMD_TX, IPA_EP_AP_CMD_TX, 20u, TRUE, TRUE);
     if (!NT_SUCCESS(st)) goto fail;
     st = GsiSetupChannel(&gIpa.ChLanRx, IPA_CH_AP_LAN_RX, IPA_EV_AP_LAN_RX, IPA_EP_AP_LAN_RX, 9u, FALSE, FALSE);
@@ -994,19 +967,11 @@ NTSTATUS QcomIpaStart(QCOM_MODEM_IPA_STATUS *status_out) {
     if (!NT_SUCCESS(st)) goto fail;
     st = GsiSetupChannel(&gIpa.ChModemRx, IPA_CH_AP_MODEM_RX, IPA_EV_AP_MODEM_RX, IPA_EP_AP_MODEM_RX, 9u, FALSE, FALSE);
     if (!NT_SUCCESS(st)) goto fail;
-
-    gIpa.LastStep = 11u;
     IpaProgramEndpoints();
-
-    gIpa.LastStep = 12u;
     st = GsiChCmdWait(IPA_CH_AP_CMD_TX, GSI_OP_START, GSI_STATE_STARTED);
     if (!NT_SUCCESS(st)) goto fail;
-
-    gIpa.LastStep = 13u;
     st = IpaMemAndTablesSetup();
     if (!NT_SUCCESS(st)) goto fail;
-
-    gIpa.LastStep = 14u;
     st = GsiChCmdWait(IPA_CH_AP_LAN_RX, GSI_OP_START, GSI_STATE_STARTED);
     if (!NT_SUCCESS(st)) goto fail;
     for (ULONG i = 0; i < IPA_LAN_RX_BUFS; i++) {
@@ -1016,8 +981,6 @@ NTSTATUS QcomIpaStart(QCOM_MODEM_IPA_STATUS *status_out) {
 
     IpaWr32(gIpa.Reg, IPA_REG_ROUTE,
             IPA_EP_AP_LAN_RX | (IPA_EP_AP_LAN_RX << 8) | (1u << 26) | (1u << 27));
-
-    gIpa.LastStep = 15u;
     InterlockedExchange(&gIpa.Stopping, 0);
     HANDLE th = NULL;
     st = PsCreateSystemThread(&th, THREAD_ALL_ACCESS, NULL, NULL, NULL, IpaPollThreadFn, NULL);
@@ -1026,14 +989,16 @@ NTSTATUS QcomIpaStart(QCOM_MODEM_IPA_STATUS *status_out) {
     ZwClose(th);
 
     gIpa.Started = TRUE;
-    gIpa.LastStep = 100u;
     gIpa.LastStatus = STATUS_SUCCESS;
     InterlockedExchange(&gIpa.Busy, 0);
     QcomIpaGetStatus(status_out);
     return STATUS_SUCCESS;
 
 fail:
+
+    gIpa.Quarantined = TRUE;
     gIpa.LastStatus = st;
+    (VOID)QcomIpaStop();
     InterlockedExchange(&gIpa.Busy, 0);
     QcomIpaGetStatus(status_out);
     return st;
@@ -1050,15 +1015,12 @@ NTSTATUS QcomIpaEnableData(QCOM_MODEM_IPA_STATUS *status_out) {
         QcomIpaGetStatus(status_out);
         return STATUS_SUCCESS;
     }
-
-    gIpa.LastStep = 20u;
     NTSTATUS st = GsiChCmdWait(IPA_CH_AP_MODEM_TX, GSI_OP_START, GSI_STATE_STARTED);
     if (!NT_SUCCESS(st)) {
         gIpa.LastStatus = st;
         QcomIpaGetStatus(status_out);
         return st;
     }
-    gIpa.LastStep = 21u;
     st = GsiChCmdWait(IPA_CH_AP_MODEM_RX, GSI_OP_START, GSI_STATE_STARTED);
     if (!NT_SUCCESS(st)) {
         gIpa.LastStatus = st;
@@ -1072,7 +1034,6 @@ NTSTATUS QcomIpaEnableData(QCOM_MODEM_IPA_STATUS *status_out) {
     GsiChDoorbell(&gIpa.ChModemRx);
 
     gIpa.DataEnabled = TRUE;
-    gIpa.LastStep = 200u;
     gIpa.LastStatus = STATUS_SUCCESS;
     KeSetEvent(&gIpa.WakeEvent, IO_NO_INCREMENT, FALSE);
     QcomIpaGetStatus(status_out);
@@ -1145,10 +1106,48 @@ NTSTATUS QcomIpaRx(ULONG timeout_ms, QCOM_MODEM_IPA_RX_REP *rep) {
     return STATUS_IO_TIMEOUT;
 }
 
-VOID QcomIpaStop(VOID) {
-    if (!gIpa.Started && !gIpa.PollThread && !gIpa.Reg && !gIpa.Sram && !gIpa.Gsi && !gIpa.RxQueue) {
-        return;
+static NTSTATUS IpaQuiesceChannel(IPA_GSI_CHAN *channel) {
+    if (channel->ChannelOwned) {
+        ULONG state = GsiChState(channel->ChId);
+        if (!IpaDmaStateQuiescent(state)) {
+            if (state != GSI_STATE_STARTED && state != 4u) return STATUS_DEVICE_HARDWARE_ERROR;
+            NTSTATUS status = STATUS_IO_TIMEOUT;
+            for (ULONG i = 0; i < 10u; i++) {
+                status = GsiChCmdWait(channel->ChId, GSI_OP_STOP, GSI_STATE_STOPPED);
+                if (NT_SUCCESS(status)) break;
+                state = GsiChState(channel->ChId);
+                if (state != GSI_STATE_STARTED && state != 4u) break;
+            }
+            if (!NT_SUCCESS(status)) return status;
+        }
+        state = GsiChState(channel->ChId);
+        if (!IpaDmaStateQuiescent(state)) return STATUS_DEVICE_HARDWARE_ERROR;
+        if (state != GSI_STATE_NOT_ALLOC) {
+            IpaSleepMs(2);
+            NTSTATUS status = GsiChCmdWait(channel->ChId, GSI_OP_RESET, GSI_STATE_ALLOC);
+            if (!NT_SUCCESS(status)) return status;
+            status = GsiChCmdWait(channel->ChId, GSI_OP_DEALLOC, GSI_STATE_NOT_ALLOC);
+            if (!NT_SUCCESS(status)) return status;
+        }
+        channel->ChannelOwned = FALSE;
     }
+    if (channel->EventOwned) {
+        ULONG state = GsiEvState(channel->EvId);
+        if (state != GSI_STATE_NOT_ALLOC) {
+            if (state != GSI_STATE_ALLOC) return STATUS_DEVICE_HARDWARE_ERROR;
+            NTSTATUS status = GsiEvCmdWait(channel->EvId, GSI_OP_RESET, GSI_STATE_ALLOC);
+            if (!NT_SUCCESS(status)) return status;
+            status = GsiEvCmdWait(channel->EvId, GSI_OP_DEALLOC, GSI_STATE_NOT_ALLOC);
+            if (!NT_SUCCESS(status)) return status;
+        }
+        channel->EventOwned = FALSE;
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS QcomIpaStop(VOID) {
+    if (!gIpa.DmaMap.tables && !gIpa.Started && !gIpa.PollThread &&
+        !gIpa.Reg && !gIpa.Sram && !gIpa.Gsi && !gIpa.RxQueue) return STATUS_SUCCESS;
     InterlockedExchange(&gIpa.Stopping, 1);
     if (gIpa.LockInit) {
         KeSetEvent(&gIpa.WakeEvent, IO_NO_INCREMENT, FALSE);
@@ -1163,10 +1162,28 @@ VOID QcomIpaStop(VOID) {
     gIpa.Started = FALSE;
 
     if (gIpa.Gsi) {
-        if (GsiChState(IPA_CH_AP_MODEM_RX) == GSI_STATE_STARTED) (VOID)GsiChCmdWait(IPA_CH_AP_MODEM_RX, GSI_OP_STOP, GSI_STATE_STOPPED);
-        if (GsiChState(IPA_CH_AP_MODEM_TX) == GSI_STATE_STARTED) (VOID)GsiChCmdWait(IPA_CH_AP_MODEM_TX, GSI_OP_STOP, GSI_STATE_STOPPED);
-        if (GsiChState(IPA_CH_AP_LAN_RX) == GSI_STATE_STARTED)   (VOID)GsiChCmdWait(IPA_CH_AP_LAN_RX, GSI_OP_STOP, GSI_STATE_STOPPED);
-        if (GsiChState(IPA_CH_AP_CMD_TX) == GSI_STATE_STARTED)   (VOID)GsiChCmdWait(IPA_CH_AP_CMD_TX, GSI_OP_STOP, GSI_STATE_STOPPED);
+        IPA_GSI_CHAN *channels[] = { &gIpa.ChModemRx, &gIpa.ChModemTx, &gIpa.ChLanRx, &gIpa.ChCmdTx };
+        for (ULONG i = 0; i < RTL_NUMBER_OF(channels); i++) {
+            NTSTATUS status = IpaQuiesceChannel(channels[i]);
+            if (!NT_SUCCESS(status)) {
+
+                gIpa.Quarantined = TRUE;
+                gIpa.LastStatus = status;
+                return status;
+            }
+        }
+    }
+    if (gIpa.SmmuDomain) {
+        NTSTATUS status = QcomSmmuDomain(' API', gIpa.SmmuDomain, QCOM_SMMU_RELEASE, 0);
+        if (!NT_SUCCESS(status)) {
+            gIpa.Quarantined = TRUE;
+            gIpa.LastStatus = status;
+            return status;
+        }
+        gIpa.SmmuDomain = 0;
+    }
+    gIpa.SmmuReady = 0;
+    if (gIpa.Gsi) {
         MmUnmapIoSpace(gIpa.Gsi, QCOM_IPA_GSI_SIZE);
         gIpa.Gsi = NULL;
     }
@@ -1188,4 +1205,11 @@ VOID QcomIpaStop(VOID) {
     IpaFreeDma(&gIpa.ModemRxPoolVirt, IPA_MODEM_RX_BUFS * IPA_RX_BUF_SIZE);
     IpaFreeDma(&gIpa.ModemTxPoolVirt, IPA_MODEM_TX_BUFS * IPA_TX_BUF_SIZE);
     if (gIpa.RxQueue) { ExFreePoolWithTag(gIpa.RxQueue, 'IpaD'); gIpa.RxQueue = NULL; }
+    if (gIpa.DmaMap.tables) {
+        MmFreeContiguousMemorySpecifyCache(gIpa.DmaMap.tables, IPA_DMA_TABLE_PAGES * PAGE_SIZE, MmNonCached);
+        RtlZeroMemory(&gIpa.DmaMap, sizeof(gIpa.DmaMap));
+    }
+
+    gIpa.Quarantined = TRUE;
+    return STATUS_SUCCESS;
 }

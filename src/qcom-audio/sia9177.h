@@ -5,6 +5,7 @@
 #include "usb.h"
 #include "charge.h"
 #include "volume.h"
+#include "voice.h"
 #include "..\qcom-keys\haptics.h"
 
 #define SIA_PCM_RATE 48000u
@@ -90,6 +91,10 @@ typedef struct _SIA_DEVICE {
     SIA_PCM Stream[2];
     volatile LONG Volume[2],Gain[2],Muted[2];
     volatile LONG MicVolume;
+    volatile LONG VoiceRequested, VoiceApplied;
+    volatile NTSTATUS VoiceStatus;
+    KEVENT VoiceDone;
+    LONGLONG VoiceRetryAt;
 } SIA_DEVICE, *PSIA_DEVICE;
 
 typedef struct _SIA_MIC SIA_MIC, *PSIA_MIC;
@@ -120,6 +125,9 @@ static __inline VOID SiaGprHeader (UCHAR *Packet, ULONG Length, ULONG Source, UL
 extern "C" {
 #endif
 BOOLEAN QcomRpcFast(VOID);
+VOID SiaVoiceInit(PDRIVER_OBJECT Driver);
+VOID SiaVoiceBind(PSIA_DEVICE Dev);
+NTSTATUS SiaVoiceControl(PIRP Irp, PULONG Bytes);
 VOID QcomRpcInit(VOID);
 VOID QcomRpcDetach(PFILE_OBJECT file);
 NTSTATUS QcomRpcInvoke(PIRP Irp,PULONG bytes);
@@ -147,6 +155,7 @@ VOID SiaAudioRun (_In_ PSIA_DEVICE Dev);
 NTSTATUS SiaAmpsProbe (PSIA_DEVICE Dev);
 NTSTATUS SiaMicStart (PSIA_DEVICE Dev, PSIA_MIC *Mic, VOID (*Service)(PSIA_DEVICE, PVOID), PVOID Audio);
 NTSTATUS SiaMicGain (PSIA_DEVICE Dev, PSIA_MIC Mic);
+VOID SiaMicMute(PSIA_MIC Mic, BOOLEAN Mute);
 VOID SiaMicPoll (PSIA_MIC Mic);
 VOID SiaMicStop (PSIA_DEVICE Dev, PSIA_MIC Mic);
 

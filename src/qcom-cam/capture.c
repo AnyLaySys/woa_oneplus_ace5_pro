@@ -10,6 +10,7 @@
 #include "cphy-lanes.h"
 #include "../platform/lock.h"
 #include "smmu-fault.h"
+#include "smmu-route-check.h"
 #include "dma-idle.h"
 #include "rdi-frame.h"
 #include "frame-map-table.h"
@@ -19,6 +20,52 @@
 #include "isp-release.h"
 #include "raw-noc.h"
 ULONGLONG CamCpuTranslate(PVOID address);
+
+NTSTATUS CamIspRouteStop(CAM *c) {
+    if(c->DmaActive||c->RxActive||c->BusOn||c->Powered||c->CdmPending||c->ScmPending||c->TbuPending||
+       c->JpegPending||c->JpegOwned||c->IspFdOwned||c->CrmPending||c->FrameContextOwned||c->FrameRouteOwned)return STATUS_DEVICE_BUSY;
+    if(c->IspRoute.domain) {
+        NTSTATUS status=QcomSmmuDomain('CPSI',c->IspRoute.domain,QCOM_SMMU_RELEASE,0);
+        if(!NT_SUCCESS(status))return status;
+        RtlZeroMemory(&c->IspRoute,sizeof(c->IspRoute));
+    }
+    if(c->IspRouteTables){MmFreeContiguousMemory(c->IspRouteTables);c->IspRouteTables=NULL;}
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS CamIspRouteStart(CAM *c) {
+    if(c->IspRoute.domain||c->IspRouteTables||c->Powered||c->BusOn||c->DmaActive||c->RxActive||
+       c->CdmPending||c->ScmPending||c->TbuPending||c->JpegPending||c->JpegOwned||c->IspFdOwned||c->CrmPending||c->FrameContextOwned||c->FrameRouteOwned)return STATUS_DEVICE_BUSY;
+    PHYSICAL_ADDRESS low,high,boundary={0};low.QuadPart=0x80000000;high.QuadPart=MAXULONG;
+    c->IspRouteTables=MmAllocateContiguousMemorySpecifyCache(5*PAGE_SIZE,low,high,boundary,MmNonCached);
+    if(!c->IspRouteTables)return STATUS_INSUFFICIENT_RESOURCES;
+    RtlZeroMemory(c->IspRouteTables,5*PAGE_SIZE);
+    ULONGLONG physical=MmGetPhysicalAddress(c->IspRouteTables).QuadPart;
+    for(ULONG i=0;i<4;i++)c->IspRouteTables[i]=(physical+(1ULL+i)*PAGE_SIZE)|3;
+    for(ULONG i=1024;i<2048;i++)c->IspRouteTables[512+i]=((ULONGLONG)i<<21)|0xe41;
+    const QCOM_SMMU_STREAM streams[]={{0x1c00,0},{0x1860,0},{0x18a0,0}};
+    KeMemoryBarrier();
+    NTSTATUS status=QcomSmmuCreate('CPSI',physical,RTL_NUMBER_OF(streams),streams,&c->IspRoute);
+    if(NT_SUCCESS(status)&&(!c->IspRoute.domain||c->IspRoute.count!=3||c->IspRoute.bank>=16))status=STATUS_DEVICE_PROTOCOL_ERROR;
+    if(!NT_SUCCESS(status)) {
+        NTSTATUS released=CamIspRouteStop(c);
+        if(!NT_SUCCESS(released)){c->Faulted=TRUE;return released;}
+    }
+    return status;
+}
+
+NTSTATUS CamSmmuRoute(CAM *c,ULONG tag,ULONG count,const QCOM_SMMU_STREAM *streams,QCOM_SMMU_REPLY *reply) {
+    if(!c->IspRoute.domain)return QcomSmmuRoute(tag,count,streams,reply);
+    if(count!=1||streams[0].mask)return STATUS_INVALID_PARAMETER;
+    ULONG index=streams[0].id==0x1c00?0:streams[0].id==0x1860?1:streams[0].id==0x18a0?2:MAXULONG;
+    if(index>=3)return STATUS_NOT_SUPPORTED;
+    PLATFORM_LOCK_GUARD guard={0};NTSTATUS status=PlatformLockAcquire(&guard,TRUE);
+    if(status!=STATUS_SUCCESS)return status;
+    if(!CamSmmuExactRoute(c->Base[CamSmmu],streams[0].id,c->IspRoute.slots[index],c->IspRoute.control))status=STATUS_DEVICE_BUSY;
+    NTSTATUS released=PlatformLockRelease(&guard);if(NT_SUCCESS(status))status=released;
+    if(NT_SUCCESS(status)){*reply=c->IspRoute;reply->count=1;reply->slots[0]=c->IspRoute.slots[index];}
+    return status;
+}
 
 NTSTATUS CamIspPixelCheck(CAM *c,QCAM_ISP_PIXEL_STATE *state) {
     if(!c->Powered||!c->BusOn||c->DmaActive||c->RxActive||c->StreamFile)return STATUS_DEVICE_BUSY;
@@ -106,7 +153,7 @@ static NTSTATUS FrameUnmap(CAM *c) {
 NTSTATUS CamFrameRoutePrepare(CAM *c) {
     if(!c->Powered||!c->BusOn)return STATUS_DEVICE_NOT_READY;
     const QCOM_SMMU_STREAM streams[]={{0x1c00,0}};QCOM_SMMU_REPLY reply;
-    NTSTATUS status=QcomSmmuRoute('EMAC',1,streams,&reply);c->Trace.FrameRouteStatus[0]=status;
+    NTSTATUS status=CamSmmuRoute(c,'EMAC',1,streams,&reply);c->Trace.FrameRouteStatus[0]=status;
     if(NT_SUCCESS(status)) {
         c->IdentityBank=reply.bank;c->Trace.SmmuState[3]=reply.slots[0];c->Trace.SmmuState[7]=reply.control;
         c->Trace.FrameRoute[0]=reply.slots[0];c->Trace.FrameRoute[1]=c->Trace.FrameRoute[2]=reply.control;
@@ -135,9 +182,9 @@ static NTSTATUS AllocatePdaf(CAM *c) {
 }
 
 static NTSTATUS Allocate(CAM *c) {
-    BOOLEAN common=(c->PipelineLimit==14||c->PipelineLimit==15)&&c->IspFdCommonBuffer;
+    BOOLEAN common=(c->PipelineLimit==14||c->PipelineLimit==15||(c->PipelineLimit==3&&c->IspStreamFile))&&c->IspFdCommonBuffer;
     BOOLEAN common32=common&&c->IspFdCommonBuffer32;
-    BOOLEAN low=c->PipelineLimit==14&&(c->IspFdLow||common32);
+    BOOLEAN low=common32||(c->PipelineLimit==14&&c->IspFdLow);
     BOOLEAN uncached=!common&&c->PipelineLimit==14&&(c->IspFdUncached||low);
     if(c->Frame&&((!common&&c->FrameUncached!=uncached)||c->FrameLow!=low||(c->FrameBuffer!=NULL)!=common||
        (common&&c->IspFdSettled&&(!c->FrameGuardMdl||MmGetMdlByteCount(c->FrameGuardMdl)!=QCAM_ARENA_BYTES)))) {
@@ -148,9 +195,7 @@ static NTSTATUS Allocate(CAM *c) {
     }
     if(c->Frame)return AllocatePdaf(c);
     NTSTATUS status;
-    /* A separate framework adapter keeps the ordinary36-bit adapter's
-       existing configuration intact. Both allocations retain their WDF
-       logical addresses; no physical address is substituted for an IOVA. */
+
     WDFDMAENABLER *adapter=common32?&c->DmaEnabler32:&c->DmaEnabler;
     ULONG addressWidth=common32?32:36;
     if(!*adapter) {
@@ -200,7 +245,7 @@ static NTSTATUS Allocate(CAM *c) {
 
 static NTSTATUS Map(CAM *c) {
     const QCOM_SMMU_STREAM streams[]={{0x1c00,0}};QCOM_SMMU_REPLY reply;
-    NTSTATUS mapped=QcomSmmuRoute('EMAC',1,streams,&reply);
+    NTSTATUS mapped=CamSmmuRoute(c,'EMAC',1,streams,&reply);
     if(!NT_SUCCESS(mapped))return mapped;
     c->IdentityBank=reply.bank;
     PUCHAR b=c->Base[CamSmmu];ULONG id0=CamRead(b,0x20),id1=CamRead(b,0x24),id2=CamRead(b,0x28);
@@ -233,9 +278,7 @@ static NTSTATUS Map(CAM *c) {
     if(slot==MAXULONG)return STATUS_NOT_SUPPORTED;
     c->Diag.Offset=0xc00+4*slot;c->Diag.Mask=0x30000;c->Diag.Expected=0x10000;c->Diag.Observed=control;
     if((c->PipelineLimit==14||c->PipelineLimit==15)&&c->IspFdCommonBuffer) {
-        /* Windows owns the common-buffer DMA address and any adapter mapping.
-           Keep its exact camera SID route; FdTranslate checks both plane ends
-           against actual CPU physical pages before starting pixel DMA. */
+
         if(!c->FrameBuffer||((control>>16)&3)>1||(!(control&0x30000)&&(control&255)>=(id1&255)))return STATUS_NOT_SUPPORTED;
         c->Trace.FrameMapBank=control&255;return STATUS_SUCCESS;
     }
@@ -410,7 +453,12 @@ NTSTATUS CamCaptureStart(CAM *c,const QCAM_CAPTURE_OPTIONS *o) {
     if(c->PipelineLimit==11){status=CamFrameRoutePrepare(c);if(!NT_SUCCESS(status))return status;}
     if(c->PipelineLimit==1||c->PipelineLimit==4||c->PipelineLimit==5||c->PipelineLimit==15)return STATUS_SUCCESS;
     c->Info.Flags&=~QCAM_FRAME_VALID;c->Info.CsidIrq=0;c->Info.CsidRxIrq=0;c->Info.TfeIrq=0;c->Info.TfeBusIrq=0;
-    if(c->IspPairPreserve&&c->PipelineLimit==14&&c->IspFdLumaProfile==47&&!c->IspFdAddressOffset)
+    if(!c->IspAssist&&!c->IspHybrid&&c->IspStreamFile&&c->PipelineLimit==14&&c->IspFdLumaProfile>=42&&c->IspFdLumaProfile<=47&&!c->IspFdSettled) {
+        ULONG offset=c->IspFdAddressOffset,bytes=c->IspFdLumaProfile==43?147456u:QCAM_ISP_FD_BYTES;
+        if(offset>QCAM_ARENA_BYTES-8192||bytes>QCAM_ARENA_BYTES-8192-offset)return STATUS_INVALID_BUFFER_SIZE;
+        RtlFillMemory(c->FrameAllocation,4096,0xa5);
+        RtlFillMemory((PUCHAR)c->Frame+offset-4096,bytes+8192,0xa5);
+    } else if(c->IspPairPreserve&&c->PipelineLimit==14&&c->IspFdLumaProfile==47&&!c->IspFdAddressOffset)
         RtlFillMemory(c->FrameAllocation,QCAM_FRAME_BYTES+4096,0xa5);
     else if((c->PipelineLimit>=6&&c->PipelineLimit<=12)||c->PipelineLimit==14)RtlFillMemory(c->FrameAllocation,QCAM_ARENA_BYTES,0xa5);
     else RtlZeroMemory(c->FrameAllocation,QCAM_ARENA_BYTES);
@@ -669,6 +717,7 @@ BOOLEAN CamCapturePoll(CAM *c,NTSTATUS *status) {
 }
 
 NTSTATUS CamCaptureStop(CAM *c) {
+    CamIspPumpStop(c);
     if(c->JpegPending||c->JpegOwned){NTSTATUS jpeg=CamJpegDmaStop(c);if(!NT_SUCCESS(jpeg))return jpeg;}
     if(c->TbuPending)return STATUS_DEVICE_BUSY;
     if(c->ScmPending)return STATUS_DEVICE_BUSY;

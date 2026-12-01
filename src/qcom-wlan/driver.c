@@ -1,5 +1,4 @@
-/* KMDF resource and power lifecycle; passive-level radio worker. */
-#include <ntifs.h> /* documented ZwWaitForSingleObject for thread-create rollback */
+#include <ntifs.h>
 #include "wcn7861.h"
 
 #define WCN_FIRMWARE_PATH   L"\\SystemRoot\\System32\\drivers\\wcn7861\\amss.bin"
@@ -33,7 +32,6 @@ WcnSleep (
     KeDelayExecutionThread (KernelMode, FALSE, &Interval);
 }
 
-/* Waits for an interrupt (or a stop request); returns FALSE on timeout. */
 BOOLEAN
 WcnWait (
     _In_ PWCN_DEVICE Dev,
@@ -119,11 +117,7 @@ WcnDmaAllocAligned (
     Dma->Va = WdfCommonBufferGetAlignedVirtualAddress (Dma->Buffer);
     Dma->La = (ULONG64)WdfCommonBufferGetAlignedLogicalAddress (Dma->Buffer).QuadPart;
     Dma->Length = Length;
-    /* WDF_COMMON_BUFFER_CONFIG: for alignment above PAGE_SIZE only the
-     * device logical address is guaranteed to meet that alignment. The CPU
-     * virtual address may merely be page-aligned (e.g. QMI 8-MiB chunks).
-     * Keep full logical alignment and 32-bit range checks, not a VA==LA rule.
-     */
+
     if (!Length || Dma->La > MAXULONG || Length - 1 > MAXULONG - Dma->La ||
         (Dma->La & AlignmentMask) != 0 ||
         (AlignmentMask < PAGE_SIZE && ((ULONG_PTR)Dma->Va & AlignmentMask) != 0)) {
@@ -181,7 +175,7 @@ WcnThread (
         Dev->Firmware = NULL;
     }
 
-    while (!Dev->Stop) {
+    while (NT_SUCCESS (Status) && !Dev->Stop) {
         WcnWait (Dev, 100);
         if (Dev->Stop) {
             break;
@@ -190,12 +184,15 @@ WcnThread (
         WcnCeService (Dev);
 
         WcnStage6Service (Dev);
-        WcnStage7DpPoll (Dev); /* Reclaim completions before submitting the next batch. */
+        WcnStage7DpPoll (Dev);
         WcnStage8Service (Dev);
         WcnStage7Service (Dev);
         WcnTdlsService (Dev);
+        if (Dev->Mhi.SysErr || Dev->Mhi.RddmFailed || Dev->Ce.SourceFailed ||
+            Dev->Dp.Failed || Dev->Runtime.Failed) Status = STATUS_DEVICE_HARDWARE_ERROR;
     }
 
+    if (!Dev->Stop && !NT_SUCCESS (Status)) WdfDeviceSetFailed (Dev->Device, WdfDeviceFailedAttemptRestart);
     PsTerminateSystemThread (STATUS_SUCCESS);
 }
 
@@ -430,7 +427,7 @@ WcnEvtDeviceAdd (
 
     WdfDeviceSetAlignmentRequirement (Device, FILE_OCTA_ALIGNMENT);
     WDF_DMA_ENABLER_CONFIG_INIT (&DmaConfig, WdfDmaProfileScatterGather64, MHI_SEG_LEN);
-    /* below 4 GB, like the s3910 GPI buffers and Linux iommu-dma's PCI SAC IOVAs */
+
     DmaConfig.AddressWidthOverride = 32;
     return WdfDmaEnablerCreate (Device, &DmaConfig, WDF_NO_OBJECT_ATTRIBUTES, &Dev->DmaEnabler);
 }

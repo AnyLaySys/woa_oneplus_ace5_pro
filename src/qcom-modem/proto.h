@@ -8,12 +8,8 @@
 #define QCOM_QRTR_VER_2                 3u
 #define QCOM_QRTR_TYPE_DATA             1u
 #define QCOM_QRTR_TYPE_HELLO            2u
-#define QCOM_QRTR_TYPE_BYE              3u
 #define QCOM_QRTR_TYPE_NEW_SERVER       4u
 #define QCOM_QRTR_TYPE_DEL_SERVER       5u
-#define QCOM_QRTR_TYPE_RESUME_TX        7u
-#define QCOM_QRTR_TYPE_NEW_LOOKUP       10u
-#define QCOM_QRTR_TYPE_DEL_LOOKUP       11u
 #define QCOM_QRTR_PORT_CTRL             0xFFFFFFFEu
 #define QCOM_QRTR_LOCAL_NODE            1u
 
@@ -23,18 +19,17 @@
 #define QCOM_QMI_SVC_WMS                0x05u
 #define QCOM_QMI_SVC_VOICE              0x09u
 #define QCOM_QMI_SVC_UIM                0x0Bu
-#define QCOM_QMI_SVC_RMTFS              0x0Eu    
-#define QCOM_QMI_SVC_IMS                0x12u    
+#define QCOM_QMI_SVC_RMTFS              0x0Eu
 #define QCOM_QMI_SVC_WDA                0x1Au
-#define QCOM_QMI_SVC_IMSA               0x21u    
-#define QCOM_QMI_SVC_DPM                0x2Fu    
-#define QCOM_QMI_SVC_IPA                0x31u    
-#define QCOM_QMI_SVC_SERVREG_LOC        0x40u    
-#define QCOM_QRTR_SVC_QWESC             0x55u    
-#define QCOM_QMI_SVC_IMSDCM             0x0302u  
-#define QCOM_QRTR_SVC_QTEELS            0x0423u  
-#define QCOM_QRTR_SVC_TQFTP             0x1000u  
-#define QCOM_QRTR_SVC_MINK_MODEM        0x1395u  
+#define QCOM_QMI_SVC_IMSA               0x21u
+#define QCOM_QMI_SVC_DPM                0x2Fu
+#define QCOM_QMI_SVC_IPA                0x31u
+#define QCOM_QMI_SVC_SERVREG_LOC        0x40u
+#define QCOM_QRTR_SVC_QWESC             0x55u
+#define QCOM_QMI_SVC_IMSDCM             0x0302u
+#define QCOM_QRTR_SVC_QTEELS            0x0423u
+#define QCOM_QRTR_SVC_TQFTP             0x1000u
+#define QCOM_QRTR_SVC_MINK_MODEM        0x1395u
 
 #define QCOM_MODEM_PORT_RMTFS           0x4010u
 #define QCOM_MODEM_PORT_PDMAP           0x4011u
@@ -43,15 +38,11 @@
 #define QCOM_MODEM_PORT_IPA_CLIENT      0x4014u
 #define QCOM_MODEM_PORT_MINK            0x4015u
 #define QCOM_MODEM_PORT_QTEELS          0x4016u
-#define QCOM_MODEM_PORT_QWESC_CLI       0x4017u
 #define QCOM_MODEM_PORT_IMSDCM          0x4018u
-#define QCOM_MODEM_PORT_QMI_CLIENT      0x4020u
 #define QCOM_MODEM_PORT_MBIM_CLI        0x4028u
 #define QCOM_MODEM_PORT_IMS_WDS         0x4029u
 #define QCOM_MODEM_PORT_WMS_CLI         0x402Au
 #define QCOM_MODEM_PORT_VOICE_CLI       0x402Bu
-#define QCOM_MODEM_PORT_VOICE_CLI1      0x402Cu
-#define QCOM_MODEM_PORT_WMS_CLI1        0x402Du
 
 #define QCOM_QMI_REQUEST                0x00u
 #define QCOM_QMI_RESPONSE               0x02u
@@ -71,16 +62,16 @@
 #define QCOM_SERVREG_GET_DOMAIN_LIST    0x21u
 #define QCOM_SERVREG_PFR                0x22u
 
-#define QCOM_DMS_GET_MODEL              0x0022u
 #define QCOM_DMS_GET_REV                0x0023u
 #define QCOM_DMS_GET_IDS                0x0025u
+#define QCOM_DMS_GET_HW_REV             0x002Cu
 #define QCOM_DMS_GET_OP_MODE            0x002Du
 #define QCOM_DMS_SET_OP_MODE            0x002Eu
 #define QCOM_UIM_READ_TRANSPARENT       0x0020u
 #define QCOM_UIM_GET_CARD_STATUS        0x002Fu
 #define QCOM_UIM_SWITCH_SLOT            0x0047u
-#define QCOM_UIM_GET_SLOTS_STATUS       0x0048u
 #define QCOM_NAS_GET_SERVING_SYSTEM     0x0024u
+#define QCOM_NAS_GET_HOME_NETWORK       0x0025u
 #define QCOM_NAS_GET_SIGNAL_INFO        0x004Fu
 
 #define QCOM_IPA_QMI_IND_REGISTER       0x0020u
@@ -89,12 +80,9 @@
 #define QCOM_IPA_QMI_DRIVER_INIT_DONE   0x0035u
 
 #define QCOM_WDA_SET_DATA_FORMAT        0x0020u
-#define QCOM_WDA_GET_DATA_FORMAT        0x0021u
 #define QCOM_DPM_OPEN_PORT              0x0020u
-#define QCOM_DPM_CLOSE_PORT             0x0021u
-#define QCOM_WDA_EP_TYPE_EMBEDDED       4u  
+#define QCOM_WDA_EP_TYPE_EMBEDDED       4u
 #define QCOM_WDA_LINK_RAW_IP            2u
-#define QCOM_WDA_AGGR_QMAP              5u
 #define QCOM_WDA_AGGR_QMAPV5            9u
 
 #define QCOM_WDS_START_NET              0x0020u
@@ -108,7 +96,7 @@
 #define QCOM_QMAP_FLAG_PAD_MASK         0x3Fu
 #define QCOM_QMAP_FLAG_NEXT_HDR         0x40u
 #define QCOM_QMAP_FLAG_CMD              0x80u
-#define QCOM_QMAPV5_HDR_TYPE_CSUM       0x04u  
+#define QCOM_QMAPV5_HDR_TYPE_CSUM       0x04u
 
 #define QCOM_TFTP_OP_RRQ                1u
 #define QCOM_TFTP_OP_WRQ                2u
@@ -277,26 +265,34 @@ typedef struct {
     dm_u16 QmiResult;
     dm_u16 QmiError;
     dm_u8 SlotCount;
-    dm_u8 CardState[2];  
+    dm_u8 CardState[2];
     dm_u8 UpinState[2];
     dm_u8 AppCount[2];
-    dm_u8 PrimaryAppType[2];  
+    dm_u8 PrimaryAppType[2];
 } QCOM_UIM_CARD_STATUS;
 
 typedef struct {
     dm_u16 QmiResult;
     dm_u16 QmiError;
-    dm_u8 RegState;  
+    dm_u8 RegState;
     dm_u8 CsAttach;
     dm_u8 PsAttach;
     dm_u8 SelectedNetwork;
     dm_u8 RadioIfCount;
-    dm_u8 RadioIf[8];  
+    dm_u8 RadioIf[8];
     dm_u16 Mcc;
     dm_u16 Mnc;
     dm_u8 HasPlmn;
     char OperatorName[64];
 } QCOM_NAS_SERVING_SYSTEM;
+
+typedef struct {
+    dm_u16 Mcc;
+    dm_u16 Mnc;
+    dm_u8 HasPlmn;
+    dm_u8 MncThreeDigits;
+    char OperatorName[64];
+} QCOM_NAS_HOME_NETWORK;
 
 typedef struct {
     dm_u16 QmiResult;
@@ -318,6 +314,7 @@ int QcomDmsDecodeStringResp(const dm_u8 *buf, dm_u32 len, dm_u16 expected_msg_id
 int QcomDmsDecodeOpModeResp(const dm_u8 *buf, dm_u32 len, QCOM_DMS_INFO *out);
 int QcomUimDecodeCardStatus(const dm_u8 *buf, dm_u32 len, QCOM_UIM_CARD_STATUS *out);
 int QcomNasDecodeServingSystem(const dm_u8 *buf, dm_u32 len, QCOM_NAS_SERVING_SYSTEM *out);
+int QcomNasDecodeHomeNetwork(const dm_u8 *buf, dm_u32 len, QCOM_NAS_HOME_NETWORK *out);
 int QcomNasDecodeSignalInfo(const dm_u8 *buf, dm_u32 len, QCOM_NAS_SIGNAL_INFO *out);
 
 typedef struct {
@@ -355,7 +352,7 @@ typedef struct {
     dm_u16 QmiResult;
     dm_u16 QmiError;
     dm_u8 HasIpv4;
-    dm_u32 Ipv4Addr;     
+    dm_u32 Ipv4Addr;
     dm_u32 SubnetMask;
     dm_u32 Gateway;
     dm_u32 Dns1;
@@ -363,7 +360,7 @@ typedef struct {
     dm_u32 Mtu;
     dm_u8 IpFamily;
     dm_u8 HasIpv6;
-    dm_u8 Ipv6Addr[16];  
+    dm_u8 Ipv6Addr[16];
     dm_u8 Ipv6Prefix;
     dm_u8 HasPcscf;
 } QCOM_WDS_SETTINGS;
@@ -391,7 +388,6 @@ dm_u32 QcomDpmBuildOpenPort(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id,
                             dm_u32 ep_type, dm_u32 iface_id, dm_u32 rx_id, dm_u32 tx_id);
 dm_u32 QcomWdaBuildSetDataFormat(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id,
                                  dm_u32 aggr_proto, dm_u32 dl_max_size, dm_u32 iface_id);
-int QcomWdaDecodeSetDataFormat(const dm_u8 *buf, dm_u32 len, QCOM_WDA_FORMAT_RESP *out);
 
 dm_u32 QcomWdsBuildBindSubscription(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 subscription);
 dm_u32 QcomWdsBuildBindMux(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 iface_id, dm_u8 mux_id);
@@ -411,21 +407,8 @@ dm_u32 QcomQmapV5Pack(dm_u8 *out, dm_u32 cap, dm_u8 mux_id, const dm_u8 *ip_pkt,
 int QcomQmapNextFrame(const dm_u8 *buf, dm_u32 len, dm_u32 *cursor, QCOM_QMAP_FRAME *out);
 
 dm_u16 QcomInetChecksum(const dm_u8 *data, dm_u32 len);
-dm_u32 QcomBuildIpv4IcmpEcho(dm_u8 *out, dm_u32 cap, dm_u32 src_ip, dm_u32 dst_ip,
-                             dm_u16 icmp_id, dm_u16 icmp_seq, dm_u32 payload_len);
-int QcomParseIpv4IcmpReply(const dm_u8 *pkt, dm_u32 len, dm_u32 *src_ip_out, dm_u32 *dst_ip_out,
-                           dm_u8 *ttl_out, dm_u16 *id_out, dm_u16 *seq_out);
 
 void QcomWwanComputeSubnet(dm_u32 ip_host, dm_u32 *mask_out, dm_u32 *gw_out, dm_u8 *prefix_out);
-int QcomWwanHandleTxEth(const dm_u8 *eth, dm_u32 eth_len,
-                        const dm_u8 local_mac[6], const dm_u8 gw_mac[6],
-                        dm_u32 local_ip, dm_u32 gw_ip,
-                        dm_u8 mux_id, dm_u32 aggr_proto,
-                        dm_u8 *qmap_out, dm_u32 qmap_cap, dm_u32 *qmap_len_out,
-                        dm_u8 *arp_reply_out, dm_u32 arp_cap, dm_u32 *arp_len_out);
-dm_u32 QcomWwanWrapRxIpv4(const dm_u8 *ip_pkt, dm_u32 ip_len,
-                          const dm_u8 local_mac[6], const dm_u8 gw_mac[6],
-                          dm_u8 *eth_out, dm_u32 eth_cap);
 
 int QcomDmsDecodeImei(const dm_u8 *buf, dm_u32 len, char *imei_out, dm_u32 cap);
 dm_u32 QcomUimBuildReadTransparent(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id,

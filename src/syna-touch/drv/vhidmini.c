@@ -76,18 +76,20 @@ NTSTATUS OnPrepareHardware(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST resour
     }
     return STATUS_SUCCESS;
 }
-static NTSTATUS Stop(PDEVICE_CONTEXT d) {
-    InterlockedExchange(&d->Stopping,1);
-    if(d->InitTimer)WdfTimerStop(d->InitTimer,TRUE);
-    if(d->PollTimer)WdfTimerStop(d->PollTimer,TRUE);
-    RtlZeroMemory(&d->Tap,sizeof(d->Tap));
-    d->Ready=FALSE;
+static NTSTATUS ReleaseSpi(PDEVICE_CONTEXT d) {
     if(d->Spi) {
         NTSTATUS status=HspDeinit(d->Spi);
         if(!NT_SUCCESS(status))return status;
         ExFreePoolWithTag(d->Spi,'PSh9');d->Spi=NULL;
     }
     return STATUS_SUCCESS;
+}
+static NTSTATUS Stop(PDEVICE_CONTEXT d) {
+    InterlockedExchange(&d->Stopping,1);
+    if(d->InitTimer)WdfTimerStop(d->InitTimer,TRUE);
+    if(d->PollTimer)WdfTimerStop(d->PollTimer,TRUE);
+    RtlZeroMemory(&d->Tap,sizeof(d->Tap));
+    d->Ready=FALSE;return ReleaseSpi(d);
 }
 NTSTATUS OnReleaseHardware(WDFDEVICE device,WDFCMRESLIST resources) {
     UNREFERENCED_PARAMETER(resources);
@@ -110,7 +112,7 @@ static NTSTATUS CreateTimer(PDEVICE_CONTEXT d,PFN_WDF_TIMER callback,BOOLEAN ser
 }
 NTSTATUS OnD0Entry(WDFDEVICE device,WDF_POWER_DEVICE_STATE state) {
     UNREFERENCED_PARAMETER(state);PDEVICE_CONTEXT d=GetDeviceContext(device);
-    d->Ready=FALSE;d->InitAttempts=0;InterlockedExchange(&d->Stopping,0);
+    d->Ready=FALSE;InterlockedExchange(&d->Stopping,0);
     if(!d->InitTimer) {
         NTSTATUS status=CreateTimer(d,InitializeTimer,TRUE,&d->InitTimer);
         if(!NT_SUCCESS(status))return status;
@@ -170,10 +172,12 @@ VOID EvtIoDeviceControl(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t i
 static VOID InitializeTimer(WDFTIMER timer) {
     PDEVICE_CONTEXT d=GetDeviceContext(WdfTimerGetParentObject(timer));
     if(InterlockedCompareExchange(&d->Stopping,0,0) || d->Ready)return;
-    d->InitAttempts++;
-    NTSTATUS status=S3910BringUp(d);
-    if(!NT_SUCCESS(status) && d->RetryInit && d->InitAttempts<10 && !d->Rpmh.Faulted && !d->Spi &&
-        (status==STATUS_INSUFFICIENT_RESOURCES || status==STATUS_IO_TIMEOUT || status==STATUS_DEVICE_BUSY) &&
+    if(d->PollTimer)WdfTimerStop(d->PollTimer,TRUE);
+    NTSTATUS status=ReleaseSpi(d);
+    if(NT_SUCCESS(status)&&!d->Rpmh.Faulted)status=S3910BringUp(d);
+    if(!NT_SUCCESS(status) && !d->Rpmh.Faulted &&
+        (d->Spi || status==STATUS_INSUFFICIENT_RESOURCES || status==STATUS_IO_TIMEOUT ||
+         status==STATUS_DEVICE_BUSY || status==STATUS_IO_DEVICE_ERROR || status==STATUS_DEVICE_NOT_READY) &&
         !InterlockedCompareExchange(&d->Stopping,0,0))WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(1000));
 }
 static VOID Pulse(PDEVICE_CONTEXT d,ULONG voltage) {
@@ -214,7 +218,15 @@ static VOID PollTimer(WDFTIMER timer) {
                 }
             }
         }
-    } else if(!NT_SUCCESS(transfer))d->Tap.Pending=0;
+    } else if(!NT_SUCCESS(transfer)) {
+        TOUCH_REPORT report={0};report.Id=S3910_REPORT_ID;report.Count=1;report.Points[0][0]=0x06;
+        WDFREQUEST request;
+        if(NT_SUCCESS(WdfIoQueueRetrieveNextRequest(d->Reports,&request)))
+            WdfRequestComplete(request,CopyReport(request,&report,sizeof(report)));
+        RtlZeroMemory(&d->Tap,sizeof(d->Tap));d->Ready=FALSE;
+        if(!InterlockedCompareExchange(&d->Stopping,0,0))WdfTimerStart(d->InitTimer,WDF_REL_TIMEOUT_IN_MS(1000));
+        return;
+    }
     ULONG held=TapHold(&d->Tap,KeQueryInterruptTime());
     for(; (pressed|held) && !InterlockedCompareExchange(&d->Stopping,0,0);pressed>>=1,held>>=1) {
         if(pressed&1)Pulse(d,800);
@@ -247,17 +259,15 @@ static NTSTATUS Receive(PDEVICE_CONTEXT d,UCHAR event,ULONG bytes) {
 }
 static NTSTATUS S3910BringUp(PDEVICE_CONTEXT d) {
     static const UCHAR reset[]={4},ack[]={7},application[]={0x20,0,0};
-    d->RetryInit=FALSE;if(d->Spi)return STATUS_INVALID_DEVICE_STATE;
+    if(d->Spi)return STATUS_INVALID_DEVICE_STATE;
     PHSP_CTX spi=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*spi),'PSh9');
     if(!spi)return STATUS_INSUFFICIENT_RESOURCES;
     NTSTATUS status=HspInit(spi,d->Device,d->MappedBase[0],d->MappedBase[1],d->MappedBase[3]);
     if(!NT_SUCCESS(status)){ExFreePoolWithTag(spi,'PSh9');return status;}
     d->Spi=spi;
     status=HrpmhInit(&d->Rpmh,d->MappedBase[4],d->MappedBase[5]);if(!NT_SUCCESS(status))goto fail;
-    d->RetryInit=TRUE;
     status=HrpmhVoteLdo(&d->Rpmh,4,1800);if(!NT_SUCCESS(status))goto fail;
     status=HrpmhVoteLdo(&d->Rpmh,16,3104);if(!NT_SUCCESS(status))goto fail;
-    d->RetryInit=FALSE;
     status=HspClocksOn(spi);if(!NT_SUCCESS(status))goto fail;
     status=HspResetAndConfigurePins(d->MappedBase[2],d->MappedBase[6]);if(!NT_SUCCESS(status))goto fail;
     status=HspConfigureSmmu(spi);if(!NT_SUCCESS(status))goto fail;
@@ -277,6 +287,6 @@ static NTSTATUS S3910BringUp(PDEVICE_CONTEXT d) {
     WdfTimerStart(d->PollTimer,WDF_REL_TIMEOUT_IN_MS(100));return STATUS_SUCCESS;
 fail:
     d->Ready=FALSE;
-    if(NT_SUCCESS(HspDeinit(spi))){ExFreePoolWithTag(spi,'PSh9');d->Spi=NULL;}
+    ReleaseSpi(d);
     return status;
 }

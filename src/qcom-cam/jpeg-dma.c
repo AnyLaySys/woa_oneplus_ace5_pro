@@ -9,7 +9,7 @@
 static NTSTATUS JpegRoute(CAM *c,BOOLEAN pair) {
     QCAM_JPEG_DMA_PACK_STATE *s=&c->JpegPack;
     const QCOM_SMMU_STREAM streams[]={{0x18a0,0}};QCOM_SMMU_REPLY reply;
-    NTSTATUS status=QcomSmmuRoute('GEPJ',1,streams,&reply);
+    NTSTATUS status=CamSmmuRoute(c,'GEPJ',1,streams,&reply);
     if(!NT_SUCCESS(status))return status;
     s->RouteSlot=reply.slots[0];s->RouteControl=reply.control;
     PLATFORM_LOCK_GUARD guard={0};status=PlatformLockAcquire(&guard,TRUE);
@@ -82,7 +82,7 @@ NTSTATUS CamJpegDmaStop(CAM *c) {
 
 NTSTATUS CamJpegDmaPack(CAM *c,BOOLEAN pair) {
     QCAM_JPEG_DMA_PACK_STATE *s=&c->JpegPack;
-    if(c->JpegPending||c->JpegOwned||c->Powered||c->BusOn||c->DmaActive||c->RxActive||c->StreamFile||
+    if(c->JpegPending||c->JpegOwned||(c->Powered&&(!c->IspStreamFile||!c->Configured||!c->IspRoute.domain))||c->BusOn||c->DmaActive||c->RxActive||c->StreamFile||
        c->IspFdOwned||c->CdmPending||c->ScmPending||c->TbuPending||c->CrmPending)return STATUS_DEVICE_BUSY;
     RtlZeroMemory(s,sizeof(*s));s->Size=sizeof(*s);s->Abi=QCAM_ABI;
     QCAM_ISP_FD_STATE *input=c->IspFd;
@@ -147,12 +147,17 @@ NTSTATUS CamJpegDmaPack(CAM *c,BOOLEAN pair) {
     if(s->NocWords[0])return STATUS_DATA_ERROR;
     KeFlushIoBuffers(c->FrameMdl[1],TRUE,TRUE);KeMemoryBarrier();
     ULONG blankBlocks=0,blockChanged=0;
-    for(ULONG i=0;i<outputBytes;i++) {
-        UCHAR value=destination[i],expected=pair?((PUCHAR)c->Frame)[((i&256)?QCAM_FRAME_BYTES*3+256:0)+i]:
-            ((PUCHAR)c->Frame)[i/256*512+i%256];
-        s->Compared++;if(value!=expected)s->Mismatch++;
-        if(value!=0xa5){s->Changed[(s->OutputAddress+i)>>8&1]++;blockChanged++;}
-        if((i&255)==255){if(!blockChanged)blankBlocks++;blockChanged=0;}
+    for(ULONG i=0;i<outputBytes;i+=8) {
+        ULONGLONG value=*(volatile const ULONGLONG *)(destination+i);
+        ULONG sourceOffset=pair?((i&256)?QCAM_FRAME_BYTES*3+256:0)+i:i/256*512+i%256;
+        ULONGLONG expected=*(volatile const ULONGLONG *)((PUCHAR)c->Frame+sourceOffset);
+        s->Compared+=8;
+        if(value!=expected)for(ULONG byte=0;byte<8;byte++)
+            if(((value>>(byte*8))&255)!=((expected>>(byte*8))&255))s->Mismatch++;
+        for(ULONG byte=0;byte<8;byte++)if(((value>>(byte*8))&255)!=0xa5) {
+            s->Changed[(s->OutputAddress+i)>>8&1]++;blockChanged++;
+        }
+        if((i&255)==248){if(!blockChanged)blankBlocks++;blockChanged=0;}
     }
     for(ULONG i=0;i<4096;i++)if(destination[-4096+(LONG)i]!=0xa5||destination[outputBytes+i]!=0xa5)s->GuardChanged++;
     if(s->Mismatch||s->Compared!=outputBytes||blankBlocks||s->GuardChanged)return STATUS_DATA_ERROR;

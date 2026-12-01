@@ -6,6 +6,7 @@ if /i "%~1"=="-h" goto help
 if /i "%~1"=="/?" goto help
 if /i "%~1"=="install-fw" goto install_fw
 if not "%~2"=="" goto invalid
+if /i "%~1"=="modem-app" goto build_modem_app
 if /i "%~1"=="all" goto build_all
 if /i "%~1"=="ollama" goto build_ollama
 if /i "%~1"=="sdcpp" goto build_sdcpp
@@ -108,7 +109,7 @@ if defined GPU_PACKAGE (
 )
 if /i "%NAME%"=="qcom-modem" (
   if not exist "%BIN%" mkdir "%BIN%"
-  call :build_modem_tools
+  call :build_modem_service
   if errorlevel 1 exit /b 1
 )
 "%MSB%" "%PROJECT%" /t:Rebuild /p:Configuration=Release /p:Platform=ARM64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:OutDir="%BIN%/" /p:IntDir="%WORK%\obj/" /p:SkipPackageVerification=true /p:SignMode=Off /v:minimal
@@ -138,12 +139,10 @@ if defined GPU_PACKAGE (
   )
 )
 if /i "%NAME%"=="qcom-modem" (
-  for %%F in (qcom_modem_service.exe qcom_modem_collector.exe) do (
-    copy /y "%BIN%\%%F" "%DST%\%%F" >nul
-    if errorlevel 1 exit /b 1
-    "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\%%F"
-    if errorlevel 1 exit /b 1
-  )
+  copy /y "%BIN%\qcom_modem_service.exe" "%DST%\qcom_modem_service.exe" >nul
+  if errorlevel 1 exit /b 1
+  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_modem_service.exe"
+  if errorlevel 1 exit /b 1
 )
 "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\%TARGET%.%DRIVER_EXT%"
 if errorlevel 1 exit /b 1
@@ -171,6 +170,10 @@ if /i "%NAME%"=="qcom-sensors" (
 )
 if /i "%NAME%"=="qcom-audio" (
   if exist "%DST%\charge.exe" del /q "%DST%\charge.exe"
+  copy /y "%ROOT%\fw\sia9177\voice.bin" "%DST%\voice.bin" >nul
+  if errorlevel 1 exit /b 1
+  copy /y "%ROOT%\fw\sia9177\speaker.bin" "%DST%\speaker.bin" >nul
+  if errorlevel 1 exit /b 1
   copy /y "%CREDENTIAL%" "%DST%\credential.bin" >nul
   if errorlevel 1 exit /b 1
   if not exist "%DST%\ADSP" mkdir "%DST%\ADSP"
@@ -285,6 +288,11 @@ for %%F in (sd-cli.exe sd-server.exe ggml.dll ggml-base.dll ggml-cpu.dll ggml-he
 )
 echo APP=%SDCPP_DST%
 exit /b 0
+
+:build_modem_app
+if exist "%ROOT%\out\app\modem" rmdir /s /q "%ROOT%\out\app\modem"
+dotnet publish "%ROOT%\src\qcom-modem\app\app.csproj" -c Release -r win-arm64 -p:Platform=ARM64 --self-contained true -o "%ROOT%\out\app\modem" --nologo
+exit /b %errorlevel%
 
 :build_all
 for %%D in (qcom-smmu syna-touch qcom-audio qcom-bt qcom-wlan ti-batt qcom-cpupwr qcom-keys qcom-sensors nxp-nfc jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-modem qcom-wwan) do (
@@ -419,22 +427,22 @@ echo ERROR invalid target or arguments
 call :help
 exit /b 2
 
-:build_modem_tools
+:build_modem_service
 set "MODEM_COMMON=proto qtee_proto qtee_svc ims_dcm ims_dcm_svc wms voice phone_ipc_proto phone_ipc mbim mbim_bridge"
 pushd "%WORK%\obj"
 if errorlevel 1 exit /b 1
-for %%F in (%MODEM_COMMON% service collector) do (
+for %%F in (%MODEM_COMMON% service) do (
   cl /nologo /c /O1 /Oi /MT /GS /std:c17 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0a00 /Fo"um_%%F.obj" "%SRC%\%%F.c"
   if errorlevel 1 (popd & exit /b 1)
 )
 set "MODEM_OBJS="
 for %%F in (%MODEM_COMMON%) do call set "MODEM_OBJS=%%MODEM_OBJS%% um_%%F.obj"
-link /nologo /machine:arm64 /subsystem:console /dynamicbase /nxcompat /opt:ref /out:"%BIN%\qcom_modem_service.exe" %MODEM_OBJS% um_service.obj kernel32.lib advapi32.lib
+rc /nologo /fo um_firmware.res "%SRC%\service.rc"
 if errorlevel 1 (popd & exit /b 1)
-link /nologo /machine:arm64 /subsystem:console /dynamicbase /nxcompat /opt:ref /out:"%BIN%\qcom_modem_collector.exe" %MODEM_OBJS% um_collector.obj kernel32.lib advapi32.lib
-set "MODEM_RESULT=%errorlevel%"
+link /nologo /machine:arm64 /subsystem:console /dynamicbase /nxcompat /opt:ref /out:"%BIN%\qcom_modem_service.exe" %MODEM_OBJS% um_service.obj um_firmware.res kernel32.lib advapi32.lib
+if errorlevel 1 (popd & exit /b 1)
 popd
-exit /b %MODEM_RESULT%
+exit /b 0
 
 :help
 echo Usage: build.cmd all
@@ -456,6 +464,7 @@ echo        build.cmd qcom-cam
 echo        build.cmd qcom-gpu
 echo        build.cmd qcom-npu
 echo        build.cmd qcom-modem
+echo        build.cmd modem-app
 echo        build.cmd qcom-wwan
 echo        build.cmd ollama
 echo        build.cmd sdcpp

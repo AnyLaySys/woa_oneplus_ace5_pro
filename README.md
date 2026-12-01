@@ -50,6 +50,7 @@ Windows 驱动配合 `uefi_oneplus_ace5_pro` 的 UEFI/ACPI 使用；Linux 适配
 | `src/<组件>` | 设备驱动源码 |
 | `src/mesa` | GPU 用户态后端、Mesa 补丁及运行库源码 |
 | `src/qcom-ir/app` | 红外遥控 App |
+| `src/qcom-modem/app` | 通信应用 |
 | `src/qcom-npu/ollama` | Ollama 官方前端与 NPU 后端适配 |
 | `fw` | 运行固件、配置及来源记录 |
 | `AnyLaySys.cer` | 公开测试签名证书 |
@@ -95,6 +96,7 @@ GPU INF 同时注册 Iris H.264 硬件编码器，并在用户登录时自动设
 | `qcom-npu` | `out/drv/qcom-npu`：FastRPC、MCDM、ONNX Runtime 执行提供程序及 `CDSP` 固件，两份 INF 均需安装 |
 | `qcom-gpu` | WDDM 驱动、ARM64/x64 用户态后端、D3D12 运行库及固件，全部位于 `out/drv/qcom-gpu` |
 | `ir-remote` | `out/app/ir-remote` |
+| `modem-app` | `out/app/modem` |
 | `ollama` | `out/qcom-npu/ollama/package` |
 | `sdcpp` | `out/qcom-npu/sdcpp/package` |
 
@@ -165,6 +167,9 @@ GPU INF 同时注册 Iris H.264 硬件编码器，并在用户登录时自动设
 | 输入 | 安装位置 |
 | --- | --- |
 | `fw/adsp`、`fw/charge/credential.bin` | 音频包的 DriverStore 目录，ADSP 由 UEFI 预加载 |
+| `fw/sia9177/voice.bin`、`speaker.bin` | 音频包的 DriverStore 目录，由通话状态和听筒／免提切换自动加载 |
+| `fw/sensors.bin` | 传感器服务内嵌的传感器配置和配套语音算法，启动时自动提供给 ADSP |
+| `fw/modem/*.bin` | 基带服务内嵌的通用固件和运营商配置，启动时自动提供到 `ProgramData/Qcom/Modem/ro`；逐机 NV、射频校准和 PFM 授权由 Flash 在 Android 提取并安装 |
 | `fw/cdsp` | NPU 包的 DriverStore 目录，由 UEFI 认证加载 |
 | `fw/gpu/gen80000_zap.mbn`、`fw/gpu/vpu35_4v.mbn` | GPU 包的 DriverStore 目录 |
 | `fw/gpu` 的 GMU/SQE/AQE 固件 | Windows 目录下 `System32/drivers/qcom-gpu` |
@@ -186,15 +191,19 @@ D3D12 使用 VKD3D-Proton 与 Turnip，构建时直接合并到 `out/drv/qcom-gp
 
 INF 将 `qcom_smmu` 注册为 Boot Bus Extender 组的 boot-start 服务，内核接口为 `\Device\QcomSmmu`。驱动在 `DriverEntry` 中完成初始化，早于设备节点启动；所有客户端仍声明服务依赖。SMMU 承载运行中的 DMA，设备节点禁止正常停止及移除，更新驱动后需重启。
 
-WLAN、触摸、红外、音频、传感器共享的 ADSP 通道、IPA 及相机 JPEG DMA 使用启用 Stage-1 翻译的恒等映射，DMA 地址保持不变，映射范围为 `0x80000000..0xFFFFFFFF`。NPU、Iris 视频和相机的专用页表由各自客户端维护，流表及上下文分配、回收、故障恢复和 TLB 同步统一交给 `qcom_smmu`。客户端必须先确认 DMA 已停止，才能释放翻译上下文及页表。
+WLAN、触摸、红外、音频、传感器共享的 ADSP 通道及相机 JPEG DMA 使用启用 Stage-1 翻译的恒等映射，DMA 地址保持不变，映射范围为 `0x80000000..0xFFFFFFFF`。IPA 使用独立上下文和 4 KiB 页表，仅映射自身 DMA 缓冲区、IPA 固件、SMEM 项及原厂要求的 IMEM 基带表。NPU、Iris 视频和相机的专用页表由各自客户端维护，流表及上下文分配、回收、故障恢复和 TLB 同步统一交给 `qcom_smmu`。客户端必须先确认 DMA 已停止，才能释放翻译上下文及页表。
 
 UFS 与开机显示保留固件路由；Adreno 自身的独立 GPU SMMU 仍由 GPU 驱动管理。相机及显示保留必要的只读寄存器校验。共享恒等映射不提供外设间的内存隔离，也不代表启用了 Windows 内核 DMA 保护。
 
 
 ## 基带
 
-`build.cmd qcom-modem` 构建基带驱动、自动服务及诊断工具，`build.cmd qcom-wwan` 构建原生蜂窝网卡。IPA 使用共享 `qcom-smmu` 驱动；UEFI 通过 `ACPI\HMRM8750` 和 `ACPI\HMRW8750` 枚举设备，并在退出启动服务时释放高通 QTEE 资源。
+`build.cmd qcom-modem` 构建基带驱动和自动服务，`build.cmd qcom-wwan` 构建原生蜂窝网卡。IPA 使用共享 `qcom-smmu` 驱动；UEFI 通过 `ACPI\HMRM8750` 和 `ACPI\HMRW8750` 枚举设备，并在退出启动服务时释放高通 QTEE 资源。
 
-在手机上执行 `src/qcom-modem/deploy.ps1 -PackageRoot C:\Drivers\modem-20261130`。部署目录需包含 `qcom-smmu`、`qcom-modem`、`qcom-wwan` 签名驱动包，以及本机厂商固件中的 `ro/pfm/licenses/*.pfm`。脚本默认从 `D:\image` 读取 MPSS、IPA、PD-Mapper 与运营商固件，从本机 GPT 定位并只读保存 EFS、一加静态与动态 NV 备份；默认使用 a 槽，b 槽需传入 `-BootSlot b`。EFS 更新保存在 `C:\ProgramData\Qcom\Modem\rw`，不写 Android EFS 或 RPMB。
+安装签名驱动包中的 INF 后，Windows 自动启动 `qcom_modem_service`，依赖 `qcom_smmu` 和 `qcom_modem`，异常退出后自动重启。`build.cmd qcom-modem` 仅将 `fw/modem/firmware.bin` 和 `rfs.bin` 的通用数据嵌入服务，自动补齐或修复 `C:\ProgramData\Qcom\Modem\ro` 中的 MPSS、IPA、PD-Mapper 和运营商配置，相同内容不重复写入。逐机 EFS/NV、射频校准和 PFM 授权由 Flash 在 Android 模式通过 ADB/root 只读提取并校验后安装到 `ro/efs` 和 `ro/pfm/licenses`；缺少本机数据时服务返回错误，不使用其他设备副本。EFS 更新保存在 `rw`，只为缺少的文件复制初始种子，已有运行数据保持不变，不写 Android EFS 或 RPMB。
 
-通话控制接口已保留；通话音频需要适配一加音频驱动。
+保留固件和 Windows 物理内存检查、共享 RPMh 投票及 DMA 生命周期校验。初始化失败向 Windows 返回错误，触发服务自动恢复；无需采集器、手动初始化脚本或额外启动任务。
+IPA 的私有映射包括 SM8750 原厂 `sun-ipa.dtsi` 指定的 `0x14683000..0x14684FFF` IMEM 表。硬件请求队列随设备电源状态暂停，IPA 初始化串行执行；停止、重置或释放 DMA/SMMU 失败时保留所有映射和缓冲区，须重启恢复，避免硬件写入已重新分配的系统内存。当前停止后的 IPA 初始化需要重启，尚不支持完整的基带休眠恢复。
+
+
+`src/qcom-modem/app` 是配套的 WinUI 通信应用，运行 `build.cmd modem-app` 构建 ARM64 自包含产物到 `out/app/modem`，以登录用户运行产物中的 `通信.exe`。应用连接 `QcomPhone` 管道，提供双卡状态、拨号、短信、联系人与通话记录，支持竖屏布局及托盘常驻。基带服务根据通话状态自动启停音频，支持听筒、免提、静音及双卡 VSID。厂商语音图和配套算法已通过设备通话试听验证，固件来源与校验值见 `fw/sia9177` 和 `fw/manifest.sha256`。

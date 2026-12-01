@@ -5,13 +5,13 @@
 #define QCOM_SCM_FN_SHM_BRIDGE_CREATE   0x42000C1EULL
 #define QCOM_SCM_FN_SMCINVOKE_CB_RSP    0x72000601ULL
 #define QCOM_SCM_FN_SMCINVOKE_INVOKE    0x72000602ULL
-#define QCOM_SCM_FN_QSEOS_DEREG_LISTENER 0x72000202ULL  
-#define QCOM_SCM_ARGINFO_QSEOS_DEREG    0x0001ULL       
+#define QCOM_SCM_FN_QSEOS_DEREG_LISTENER 0x72000202ULL
+#define QCOM_SCM_ARGINFO_QSEOS_DEREG    0x0001ULL
 
-#define QCOM_SCM_ARGINFO_SHM_CREATE     0x0004ULL  
-#define QCOM_SCM_ARGINFO_SHM_DELETE     0x0001ULL  
-#define QCOM_SCM_ARGINFO_SMCINVOKE      0x0224ULL  
-#define QCOM_SCM_ARGINFO_CB_RSP         0x0022ULL  
+#define QCOM_SCM_ARGINFO_SHM_CREATE     0x0004ULL
+#define QCOM_SCM_ARGINFO_SHM_DELETE     0x0001ULL
+#define QCOM_SCM_ARGINFO_SMCINVOKE      0x0224ULL
+#define QCOM_SCM_ARGINFO_CB_RSP         0x0022ULL
 
 #define QCOM_SCM_VMID_HLOS              0x03ULL
 #define QCOM_SCM_PERM_RW                0x06ULL
@@ -47,8 +47,8 @@
 #define QTEE_MSG_ERROR_UNAVAIL          ((ULONG)-96)
 #define QTEE_MSG_ERROR_TIMEOUT          ((ULONG)-103)
 
-#define QTEE_INBUF_SIZE                 (4u * PAGE_SIZE)  
-#define QTEE_OUTBUF_SIZE                PAGE_SIZE         
+#define QTEE_INBUF_SIZE                 (4u * PAGE_SIZE)
+#define QTEE_OUTBUF_SIZE                PAGE_SIZE
 #define QTEE_MAX_LISTENERS              8u
 #define QTEE_MAX_PENDING_CBS            8u
 #define QTEE_MAX_SHM_SIZE               (520u * 1024u)
@@ -298,7 +298,7 @@ static LONG QteeDispatchUserListenerCb(ULONG slot, ULONG listener_id, ULONG op, 
     }
 
     LARGE_INTEGER timeout;
-    timeout.QuadPart = -150000000LL;  
+    timeout.QuadPart = -150000000LL;
     NTSTATUS wst = KeWaitForSingleObject(&cb->DoneEvent, Executive, KernelMode, FALSE, &timeout);
 
     LONG res = (LONG)QTEE_MSG_ERROR_TIMEOUT;
@@ -315,7 +315,7 @@ static LONG QteeDispatchUserListenerCb(ULONG slot, ULONG listener_id, ULONG op, 
     return res;
 }
 
-static VOID QteeHandleCallback(PUCHAR out_buf, ULONG out_size, QCOM_MODEM_QTEE_INVOKE_REP *rep) {
+static VOID QteeHandleCallback(PUCHAR out_buf, ULONG out_size) {
     QTEE_MSG_CALLBACK *cb = (QTEE_MSG_CALLBACK *)out_buf;
     ULONG cxt = cb->Cxt;
     ULONG op = cb->Op & QTEE_OBJ_OP_MASK;
@@ -326,22 +326,13 @@ static VOID QteeHandleCallback(PUCHAR out_buf, ULONG out_size, QCOM_MODEM_QTEE_I
     ULONG n_oo = (counts >> 12) & 0xFu;
     ULONG n_total = n_ib + n_ob + n_io + n_oo;
 
-    if (rep) {
-        rep->CbCount++;
-        rep->LastCbCxt = cxt;
-        rep->LastCbOp = cb->Op;
-        rep->LastCbCounts = counts;
-    }
-
     if (FIELD_OFFSET(QTEE_MSG_CALLBACK, Args) + n_total * sizeof(QTEE_MSG_ARG) > out_size) {
         cb->Result = QTEE_MSG_ERROR_INVALID;
-        if (rep) rep->LastCbResult = (dm_i32)cb->Result;
         return;
     }
 
     if (op == QTEE_OBJ_OP_RETAIN || op == QTEE_OBJ_OP_RELEASE) {
         cb->Result = QTEE_MSG_OK;
-        if (rep) rep->LastCbResult = 0;
         return;
     }
 
@@ -351,7 +342,6 @@ static VOID QteeHandleCallback(PUCHAR out_buf, ULONG out_size, QCOM_MODEM_QTEE_I
             zero.QuadPart = 0;
             KeDelayExecutionThread(KernelMode, FALSE, &zero);
             cb->Result = QTEE_MSG_OK;
-            if (rep) rep->LastCbResult = 0;
             return;
         }
         if (op == QTEE_PRIM_OP_SLEEP) {
@@ -365,7 +355,6 @@ static VOID QteeHandleCallback(PUCHAR out_buf, ULONG out_size, QCOM_MODEM_QTEE_I
             } else {
                 cb->Result = QTEE_MSG_ERROR_INVALID;
             }
-            if (rep) rep->LastCbResult = (dm_i32)cb->Result;
             return;
         }
         if (op == QTEE_PRIM_OP_MAP_REGION) {
@@ -388,22 +377,18 @@ static VOID QteeHandleCallback(PUCHAR out_buf, ULONG out_size, QCOM_MODEM_QTEE_I
                     cb->Args[0].b.Size = sizeof(QTEE_MAPPING_INFO);
                     cb->Args[2].Obj = map_id;
                     cb->Result = QTEE_MSG_OK;
-                    if (rep) rep->LastCbResult = 0;
                     return;
                 }
             }
             cb->Result = QTEE_MSG_ERROR_INVALID;
-            if (rep) rep->LastCbResult = (dm_i32)cb->Result;
             return;
         }
         cb->Result = QTEE_MSG_ERROR_INVALID;
-        if (rep) rep->LastCbResult = (dm_i32)cb->Result;
         return;
     }
 
     if (QteeFindListenerByMemObj(cxt, NULL, NULL)) {
         cb->Result = QTEE_MSG_ERROR_INVALID;
-        if (rep) rep->LastCbResult = (dm_i32)cb->Result;
         return;
     }
 
@@ -412,11 +397,9 @@ static VOID QteeHandleCallback(PUCHAR out_buf, ULONG out_size, QCOM_MODEM_QTEE_I
         if (op == QTEE_LISTENER_OP_WAIT) {
             QteeSleepMs(1);
             cb->Result = QTEE_MSG_OK;
-            if (rep) rep->LastCbResult = 0;
             return;
         }
         if (op == QTEE_LISTENER_OP_REQUEST) {
-             
             if (n_ob >= 1u) {
                 cb->Args[n_ib + 0u].b.Size = 0u;
             }
@@ -432,16 +415,13 @@ static VOID QteeHandleCallback(PUCHAR out_buf, ULONG out_size, QCOM_MODEM_QTEE_I
 
             LONG res = QteeDispatchUserListenerCb(slot, lid, op, shm_size);
             cb->Result = (dm_u32)res;
-            if (rep) rep->LastCbResult = (dm_i32)cb->Result;
             return;
         }
         cb->Result = QTEE_MSG_ERROR_INVALID;
-        if (rep) rep->LastCbResult = (dm_i32)cb->Result;
         return;
     }
 
     cb->Result = QTEE_MSG_ERROR_UNAVAIL;
-    if (rep) rep->LastCbResult = (dm_i32)cb->Result;
 }
 
 static NTSTATUS QteeInvokeInternal(const QCOM_MODEM_QTEE_INVOKE_REQ *req, QCOM_MODEM_QTEE_INVOKE_REP *rep) {
@@ -478,7 +458,6 @@ static NTSTATUS QteeInvokeInternal(const QCOM_MODEM_QTEE_INVOKE_REQ *req, QCOM_M
     for (ULONG i = 0; i < req->NumOb; i++) msg_need += AlignUp8(req->ObMaxLen[i]);
     if (msg_need > QTEE_INBUF_SIZE) {
         rep->NtStatus = (dm_i32)STATUS_INVALID_PARAMETER;
-        rep->Reserved = (1u << 28);
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -491,7 +470,6 @@ static NTSTATUS QteeInvokeInternal(const QCOM_MODEM_QTEE_INVOKE_REQ *req, QCOM_M
         if (!NT_SUCCESS(st)) {
             rep->NtStatus = (dm_i32)st;
             rep->ScmRet = (dm_i32)b_ret;
-            rep->Reserved = (1u << 28);
             KeReleaseMutex(&gQtee.InvokeMutex, FALSE);
             return st;
         }
@@ -501,7 +479,6 @@ static NTSTATUS QteeInvokeInternal(const QCOM_MODEM_QTEE_INVOKE_REQ *req, QCOM_M
         if (!NT_SUCCESS(st)) {
             rep->NtStatus = (dm_i32)st;
             rep->ScmRet = (dm_i32)b_ret;
-            rep->Reserved = (2u << 28);
             KeReleaseMutex(&gQtee.InvokeMutex, FALSE);
             return st;
         }
@@ -547,55 +524,38 @@ static NTSTATUS QteeInvokeInternal(const QCOM_MODEM_QTEE_INVOKE_REQ *req, QCOM_M
 
     BOOLEAN is_cb_rsp = FALSE;
     ULONGLONG a0 = 0, a1 = 0, a2 = 0, a3 = 0;
-    ULONG total_wq_sleeps = 0, total_wq_timeouts = 0, last_wq_ctx = 0;
-
     for (ULONG cb_iter = 0; cb_iter < 256u; cb_iter++) {
-        ULONG wqs = 0, wqt = 0, wqc = 0;
-        ULONG step_tag = is_cb_rsp ? 4u : 3u;
         if (!is_cb_rsp) {
-            st = QcomScmCall4Ex(
+            st = QcomScmCall4(
                 QCOM_SCM_FN_SMCINVOKE_INVOKE,
                 QCOM_SCM_ARGINFO_SMCINVOKE,
                 in_buf->Paddr, in_buf->Size,
                 out_buf->Paddr, out_buf->Size,
-                &a0, &a1, &a2, &a3,
-                &wqs, &wqt, &wqc);
+                &a0, &a1, &a2, &a3);
         } else {
-            st = QcomScmCall4Ex(
+            st = QcomScmCall4(
                 QCOM_SCM_FN_SMCINVOKE_CB_RSP,
                 QCOM_SCM_ARGINFO_CB_RSP,
                 out_buf->Paddr, out_buf->Size,
                 0, 0,
-                &a0, &a1, &a2, &a3,
-                &wqs, &wqt, &wqc);
+                &a0, &a1, &a2, &a3);
         }
-        total_wq_sleeps += wqs;
-        total_wq_timeouts += wqt;
-        if (wqs > 0) last_wq_ctx = wqc;
 
         rep->ScmRet = (dm_i32)a0;
         rep->ResponseType = (dm_u32)a1;
         rep->QteeResult = (dm_i32)a2;
-        rep->Reserved = (step_tag << 28) |
-                        ((total_wq_sleeps & 0xFFu) << 16) |
-                        ((total_wq_timeouts & 0xFFu) << 8) |
-                        (last_wq_ctx & 0xFFu);
         if (!NT_SUCCESS(st)) {
             rep->NtStatus = (dm_i32)st;
             goto done;
         }
 
         if (a1 != QTEE_RESULT_INBOUND_REQ_NEEDED) {
-            if (a1 != 0ULL && rep->CbCount == 0u) {
-                 
-                rep->LastCbCxt = (dm_u32)a3;
-                rep->LastCbOp = (dm_u32)a2;
-            }
+
             break;
         }
 
         KeMemoryBarrier();
-        QteeHandleCallback(out_buf->Vaddr, out_buf->Size, rep);
+        QteeHandleCallback(out_buf->Vaddr, out_buf->Size);
         KeMemoryBarrier();
         is_cb_rsp = TRUE;
     }
@@ -626,7 +586,6 @@ static NTSTATUS QteeInvokeInternal(const QCOM_MODEM_QTEE_INVOKE_REQ *req, QCOM_M
         for (ULONG i = 0; i < req->NumOo; i++) {
             rep->OutObj[i] = msg->Args[oo_base + i].Obj;
         }
-         
         if (req->Op == 0u && req->NumIb == 1u && req->IbLen[0] == 4u && req->NumIo == 2u) {
             KIRQL irql;
             KeAcquireSpinLock(&gQtee.Lock, &irql);
@@ -663,7 +622,6 @@ NTSTATUS QcomQteeInit(QCOM_MODEM_QTEE_INFO *info_out) {
         return STATUS_SUCCESS;
     }
 
-    info_out->LastStep = 1u;
     ULONGLONG a0 = 0, a1 = 0, a2 = 0, a3 = 0;
     NTSTATUS st = QcomScmCall4(QCOM_SCM_FN_SHM_BRIDGE_ENABLE, 0, 0, 0, 0, 0, &a0, &a1, &a2, &a3);
     gQtee.ShmBridgeEnableRet = NT_SUCCESS(st) ? (LONG)a1 : (LONG)a0;
@@ -685,13 +643,8 @@ NTSTATUS QcomQteeInit(QCOM_MODEM_QTEE_INFO *info_out) {
     info_out->ShmBridgeEnableRet = (dm_i32)gQtee.ShmBridgeEnableRet;
     info_out->ShmBridgeCreateRet = (dm_i32)gQtee.ShmBridgeCreateRet;
 
-    ULONGLONG d0 = 0, d1 = 0, d2 = 0, d3 = 0;
-    NTSTATUS dst = QcomScmCall4(QCOM_SCM_FN_QSEOS_DEREG_LISTENER, QCOM_SCM_ARGINFO_QSEOS_DEREG,
-                                8192ULL, 0, 0, 0, &d0, &d1, &d2, &d3);
-    dm_u32 dereg_diag = ((NT_SUCCESS(dst) ? 1u : 0u) << 31) |
-                        (((dm_u32)d0 & 0xFFu) << 16) |
-                        (((dm_u32)d1 & 0xFFu) << 8) |
-                        ((dm_u32)d2 & 0xFFu);
+    (VOID)QcomScmCall4(QCOM_SCM_FN_QSEOS_DEREG_LISTENER, QCOM_SCM_ARGINFO_QSEOS_DEREG,
+                      8192ULL, 0, 0, 0, NULL, NULL, NULL, NULL);
 
     QCOM_MODEM_QTEE_INVOKE_REQ *req = (QCOM_MODEM_QTEE_INVOKE_REQ *)
         ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*req), QTEE_POOL_TAG);
@@ -704,7 +657,6 @@ NTSTATUS QcomQteeInit(QCOM_MODEM_QTEE_INFO *info_out) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    info_out->LastStep = 2u;
     RtlZeroMemory(req, sizeof(*req));
     req->ObjId = QTEE_OBJ_ROOT;
     req->Op = QTEE_ROOT_OP_REG_WITH_CRED;
@@ -715,14 +667,12 @@ NTSTATUS QcomQteeInit(QCOM_MODEM_QTEE_INFO *info_out) {
     info_out->LastNtStatus = rep->NtStatus;
     info_out->LastScmRet = rep->ScmRet;
     info_out->LastQteeResult = rep->QteeResult;
-    info_out->Reserved = rep->Reserved;
     if (!NT_SUCCESS(st) || rep->QteeResult != 0 || rep->OutObj[0] == QTEE_OBJ_NULL) {
         goto cleanup;
     }
     gQtee.ClientEnvId = rep->OutObj[0];
     info_out->ClientEnvId = gQtee.ClientEnvId;
 
-    info_out->LastStep = 3u;
     RtlZeroMemory(req, sizeof(*req));
     req->ObjId = gQtee.ClientEnvId;
     req->Op = QTEE_CLIENT_ENV_OP_OPEN;
@@ -733,7 +683,6 @@ NTSTATUS QcomQteeInit(QCOM_MODEM_QTEE_INFO *info_out) {
     st = QteeInvokeInternal(req, rep);
     if (NT_SUCCESS(st) && rep->QteeResult == 0 && rep->OutObj[0] != QTEE_OBJ_NULL) {
         ULONG feat_obj = rep->OutObj[0];
-        info_out->LastStep = 4u;
         RtlZeroMemory(req, sizeof(*req));
         req->ObjId = feat_obj;
         req->Op = QTEE_FEATURE_VER_OP_GET;
@@ -747,7 +696,6 @@ NTSTATUS QcomQteeInit(QCOM_MODEM_QTEE_INFO *info_out) {
             gQtee.QteeVersion = *(dm_u32 *)rep->Data;
             info_out->QteeVersion = gQtee.QteeVersion;
         }
-         
         RtlZeroMemory(req, sizeof(*req));
         req->ObjId = feat_obj;
         req->Op = QTEE_OBJ_OP_RELEASE;
@@ -756,11 +704,9 @@ NTSTATUS QcomQteeInit(QCOM_MODEM_QTEE_INFO *info_out) {
 
     gQtee.Ready = TRUE;
     info_out->Ready = 1u;
-    info_out->LastStep = 5u;
     info_out->LastNtStatus = (dm_i32)STATUS_SUCCESS;
     info_out->LastScmRet = 0;
     info_out->LastQteeResult = 0;
-    info_out->Reserved = dereg_diag;
     st = STATUS_SUCCESS;
 
 cleanup:

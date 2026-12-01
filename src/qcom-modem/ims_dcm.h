@@ -25,12 +25,12 @@ typedef struct {
     char Apn[32];
     dm_u32 ApnType;
     dm_u32 Rat;
-    dm_u32 Family;       
+    dm_u32 Family;
     dm_u16 Profile;
     dm_u16 Profile3gpp2;
     dm_u32 Sequence;
-    dm_u32 Subscription;  
-    dm_u32 Slot;          
+    dm_u32 Subscription;
+    dm_u32 Slot;
     dm_u32 Instance;
 } QCOM_IMSDCM_ACTIVATE_REQ;
 
@@ -40,7 +40,7 @@ typedef struct {
     dm_u8 HasLegacyReg;
     dm_u8 LegacyReg;
     dm_u8 HasRegStatus;
-    dm_u8 RegStatus;     
+    dm_u8 RegStatus;
     dm_u16 RegError;
 } QCOM_IMSA_REG_STATUS;
 
@@ -48,9 +48,9 @@ typedef struct {
     dm_u16 QmiResult;
     dm_u16 QmiError;
     dm_u8 HasSms;
-    dm_u32 SmsStatus;    
+    dm_u32 SmsStatus;
     dm_u8 HasVoip;
-    dm_u32 VoipStatus;   
+    dm_u32 VoipStatus;
     dm_u8 HasVt;
     dm_u32 VtStatus;
 } QCOM_IMSA_SERVICES;

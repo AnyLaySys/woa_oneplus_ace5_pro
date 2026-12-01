@@ -83,18 +83,15 @@ int QcomRpmbDispatch(
     dm_u32 buf_len,
     const QCOM_RPMB_INFO *info,
     QCOM_RPMB_IO_FN io_fn,
-    void *io_ctx,
-    QCOM_RPMB_STATS *stats)
+    void *io_ctx)
 {
     if (!buf || buf_len < 20040u || !info) {
-        if (stats) stats->Errors++;
         return -1;
     }
 
     dm_u32 cmd_id = rd32_le(buf + 0u);
     if (cmd_id == QCOM_RPMB_CMD_INIT) {
         dm_u32 version = rd32_le(buf + 4u);
-        if (stats) stats->InitCalls++;
         if (version == 1u) {
             qp_memset(buf, 20u);
             wr32_le(buf + 0u, cmd_id);
@@ -120,22 +117,20 @@ int QcomRpmbDispatch(
     }
 
     if (cmd_id == QCOM_RPMB_CMD_WRITE) {
-         
         dm_u32 version = rd32_le(buf + 16u);
-        if (stats) stats->RejectedWrites++;
         wr32_le(buf + 0u, cmd_id);
-        wr32_le(buf + 4u, (dm_u32)-1);  
-        wr32_le(buf + 8u, 0u);          
-        wr32_le(buf + 12u, 20u);        
+        wr32_le(buf + 4u, (dm_u32)-1);
+        wr32_le(buf + 8u, 0u);
+        wr32_le(buf + 12u, 20u);
         wr32_le(buf + 16u, version);
         return 0;
     }
 
     if (cmd_id == QCOM_RPMB_CMD_PARTITION) {
         wr32_le(buf + 0u, cmd_id);
-        wr32_le(buf + 4u, (dm_u32)-1);  
-        wr32_le(buf + 8u, 0u);          
-        wr32_le(buf + 12u, 16u);        
+        wr32_le(buf + 4u, (dm_u32)-1);
+        wr32_le(buf + 8u, 0u);
+        wr32_le(buf + 12u, 16u);
         return 0;
     }
 
@@ -146,12 +141,10 @@ int QcomRpmbDispatch(
         dm_u32 version = rd32_le(buf + 16u);
         (void)req_buff_len;
 
-        if (stats) stats->ReadCalls++;
 
         dm_u32 rel = info->RelWrCount ? info->RelWrCount : 32u;
         dm_u32 max_resp_frames = (buf_len - 20u) / QCOM_RPMB_FRAME_SIZE;
         if (!io_fn || num_sectors == 0 || num_sectors > max_resp_frames) {
-            if (stats) stats->Errors++;
             wr32_le(buf + 0u, cmd_id);
             wr32_le(buf + 4u, (dm_u32)-1);
             wr32_le(buf + 8u, 0u);
@@ -164,7 +157,6 @@ int QcomRpmbDispatch(
         if (num_trans == 0 || num_trans > 8u ||
             req_buff_offset > buf_len ||
             num_trans * QCOM_RPMB_FRAME_SIZE > buf_len - req_buff_offset) {
-            if (stats) stats->Errors++;
             wr32_le(buf + 0u, cmd_id);
             wr32_le(buf + 4u, (dm_u32)-1);
             wr32_le(buf + 8u, 0u);
@@ -177,7 +169,6 @@ int QcomRpmbDispatch(
         qp_memcpy(req_copy, buf + req_buff_offset, num_trans * QCOM_RPMB_FRAME_SIZE);
         for (dm_u32 t = 0; t < num_trans; t++) {
             if (!QcomRpmbFrameIsReadOnly(req_copy + t * QCOM_RPMB_FRAME_SIZE)) {
-                if (stats) stats->RejectedWrites++;
                 wr32_le(buf + 0u, cmd_id);
                 wr32_le(buf + 4u, (dm_u32)-1);
                 wr32_le(buf + 8u, 0u);
@@ -199,14 +190,12 @@ int QcomRpmbDispatch(
         }
 
         if (io_rc != 0) {
-            if (stats) stats->Errors++;
             wr32_le(buf + 0u, cmd_id);
             wr32_le(buf + 4u, (dm_u32)-1);
             wr32_le(buf + 8u, 0u);
             wr32_le(buf + 12u, 20u);
             wr32_le(buf + 16u, version);
         } else {
-            if (stats) stats->ReadFrames += num_sectors;
             wr32_le(buf + 0u, cmd_id);
             wr32_le(buf + 4u, 0u);
             wr32_le(buf + 8u, num_sectors * QCOM_RPMB_FRAME_SIZE);
@@ -216,7 +205,6 @@ int QcomRpmbDispatch(
         return 0;
     }
 
-    if (stats) stats->Errors++;
     return -1;
 }
 
@@ -227,7 +215,6 @@ int QcomRpmbDispatch(
 #define TZ_FS_CMD_OPEN          0x202u
 #define TZ_FS_CMD_OPENAT        0x203u
 #define TZ_FS_CMD_UNLINKAT      0x204u
-#define TZ_FS_CMD_FCNTL         0x205u
 #define TZ_FS_CMD_CREAT         0x206u
 #define TZ_FS_CMD_READ          0x207u
 #define TZ_FS_CMD_WRITE         0x208u
@@ -240,7 +227,6 @@ int QcomRpmbDispatch(
 #define TZ_FS_CMD_LSTAT         0x20Fu
 #define TZ_FS_CMD_MKDIR         0x210u
 #define TZ_FS_CMD_TESTDIR       0x211u
-#define TZ_FS_CMD_TELLDIR       0x212u
 #define TZ_FS_CMD_REMOVE        0x213u
 #define TZ_FS_CMD_CHOWN_CHMOD   0x214u
 #define TZ_FS_CMD_SYNC          0x216u
@@ -322,7 +308,7 @@ int QcomMemfsIsDirPath(const char *raw_path) {
     dm_u32 len = qp_strnlen(raw_path, TZ_CM_MAX_NAME_LEN);
     if (!path_is_safe(raw_path, len)) return 0;
     while (len > 0 && (raw_path[len - 1u] == '/' || raw_path[len - 1u] == '\\')) len--;
-    if (len == 0) return 1;  
+    if (len == 0) return 1;
     dm_u32 base_off = len;
     while (base_off > 0 && raw_path[base_off - 1u] != '/' && raw_path[base_off - 1u] != '\\') {
         base_off--;
@@ -340,16 +326,15 @@ int QcomMemfsIsDirPath(const char *raw_path) {
 }
 
 static void fill_tz_stat(dm_u8 *dst, dm_u32 size, dm_u32 mode, dm_u64 ino) {
-     
     qp_memset(dst, 104u);
-    wr64_le(dst + 0u, 1u);                          
-    wr32_le(dst + 12u, (dm_u32)ino);                
-    wr32_le(dst + 16u, mode);                       
-    wr32_le(dst + 20u, 1u);                         
-    wr64_le(dst + 44u, (dm_u64)size);               
-    wr32_le(dst + 52u, 4096u);                      
-    wr64_le(dst + 56u, ((dm_u64)size + 511u) / 512u);  
-    wr64_le(dst + 96u, ino);                        
+    wr64_le(dst + 0u, 1u);
+    wr32_le(dst + 12u, (dm_u32)ino);
+    wr32_le(dst + 16u, mode);
+    wr32_le(dst + 20u, 1u);
+    wr64_le(dst + 44u, (dm_u64)size);
+    wr32_le(dst + 52u, 4096u);
+    wr64_le(dst + 56u, ((dm_u64)size + 511u) / 512u);
+    wr64_le(dst + 96u, ino);
 }
 
 int QcomFsDispatch(QCOM_MEMFS *fs, dm_u8 *buf, dm_u32 buf_len) {
@@ -559,7 +544,6 @@ int QcomFsDispatch(QCOM_MEMFS *fs, dm_u8 *buf, dm_u32 buf_len) {
 
     case TZ_FS_CMD_DIR_READ: {
         dm_u64 handle = rd64_le(buf + 4u);
-         
         wr32_le(buf + 0u, cmd);
         qp_memset(buf + 4u, 275u);
         if (handle == 0 || handle > QCOM_MEMFS_MAX_DIRS || !fs->Dirs[handle - 1u].Used) {
@@ -569,15 +553,15 @@ int QcomFsDispatch(QCOM_MEMFS *fs, dm_u8 *buf, dm_u32 buf_len) {
         }
         QCOM_MEMFS_DIR *d = &fs->Dirs[handle - 1u];
         if (d->NextIdx >= fs->FileCount) {
-            wr32_le(buf + 4u + 275u, (dm_u32)-1);  
+            wr32_le(buf + 4u + 275u, (dm_u32)-1);
             fs->LastErrno = 0;
             return 0;
         }
         dm_u32 idx = d->NextIdx++;
-        wr64_le(buf + 4u + 0u, (dm_u64)(idx + 100u));  
-        wr64_le(buf + 4u + 8u, (dm_u64)(idx + 1u));    
-        wr16_le(buf + 4u + 16u, 275u);                 
-        buf[4u + 18u] = 8u;                            
+        wr64_le(buf + 4u + 0u, (dm_u64)(idx + 100u));
+        wr64_le(buf + 4u + 8u, (dm_u64)(idx + 1u));
+        wr16_le(buf + 4u + 16u, 275u);
+        buf[4u + 18u] = 8u;
         dm_u32 nlen = qp_strnlen(fs->Files[idx].Name, QCOM_MEMFS_NAME_MAX - 1u);
         qp_memcpy(buf + 4u + 19u, fs->Files[idx].Name, nlen);
         wr32_le(buf + 4u + 275u, 0u);
@@ -649,8 +633,8 @@ int QcomGpfsDispatch(QCOM_MEMFS *fs, dm_u8 *buf, dm_u32 buf_len) {
     switch (cmd) {
     case TZ_GPFS_CMD_VERSION:
         wr32_le(buf + 0u, cmd);
-        wr32_le(buf + 4u, 2u);  
-        wr32_le(buf + 8u, 0u);  
+        wr32_le(buf + 4u, 2u);
+        wr32_le(buf + 8u, 0u);
         return 0;
 
     case TZ_GPFS_CMD_DATA_READ:
@@ -681,8 +665,8 @@ int QcomGpfsDispatch(QCOM_MEMFS *fs, dm_u8 *buf, dm_u32 buf_len) {
             qp_memcpy(buf + 12u, f->Data + (dm_u32)offset, n);
             fs->ReadBytes += n;
         }
-        wr32_le(buf + 4u, 0u);  
-        wr32_le(buf + 8u, n);   
+        wr32_le(buf + 4u, 0u);
+        wr32_le(buf + 8u, n);
         return 0;
     }
 
@@ -791,7 +775,7 @@ int QcomQteelsParseReq(const dm_u8 *qmi_pkt, dm_u32 qmi_len, QCOM_QTEELS_REQ *ou
     qp_memset(out, sizeof(*out));
     out->QmiTxn = q.TxnId;
     out->MsgId = q.MsgId;
-    out->Secure = 1u;  
+    out->Secure = 1u;
 
     const dm_u8 *best_blob = NULL;
     dm_u32 best_len = 0;

@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=11/30/2026,26.11.30.104
+DriverVer=12/01/2026,26.12.01.110
 CatalogFile=qcom_modem.cat
 PnpLockdown=1
 
@@ -44,7 +44,12 @@ ServiceType=16
 StartType=2
 ErrorControl=1
 ServiceBinary=%13%\qcom_modem_service.exe
-Dependencies=qcom_smmu
+Dependencies=qcom_smmu,qcom_modem
+AddReg=ModemServiceRecovery
+
+[ModemServiceRecovery]
+HKR,,FailureActions,0x00000001,80,51,01,00,00,00,00,00,00,00,00,00,03,00,00,00,14,00,00,00,01,00,00,00,88,13,00,00,01,00,00,00,98,3a,00,00,01,00,00,00,60,ea,00,00
+HKR,,FailureActionsOnNonCrashFailures,0x00010001,1
 
 [QcomModem.NT.Wdf]
 KmdfService=qcom_modem,ModemWdf

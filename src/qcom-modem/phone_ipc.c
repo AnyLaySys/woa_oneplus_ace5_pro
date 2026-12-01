@@ -3,10 +3,6 @@
 
 #include <string.h>
 
-static void ipc_log(QCOM_PHONE_IPC *ipc, const char *s) {
-    if (ipc && ipc->LogFn && s) ipc->LogFn(s);
-}
-
 static int pipe_write_all(QCOM_PHONE_CLIENT *cli, const char *data, dm_u32 len) {
     if (!cli || !cli->Active || cli->Pipe == INVALID_HANDLE_VALUE || !data || len == 0u) return 0;
     int ok = 1;
@@ -124,7 +120,6 @@ static HANDLE create_pipe_instance(void) {
     sa.bInheritHandle = FALSE;
 
     PSECURITY_DESCRIPTOR sd = NULL;
-     
     BOOL has_sd = ConvertStringSecurityDescriptorToSecurityDescriptorW(
         L"D:(A;;GRGW;;;AU)(A;;GRGW;;;SY)(A;;GRGW;;;BA)",
         SDDL_REVISION_1, &sd, NULL);
@@ -150,8 +145,6 @@ static DWORD WINAPI accept_thread_fn(LPVOID param) {
     QCOM_PHONE_IPC *ipc = (QCOM_PHONE_IPC *)param;
     HANDLE conn_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!conn_ev) return 0;
-
-    ipc_log(ipc, "PHONE_IPC listening on \\\\.\\pipe\\QcomPhone");
 
     while (WaitForSingleObject(ipc->StopEvent, 0) != WAIT_OBJECT_0) {
         HANDLE h = create_pipe_instance();
@@ -216,25 +209,20 @@ static DWORD WINAPI accept_thread_fn(LPVOID param) {
         if (!assigned) {
             DisconnectNamedPipe(h);
             CloseHandle(h);
-        } else {
-            ipc_log(ipc, "PHONE_IPC client connected");
         }
     }
 
     CloseHandle(conn_ev);
-    ipc_log(ipc, "PHONE_IPC stopped");
     return 0;
 }
 
 int QcomPhoneIpcStart(QCOM_PHONE_IPC *ipc, HANDLE stop_event,
-                      QCOM_PHONE_REQ_FN on_req, void *on_req_ctx,
-                      QCOM_PHONE_LOG_FN log_fn) {
+                      QCOM_PHONE_REQ_FN on_req, void *on_req_ctx) {
     if (!ipc || !stop_event) return 0;
     memset(ipc, 0, sizeof(*ipc));
     ipc->StopEvent = stop_event;
     ipc->OnReq = on_req;
     ipc->OnReqCtx = on_req_ctx;
-    ipc->LogFn = log_fn;
     InitializeCriticalSection(&ipc->ClientsLock);
     for (dm_u32 i = 0; i < QCOM_PHONE_IPC_MAX_CLIENTS; i++) {
         ipc->Clients[i].Owner = ipc;

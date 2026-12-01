@@ -8,19 +8,14 @@ extern "C" {
 #endif
 
 #define QCOM_VOICE_IND_REGISTER         0x0003u
-#define QCOM_VOICE_GET_SUPPORTED_MSGS   0x001Eu
 #define QCOM_VOICE_DIAL_CALL            0x0020u
 #define QCOM_VOICE_END_CALL             0x0021u
 #define QCOM_VOICE_ANSWER_CALL          0x0022u
 #define QCOM_VOICE_BURST_DTMF           0x0028u
-#define QCOM_VOICE_START_CONT_DTMF      0x0029u
-#define QCOM_VOICE_STOP_CONT_DTMF       0x002Au
 #define QCOM_VOICE_ALL_CALL_STATUS_IND  0x002Eu
 #define QCOM_VOICE_GET_ALL_CALL_INFO    0x002Fu
-#define QCOM_VOICE_MANAGE_CALLS         0x0031u
-#define QCOM_VOICE_BIND_SUBSCRIPTION    0x004Eu
+#define QCOM_VOICE_BIND_SUBSCRIPTION    0x0044u
 
-#define QCOM_VOICE_STATE_UNKNOWN        0x00u
 #define QCOM_VOICE_STATE_ORIGINATION    0x01u
 #define QCOM_VOICE_STATE_INCOMING       0x02u
 #define QCOM_VOICE_STATE_CONVERSATION   0x03u
@@ -33,15 +28,11 @@ extern "C" {
 #define QCOM_VOICE_STATE_SETUP          0x0Au
 #define QCOM_VOICE_STATE_PRE_ALERTING   0x0Bu
 
-#define QCOM_VOICE_TYPE_VOICE           0x00u
-#define QCOM_VOICE_TYPE_VOIP            0x02u
 #define QCOM_VOICE_TYPE_EMERGENCY       0x09u
 
-#define QCOM_VOICE_DIR_UNKNOWN          0x00u
 #define QCOM_VOICE_DIR_MO               0x01u
 #define QCOM_VOICE_DIR_MT               0x02u
 
-#define QCOM_VOICE_MODE_UNKNOWN         0x00u
 #define QCOM_VOICE_MODE_CDMA            0x01u
 #define QCOM_VOICE_MODE_GSM             0x02u
 #define QCOM_VOICE_MODE_UMTS            0x03u

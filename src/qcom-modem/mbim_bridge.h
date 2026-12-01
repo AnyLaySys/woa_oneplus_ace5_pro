@@ -6,8 +6,7 @@
 #include "ims_dcm_svc.h"
 #include "voice.h"
 #include "phone_ipc.h"
-
-typedef void (*QCOM_MBIM_LOG_FN)(const char *line);
+#include "../qcom-wwan/wwan_abi.h"
 
 #define QCOM_MBIM_QRTR_Q_SLOTS  16u
 #define QCOM_MBIM_WMS_IND_SLOTS 8u
@@ -26,6 +25,14 @@ typedef struct {
     HANDLE WwanDev;
     HANDLE StopEvent;
     HANDLE Thread;
+    HANDLE WorkEvent;
+    HANDLE MbimRxThread;
+    HANDLE MbimRxReady;
+    HANDLE MbimRxConsumed;
+    QCOM_WWAN_MBIM_MSG MbimRx;
+    DWORD MbimRxError;
+    volatile LONG DynamicDirty;
+    volatile LONG ImsaDirty;
     HANDLE QrtrRxEvent;
     CRITICAL_SECTION QrtrLock;
     QCOM_MBIM_QRTR_SLOT QrtrQ[QCOM_MBIM_QRTR_Q_SLOTS];
@@ -60,11 +67,16 @@ typedef struct {
     dm_u32 VoiceIndTail;
     dm_u16 NextVoiceTxn;
     int VoiceInitialized;
+    int VoiceFailedDial;
+    int VoiceNeedsReconcile;
 
     CRITICAL_SECTION StateLock;
     QCOM_VOICE_ALL_CALLS CurrentCalls;
     char AudioRoute[16];
     dm_u8 AudioMute;
+    dm_u8 AudioReady;
+    dm_u32 AudioRequest;
+    HANDLE AudioEvent, AudioThread;
     QCOM_PHONE_IPC PhoneIpc;
 
     dm_u16 NextQmiTxn;
@@ -76,11 +88,10 @@ typedef struct {
     int WwanRefreshed;
     int Started;
     QCOM_IMSDCM_SVC *ImsDcm;
-    QCOM_MBIM_LOG_FN LogFn;
     QCOM_MBIM_STATE State;
 } QCOM_MBIM_BRIDGE;
 
-int QcomMbimBridgeStart(QCOM_MBIM_BRIDGE *b, HANDLE modem_dev, HANDLE stop_event, QCOM_MBIM_LOG_FN log_fn);
+int QcomMbimBridgeStart(QCOM_MBIM_BRIDGE *b, HANDLE modem_dev, HANDLE stop_event);
 void QcomMbimBridgeSetImsDcm(QCOM_MBIM_BRIDGE *b, QCOM_IMSDCM_SVC *ims_dcm);
 void QcomMbimBridgeDeliverQrtr(QCOM_MBIM_BRIDGE *b, dm_u32 src_node, dm_u32 src_port, const dm_u8 *data, dm_u32 len);
 void QcomMbimBridgeDeliverWms(QCOM_MBIM_BRIDGE *b, dm_u32 src_node, dm_u32 src_port, const dm_u8 *data, dm_u32 len);

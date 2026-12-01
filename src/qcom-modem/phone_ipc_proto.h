@@ -44,7 +44,7 @@ typedef struct {
     char Iccid[32];
     char Imsi[32];
     char Plmn[16];
-    char Carrier[48];
+    char Carrier[64]; /* Preserve a complete UTF-8 NAS OperatorName. */
     char Rat[16];
     dm_u32 SignalPct;
     dm_i32 RsrpDbm;
@@ -60,6 +60,7 @@ typedef struct {
     dm_u8 SmsReady;
     char AudioRoute[16];
     dm_u8 AudioMute;
+    dm_u8 AudioReady;
     QCOM_PHONE_SIM_SNAPSHOT Sims[QCOM_PHONE_MAX_SIMS];
     dm_u32 CallCount;
     dm_u8 CallSlot[QCOM_VOICE_MAX_CALLS];

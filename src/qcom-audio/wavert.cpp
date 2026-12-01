@@ -436,6 +436,7 @@ static NTSTATUS DispatchPnp(PDEVICE_OBJECT Device, PIRP Irp)
 extern "C" DRIVER_INITIALIZE DriverEntry;
 extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING RegistryPath)
 {
+    SiaVoiceInit(Driver);
     QcomRpcInit();
     NTSTATUS Status = PcInitializeAdapterDriver(Driver, RegistryPath, AddDevice);
     if (NT_SUCCESS(Status)) Driver->MajorFunction[IRP_MJ_PNP] = DispatchPnp;
