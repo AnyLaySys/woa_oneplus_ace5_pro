@@ -7,7 +7,7 @@ static BOOLEAN ThermalHeld;
 static UNICODE_STRING ThermalName=RTL_CONSTANT_STRING(L"ThermalHeld");
 BOOLEAN QchThermalHeld(VOID){return ThermalHeld;}
 static KSPIN_LOCK Lock;
-static PDEVICE_OBJECT Control,SensorControl;
+static PDEVICE_OBJECT Control,SensorControl,RecordControl;
 static BOOLEAN ControlDeleted;
 static PDRIVER_DISPATCH Prev[IRP_MJ_MAXIMUM_FUNCTION+1];
 static PDRIVER_UNLOAD PrevUnload;
@@ -91,6 +91,14 @@ static NTSTATUS SensorRead(PIO_STACK_LOCATION S,PIRP Irp,ULONG *Bytes) {
 static NTSTATUS Dispatch(PDEVICE_OBJECT Device,PIRP Irp)
 {
     PIO_STACK_LOCATION S=IoGetCurrentIrpStackLocation(Irp);
+    if(Device==RecordControl) {
+        NTSTATUS Status=STATUS_INVALID_DEVICE_REQUEST;ULONG Bytes=0;
+        if(S->MajorFunction==IRP_MJ_CLEANUP)SiaRecordDetach(S->FileObject);
+        if(S->MajorFunction==IRP_MJ_CREATE || S->MajorFunction==IRP_MJ_CLOSE || S->MajorFunction==IRP_MJ_CLEANUP)Status=STATUS_SUCCESS;
+        else if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL &&
+            (S->Parameters.DeviceIoControl.IoControlCode==SIA_RECORD_CONTROL_IOCTL || S->Parameters.DeviceIoControl.IoControlCode==SIA_RECORD_READ_IOCTL))Status=SiaRecordControl(Irp,&Bytes);
+        Irp->IoStatus.Status=Status;Irp->IoStatus.Information=Bytes;IoCompleteRequest(Irp,IO_NO_INCREMENT);return Status;
+    }
     if(Device==SensorControl) {
         NTSTATUS Status=STATUS_INVALID_DEVICE_REQUEST;ULONG Bytes=0;
         if(S->MajorFunction==IRP_MJ_CREATE || S->MajorFunction==IRP_MJ_CLOSE || S->MajorFunction==IRP_MJ_CLEANUP)Status=STATUS_SUCCESS;
@@ -98,7 +106,7 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT Device,PIRP Irp)
         Irp->IoStatus.Status=Status;Irp->IoStatus.Information=Bytes;IoCompleteRequest(Irp,IO_NO_INCREMENT);return Status;
     }
     if(Device!=Control)return Prev[S->MajorFunction](Device,Irp);
-    if(S->MajorFunction==IRP_MJ_CLEANUP)QcomRpcDetach(S->FileObject);
+    if(S->MajorFunction==IRP_MJ_CLEANUP){QcomRpcDetach(S->FileObject);SiaRecordDetach(S->FileObject);}
     NTSTATUS Status=STATUS_INVALID_DEVICE_REQUEST;ULONG Bytes=0;
     if(S->MajorFunction==IRP_MJ_CREATE||S->MajorFunction==IRP_MJ_CLOSE||S->MajorFunction==IRP_MJ_CLEANUP)Status=STATUS_SUCCESS;
     else if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==ALS_CHARGE_STATUS){
@@ -119,6 +127,9 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT Device,PIRP Irp)
     }
     if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==QCOM_RPC_INVOKE)Status=QcomRpcInvoke(Irp,&Bytes);
     if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==SIA_VOICE_IOCTL)Status=SiaVoiceControl(Irp,&Bytes);
+    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==0x002260dcu)Status=SiaDspDiagnostics(Irp,&Bytes);
+    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==SIA_RECORD_DIAGNOSTICS_IOCTL)Status=SiaRecordDiagnostics(Irp,&Bytes);
+    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && (S->Parameters.DeviceIoControl.IoControlCode==SIA_RECORD_CONTROL_IOCTL || S->Parameters.DeviceIoControl.IoControlCode==SIA_RECORD_READ_IOCTL))Status=SiaRecordControl(Irp,&Bytes);
     Irp->IoStatus.Status=Status;Irp->IoStatus.Information=Bytes;IoCompleteRequest(Irp,IO_NO_INCREMENT);return Status;
 }
 VOID QchRemove(VOID)
@@ -129,11 +140,13 @@ VOID QchRemove(VOID)
         IoDeleteSymbolicLink(&Link);ControlDeleted=TRUE;IoDeleteDevice(Control);
         UNICODE_STRING SensorLink=RTL_CONSTANT_STRING(L"\\DosDevices\\QcomSensorData");IoDeleteSymbolicLink(&SensorLink);
         if(SensorControl)IoDeleteDevice(SensorControl);
+        UNICODE_STRING RecordLink=RTL_CONSTANT_STRING(L"\\DosDevices\\QcomCallRecording");IoDeleteSymbolicLink(&RecordLink);
+        if(RecordControl)IoDeleteDevice(RecordControl);
     }
 }
 static VOID Unload(PDRIVER_OBJECT Driver)
 {
-    QchRemove();Control=SensorControl=NULL;
+    QchRemove();Control=SensorControl=RecordControl=NULL;
     if(ThermalKey){ZwClose(ThermalKey);ThermalKey=NULL;}
     if(CredentialPath.Buffer){ExFreePoolWithTag(CredentialPath.Buffer,'aChQ');RtlZeroMemory(&CredentialPath,sizeof(CredentialPath));}
     if(PrevUnload) PrevUnload(Driver);
@@ -198,9 +211,20 @@ NTSTATUS QchInit(PDRIVER_OBJECT Driver,PUNICODE_STRING RegistryPath)
     Status=IoCreateDeviceSecure(Driver,0,&SensorName,FILE_DEVICE_UNKNOWN,FILE_DEVICE_SECURE_OPEN,FALSE,&SensorSddl,&SensorGuid,&SensorControl);
     if(NT_SUCCESS(Status))Status=IoCreateSymbolicLink(&SensorLink,&SensorName);
     if(!NT_SUCCESS(Status)){if(SensorControl){IoDeleteDevice(SensorControl);SensorControl=NULL;}IoDeleteSymbolicLink(&Link);IoDeleteDevice(Control);Control=NULL;goto Failed;}
+    /* Interactive apps may access recording only; charging/RPC remain privileged. */
+    UNICODE_STRING RecordName=RTL_CONSTANT_STRING(L"\\Device\\QcomCallRecording"),RecordLink=RTL_CONSTANT_STRING(L"\\DosDevices\\QcomCallRecording");
+    UNICODE_STRING RecordSddl=RTL_CONSTANT_STRING(L"D:P(A;;GR;;;SY)(A;;GR;;;BA)(A;;GR;;;IU)");
+    static const GUID RecordGuid={0x6b7ba457,0x69e5,0x4d5a,{0xa0,0x97,0x26,0x12,0x01,0x11,0x30,0x01}};
+    Status=IoCreateDeviceSecure(Driver,0,&RecordName,FILE_DEVICE_UNKNOWN,FILE_DEVICE_SECURE_OPEN,FALSE,&RecordSddl,&RecordGuid,&RecordControl);
+    if(NT_SUCCESS(Status))Status=IoCreateSymbolicLink(&RecordLink,&RecordName);
+    if(!NT_SUCCESS(Status)){
+        if(RecordControl){IoDeleteDevice(RecordControl);RecordControl=NULL;}
+        IoDeleteSymbolicLink(&SensorLink);IoDeleteDevice(SensorControl);SensorControl=NULL;
+        IoDeleteSymbolicLink(&Link);IoDeleteDevice(Control);Control=NULL;goto Failed;
+    }
     for(ULONG I=0;I<=IRP_MJ_MAXIMUM_FUNCTION;I++){Prev[I]=Driver->MajorFunction[I];Driver->MajorFunction[I]=Dispatch;}
     PrevUnload=Driver->DriverUnload;Driver->DriverUnload=Unload;
-    ControlDeleted=FALSE;Control->Flags&=~DO_DEVICE_INITIALIZING;SensorControl->Flags&=~DO_DEVICE_INITIALIZING;return STATUS_SUCCESS;
+    ControlDeleted=FALSE;Control->Flags&=~DO_DEVICE_INITIALIZING;SensorControl->Flags&=~DO_DEVICE_INITIALIZING;RecordControl->Flags&=~DO_DEVICE_INITIALIZING;return STATUS_SUCCESS;
 Failed:
     if(CredentialPath.Buffer){ExFreePoolWithTag(CredentialPath.Buffer,'aChQ');RtlZeroMemory(&CredentialPath,sizeof(CredentialPath));}
     ZwClose(ThermalKey);ThermalKey=NULL;return Status;

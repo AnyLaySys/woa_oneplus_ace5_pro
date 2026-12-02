@@ -25,17 +25,15 @@
     <Nullable>enable</Nullable>
     <LangVersion>12.0</LangVersion>
   </PropertyGroup>
-
   <ItemGroup>
     <PackageReference Include="libphonenumber-csharp" Version="9.0.44" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250108002" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.1742" />
   </ItemGroup>
-
   <ItemGroup>
     <Content Include="Assets\AppIcon.ico;Assets\AppIcon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Compile Remove="Core\**;Tests\**" />
-    <Page Remove="Core\**;Tests\**" />
+    <Compile Remove="Core\**" />
+    <Page Remove="Core\**" />
     <ProjectReference Include="Core\core.csproj" />
   </ItemGroup>
 </Project>

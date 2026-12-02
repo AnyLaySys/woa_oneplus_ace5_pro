@@ -12,6 +12,8 @@ extern "C" {
 #define QCOM_VOICE_END_CALL             0x0021u
 #define QCOM_VOICE_ANSWER_CALL          0x0022u
 #define QCOM_VOICE_BURST_DTMF           0x0028u
+#define QCOM_VOICE_START_DTMF           0x0029u
+#define QCOM_VOICE_STOP_DTMF            0x002Au
 #define QCOM_VOICE_ALL_CALL_STATUS_IND  0x002Eu
 #define QCOM_VOICE_GET_ALL_CALL_INFO    0x002Fu
 #define QCOM_VOICE_BIND_SUBSCRIPTION    0x0044u
@@ -79,6 +81,8 @@ dm_u32 QcomVoiceBuildDialCall(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const char 
 dm_u32 QcomVoiceBuildEndCall(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 call_id);
 dm_u32 QcomVoiceBuildAnswerCall(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 call_id);
 dm_u32 QcomVoiceBuildBurstDtmf(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 call_id, const char *digits);
+dm_u32 QcomVoiceBuildStartDtmf(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 call_id, char digit);
+dm_u32 QcomVoiceBuildStopDtmf(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 call_id);
 dm_u32 QcomVoiceBuildGetAllCallInfo(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id);
 
 int QcomVoiceDecodeCallResp(const dm_u8 *buf, dm_u32 len, dm_u16 expected_msg_id, QCOM_VOICE_CALL_RESP *out);

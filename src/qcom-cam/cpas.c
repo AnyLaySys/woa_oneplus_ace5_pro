@@ -120,11 +120,12 @@ NTSTATUS CamCrmOn(CAM *c) {
         c->CrmPerfMask|=1u<<i;
         c->CrmPending=TRUE;c->CrmPendingIrq=offset+0x10;
         c->Diag.Step=154;c->Diag.Region=CamCrm;c->Diag.Offset=c->CrmPendingIrq;c->Diag.Mask=1;c->Diag.Expected=1;
-        status=CamCrmTransfer(crm,offset,c->CrmPerfOriginal[i]?c->CrmPerfOriginal[i]:1);
+        ULONG perf=c->CrmPerfOriginal[i]?c->CrmPerfOriginal[i]:1;
+        status=CamCrmTransfer(crm,offset,perf);
         c->Diag.Observed=CamRead(crm,c->CrmPendingIrq);
         if(!NT_SUCCESS(status))return status;
         c->CrmPending=FALSE;
-        ULONG perf=c->CrmPerfOriginal[i]?c->CrmPerfOriginal[i]:1,states[]={perf,perf};
+        ULONG states[]={perf,perf};
         status=CamCrmStates(crm,offset,states);
         if(!NT_SUCCESS(status))return status;
     }

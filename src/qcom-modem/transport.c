@@ -703,18 +703,7 @@ static BOOLEAN EnsureSmemAndGlinkReady(VOID) {
 
     UpdateSmp2p();
 
-    if (!QcomMpssIsBooted()) {
-        return FALSE;
-    }
-
     if (!gModem.Smp2pOut) {
-        ULONG old_in_sz = 0;
-        PUCHAR old_in = SmemFind(QCOM_MPSS_SMP2P_IN_ITEM, &old_in_sz);
-        if (old_in && old_in_sz >= 20u && !QcomMpssIsBooted() &&
-            Rd32(old_in, 0) == QCOM_SMP2P_MAGIC && Rd16(old_in, 8u) == QCOM_MPSS_LOCAL_PID) {
-            for (ULONG i = 0; i < min(old_in_sz, QCOM_SMP2P_ITEM_SIZE); i += 4u) Wr32(old_in, i, 0u);
-            KeMemoryBarrier();
-        }
         ULONG out_sz = 0;
         gModem.Smp2pOut = SmemAlloc(QCOM_MPSS_SMP2P_OUT_ITEM, QCOM_SMP2P_ITEM_SIZE, &out_sz);
         if (!gModem.Smp2pOut || out_sz < 40u) {
@@ -738,9 +727,7 @@ static BOOLEAN EnsureSmemAndGlinkReady(VOID) {
                 Wr32(gModem.Smp2pOut, 40u + i, w);
             }
             KeMemoryBarrier();
-            UCHAR ver = (gModem.Smp2pIn != NULL && gModem.Smp2pInSize >= 20u && (Rd32(gModem.Smp2pIn, 4u) & 0xFFu) != 0)
-                        ? (UCHAR)(Rd32(gModem.Smp2pIn, 4u) & 0xFFu) : 2u;
-            Wr32(gModem.Smp2pOut, 4u, (1u << 8) | ver);
+            Wr32(gModem.Smp2pOut, 4u, (1u << 8) | 1u);
         }
         KickIpcc(QCOM_IPCC_SIGNAL_SMP2P);
     }
@@ -755,10 +742,8 @@ static BOOLEAN EnsureSmemAndGlinkReady(VOID) {
             return FALSE;
         }
         if (!QcomMpssIsBooted()) {
-            Wr32(gModem.Desc, 0u, 0u);
             Wr32(gModem.Desc, 4u, 0u);
             Wr32(gModem.Desc, 8u, 0u);
-            Wr32(gModem.Desc, 12u, 0u);
             KeMemoryBarrier();
         }
     }
@@ -883,6 +868,7 @@ NTSTATUS QcomModemTransportStart(VOID) {
         QcomModemTransportStop();
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+    (VOID)EnsureSmemAndGlinkReady();
     HANDLE th = NULL;
     NTSTATUS st = PsCreateSystemThread(&th, THREAD_ALL_ACCESS, NULL, NULL, NULL, TransportThread, NULL);
     if (!NT_SUCCESS(st)) {

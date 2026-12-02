@@ -2,7 +2,6 @@
 #define A830_BRIGHTNESS_DURATION_MS 180u
 #define A830_BRIGHTNESS_INTERVAL_MS 9u
 #define A830_BRIGHTNESS_MAX_ADVANCE_MS 18u
-
 static ULONG Read(PUCHAR base,ULONG offset) {return READ_REGISTER_ULONG((PULONG)(base+offset));}
 static VOID Write(PUCHAR base,ULONG offset,ULONG value) {WRITE_REGISTER_ULONG((PULONG)(base+offset),value);}
 static NTSTATUS Command(PUCHAR base,const ULONG *words,ULONG bytes) {
@@ -68,7 +67,7 @@ static NTSTATUS Levels(PVOID context,ULONG bytes,PUCHAR count,PUCHAR levels) {
     for(ULONG i=0;i<101;i++)levels[i]=(UCHAR)i;return STATUS_SUCCESS;
 }
 static NTSTATUS Get(PVOID context,PUCHAR brightness) {*brightness=((A830_ADAPTER *)context)->Brightness;return STATUS_SUCCESS;}
-static USHORT Target(A830_ADAPTER *a) {return ReadAcquire(&a->DisplayBlanked)?0:A830BacklightLevel(a->Brightness);}
+static USHORT Target(A830_ADAPTER *a) {return ReadAcquire(&a->DisplayBlanked) || ReadAcquire(&a->DisplayOverrides)?0:A830BacklightLevel(a->Brightness);}
 static NTSTATUS Adjust(A830_ADAPTER *a,BOOLEAN off) {
     LONGLONG position=0,origin=0;ULONGLONG tick=0;ULONG elapsed=0,failures=0;USHORT previous=MAXUSHORT;
     NTSTATUS status=STATUS_SUCCESS;

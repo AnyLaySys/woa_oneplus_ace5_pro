@@ -1,19 +1,15 @@
 using Modem.App.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
-
 namespace Modem.App;
-
 public partial class App : Application
 {
     public static PhoneAppController Controller { get; private set; } = null!;
     public MainWindow? MainWindow { get; private set; }
-
     public App()
     {
         InitializeComponent();
     }
-
     protected override async void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
         try

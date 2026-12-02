@@ -55,7 +55,7 @@ static BOOLEAN CamIspFdBuildMode(QCAM_ISP_FD_STATE *state,ULONG width,ULONG heig
        !CamIspFdAdd(state,CamTfe,0xc1ec,3)||!CamIspFdAdd(state,CamTfe,0x858,0x1036))return FALSE;
     for(ULONG resource=1;resource<=2;resource++) {
         ULONG registers[4];
-        if(!CamIspCompDecompDisabled(registers,resource,0,profile==40?0:1,0))return FALSE;
+        if(!CamIspCompDecompDisabled(registers,resource,0,profile==40||profile>=42?0:1,0))return FALSE;
         for(ULONG i=0;i<4;i+=2)
             if(!CamIspFdAdd(state,CamTfe,registers[i],registers[i+1]))return FALSE;
     }
@@ -134,6 +134,24 @@ static BOOLEAN CamIspFdBuildMode(QCAM_ISP_FD_STATE *state,ULONG width,ULONG heig
 
 static inline BOOLEAN CamIspFdValidPlan(const QCAM_ISP_FD_STATE *state) {
     return state&&state->Profile<=47&&state->Count==QCAM_ISP_FD_PROFILE_REG_COUNT(state->Profile);
+}
+
+static inline BOOLEAN CamIspFdBuildAssist(QCAM_ISP_FD_STATE *state,ULONG width,ULONG height,
+    ULONG outWidth,ULONG outHeight,ULONGLONG address,ULONG capacity) {
+    CAM_ISP_PIXEL_PLAN pixel;CAM_ISP_FD_PLAN bus;CAM_ISP_NV12_OUTPUT output;
+    if(!CamIspFdBuildMode(state,width,height,address,QCAM_FRAME_BYTES,47)||
+       !CamIspPixelAspectOutput(&pixel,width,height,outWidth,outHeight)||!CamIspPianoPixel(&pixel)||
+       !CamIspNv12AssistOutput(&output,outWidth,outHeight,address,capacity)||
+       !CamIspFdPlanOutput(&bus,&output,outHeight,3))return FALSE;
+    for(ULONG i=0;i<state->Count;i++)if(state->Region[i]==CamTfe) {
+        ULONG at=state->Offset[i];
+        for(ULONG j=0;j<pixel.Count;j++)if(at==pixel.Registers[j].Offset)state->Expected[i]=pixel.Registers[j].Value;
+        for(ULONG j=0;j<38;j++)if(at==bus.Registers[j].Offset&&(at&255)!=4) {
+            state->Expected[i]=(at==0x147c||at==0x157c)?0:bus.Registers[j].Value;
+        }
+    }
+    state->Width=outWidth;state->Height=outHeight;state->Stride=output.Stride;state->ImageBytes=output.Bytes;
+    return TRUE;
 }
 
 /* Load only the bank inactive before FD configuration. Before[] retains

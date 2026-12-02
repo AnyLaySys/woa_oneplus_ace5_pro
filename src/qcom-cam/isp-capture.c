@@ -14,6 +14,7 @@
 #include "isp-noc.h"
 #include "isp-hybrid.h"
 #include "isp-pair.h"
+#include "isp-route-probe.h"
 #include "../platform/lock.h"
 
 static NTSTATUS FdContextRead(CAM *c,ULONG phase) {
@@ -154,8 +155,9 @@ NTSTATUS CamIspFdConfigure(CAM *c,QCAM_ISP_FD_STATE *output) {
     if(bufferOffset!=0&&bufferOffset!=128&&bufferOffset!=256&&
        !(c->IspFdLumaProfile==47&&!c->IspFdSettled&&(bufferOffset==QCAM_FRAME_BYTES*3+256||bufferOffset==QCAM_ISP_HYBRID_OFFSET)))return STATUS_INVALID_PARAMETER;
     ULONGLONG address=c->FrameAddress.QuadPart+bufferOffset;
-    ULONG capacity=bufferOffset>256?QCAM_FRAME_BYTES:QCAM_FRAME_BYTES-bufferOffset;
-    BOOLEAN built=c->IspFdPrecisionChain?
+    ULONG capacity=c->IspAssist?c->IspSlotBytes-4096:bufferOffset>256?QCAM_FRAME_BYTES:QCAM_FRAME_BYTES-bufferOffset;
+    BOOLEAN built=c->IspAssist?
+        CamIspFdBuildAssist(c->IspFd,c->Info.Width,c->Info.Height,c->IspWidth,c->IspHeight,address,capacity):c->IspFdPrecisionChain?
         CamIspFdBuildMode(c->IspFd,c->Info.Width,c->Info.Height,address,capacity,c->IspFdBds2?23:22):c->IspFdLumaProfile?
         CamIspFdBuildMode(c->IspFd,c->Info.Width,c->Info.Height,address,capacity,c->IspFdLumaProfile):c->IspFdCbLuma?
         CamIspFdBuildMode(c->IspFd,c->Info.Width,c->Info.Height,address,capacity,17):c->IspFdInverseLuma?
@@ -231,6 +233,7 @@ NTSTATUS CamIspFdConfigure(CAM *c,QCAM_ISP_FD_STATE *output) {
     if(NT_SUCCESS(status)&&(c->IspFdGamma||c->IspFdGtm))status=FdLutRead(c);
     if(NT_SUCCESS(status)&&c->IspFd->Profile>=38)status=CamIspNocBegin(c->Base[CamNoc],c->IspFd);
     if(NT_SUCCESS(status))status=FdContextRead(c,0);
+    if(NT_SUCCESS(status))CamFdRouteProbeRead(c->IspFd,c->Base[CamNoc],c->Base[CamHfTbu],c->Base[CamSfTbu],c->Base[CamTfe],0,c->IspFdOwned,c->Powered,c->BusOn);
     if(!NT_SUCCESS(status))FdFailure(c,status);
     if(output)RtlCopyMemory(output,c->IspFd,sizeof(*output));
     return status;
@@ -278,9 +281,12 @@ NTSTATUS CamIspFdStart(CAM *c) {
     armed=CamHybridConfigure(c);if(!NT_SUCCESS(armed))return armed;
     NTSTATUS contextStatus=FdContextRead(c,1);
     if(!NT_SUCCESS(contextStatus))return contextStatus;
+    CamFdRouteProbeRead(state,c->Base[CamNoc],c->Base[CamHfTbu],c->Base[CamSfTbu],t,1,c->IspFdOwned,c->Powered,c->BusOn);
     if(state->NocLoggerOwned) {
         state->NocAfterArmValid=CamRead(c->Base[CamNoc],0x10);
-        if(state->NocAfterArmValid){state->NocStatus=(ULONG)STATUS_DATA_ERROR;return STATUS_DATA_ERROR;}
+        if(state->NocAfterArmValid&&!(c->IspAssist&&CamIspNocSparseFault(c->Base[CamNoc]))) {
+            state->NocStatus=(ULONG)STATUS_DATA_ERROR;return STATUS_DATA_ERROR;
+        }
     }
     CamWrite(s,0x600,CamRead(s,0x600)|0x80000000u);CamWrite(s,0x28,0x11);
     CamWrite(s,0x604,state->DiscardFrames?0u:1u);CamCsidCommit(s,1);c->RxActive=TRUE;
@@ -321,6 +327,16 @@ static VOID FdSnapshot(CAM *c) {
     }
 }
 
+VOID CamIspFdFaultSnapshot(CAM *c) {
+    if(!c->IspFdOwned||!c->DmaActive||!c->IspFd)return;
+    FdSnapshot(c);
+    QCAM_ISP_FD_STATE *state=c->IspFd;
+    /* Read the retained configuration while the fault is still latched.
+       These addresses exclude DMA enqueue and DMI data ports. */
+    for(ULONG i=0;i<state->Count;i++)
+        state->AtFrame[i]=CamRead(CamIspFdBase(c->Base[CamCsid],c->Base[CamTfe],state->Region[i]),state->Offset[i]);
+}
+
 static VOID FdPollNoc(CAM *c,ULONG location) {
     QCAM_ISP_FD_STATE *state=c->IspFd;
     if(!state->NocLoggerOwned||state->NocFirstFaultLocation)return;
@@ -328,6 +344,7 @@ static VOID FdPollNoc(CAM *c,ULONG location) {
         state->NocFirstFaultPoll=state->NocPollCount;
         state->NocFirstFaultLocation=location;
         state->NocFirstFaultDiscard=state->DiscardSofCount;
+        CamFdRouteProbeRead(state,c->Base[CamNoc],c->Base[CamHfTbu],c->Base[CamSfTbu],c->Base[CamTfe],2,c->IspFdOwned,c->Powered,c->BusOn);
     }
 }
 
@@ -359,6 +376,7 @@ static BOOLEAN FdAssistRegisters(CAM *c) {
 BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
     QCAM_ISP_FD_STATE *state=c->IspFd;
     if(!state||!c->DmaActive){*status=STATUS_DEVICE_NOT_READY;return TRUE;}
+    CamFdRouteProbePoll(state,c->Base[CamNoc],c->Base[CamHfTbu],c->Base[CamSfTbu],c->Base[CamTfe],c->IspFdOwned,c->Powered,c->BusOn,c->DmaActive);
     if(state->NocLoggerOwned) {
         state->NocPollCount++;FdPollNoc(c,1);
         FdMinimalSnapshot(c);FdPollNoc(c,2);
@@ -386,7 +404,10 @@ BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
         if(state->NocLoggerOwned&&state->DiscardSofCount&&state->DiscardSofCount<=3) {
             ULONG valid=CamRead(c->Base[CamNoc],0x10);
             state->NocInputSofValid[state->DiscardSofCount-1]=valid;
-            if(valid){state->NocStatus=(ULONG)STATUS_DATA_ERROR;*status=STATUS_DATA_ERROR;state->Status=(ULONG)*status;return TRUE;}
+            if(valid&&!(c->IspAssist&&state->DiscardSofCount==state->DiscardFrames&&
+               discarded==STATUS_SUCCESS&&CamIspNocSparseFault(c->Base[CamNoc]))) {
+                state->NocStatus=(ULONG)STATUS_DATA_ERROR;*status=STATUS_DATA_ERROR;state->Status=(ULONG)*status;return TRUE;
+            }
         }
         if(!NT_SUCCESS(discarded)){*status=discarded;state->Status=(ULONG)*status;return TRUE;}
         if(discarded==STATUS_SUCCESS) {
@@ -407,8 +428,8 @@ BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
     if(!NT_SUCCESS(hybrid)){*status=hybrid;state->Status=(ULONG)hybrid;return TRUE;}
     if(c->IspAssist) {
         if(c->IspAssistQueued){*status=STATUS_DEVICE_BUSY;return TRUE;}
-        CAM_ISP_NV12_OUTPUT next;ULONG offset=state->BufferOffset?0:QCAM_ISP_HYBRID_OFFSET;
-        if(!CamIspNv12Output(&next,1280,720,c->FrameAddress.QuadPart+offset,QCAM_FRAME_BYTES)){
+        CAM_ISP_NV12_OUTPUT next;ULONG offset=state->BufferOffset?0:c->IspSlotBytes;
+        if(!CamIspNv12AssistOutput(&next,c->IspWidth,c->IspHeight,c->FrameAddress.QuadPart+offset,c->IspSlotBytes-4096)){
             *status=STATUS_INVALID_PARAMETER;return TRUE;
         }
         CamWrite(c->Base[CamCsid],0xac,CAM_ISP_FD_DONE);CamWrite(c->Base[CamCsid],0x14,1);
@@ -439,9 +460,7 @@ BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
     }
     state->CompletedFrames++;
     if(c->IspAssist) {
-        ULONG expected[9]={1,0x114,0,0x11,0,0,0,0,0};
-        if(CamRead(c->Base[CamNoc],0x10)!=1){*status=STATUS_DATA_ERROR;return TRUE;}
-        for(ULONG i=1;i<9;i++)if(CamRead(c->Base[CamNoc],0x1c+i*4)!=expected[i]){*status=STATUS_DATA_ERROR;return TRUE;}
+        if(!CamIspNocSparseFault(c->Base[CamNoc])){*status=STATUS_DATA_ERROR;return TRUE;}
         *status=STATUS_SUCCESS;return TRUE;
     }
     if(state->NocLoggerOwned) {
@@ -486,6 +505,7 @@ static NTSTATUS FdStop(CAM *c) {
     if(state->NocLoggerOwned){FdSnapshot(c);FdPollNoc(c,3);}
     status=CamIspNocFinish(c->Base[CamNoc],state);
     if(!NT_SUCCESS(status)){c->Faulted=TRUE;return status;}
+    CamFdRouteProbeRead(state,c->Base[CamNoc],c->Base[CamHfTbu],c->Base[CamSfTbu],t,3,c->IspFdOwned,c->Powered,c->BusOn);
     status=CamBusOff(c);if(!NT_SUCCESS(status))return status;
     state->DrainStatus=(ULONG)CamDmaDrain(c->Base[CamCpas],s,t,c->Base[CamHfTbu],c->Base[CamSfTbu],50000);
     if(!NT_SUCCESS((NTSTATUS)state->DrainStatus)){c->Faulted=TRUE;return (NTSTATUS)state->DrainStatus;}
@@ -512,11 +532,11 @@ static NTSTATUS FdStop(CAM *c) {
         if(((PUCHAR)c->Frame)[i]!=0xa5)state->GuardChanged++;
     for(ULONG i=0;i<4096;i++)if(((PUCHAR)c->Frame)[state->BufferOffset+state->ImageBytes+i]!=0xa5)state->GuardChanged++;
     if(c->IspAssist)for(ULONG slot=0;slot<3;slot++) {
-        ULONG offset=slot*QCAM_ISP_HYBRID_OFFSET;
+        ULONG offset=slot*c->IspSlotBytes;
         if(offset==state->BufferOffset)continue;
         for(ULONG i=0;i<4096;i++) {
             if(((PUCHAR)c->Frame+offset-4096)[i]!=0xa5)state->GuardChanged++;
-            if(((PUCHAR)c->Frame)[offset+QCAM_ISP_FD_BYTES+i]!=0xa5)state->GuardChanged++;
+            if(((PUCHAR)c->Frame)[offset+state->ImageBytes+i]!=0xa5)state->GuardChanged++;
         }
     }
     for(ULONG frame=0;frame<state->WarmupFrames;frame++) {

@@ -60,6 +60,7 @@ static BOOLEAN AuVoiceStep(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
     if (Au->Voice && Flow->Blob &&
         (!(Request & SIA_VOICE_ACTIVE) || ((Request ^ Au->VoiceControl) & (SIA_VOICE_SIM2 | SIA_VOICE_SPEAKER)))) {
         Au->Current = 0;
+        AuRecordStop(Dev, Au);
         AuStopFlow(Dev, Au);
         Au->Voice = FALSE;
         InterlockedExchange(&Dev->VoiceApplied, 0);
@@ -106,6 +107,7 @@ static BOOLEAN AuVoiceStep(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
         if (NT_SUCCESS(Dev->VoiceStatus)) InterlockedExchange(&Dev->VoiceApplied, (LONG)Request);
         KeSetEvent(&Dev->VoiceDone, IO_NO_INCREMENT, FALSE);
     }
+    if (Au->Voice && Flow->Streaming && !Flow->Failed) AuRecordStep(Dev, Au);
     AuVoiceSilent(Dev, Au);
     return !Au->Retain;
 }

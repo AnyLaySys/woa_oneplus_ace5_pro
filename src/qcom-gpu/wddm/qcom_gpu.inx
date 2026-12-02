@@ -3,10 +3,9 @@ Signature="$WINDOWS NT$"
 Class=Display
 ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=11/30/2026,26.11.30.104
+DriverVer=12/02/2026,26.12.02.112
 CatalogFile=qcom_gpu.cat
 PnpLockdown=1
-
 [DestinationDirs]
 DefaultDestDir=13
 [SourceDisksNames]
@@ -90,11 +89,10 @@ HKLM,"%EncoderMft%","Attributes",1,41,46,4d,49,06,00,00,00,c8,4f,6b,20,f9,fc,51,
   01,00,00,00,00,00,00,00,41,00,43,00,50,00,49,00,5c,00,48,00,4d,00,52,00,47,00,30,00,38,00,33,00,\
   30,00,00,00,56,00,45,00,4e,00,5f,00,34,00,37,00,35,00,32,00,34,00,44,00,34,00,38,00,00,00
 HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\Categories\f79eac7d-e545-4387-bdee-d647d7bde42a\a9d65645-996b-4af7-8e31-6e1dcd74a529",,0x00000010
-; Apply the H.264 preference once per user at sign-in, including new profiles.
 HKLM,"SOFTWARE\Microsoft\Active Setup\Installed Components\%EncoderClsid%",,0,%EncoderName%
-HKLM,"SOFTWARE\Microsoft\Active Setup\Installed Components\%EncoderClsid%","Version",0,"1,0,0,0"
+HKLM,"SOFTWARE\Microsoft\Active Setup\Installed Components\%EncoderClsid%","Version",0,"1,0,0,1"
 HKLM,"SOFTWARE\Microsoft\Active Setup\Installed Components\%EncoderClsid%","IsInstalled",0x00010001,1
-HKLM,"SOFTWARE\Microsoft\Active Setup\Installed Components\%EncoderClsid%","StubPath",0,"""%11%\reg.exe"" add HKCU\Software\Classes\MediaFoundation\Transforms\PreferredByOutputType /v {34363248-0000-0010-8000-00AA00389B71} /t REG_SZ /d %EncoderClsid% /f"
+HKLM,"SOFTWARE\Microsoft\Active Setup\Installed Components\%EncoderClsid%","StubPath",0,"""%11%\reg.exe"" add HKCU\Software\Classes\MediaFoundation\Transforms\PreferredByOutputType /v {34363248-0000-0010-8000-00AA00389B71} /t REG_SZ /d %SystemH264EncoderClsid% /f"
 [Adreno.NT.Services]
 AddService=qcom_gpu,0x00000002,Driver.Service
 [Driver.Decoder]
@@ -145,10 +143,10 @@ Device="Qualcomm Adreno 830"
 Disk="AnyLaySys GPU Driver"
 EncoderName="Qualcomm Iris H.264 Encoder"
 EncoderClsid="{A9D65645-996B-4AF7-8E31-6E1DCD74A529}"
+SystemH264EncoderClsid="{6CA50344-051A-4DED-9779-A43305165E35}"
 EncoderMft="SOFTWARE\Classes\MediaFoundation\Transforms\a9d65645-996b-4af7-8e31-6e1dcd74a529"
 DecoderName="Qualcomm Iris Video Decoder"
 DecoderClsid="{21C12DBB-5D71-4C39-8AE9-8F38412A8301}"
 DecoderMft="SOFTWARE\Classes\MediaFoundation\Transforms\21c12dbb-5d71-4c39-8ae9-8f38412a8301"
-
 PlayerDecoderClsid="{21C12DBB-5D71-4C39-8AE9-8F38412A8302}"
 PlayerDecoderMft="SOFTWARE\Classes\MediaFoundation\Transforms\21c12dbb-5d71-4c39-8ae9-8f38412a8302"

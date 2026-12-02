@@ -122,3 +122,58 @@ ULONG CamFocusState(CAM *c) {
     if(c->FocusFlags&QCAM_FOCUS_AUTO)return c->FocusComplete?3:2;
     return 3;
 }
+
+NTSTATUS CamIspFocusSet(CAM *c,const QCAM_FOCUS_OPTIONS *options) {
+    BOOLEAN automatic=options->Flags==QCAM_FOCUS_AUTO||options->Flags==(QCAM_FOCUS_AUTO|QCAM_FOCUS_CONTINUOUS)||options->Flags==(QCAM_FOCUS_AUTO|QCAM_FOCUS_LOCK);
+    if(!automatic&&options->Flags!=QCAM_FOCUS_MANUAL&&options->Flags!=QCAM_FOCUS_LOCK)return STATUS_NOT_SUPPORTED;
+    if(options->Flags==QCAM_FOCUS_MANUAL&&(options->Position<QCAM_FOCUS_MIN||options->Position>QCAM_FOCUS_MAX))return STATUS_INVALID_PARAMETER;
+    c->IspFocusFlags=options->Flags;c->IspFocusVerified=FALSE;c->FocusWait=0;c->FocusStatus=STATUS_SUCCESS;
+    RtlZeroMemory(&c->IspFocus,sizeof(c->IspFocus));
+    if(options->Flags==QCAM_FOCUS_MANUAL)c->IspTuning.FocusPosition=options->Position;
+    else if(options->Flags==QCAM_FOCUS_LOCK&&c->LensReady)c->IspTuning.FocusPosition=c->FocusPosition;
+    c->IspTuning.ApplyStatus=(ULONG)STATUS_PENDING;
+    return STATUS_SUCCESS;
+}
+
+VOID CamIspFocusFrame(CAM *c,const UCHAR *luma,ULONG width,ULONG height) {
+    if(!c->LensReady||!NT_SUCCESS(c->FocusStatus))return;
+    BOOLEAN automatic=(c->IspFocusFlags&QCAM_FOCUS_AUTO)!=0;
+    CAM_CONTRAST_FOCUS *f=&c->IspFocus;
+    if(automatic&&!f->Stage)CamContrastStart(f,c->FocusPosition);
+    ULONG target=automatic?f->Target:c->IspTuning.FocusPosition;
+    if(target!=c->FocusPosition) {
+        LONG delta=(LONG)target-(LONG)c->FocusPosition;
+        NTSTATUS status=Position(c,(ULONG)((LONG)c->FocusPosition+max(-32,min(delta,32))));
+        c->IspTuning.ApplyStatus=(ULONG)status;c->IspFocusVerified=FALSE;
+        if(NT_SUCCESS(status)){c->IspTuning.AppliedPosition=c->FocusPosition;c->IspTuning.ApplyCount++;c->FocusWait=2;}
+        return;
+    }
+    if(c->FocusWait){c->FocusWait--;return;}
+    if(!c->IspFocusVerified) {
+        UCHAR data[2];NTSTATUS status=CamCciReadByte(c,0x0c,0,data,1);
+        if(NT_SUCCESS(status))status=CamCciReadByte(c,0x0c,1,data+1,1);
+        if(NT_SUCCESS(status)) {
+            ULONG observed=((ULONG)data[0]<<2)|(data[1]>>6);
+            c->IspTuning.AppliedPosition=observed;
+            if(observed!=target)status=STATUS_IO_DEVICE_ERROR;
+        }
+        c->FocusStatus=status;c->IspTuning.ApplyStatus=(ULONG)status;
+        if(!NT_SUCCESS(status))return;
+        c->IspFocusVerified=TRUE;
+    }
+    if(automatic) {
+        ULONG cx=width/2,cy=height/2;
+        if(c->FocusRoi.Flags){cx=(ULONG)((ULONGLONG)(c->FocusRoi.Left+c->FocusRoi.Right)*width/131072);cy=(ULONG)((ULONGLONG)(c->FocusRoi.Top+c->FocusRoi.Bottom)*height/131072);}
+        ULONG previous=f->Target;
+        CamContrastSample(f,CamContrastScore(luma,width,height,cx,cy),(c->IspFocusFlags&QCAM_FOCUS_CONTINUOUS)!=0);
+        if(f->Target!=previous)c->IspFocusVerified=FALSE;
+        c->IspTuning.FocusPosition=f->Target;
+    }
+}
+
+ULONG CamIspFocusState(CAM *c) {
+    if(!NT_SUCCESS(c->FocusStatus))return 4;
+    if(!c->LensReady||!c->IspFocusVerified||c->FocusWait)return 2;
+    if(c->IspFocusFlags&QCAM_FOCUS_AUTO)return c->IspFocus.Stage==5?4:c->IspFocus.Stage==4?3:2;
+    return 3;
+}

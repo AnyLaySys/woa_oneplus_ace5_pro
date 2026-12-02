@@ -84,7 +84,7 @@ typedef struct {
     int WdaConfigured;
     int UserRadioOff;
     int SimProvisioned;
-    int StateInitialized;
+    dm_u8 StateSubscriptions;
     int WwanRefreshed;
     int Started;
     QCOM_IMSDCM_SVC *ImsDcm;

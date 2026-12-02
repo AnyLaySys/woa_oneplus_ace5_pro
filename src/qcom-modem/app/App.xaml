@@ -8,11 +8,46 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
-
             <SolidColorBrush x:Key="Sim1BadgeBrush" Color="#FF0078D4" />
             <SolidColorBrush x:Key="Sim2BadgeBrush" Color="#FF009E73" />
             <SolidColorBrush x:Key="CallAcceptBrush" Color="#FF107C10" />
             <SolidColorBrush x:Key="CallEndBrush" Color="#FFD13438" />
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#FF107C10" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#FF0E700E" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#FF0B630B" />
+            <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="White" />
+            <SolidColorBrush x:Key="TextOnAccentFillColorSecondaryBrush" Color="#E6FFFFFF" />
+            <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+            <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+            <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+            <StaticResource x:Key="ToggleSwitchFillOn" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="ToggleSwitchFillOnPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+            <StaticResource x:Key="ToggleSwitchFillOnPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+            <StaticResource x:Key="AccentButtonForeground" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <Style x:Key="IncomingCallDirectionStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+            </Style>
+            <Style x:Key="OutgoingCallDirectionStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+            </Style>
+            <Style x:Key="MissedCallDirectionStyle" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{StaticResource CallEndBrush}" />
+            </Style>
+            <Style x:Key="ContactSurfaceStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource LayerFillColorDefaultBrush}" />
+            </Style>
+            <Style x:Key="AvatarBadgeStyle" TargetType="Border">
+                <Setter Property="Background" Value="{StaticResource CallEndBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

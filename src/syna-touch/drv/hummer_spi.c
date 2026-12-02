@@ -185,19 +185,6 @@ HspSeWr (
 }
 
 static
-VOID
-HspWaitUs (
-    _In_ ULONG Microseconds
-    )
-{
-
-    if (Microseconds > 2000) {
-        Microseconds = 2000;
-    }
-    KeStallExecutionProcessor (Microseconds);
-}
-
-static
 NTSTATUS
 HspCmdWait (
     _In_ PHSP_CTX Ctx,
@@ -221,7 +208,7 @@ HspCmdWait (
         if (State == HSP_ST_ERROR) {
             return STATUS_IO_DEVICE_ERROR;
         }
-        HspWaitUs (100);
+        KeStallExecutionProcessor (100);
     }
     Ctx->CommandUncertain = TRUE;
     return STATUS_IO_TIMEOUT;
@@ -336,7 +323,7 @@ HspClocksOn (
         if ((Value & HSP_CBCR_CLK_OFF) == 0) {
             break;
         }
-        HspWaitUs (100);
+        KeStallExecutionProcessor (100);
     }
     if (Index == 200) {
         return STATUS_IO_TIMEOUT;
@@ -346,7 +333,7 @@ HspClocksOn (
         if ((Value & HSP_CBCR_CLK_OFF) == 0) {
             break;
         }
-        HspWaitUs (100);
+        KeStallExecutionProcessor (100);
     }
     return Index < 200 ? STATUS_SUCCESS : STATUS_IO_TIMEOUT;
 }
@@ -376,9 +363,6 @@ HspResetAndConfigurePins (_In_ PUCHAR Pins,_In_ PUCHAR Reset)
     Config = HspRd(Reset, 0);
     if ((Config & 0x3FFu) != 0x200u || (HspRd(Reset, HSP_TLMM_STRIDE) & 0x3FFu) != 0) {
         return STATUS_IO_DEVICE_ERROR;
-    }
-    if ((HspRd(Reset, 0) & 0x3FFu) != 0x200u) {
-        return STATUS_INVALID_DEVICE_STATE;
     }
     HspWr(Reset, 0 + 4, 0);
     Delay.QuadPart = -100000;
@@ -435,7 +419,7 @@ HspCommand(PHSP_CTX Ctx, BOOLEAN Event, ULONG Channel, ULONG Opcode, ULONG Want)
         for (Index = 0; Index < HSP_POLL_TRIES; Index++) {
             ULONG Value = HspGpiRd(Ctx, Source);
             if (Value != MAXULONG && (Value & Bit) != 0) return STATUS_SUCCESS;
-            HspWaitUs(100);
+            KeStallExecutionProcessor(100);
         }
         Ctx->CommandUncertain = TRUE;
         return STATUS_IO_TIMEOUT;
@@ -682,7 +666,7 @@ HspTakeEvent(PHSP_CTX Ctx, ULONG ExpectedTre, ULONG ExpectedRxTre, ULONG Expecte
             Ctx->EvRp = (Ctx->EvRp + 1) % HSP_EV_ELEMS;
             Ctx->EvWp = (Ctx->EvWp + 1) % HSP_EV_ELEMS;
             HspGpiWr(Ctx, HSP_EV_DB(Ctx->Gpii), (ULONG)(Ctx->EvPhys.QuadPart + Ctx->EvWp * HSP_TRE_BYTES));
-        if (Type != HSP_EV_XFER_COMPLETE || Channel > 1) return STATUS_DEVICE_PROTOCOL_ERROR;
+            if (Type != HSP_EV_XFER_COMPLETE || Channel > 1) return STATUS_DEVICE_PROTOCOL_ERROR;
             Pointer = ((ULONGLONG)Tre[1] << 32) | Tre[0];
             if (Code != HSP_TCE_SUCCESS && Code != HSP_TCE_EOT && Code != HSP_TCE_EOB) return STATUS_IO_DEVICE_ERROR;
             if (Channel == 0 && Pointer == (ULONGLONG)Ctx->TxPhys.QuadPart + ExpectedTre * HSP_TRE_BYTES) {
@@ -698,7 +682,7 @@ HspTakeEvent(PHSP_CTX Ctx, ULONG ExpectedTre, ULONG ExpectedRxTre, ULONG Expecte
             return TxLength == ExpectedLength && RxLength == ExpectedLength ? STATUS_SUCCESS : STATUS_DEVICE_DATA_ERROR;
         }
         if (HspGpiRd(Ctx, HSP_ERRL(Ctx->Gpii)) != ErrorBefore) return STATUS_IO_DEVICE_ERROR;
-        HspWaitUs(1000);
+        KeStallExecutionProcessor(1000);
     }
     return STATUS_IO_TIMEOUT;
 }
@@ -706,7 +690,6 @@ HspTakeEvent(PHSP_CTX Ctx, ULONG ExpectedTre, ULONG ExpectedRxTre, ULONG Expecte
 NTSTATUS
 HspXfer (
     _In_ PHSP_CTX Ctx,
-    _In_ const struct hsp_cfg *Cfg,
     _In_ const VOID *Tx,
     _Out_ VOID *Rx,
     _In_ ULONG Len
@@ -715,17 +698,17 @@ HspXfer (
     ULONG Tx0, Tx1, Tx2, Rx0;
     NTSTATUS Status;
 
-    if (Ctx == NULL || Cfg == NULL || Tx == NULL || Rx == NULL || Len == 0 || Len > HSP_DATA_BYTES) return STATUS_INVALID_PARAMETER;
+    if (Ctx == NULL || Len == 0 || Len > HSP_DATA_BYTES) return STATUS_INVALID_PARAMETER;
     if (!Ctx->Ready || Ctx->Faulted) return STATUS_INVALID_DEVICE_STATE;
-    RtlCopyMemory(Ctx->TxData, Tx, Len);
+    if (Tx) RtlCopyMemory(Ctx->TxData, Tx, Len);
+    else RtlFillMemory(Ctx->TxData, Len, 0xff);
     RtlZeroMemory(Ctx->RxData, Len);
     Tx0 = Ctx->TxWp; Tx1 = (Tx0 + 1) % HSP_CH_ELEMS; Tx2 = (Tx0 + 2) % HSP_CH_ELEMS;
     Rx0 = Ctx->RxWp;
     HspWriteTre((PUCHAR)Ctx->TxVirt + Tx0 * HSP_TRE_BYTES, HSP_TRE_TYPE_CONFIG0, HSP_TRE_CHAIN,
-        (Cfg->clk_div & 0xFFFu) | ((Cfg->clk_src & 0xFu) << 16),
-        (Cfg->word_len & 0x1Fu) | ((Cfg->cpha & 1u) << 12) | ((Cfg->cpol & 1u) << 13) | (3u << 24), 0);
+        2, 4u | (3u << 24), 0);
     HspWriteTre((PUCHAR)Ctx->TxVirt + Tx1 * HSP_TRE_BYTES, HSP_TRE_TYPE_GO, HSP_TRE_CHAIN | HSP_TRE_LINK,
-        0, ((Cfg->cs & 7u) << 8) | HSP_SPI_CMD_DUPLEX, 0);
+        0, HSP_SPI_CMD_DUPLEX, 0);
     HspWriteTre((PUCHAR)Ctx->TxVirt + Tx2 * HSP_TRE_BYTES, HSP_TRE_TYPE_DMA, HSP_TRE_IEOT,
         Len, (ULONG)Ctx->TxDataAddress.QuadPart, (ULONG)((ULONGLONG)Ctx->TxDataAddress.QuadPart >> 32));
     HspWriteTre((PUCHAR)Ctx->RxVirt + Rx0 * HSP_TRE_BYTES, HSP_TRE_TYPE_DMA, 0,
@@ -741,6 +724,6 @@ HspXfer (
         return Status;
     }
     KeMemoryBarrier();
-    RtlCopyMemory(Rx, Ctx->RxData, Len);
+    if (Rx) RtlCopyMemory(Rx, Ctx->RxData, Len);
     return STATUS_SUCCESS;
 }

@@ -23,9 +23,10 @@ static inline NTSTATUS CamIspFdWritersArm(PUCHAR tfe,const CAM_ISP_NV12_OUTPUT *
     return observed[0]==enable&&observed[1]==enable?STATUS_SUCCESS:STATUS_IO_DEVICE_ERROR;
 }
 
-static inline BOOLEAN CamIspFdPlanPackedStride(CAM_ISP_FD_PLAN *plan,ULONG width,ULONG height,ULONGLONG address,ULONG capacity,ULONG packer,BOOLEAN padded) {
+static inline BOOLEAN CamIspFdPlanOutput(CAM_ISP_FD_PLAN *plan,const CAM_ISP_NV12_OUTPUT *layout,ULONG height,ULONG packer) {
     CAM_ISP_NV12_OUTPUT output;
-    if(!plan||(packer!=1&&packer!=3)||!(padded?CamIspNv12PaddedOutput(&output,width,height,address,capacity):CamIspNv12Output(&output,width,height,address,capacity)))return FALSE;
+    if(!plan||!layout||(packer!=1&&packer!=3))return FALSE;
+    output=*layout;
     const ULONG offsets[]={0x0c,0x10,0x14,0x18,0x20,0x24,0x28,0x30,0x34,0x38,0x3c,0x60,0x64,0x68,0x78,0x7c,0x70,0x08,0x04};
     plan->Output=output;
     for(ULONG plane=0;plane<2;plane++) {
@@ -38,6 +39,12 @@ static inline BOOLEAN CamIspFdPlanPackedStride(CAM_ISP_FD_PLAN *plan,ULONG width
         }
     }
     return TRUE;
+}
+
+static inline BOOLEAN CamIspFdPlanPackedStride(CAM_ISP_FD_PLAN *plan,ULONG width,ULONG height,ULONGLONG address,ULONG capacity,ULONG packer,BOOLEAN padded) {
+    CAM_ISP_NV12_OUTPUT output;
+    if(!(padded?CamIspNv12PaddedOutput(&output,width,height,address,capacity):CamIspNv12Output(&output,width,height,address,capacity)))return FALSE;
+    return CamIspFdPlanOutput(plan,&output,height,packer);
 }
 
 static inline BOOLEAN CamIspFdPlanPacked(CAM_ISP_FD_PLAN *plan,ULONG width,ULONG height,ULONGLONG address,ULONG capacity,ULONG packer) {

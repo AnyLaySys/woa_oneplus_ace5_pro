@@ -146,6 +146,26 @@ dm_u32 QcomVoiceBuildGetAllCallInfo(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id) {
     return QcomQmiBuildEmptyReq(buf, cap, txn_id, QCOM_VOICE_GET_ALL_CALL_INFO);
 }
 
+dm_u32 QcomVoiceBuildStartDtmf(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 call_id, char digit) {
+    if (digit >= 'a' && digit <= 'd') digit = (char)(digit - 'a' + 'A');
+    if (!call_id || !((digit >= '0' && digit <= '9') || digit == '*' || digit == '#' || (digit >= 'A' && digit <= 'D'))) return 0;
+    dm_u8 data[] = { call_id, (dm_u8)digit };
+    dm_u32 pos = QcomQmiBegin(buf, cap, QCOM_QMI_REQUEST, txn_id, QCOM_VOICE_START_DTMF);
+    if (!pos) return 0;
+    pos = QcomQmiAddTlv(buf, cap, pos, 0x01u, data, sizeof(data));
+    if (pos) QcomQmiFinish(buf, pos);
+    return pos;
+}
+
+dm_u32 QcomVoiceBuildStopDtmf(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 call_id) {
+    if (!call_id) return 0;
+    dm_u32 pos = QcomQmiBegin(buf, cap, QCOM_QMI_REQUEST, txn_id, QCOM_VOICE_STOP_DTMF);
+    if (!pos) return 0;
+    pos = QcomQmiAddTlv(buf, cap, pos, 0x01u, &call_id, 1u);
+    if (pos) QcomQmiFinish(buf, pos);
+    return pos;
+}
+
 int QcomVoiceDecodeCallResp(const dm_u8 *buf, dm_u32 len, dm_u16 expected_msg_id, QCOM_VOICE_CALL_RESP *out) {
     QCOM_QMI_MSG q;
     if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != expected_msg_id) {

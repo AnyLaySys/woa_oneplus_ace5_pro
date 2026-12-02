@@ -63,6 +63,26 @@ NTSTATUS CamSensorStream(CAM *c,BOOLEAN on) {
     return status;
 }
 
+/* Keep the OEM line/PLL/C-PHY timing; add vertical blanking for slower
+   ISP output modes. Configure only while the sensor and DMA are stopped. */
+NTSTATUS CamSensorFrameRate(CAM *c,ULONG fps) {
+    if(c->Sensor||!c->Configured||c->DmaActive||c->RxActive)return STATUS_INVALID_DEVICE_STATE;
+    if(fps!=15&&fps!=30&&fps!=60)return STATUS_INVALID_PARAMETER;
+    USHORT length=(USHORT)(0x0eb4u*(60u/fps));
+    NTSTATUS status=Set16(c,0x0340,length);
+    if(NT_SUCCESS(status)) {
+        UCHAR bytes[2];status=CamCciRead(c,0x1a,0x0340,bytes,2);
+        if(NT_SUCCESS(status)&&(((ULONG)bytes[0]<<8)|bytes[1])!=length)status=STATUS_DATA_ERROR;
+    }
+    if(NT_SUCCESS(status))c->Info.FrameLength=length;
+    return status;
+}
+
+ULONGLONG CamSensorFramePeriod(CAM *c) {
+    if(c->Sensor)return QCAM_SENSOR_CLOCK/(c->Sensor==1||c->Sensor==2?30:60);
+    return QCAM_SENSOR_CLOCK*(ULONGLONG)c->Info.FrameLength/(0x0eb4u*60u);
+}
+
 NTSTATUS CamSensorExposure(CAM *c,ULONG lines,ULONG gain) {
     if(c->Sensor)return CamOtherSensorExposure(c,lines,gain);
     if(!c->Configured||(c->DmaActive&&!c->StreamFile))return STATUS_INVALID_DEVICE_STATE;

@@ -13,16 +13,6 @@
 #define HSP_RX_BYTES    (HSP_CH_ELEMS * HSP_TRE_BYTES)
 #define HSP_DATA_BYTES  256u
 
-struct hsp_cfg
-{
-    ULONG word_len;
-    ULONG cpol;
-    ULONG cpha;
-    ULONG clk_div;
-    ULONG clk_src;
-    ULONG cs;
-};
-
 typedef struct _HSP_CTX
 {
     WDFDEVICE Device;
@@ -88,7 +78,6 @@ HspConfigureSmmu (_Inout_ PHSP_CTX Ctx);
 NTSTATUS
 HspXfer (
     _In_  PHSP_CTX   Ctx,
-    _In_  const struct hsp_cfg *Cfg,
     _In_  const VOID *Tx,
     _Out_ VOID       *Rx,
     _In_  ULONG      Len

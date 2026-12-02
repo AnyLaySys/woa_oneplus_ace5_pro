@@ -1,7 +1,5 @@
 using Microsoft.Data.Sqlite;
-
 namespace Modem.Core.Storage;
-
 public sealed partial class PhoneDatabase
 {
     public byte[]? GetAvatar(string peer, long contactId)
@@ -24,7 +22,6 @@ public sealed partial class PhoneDatabase
             return cmd.ExecuteScalar() as byte[];
         }
     }
-
     public void SetAvatar(string peer, long contactId, byte[] image)
     {
         lock (_lock)

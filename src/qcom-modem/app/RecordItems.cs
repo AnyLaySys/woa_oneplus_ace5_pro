@@ -1,43 +1,39 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 using Modem.Core.Models;
-
 namespace Modem.App;
-
-internal sealed class CallHistoryItem(CallLogEntry call, bool selecting, Func<string, string> resolveRegion, FrameworkElement marker)
+internal sealed class CallHistoryItem(CallLogEntry call, bool selecting, Func<string, string> resolveRegion, FrameworkElement? marker = null, string query = "")
 {
     private string? _detailLabel;
-
     public CallLogEntry Call { get; } = call;
-    public FrameworkElement Marker { get; } = marker;
+    public FrameworkElement? Marker { get; } = marker;
     public Visibility ActionsVisibility => selecting ? Visibility.Collapsed : Visibility.Visible;
     public string DisplayName => Call.DisplayName;
     public string Number => Call.Number;
     public string NumberLabel => string.IsNullOrWhiteSpace(Number) ? "未知号码" : Number;
-    public string DirectionGlyph => Call.Direction switch { "incoming" => "\uE77E", "missed" => "\uF405", _ => "\uEAC2" };
-    public string DirectionLabel => Call.Direction switch { "incoming" => "来电", "missed" => "未接来电", _ => "去电" };
-    public Brush DirectionBrush => (Brush)Application.Current.Resources[Call.Direction switch
+    public double DirectionAngle => Call.Direction is "incoming" or "missed" ? 135 : -45;
+    public string DirectionLabel => Call.IsBlocked ? "已拦截来电" : Call.Direction switch { "incoming" => "来电", "missed" => "未接来电", _ => "去电" };
+    public Style DirectionStyle => (Style)Application.Current.Resources[Call.Direction switch
     {
-        "missed" => "CallEndBrush",
-        "incoming" => "TextFillColorPrimaryBrush",
-        _ => "AccentTextFillColorPrimaryBrush"
+        "missed" => "MissedCallDirectionStyle",
+        "incoming" => "IncomingCallDirectionStyle",
+        _ => "OutgoingCallDirectionStyle"
     }];
     public string SimLabel => $"SIM {Call.SlotId + 1}";
-    public string DialLabel => $"{SimLabel} 回拨";
-    public string NetworkLabel => string.Join(" · ", new[] { Call.Carrier, Call.Mode }.Where(value => value.Length > 0));
-
+    public string Query { get; } = query;
+    public string NetworkLabel => string.Join(" · ", new[] { Call.Carrier, Call.Mode.Equals("Voice", StringComparison.OrdinalIgnoreCase) ? "语音通话" : Call.Mode }.Where(value => value.Length > 0));
     public string DetailLabel => _detailLabel ??= FormatDetailLabel();
     public Visibility DetailVisibility => DetailLabel.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-
     private string FormatDetailLabel()
     {
         string region = resolveRegion(Number);
         if (string.IsNullOrWhiteSpace(DisplayName) || DisplayName == NumberLabel) return region;
         return region.Length == 0 ? DisplayName : $"{region} · {DisplayName}";
     }
-
     public string TimeLabel => RecordTime.Format(Call.StartedAt);
-
+    public string ExactTimeLabel => Call.StartedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss");
+    public IReadOnlyList<string> Recordings { get; init; } = [];
+    public Visibility RecordingVisibility => Recordings.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     public string DurationLabel
     {
         get
@@ -49,19 +45,17 @@ internal sealed class CallHistoryItem(CallLogEntry call, bool selecting, Func<st
         }
     }
 }
-
-
-internal sealed class ConversationItem(ConversationSummary conversation, FrameworkElement marker)
+internal sealed class ConversationItem(ConversationSummary conversation, FrameworkElement marker, bool recipient = false, string query = "")
 {
     public ConversationSummary Conversation { get; } = conversation;
     public FrameworkElement Marker { get; } = marker;
     public string DisplayName => Conversation.DisplayName;
-    public string Preview => Conversation.LastBody.Replace('\r', ' ').Replace('\n', ' ');
-    public string TimeLabel => RecordTime.Format(Conversation.LastTime);
-    public string SimLabel => $"SIM {Conversation.LastSlotId + 1}";
+    public string Query { get; } = query;
+    public string Preview => SearchHighlight.Preview(Conversation.LastBody, Query);
+    public string TimeLabel => recipient ? "" : RecordTime.Format(Conversation.LastTime);
+    public string SimLabel => recipient ? Conversation.LastCarrier : $"SIM {Conversation.LastSlotId + 1}";
     public Visibility PinVisibility => Conversation.IsPinned ? Visibility.Visible : Visibility.Collapsed;
 }
-
 internal static class RecordTime
 {
     public static string Format(DateTimeOffset timestamp)

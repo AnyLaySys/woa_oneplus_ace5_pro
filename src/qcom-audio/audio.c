@@ -7,7 +7,7 @@
 #define TLMM_I2S_LAST           124u
 #define TLMM_I2S_PINS           (TLMM_I2S_LAST - TLMM_I2S_FIRST + 1u)
 
-#define SHM_SIZE                0x40000u
+#define SHM_SIZE                0x80000u
 #define PCM_BUFFERS             2u
 #define PCM_STRIDE              0x3000u
 
@@ -91,6 +91,11 @@ typedef struct _SIA_AUDIO {
     BOOLEAN VoiceGraphStarted;
     BOOLEAN VoiceModule;
     LONGLONG SilentAt;
+    BOOLEAN RecordOpened, RecordStarted;
+    ULONG RecordRead[2], RecordPending[2];
+    ULONG RecordWritten[2];
+    LONGLONG RecordProgressAt[2];
+    LONGLONG RecordPollAt, RecordStartedAt;
     BOOLEAN ClockOn;
     BOOLEAN PinsOn;
     BOOLEAN AmpsOn;
@@ -158,6 +163,8 @@ NTSTATUS SiaVoiceControl(PIRP Irp, PULONG Bytes) {
     KeReleaseMutex(&VoiceLock, FALSE);
     return Status;
 }
+
+#include "record-control.inc"
 
 static BOOLEAN AuRunning(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
     return !Dev->Stopping && (Au->Voice ? (Dev->VoiceRequested & SIA_VOICE_ACTIVE) != 0 : (Dev->Running & (1u << Au->Current)) != 0);
@@ -548,6 +555,14 @@ static NTSTATUS AuLoadFlow(ULONG Direction, PSIA_FLOW Flow) {
     NTSTATUS Status = AuLoadReplay(Direction, &Flow->Blob, &Flow->BlobSize);
     if (!NT_SUCCESS(Status)) return Status;
     Flow->Offset = 8;
+    if (Direction >= 2) {
+        /* Reserve a third TX splitter output for the independent recording tap. */
+        for (ULONG I = 8; I + 24 <= Flow->BlobSize; I += 4) {
+            ULONG UNALIGNED *Words = (ULONG UNALIGNED *)(Flow->Blob + I);
+            if (Words[0] == 0x4286u && Words[1] == 1 && Words[2] == 0x08001015u &&
+                Words[3] == 8 && Words[4] == 1 && Words[5] == 2) Words[5] = 3;
+        }
+    }
     ULONG Offset = 8, Count = *(ULONG UNALIGNED *)(Flow->Blob + 4);
     for (ULONG I = 0; I < Count; I++) {
         if (Offset > Flow->BlobSize || Flow->BlobSize - Offset < 8) return STATUS_INVALID_IMAGE_FORMAT;
@@ -809,6 +824,7 @@ AuStopFlow(PSIA_DEVICE Dev, PSIA_AUDIO Au)
     Au->Cleanup=FALSE;
 }
 
+#include "record.inc"
 #include "voice.inc"
 
 VOID
@@ -861,6 +877,7 @@ SiaAudioRun(PSIA_DEVICE Dev)
     }
 done:
     if(Au) {
+        AuRecordStop(Dev, Au);
         for(ULONG Direction=0;Direction<2;Direction++) { Au->Current=Direction; if(Au->Flow[Direction].Blob) AuStopFlow(Dev,Au); }
         Au->Cleanup=TRUE;
         if(Au->Handle && !Au->Retain) AuUnmap(Dev,Au);
@@ -871,6 +888,9 @@ done:
         ExFreePoolWithTag(Au,SIA_AUDIO_TAG);
     }
 failed:
+    InterlockedExchange(&Dev->RecordActive, 0);
+    InterlockedExchange(&Dev->RecordRequested, 0);
+    KeSetEvent(&Dev->RecordDone, IO_NO_INCREMENT, FALSE);
     InterlockedExchange(&Dev->VoiceApplied, 0);
     if (!NT_SUCCESS(Status)) {
         Dev->VoiceStatus = Status;

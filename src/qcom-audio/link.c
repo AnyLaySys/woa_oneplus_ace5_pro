@@ -44,6 +44,50 @@
 #define APM_CMD_GET_SPF_STATE   0x01001021u
 #define APM_CMD_RSP_SPF_STATE   0x02001007u
 
+/* Read the firmware's ADSP fatal reason without sending any DSP command. */
+NTSTATUS SiaDspDiagnostics(PIRP Irp, PULONG Bytes) {
+    PIO_STACK_LOCATION Stack=IoGetCurrentIrpStackLocation(Irp);
+    if(Stack->Parameters.DeviceIoControl.InputBufferLength)return STATUS_INVALID_PARAMETER;
+    if(Stack->Parameters.DeviceIoControl.OutputBufferLength<528)return STATUS_BUFFER_TOO_SMALL;
+    PUCHAR Out=Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(Out,528);*(ULONG *)Out=1;*(ULONG *)(Out+4)=423;
+    PHYSICAL_ADDRESS Physical;Physical.QuadPart=SMEM_PHYS;
+    PUCHAR Smem=MmMapIoSpaceEx(Physical,SMEM_SIZE,PAGE_READONLY|PAGE_NOCACHE);
+    if(!Smem)return STATUS_INSUFFICIENT_RESOURCES;
+    ULONG Address=0,Length=0,Toc=SMEM_SIZE-0x1000;
+    if(SiaRead32(Smem,Toc)==SMEM_TOC_MAGIC){
+        ULONG Count=min(SiaRead32(Smem,Toc+8),64u);
+        for(ULONG I=0;I<Count && !Address;I++){
+            ULONG Entry=Toc+32+I*48;
+            ULONG Hosts=SiaRead32(Smem,Entry+12);
+            if(Hosts!=0xfffefffeu && Hosts!=0x00020000u && Hosts!=0x00000002u)continue;
+            ULONG Base=SiaRead32(Smem,Entry),Size=SiaRead32(Smem,Entry+4);
+            if(Base>SMEM_SIZE || Size>SMEM_SIZE-Base || Size<32 || SiaRead32(Smem,Base)!=SMEM_PART_MAGIC)continue;
+            ULONG End=min(SiaRead32(Smem,Base+12),Size),Cursor=32;
+            while(Cursor<=End && End-Cursor>=16){
+                ULONG Header=SiaRead32(Smem,Base+Cursor),Data=SiaRead32(Smem,Base+Cursor+4);
+                ULONG Pads=SiaRead32(Smem,Base+Cursor+8),PadData=Pads&0xffffu,PadHeader=Pads>>16;
+                if((Header&0xffffu)!=SMEM_CANARY || PadData>Data || PadHeader>End-Cursor-16 || Data>End-Cursor-16-PadHeader)break;
+                if((Header>>16)==423){Address=Base+Cursor+16+PadHeader;Length=Data-PadData;break;}
+                Cursor+=16+PadHeader+Data;
+            }
+        }
+    }
+    /* Version 11 firmware stores common items in the legacy global heap. */
+    if(!Address){
+        ULONG Entry=0xd0u+423u*16u;
+        ULONG Base=SiaRead32(Smem,Entry+4),Size=SiaRead32(Smem,Entry+8);
+        if(SiaRead32(Smem,Entry)==1 && !(SiaRead32(Smem,Entry+12)&~3u) && Base<SMEM_SIZE && Size<=SMEM_SIZE-Base){Address=Base;Length=Size;}
+    }
+    if(Address){
+        ULONG N=0;for(;N<min(Length,511u);N++){
+            UCHAR C=READ_REGISTER_UCHAR(Smem+Address+N);if(!C)break;Out[16+N]=C;
+        }
+        *(ULONG *)(Out+8)=N;
+    }
+    MmUnmapIoSpace(Smem,SMEM_SIZE);*Bytes=528;return STATUS_SUCCESS;
+}
+
 static
 USHORT
 Rd16 (

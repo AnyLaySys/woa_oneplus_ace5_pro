@@ -4,7 +4,6 @@
 #include <wdmsec.h>
 #include "../deferred-free.h"
 #include "../iris.h"
-
 typedef struct A830_CLIENT A830_CLIENT;
 typedef struct { A830_CLIENT *Owner;ULONG Slot; } A830_DECODE_REFERENCE;
 typedef struct {
@@ -24,7 +23,7 @@ struct A830_CLIENT {
     ULONGLONG Lease;
     LONG PendingRefs;
     KSPIN_LOCK RefLock;
-    BOOLEAN Draining;
+    BOOLEAN Draining,DisplayBlanked;
     KEVENT Drained;
     A830_ALLOCATION *Imports[GPU_MAX_BUFFERS];
     GPU_DEFERRED_FREE Deferred;
@@ -67,7 +66,13 @@ static VOID CollectClientDeferred(A830_BRIDGE *g,A830_CLIENT *c);
 static VOID CollectSparse(A830_BRIDGE *g,A830_CLIENT *c);
 static VOID CleanupSparse(A830_BRIDGE *g,A830_CLIENT *c);
 static NTSTATUS ResetSparse(A830_BRIDGE *g,A830_CLIENT *c);
-
+static VOID DisplayBlank(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN blank) {
+    if(c->DisplayBlanked==blank)return;
+    c->DisplayBlanked=blank;
+    if(!g->Adapter)return;
+    InterlockedExchangeAdd(&g->Adapter->DisplayOverrides,blank?1:-1);
+    A830BrightnessUpdate(g->Adapter);
+}
 static VOID FreeAddress(A830_BRIDGE *g,ULONGLONG address,ULONGLONG size) {
     if(g->AddressBits && address>=GPU_CLIENT_VA_BASE && address<GPU_CLIENT_VA_END)
         RtlClearBits(&g->Addresses,(ULONG)((address-GPU_CLIENT_VA_BASE)>>PAGE_SHIFT),(ULONG)(size>>PAGE_SHIFT));
@@ -81,8 +86,6 @@ static VOID MarkDeferred(A830_BRIDGE *g,A830_CLIENT *c,ULONG slot,BOOLEAN import
     GpuDeferFree(&c->Deferred,slot,imported,fence);
     if(g->Adapter)A830WakeDisplay(g->Adapter);
 }
-/* Bridge.Lock is held throughout lookup and copying. SharedRelease and the
-   deferred collector therefore cannot free a frame that flips away midway. */
 NTSTATUS A830SharedCreate(A830_ALLOCATION *allocation) {
     KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
     NTSTATUS status=STATUS_DEVICE_NOT_READY;
@@ -98,8 +101,6 @@ NTSTATUS A830SharedCreate(A830_ALLOCATION *allocation) {
             scanout?A830ScanoutAllocate(a,&allocation->Buffer,size):STATUS_NOT_SUPPORTED;
         if(!NT_SUCCESS(status) && allocation->Resource.Format!=A830_FORMAT_NV12)status=GpuAllocate(&allocation->Buffer,size);
         if(!NT_SUCCESS(status))goto done;
-        /* A pool slot may be larger than the requested primary. Reserve the
-           complete mapped BO extent, never only the resource's visible bytes. */
         size=allocation->Buffer.Size;
         ULONGLONG address=A830_SHARED_BASE;BOOLEAN overlap;
         do {
@@ -188,8 +189,6 @@ NTSTATUS A830BridgeCloseVideo(VOID) {
     KeWaitForSingleObject(&Bridge.VideoLock,Executive,KernelMode,FALSE,NULL);
     NTSTATUS status=CloseAllVideo();KeReleaseMutex(&Bridge.VideoLock,FALSE);return status;
 }
-/* Bridge.Lock is held. Pending slot IDs remain occupied until actual free;
-   callers cannot make a new allocation reuse a deferred object's identity. */
 static VOID CollectClientDeferred(A830_BRIDGE *g,A830_CLIENT *c) {
     GPU *hardware=g->Hardware;ULONGLONG completed=0;KeMemoryBarrier();
     if(hardware && hardware->Memory.Cpu)completed=*(volatile ULONGLONG *)hardware->Memory.Cpu;
@@ -267,15 +266,13 @@ static VOID ResumeClock(A830_BRIDGE *g) {
     if(g->ClockStopped){ExReInitializeRundownProtection(&g->ClockAccess);g->ClockStopped=FALSE;}
 }
 VOID A830BridgeStopHardware(A830_ADAPTER *a) {
-    /* The worker is joined by the caller. Serialize with governor HFI votes,
-       client allocation/map/free and timestamp readers before tearing down
-       their hardware storage. Never acquire Bridge.Lock inside MappingLock. */
     KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
     if(Bridge.Adapter==a && Bridge.Hardware==&a->Hardware)PauseClock(&Bridge);
     GpuStop(&a->Hardware);
     KeReleaseMutex(&Bridge.Lock,FALSE);
 }
 static VOID Cleanup(A830_BRIDGE *g,A830_CLIENT *c) {
+    DisplayBlank(g,c,FALSE);
     if(!c->Owner)return;
     if(!NT_SUCCESS(GpuWait(g->Hardware,g->Hardware->Submitted,10000000))) {
         BOOLEAN stopped=g->ClockStopped;
@@ -356,15 +353,11 @@ VOID A830ReleasePrepared(A830_PREPARED *p) {
     KIRQL old;KeAcquireSpinLock(&p->Client->RefLock,&old);
     if(!InterlockedDecrement(&p->Client->PendingRefs)) {
         KeSetEvent(&p->Client->Drained,IO_NO_INCREMENT,FALSE);
-        /* Cancelled Render may never generate a GPU interrupt. Wake the
-           passive deferred-free collector when its last owner disappears. */
         if(Bridge.Adapter)A830WakeDisplay(Bridge.Adapter);
     }
     KeReleaseSpinLock(&p->Client->RefLock,old);
     ExFreeToNPagedLookasideList(&Bridge.PreparedPool,p);
 }
-/* Called with Bridge.Lock: release it while queued jobs drain, otherwise the
-   worker and user resource-destruction path would wait on each other. */
 static VOID DrainClient(A830_CLIENT *c) {
     c->Draining=TRUE;
     KeReleaseMutex(&Bridge.Lock,FALSE);
@@ -373,8 +366,6 @@ static VOID DrainClient(A830_CLIENT *c) {
         if(InterlockedCompareExchange(&c->PendingRefs,0,0))KeWaitForSingleObject(&c->Drained,Executive,KernelMode,FALSE,NULL);
     }
     KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
-    /* A final release sets PendingRefs=0 before signalling Drained. Join its
-       short critical section before cleanup is allowed to free the client. */
     KIRQL old;KeAcquireSpinLock(&c->RefLock,&old);KeReleaseSpinLock(&c->RefLock,old);
     c->Draining=FALSE;
 }
@@ -450,9 +441,12 @@ NTSTATUS A830BridgeTimestamp(PULONGLONG counter) {
     ExReleaseRundownProtection(&Bridge.ClockAccess);return status;
 }
 static NTSTATUS Io(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,ULONG outLength) {
-    PVOID in=NULL,out=NULL;ULONG_PTR bytes=0;NTSTATUS status=STATUS_INVALID_PARAMETER;
-    in=out=request->AssociatedIrp.SystemBuffer;
+    PVOID in=request->AssociatedIrp.SystemBuffer,out=in;ULONG_PTR bytes=0;NTSTATUS status=STATUS_INVALID_PARAMETER;
     if((inLength || outLength) && !in)return STATUS_INVALID_PARAMETER;
+    if(code==GPU_IOCTL_DISPLAY_BLANK) {
+        if(inLength!=sizeof(ULONG) || outLength || *(PULONG)in>1)return STATUS_INVALID_PARAMETER;
+        DisplayBlank(g,c,(BOOLEAN)*(PULONG)in);return STATUS_SUCCESS;
+    }
     if(code==GPU_IOCTL_SPARSE_CAPS || code==GPU_IOCTL_VA_RESERVE || code==GPU_IOCTL_VA_RELEASE || code==GPU_IOCTL_VA_BIND)
         return SparseIo(g,c,request,code,inLength,outLength);
     if(code==GPU_IOCTL_SHARED_RETAIN && inLength==sizeof(GPU_SHARED_IMPORT) && outLength>=sizeof(ULONG)) {
@@ -496,7 +490,6 @@ static NTSTATUS Io(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG i
             GPU_ALLOCATION allocation={i+1,bo->Size,bo->Address,(ULONGLONG)c->Maps[i]};
             RtlCopyMemory(out,&allocation,sizeof(allocation));bytes=sizeof(allocation);break;
         }
-
     } else if(code==GPU_IOCTL_FENCE_READ && inLength==sizeof(ULONGLONG) && outLength>=sizeof(ULONGLONG)) {
         ULONGLONG address=*(PULONGLONG)in;
         if(address&7)return STATUS_INVALID_PARAMETER;
@@ -677,8 +670,7 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
         case IRP_MJ_CLEANUP: {
             A830_CLIENT *c=stack->FileObject->FsContext;
             if(c && c!=(PVOID)(ULONG_PTR)1) {
-                /* A Vulkan owner may close before its decoder. Stop dependent
-                   DMA and return borrowed MDLs before freeing the source pages. */
+                DisplayBlank(&Bridge,c,FALSE);
                 c->Draining=TRUE;KeReleaseMutex(&Bridge.Lock,FALSE);
                 KeWaitForSingleObject(&Bridge.VideoLock,Executive,KernelMode,FALSE,NULL);
                 KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
@@ -702,8 +694,6 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
                     KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
                     if(!NT_SUCCESS(status))break;
                 }
-                /* Closing the owner file revokes unsubmitted packets. Tokens
-                   already transferred to Submit remain pinned and drain normally. */
                 c->Draining=TRUE;KeReleaseMutex(&Bridge.Lock,FALSE);
                 A830CancelRenderedClient(Bridge.Adapter,c->Owner,c->Lease);
                 KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
@@ -715,10 +705,18 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
         case IRP_MJ_CLOSE:status=STATUS_SUCCESS;break;
         case IRP_MJ_DEVICE_CONTROL: {
             A830_CLIENT *c=stack->FileObject->FsContext;
-            if(!Bridge.Adapter || !c || c==(PVOID)(ULONG_PTR)1 || !c->Owner || IoGetRequestorProcess(request)!=c->Owner)
+            ULONG code=stack->Parameters.DeviceIoControl.IoControlCode;
+            if(code==GPU_IOCTL_DISPLAY_ROTATION && Bridge.Adapter && c) {
+                if(stack->Parameters.DeviceIoControl.InputBufferLength || stack->Parameters.DeviceIoControl.OutputBufferLength<sizeof(ULONG) ||
+                    !request->AssociatedIrp.SystemBuffer)status=STATUS_INVALID_PARAMETER;
+                else {
+                    ULONG rotation=(ULONG)ReadAcquire(&Bridge.Adapter->DisplayRotation);
+                    *(PULONG)request->AssociatedIrp.SystemBuffer=rotation?rotation:1;
+                    request->IoStatus.Information=sizeof(ULONG);status=STATUS_SUCCESS;
+                }
+            } else if(!Bridge.Adapter || !c || c==(PVOID)(ULONG_PTR)1 || !c->Owner || IoGetRequestorProcess(request)!=c->Owner)
                 status=STATUS_DEVICE_NOT_READY;
             else {
-                ULONG code=stack->Parameters.DeviceIoControl.IoControlCode;
                 status=code==GPU_IOCTL_VIDEO_OPEN || code==GPU_IOCTL_VIDEO_CLOSE || code==GPU_IOCTL_VIDEO_ENCODE ||
                     code==GPU_IOCTL_DECODE_OPEN || code==GPU_IOCTL_DECODE_INPUT || code==GPU_IOCTL_DECODE_OUTPUT || code==GPU_IOCTL_DECODE_DRAIN || code==GPU_IOCTL_DECODE_SURFACE || code==GPU_IOCTL_DECODE_COMPLETE || code==GPU_IOCTL_DECODE_DEQUEUE?
                     VideoIo(c,request,code,stack->Parameters.DeviceIoControl.InputBufferLength,stack->Parameters.DeviceIoControl.OutputBufferLength):
@@ -783,13 +781,11 @@ NTSTATUS A830BridgeInitialize(PDRIVER_OBJECT object) {
     RtlInitUnicodeString(&name,L"\\Device\\QcomGpu");RtlInitUnicodeString(&link,L"\\DosDevices\\QcomGpu");
     RtlInitUnicodeString(&sddl,L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;S-1-5-90-0)(A;;GRGWGX;;;AU)(A;;GRGWGX;;;RC)(A;;GRGWGX;;;S-1-15-2-1)(A;;GRGWGX;;;S-1-15-2-2)");
     static const GUID security={0xe4ce73d1,0x7f02,0x4f0f,{0xa8,0x30,0x89,0xbb,0x4c,0x3d,0x21,0x54}};
-
     NTSTATUS status=IoCreateDeviceSecure(object,0,&name,FILE_DEVICE_UNKNOWN,FILE_DEVICE_SECURE_OPEN|FILE_DEVICE_ALLOW_APPCONTAINER_TRAVERSAL,FALSE,&sddl,&security,&Bridge.Device);
     if(!NT_SUCCESS(status))return status;
     SetDeviceLabel(Bridge.Device);
     status=IoCreateSymbolicLink(&link,&name);if(!NT_SUCCESS(status)){IoDeleteDevice(Bridge.Device);Bridge.Device=NULL;return status;}
-    ULONG functions[]={IRP_MJ_CREATE,IRP_MJ_CLOSE,IRP_MJ_CLEANUP,IRP_MJ_DEVICE_CONTROL};
-    for(ULONG i=0;i<RTL_NUMBER_OF(functions);i++){ULONG index=functions[i];Bridge.Previous[index]=object->MajorFunction[index];object->MajorFunction[index]=Dispatch;}
+    for(ULONG i=0;i<RTL_NUMBER_OF(Bridge.Previous);i++){Bridge.Previous[i]=object->MajorFunction[i];object->MajorFunction[i]=Dispatch;}
     OBJECT_ATTRIBUTES attributes;InitializeObjectAttributes(&attributes,NULL,OBJ_KERNEL_HANDLE,NULL,NULL);
     status=PsCreateSystemThread(&Bridge.GovernorThread,SYNCHRONIZE,&attributes,NULL,NULL,Governor,&Bridge);
     if(!NT_SUCCESS(status)){IoDeleteSymbolicLink(&link);IoDeleteDevice(Bridge.Device);Bridge.Device=NULL;return status;}

@@ -54,18 +54,6 @@ HrWr (
 }
 
 static
-VOID
-HrWaitUs (
-    _In_ ULONG Microseconds
-    )
-{
-    if (Microseconds > 1000) {
-        Microseconds = 1000;
-    }
-    KeStallExecutionProcessor (Microseconds);
-}
-
-static
 NTSTATUS
 HrSync (
     _In_ PHRPMH Ctx,
@@ -82,7 +70,7 @@ HrSync (
         if (Observed == Value) {
             return STATUS_SUCCESS;
         }
-        HrWaitUs (1000);
+        KeStallExecutionProcessor (1000);
     }
     return STATUS_IO_DEVICE_ERROR;
 }
@@ -340,7 +328,7 @@ HrVote (
         BOOLEAN All = TRUE;
         ULONG C2;
 
-        HrWaitUs (1000);
+        KeStallExecutionProcessor (1000);
         for (C2 = 0; C2 < 3; C2++) {
             ULONG Cs = HrRd (Ctx->Rsc, Base + L->CmdStatus + C2 * L->CmdStride);
             if (Cs == 0xFFFFFFFFu || (Cs & 0x10100u) != 0x10100u) {
@@ -373,7 +361,7 @@ cleanup:
                 if (IrqAfter != MAXULONG && (IrqAfter & Bit) == 0) {
                     break;
                 }
-                HrWaitUs(1000);
+                KeStallExecutionProcessor(1000);
             }
             CleanupOk = T < 20 && CleanupOk;
         }

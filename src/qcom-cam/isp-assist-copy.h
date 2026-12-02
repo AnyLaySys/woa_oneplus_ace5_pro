@@ -1,36 +1,39 @@
 #pragma once
 
-static BOOLEAN CamIspAssistCopy(const UCHAR *source,UCHAR *output,ULONG bytes,ULONG *copied,ULONG *interpolated,ULONG *missingChanged) {
-    if(!source||!output||source==output||bytes!=1382400||!copied||!interpolated||!missingChanged)return FALSE;
+static BOOLEAN CamIspAssistCopyGeometry(const UCHAR *source,UCHAR *output,ULONG width,ULONG height,ULONG stride,
+    ULONG *copied,ULONG *interpolated,ULONG *missingChanged) {
+    if(!source||!output||source==output||width<160||width>4096||(width&7)||height<120||height>3072||(height&1)||
+       stride<width||stride>4352||(stride&255)||!(stride&256)||!copied||!interpolated||!missingChanged)return FALSE;
     *copied=*interpolated=*missingChanged=0;
     KeMemoryBarrier();
-    for(ULONG offset=0;offset<bytes;offset+=256)RtlCopyMemory(output+offset,source+offset,256);
-    KeMemoryBarrier();
-    for(ULONG offset=0;offset<bytes;offset+=256) {
-        BOOLEAN missing=(offset&256)!=0;ULONG changed=0;
-        for(ULONG i=0;i<256;i+=8) {
-            ULONGLONG value;RtlCopyMemory(&value,output+offset+i,sizeof(value));
-            if(missing){if(value!=0xa5a5a5a5a5a5a5a5ULL)(*missingChanged)++;}
-            else if(value!=0xa5a5a5a5a5a5a5a5ULL)changed++;
-        }
-        if(!missing){if(!changed)return FALSE;*copied+=256;}
-    }
-    if(*missingChanged||*copied!=bytes/2)return FALSE;
     for(ULONG plane=0;plane<2;plane++) {
-        ULONG start=plane?921600u:0u,rows=plane?360u:720u;
-        for(ULONG y=0;y<rows;y++)for(ULONG x=0;x<1280;x+=256) {
-            ULONG offset=start+y*1280+x;
-            if(!(offset&256))continue;
-            ULONG above=y?y-1:1,below=y+1<rows?y+1:rows-2;
-            for(ULONG i=0;i<256;i+=8) {
-                ULONGLONG a,b,value;
-                RtlCopyMemory(&a,output+start+above*1280+x+i,sizeof(a));
-                RtlCopyMemory(&b,output+start+below*1280+x+i,sizeof(b));
-                value=(a|b)-(((a^b)&0xfefefefefefefefeULL)>>1);
-                RtlCopyMemory(output+offset+i,&value,sizeof(value));
+        ULONG start=plane?stride*height:0,packed=plane?width*height:0,rows=height>>plane;
+        for(ULONG y=0;y<rows;y++)for(ULONG x=0;x<width;x+=256) {
+            ULONG offset=start+y*stride+x,span=min(256,width-x),changed=0;
+            BOOLEAN missing=(offset&256)!=0;
+            for(ULONG i=0;i<span;i+=8) {
+                ULONGLONG value;RtlCopyMemory(&value,source+offset+i,sizeof(value));
+                if(value!=0xa5a5a5a5a5a5a5a5ULL){if(missing)(*missingChanged)++;else changed++;}
             }
-            *interpolated+=256;
+            if(!missing) {
+                if(!changed)return FALSE;
+                RtlCopyMemory(output+packed+y*width+x,source+offset,span);*copied+=span;continue;
+            }
+            ULONG above=y?y-1:1,below=y+1<rows?y+1:rows-2;
+            for(ULONG i=0;i<span;i+=8) {
+                ULONGLONG a,b,value;
+                RtlCopyMemory(&a,source+start+above*stride+x+i,sizeof(a));
+                RtlCopyMemory(&b,source+start+below*stride+x+i,sizeof(b));
+                value=(a|b)-(((a^b)&0xfefefefefefefefeULL)>>1);
+                RtlCopyMemory(output+packed+y*width+x+i,&value,sizeof(value));
+            }
+            *interpolated+=span;
         }
     }
-    return *copied==691200&&*interpolated==691200;
+    KeMemoryBarrier();
+    return !*missingChanged&&*copied+*interpolated==width*height*3/2;
+}
+
+static BOOLEAN CamIspAssistCopy(const UCHAR *source,UCHAR *output,ULONG bytes,ULONG *copied,ULONG *interpolated,ULONG *missingChanged) {
+    return bytes==1382400&&CamIspAssistCopyGeometry(source,output,1280,720,1280,copied,interpolated,missingChanged);
 }

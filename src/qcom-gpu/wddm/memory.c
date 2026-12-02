@@ -112,6 +112,11 @@ NTSTATUS APIENTRY A830DestroyAllocation(HANDLE adapter,const DXGKARG_DESTROYALLO
 }
 NTSTATUS APIENTRY A830Escape(HANDLE adapter,const DXGKARG_ESCAPE *p) {
     A830_ADAPTER *a=adapter;
+    if(p->hDevice && p->pPrivateDriverData && p->PrivateDriverDataSize==sizeof(A830_DISPLAY_ROTATION)) {
+        const A830_DISPLAY_ROTATION *rotation=p->pPrivateDriverData;
+        if(rotation->Version!=A830_ABI_VERSION || rotation->Rotation<1 || rotation->Rotation>4)return STATUS_INVALID_PARAMETER;
+        InterlockedExchange(&a->DisplayRotation,(LONG)rotation->Rotation);return STATUS_SUCCESS;
+    }
     if(p->hContext && p->PrivateDriverDataSize==sizeof(A830_CONTEXT_QUERY) && p->pPrivateDriverData) {
         A830_CONTEXT_QUERY *query=p->pPrivateDriverData;A830_CONTEXT *c=p->hContext;
         if(query->Version!=A830_ABI_VERSION || query->Reserved || c->Adapter!=a || c->Process!=PsGetCurrentProcess())return STATUS_INVALID_PARAMETER;

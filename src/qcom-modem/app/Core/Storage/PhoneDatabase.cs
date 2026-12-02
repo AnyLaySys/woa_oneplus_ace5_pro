@@ -1,27 +1,22 @@
 using Modem.Core.Models;
 using Microsoft.Data.Sqlite;
-
 namespace Modem.Core.Storage;
-
 public sealed partial class PhoneDatabase : IDisposable
 {
     private readonly SqliteConnection _conn;
     private readonly object _lock = new();
-
     public string DbPath { get; }
-
     public PhoneDatabase(string dbPath)
     {
         DbPath = dbPath;
         var dir = Path.GetDirectoryName(dbPath);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
         _conn = new SqliteConnection($"Data Source={dbPath};Cache=Shared;Foreign Keys=True");
         _conn.Open();
         InitSchema();
         MigrateSmsPeers();
+        MigrateRecordSchema();
     }
-
     public static string NormalizePhoneNumber(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "";
@@ -31,7 +26,6 @@ public sealed partial class PhoneDatabase : IDisposable
         if (s.StartsWith("0086") && s.Length >= 14) return s[4..];
         return s;
     }
-
     private void InitSchema()
     {
         lock (_lock)
@@ -40,7 +34,6 @@ public sealed partial class PhoneDatabase : IDisposable
             cmd.CommandText = """
                 PRAGMA journal_mode=WAL;
                 PRAGMA synchronous=NORMAL;
-
                 CREATE TABLE IF NOT EXISTS contacts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL,
@@ -50,7 +43,6 @@ public sealed partial class PhoneDatabase : IDisposable
                     notes TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_contacts_norm ON contacts(norm_number);
-
                 CREATE TABLE IF NOT EXISTS contact_numbers (
                     id INTEGER PRIMARY KEY,
                     contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
@@ -62,7 +54,6 @@ public sealed partial class PhoneDatabase : IDisposable
                 CREATE VIEW IF NOT EXISTS contact_phone_numbers AS
                     SELECT id AS contact_id, norm_number FROM contacts
                     UNION ALL SELECT contact_id, norm_number FROM contact_numbers;
-
                 CREATE TABLE IF NOT EXISTS contact_avatars (
                     contact_id INTEGER PRIMARY KEY REFERENCES contacts(id) ON DELETE CASCADE,
                     image BLOB NOT NULL
@@ -71,12 +62,10 @@ public sealed partial class PhoneDatabase : IDisposable
                     norm_peer TEXT PRIMARY KEY,
                     image BLOB NOT NULL
                 );
-
                 CREATE TABLE IF NOT EXISTS blocked_peers (
                     norm_peer TEXT PRIMARY KEY,
                     peer_number TEXT NOT NULL
                 );
-
                 CREATE TABLE IF NOT EXISTS sms_messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     peer_number TEXT NOT NULL,
@@ -91,7 +80,6 @@ public sealed partial class PhoneDatabase : IDisposable
                     delivery_status TEXT NOT NULL DEFAULT 'sent'
                 );
                 CREATE INDEX IF NOT EXISTS idx_sms_norm_time ON sms_messages(norm_peer, created_at);
-
                 CREATE TABLE IF NOT EXISTS sms_receive_groups (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     message_id INTEGER NOT NULL UNIQUE,
@@ -111,13 +99,11 @@ public sealed partial class PhoneDatabase : IDisposable
                     body TEXT NOT NULL,
                     PRIMARY KEY (group_id, seq)
                 );
-
                 CREATE TABLE IF NOT EXISTS conversation_prefs (
                     norm_peer TEXT PRIMARY KEY,
                     is_pinned INTEGER NOT NULL DEFAULT 0,
                     preferred_slot INTEGER NOT NULL DEFAULT -1
                 );
-
                 CREATE TABLE IF NOT EXISTS call_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     number TEXT NOT NULL,
@@ -130,13 +116,19 @@ public sealed partial class PhoneDatabase : IDisposable
                     started_at TEXT NOT NULL,
                     duration_sec INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS call_recordings (
+                    path TEXT PRIMARY KEY,
+                    norm_number TEXT NOT NULL,
+                    slot_id INTEGER NOT NULL,
+                    call_started_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_recordings_call ON call_recordings(norm_number, slot_id, call_started_at);
                 CREATE INDEX IF NOT EXISTS idx_calls_time ON call_logs(started_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_calls_norm_id ON call_logs(norm_number, id DESC);
                 """;
             cmd.ExecuteNonQuery();
         }
     }
-
     public long AddSms(SmsMessageRecord msg)
     {
         var norm = NormalizePeer(msg.PeerNumber);
@@ -144,8 +136,8 @@ public sealed partial class PhoneDatabase : IDisposable
         {
             using var cmd = _conn.CreateCommand();
             cmd.CommandText = """
-                INSERT INTO sms_messages (peer_number, norm_peer, slot_id, iccid, carrier, is_outgoing, body, created_at, is_read, delivery_status)
-                VALUES ($peer, $norm, $slot, $iccid, $carrier, $out, $body, $ts, $read, $st);
+                INSERT INTO sms_messages (peer_number, norm_peer, slot_id, iccid, carrier, is_outgoing, body, created_at, is_read, delivery_status, is_blocked)
+                VALUES ($peer, $norm, $slot, $iccid, $carrier, $out, $body, $ts, $read, $st, $blocked);
                 SELECT last_insert_rowid();
                 """;
             cmd.Parameters.AddWithValue("$peer", msg.PeerNumber);
@@ -154,6 +146,7 @@ public sealed partial class PhoneDatabase : IDisposable
             cmd.Parameters.AddWithValue("$iccid", msg.Iccid);
             cmd.Parameters.AddWithValue("$carrier", msg.Carrier);
             cmd.Parameters.AddWithValue("$out", msg.IsOutgoing ? 1 : 0);
+            cmd.Parameters.AddWithValue("$blocked", msg.IsBlocked);
             cmd.Parameters.AddWithValue("$body", msg.Body);
             cmd.Parameters.AddWithValue("$ts", msg.CreatedAt.ToString("O"));
             cmd.Parameters.AddWithValue("$read", msg.IsRead ? 1 : 0);
@@ -162,7 +155,6 @@ public sealed partial class PhoneDatabase : IDisposable
             return msg.Id;
         }
     }
-
     public void UpdateSmsStatus(long id, string status)
     {
         lock (_lock)
@@ -174,35 +166,34 @@ public sealed partial class PhoneDatabase : IDisposable
             cmd.ExecuteNonQuery();
         }
     }
-
-    public void MarkConversationRead(string peerNumber)
+    public void MarkConversationRead(string peerNumber, bool blocked = false)
     {
         var norm = NormalizePeer(peerNumber);
         lock (_lock)
         {
             using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "UPDATE sms_messages SET is_read = 1 WHERE norm_peer = $norm AND is_read = 0;";
+            cmd.CommandText = "UPDATE sms_messages SET is_read = 1 WHERE norm_peer = $norm AND is_read = 0 AND is_blocked = $blocked;";
             cmd.Parameters.AddWithValue("$norm", norm);
+            cmd.Parameters.AddWithValue("$blocked", blocked);
             cmd.ExecuteNonQuery();
         }
     }
-
-    public int GetUnreadSmsCount()
+    public int GetUnreadCount(bool calls = false)
     {
         lock (_lock)
         {
             using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "SELECT COUNT(*) FROM sms_messages WHERE is_read = 0 AND is_outgoing = 0;";
+            cmd.CommandText = calls
+                ? "SELECT COUNT(*) FROM call_logs WHERE is_read = 0 AND direction = 'missed' AND is_blocked = 0;"
+                : "SELECT COUNT(*) FROM sms_messages WHERE is_read = 0 AND is_outgoing = 0 AND is_blocked = 0;";
             return Convert.ToInt32(cmd.ExecuteScalar());
         }
     }
-
-    public ConversationSummary? GetConversation(string peer) => GetConversations(null, NormalizePeer(peer)).SingleOrDefault();
-
-    public List<ConversationSummary> GetConversations(string? filter = null) => GetConversations(filter, null);
-
-    private List<ConversationSummary> GetConversations(string? filter, string? normalizedPeer)
+    public ConversationSummary? GetConversation(string peer, bool blocked = false) => GetConversations(null, NormalizePeer(peer), blocked).SingleOrDefault();
+    public List<ConversationSummary> GetConversations(string? filter = null, bool blocked = false) => GetConversations(filter, null, blocked);
+    private List<ConversationSummary> GetConversations(string? filter, string? normalizedPeer, bool blocked)
     {
+        filter = filter?.Trim();
         var list = new List<ConversationSummary>();
         lock (_lock)
         {
@@ -210,22 +201,26 @@ public sealed partial class PhoneDatabase : IDisposable
             cmd.CommandText = """
                 SELECT m.peer_number,
                        m.norm_peer,
-                       m.body,
+                       COALESCE((SELECT hit.body FROM sms_messages hit WHERE hit.norm_peer = m.norm_peer AND hit.is_blocked = $blocked
+                                 AND $filter IS NOT NULL AND instr(lower(hit.body), lower($filter)) > 0
+                                 ORDER BY julianday(hit.created_at) DESC, hit.id DESC LIMIT 1), m.body),
                        m.created_at,
                        m.slot_id,
                        m.carrier,
-                       COALESCE((SELECT COUNT(*) FROM sms_messages u WHERE u.norm_peer = m.norm_peer AND u.is_read = 0 AND u.is_outgoing = 0), 0) AS unread,
+                       COALESCE((SELECT COUNT(*) FROM sms_messages u WHERE u.norm_peer = m.norm_peer AND u.is_read = 0 AND u.is_outgoing = 0 AND u.is_blocked = $blocked), 0) AS unread,
                        COALESCE((SELECT p.is_pinned FROM conversation_prefs p WHERE p.norm_peer = m.norm_peer), 0) AS pinned,
                        COALESCE(c.name, '') AS cname, COALESCE(c.id, 0)
                 FROM sms_messages m
                 LEFT JOIN contacts c ON c.id = (SELECT MIN(n.contact_id) FROM contact_phone_numbers n
                                                 WHERE n.norm_number = m.norm_peer)
-                WHERE ($peer IS NULL OR m.norm_peer = $peer)
-                  AND m.id = (SELECT latest.id FROM sms_messages latest WHERE latest.norm_peer = m.norm_peer
+                WHERE m.is_blocked = $blocked AND ($peer IS NULL OR m.norm_peer = $peer)
+                  AND m.id = (SELECT latest.id FROM sms_messages latest WHERE latest.norm_peer = m.norm_peer AND latest.is_blocked = $blocked
                               ORDER BY julianday(latest.created_at) DESC, latest.id DESC LIMIT 1)
                 ORDER BY pinned DESC, julianday(m.created_at) DESC, m.id DESC;
                 """;
             cmd.Parameters.AddWithValue("$peer", (object?)normalizedPeer ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$blocked", blocked);
+            cmd.Parameters.AddWithValue("$filter", string.IsNullOrWhiteSpace(filter) ? DBNull.Value : filter.Trim());
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
@@ -255,8 +250,7 @@ public sealed partial class PhoneDatabase : IDisposable
         }
         return list;
     }
-
-    public List<SmsMessageRecord> GetMessages(string peerNumber, int limit = 200)
+    public List<SmsMessageRecord> GetMessages(string peerNumber, int limit = 200, bool blocked = false)
     {
         var norm = NormalizePeer(peerNumber);
         var list = new List<SmsMessageRecord>();
@@ -267,14 +261,15 @@ public sealed partial class PhoneDatabase : IDisposable
                 SELECT m.id, m.peer_number, m.slot_id, m.iccid, m.carrier, m.is_outgoing, m.body,
                        m.created_at, m.is_read, m.delivery_status,
                        COALESCE(g.total, 1),
-                       COALESCE((SELECT COUNT(*) FROM sms_receive_parts p WHERE p.group_id = g.id), 1)
-                FROM (SELECT * FROM sms_messages WHERE norm_peer = $norm
+                       COALESCE((SELECT COUNT(*) FROM sms_receive_parts p WHERE p.group_id = g.id), 1), m.is_blocked
+                FROM (SELECT * FROM sms_messages WHERE norm_peer = $norm AND is_blocked = $blocked
                       ORDER BY julianday(created_at) DESC, id DESC LIMIT $lim) m
                 LEFT JOIN sms_receive_groups g ON g.message_id = m.id
                 ORDER BY julianday(m.created_at) ASC, m.id ASC;
                 """;
             cmd.Parameters.AddWithValue("$norm", norm);
             cmd.Parameters.AddWithValue("$lim", limit);
+            cmd.Parameters.AddWithValue("$blocked", blocked);
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
@@ -292,12 +287,12 @@ public sealed partial class PhoneDatabase : IDisposable
                     DeliveryStatus = r.GetString(9),
                     TotalParts = r.GetInt32(10),
                     ReceivedParts = r.GetInt32(11),
+                    IsBlocked = r.GetInt32(12) != 0,
                 });
             }
         }
         return list;
     }
-
     public long AddCallLog(CallLogEntry entry)
     {
         var norm = NormalizePhoneNumber(entry.Number);
@@ -305,8 +300,8 @@ public sealed partial class PhoneDatabase : IDisposable
         {
             using var cmd = _conn.CreateCommand();
             cmd.CommandText = """
-                INSERT INTO call_logs (number, norm_number, slot_id, iccid, carrier, direction, mode, started_at, duration_sec)
-                VALUES ($num, $norm, $slot, $iccid, $carrier, $dir, $mode, $ts, $dur);
+                INSERT INTO call_logs (number, norm_number, slot_id, iccid, carrier, direction, mode, started_at, duration_sec, is_blocked, is_read)
+                VALUES ($num, $norm, $slot, $iccid, $carrier, $dir, $mode, $ts, $dur, $blocked, $read);
                 SELECT last_insert_rowid();
                 """;
             cmd.Parameters.AddWithValue("$num", entry.Number);
@@ -318,12 +313,13 @@ public sealed partial class PhoneDatabase : IDisposable
             cmd.Parameters.AddWithValue("$mode", entry.Mode);
             cmd.Parameters.AddWithValue("$ts", entry.StartedAt.ToString("O"));
             cmd.Parameters.AddWithValue("$dur", entry.DurationSeconds);
+            cmd.Parameters.AddWithValue("$blocked", entry.IsBlocked);
+            cmd.Parameters.AddWithValue("$read", entry.Direction != "missed" || entry.IsBlocked);
             entry.Id = (long)(cmd.ExecuteScalar() ?? 0L);
             return entry.Id;
         }
     }
-
-    public List<CallLogEntry> GetCallLogs(int limit = 150, bool dialedOnly = false, bool groupByNumber = false)
+    public List<CallLogEntry> GetCallLogs(int limit = 150, bool dialedOnly = false, bool groupByNumber = false, string? number = null, bool blocked = false)
     {
         var list = new List<CallLogEntry>();
         lock (_lock)
@@ -331,25 +327,27 @@ public sealed partial class PhoneDatabase : IDisposable
             using var cmd = _conn.CreateCommand();
             cmd.CommandText = """
                 SELECT l.id, l.number, l.slot_id, l.iccid, l.carrier, l.direction, l.mode, l.started_at, l.duration_sec,
-                       COALESCE(c.name, '') AS cname, COALESCE(c.id, 0)
+                       COALESCE(c.name, '') AS cname, COALESCE(c.id, 0), l.is_blocked
                 FROM call_logs l
                 LEFT JOIN contacts c ON c.id = (SELECT MIN(n.contact_id) FROM contact_phone_numbers n
                                                 WHERE n.norm_number = NULLIF(l.norm_number, ''))
-                WHERE $grouped = 0 OR l.id IN (
+                WHERE l.is_blocked = $blocked AND ($peer IS NULL OR l.norm_number = $peer) AND ($grouped = 0 OR l.id IN (
                     SELECT id FROM (
                         SELECT id, ROW_NUMBER() OVER (
                             PARTITION BY norm_number, CASE WHEN norm_number = '' THEN id END
                             ORDER BY julianday(started_at) DESC, id DESC
                         ) AS position
-                        FROM call_logs WHERE $dialedOnly = 0 OR direction = 'outgoing'
+                        FROM call_logs WHERE is_blocked = $blocked AND ($dialedOnly = 0 OR direction = 'outgoing')
                     ) WHERE position = 1
-                )
+                ))
                 ORDER BY julianday(l.started_at) DESC, l.id DESC
                 LIMIT $lim;
                 """;
             cmd.Parameters.AddWithValue("$lim", limit);
             cmd.Parameters.AddWithValue("$dialedOnly", dialedOnly);
+            cmd.Parameters.AddWithValue("$blocked", blocked);
             cmd.Parameters.AddWithValue("$grouped", groupByNumber || dialedOnly);
+            cmd.Parameters.AddWithValue("$peer", number is null ? DBNull.Value : NormalizePhoneNumber(number));
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
@@ -368,12 +366,12 @@ public sealed partial class PhoneDatabase : IDisposable
                     Mode = r.GetString(6),
                     StartedAt = DateTimeOffset.TryParse(r.GetString(7), out var dt) ? dt : DateTimeOffset.Now,
                     DurationSeconds = r.GetInt32(8),
+                    IsBlocked = r.GetInt32(11) != 0,
                 });
             }
         }
         return list;
     }
-
     public long UpsertContact(ContactEntry c)
     {
         var norm = NormalizePhoneNumber(c.PhoneNumber);
@@ -414,7 +412,6 @@ public sealed partial class PhoneDatabase : IDisposable
             return c.Id;
         }
     }
-
     public List<ContactEntry> GetContacts(string? filter = null)
     {
         var list = new List<ContactEntry>();
@@ -458,9 +455,7 @@ public sealed partial class PhoneDatabase : IDisposable
         }
         return list;
     }
-
     public string ResolveDisplayName(string number) => GetContactName(number) ?? number;
-
     public string? GetContactName(string number)
     {
         var norm = NormalizePeer(number);
@@ -476,6 +471,5 @@ public sealed partial class PhoneDatabase : IDisposable
             return obj is string s && !string.IsNullOrWhiteSpace(s) ? s : null;
         }
     }
-
     public void Dispose() => _conn.Dispose();
 }

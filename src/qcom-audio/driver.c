@@ -93,6 +93,8 @@ SiaHardwareStart (PSIA_DEVICE Dev,PDEVICE_OBJECT Device,PCM_PARTIAL_RESOURCE_DES
     Dev->MicVolume=SIA_MIC_VOLUME_DEFAULT;
     KeInitializeEvent (&Dev->WorkEvent, SynchronizationEvent, FALSE);
     KeInitializeEvent (&Dev->VoiceDone, NotificationEvent, FALSE);
+    KeInitializeEvent (&Dev->RecordDone, NotificationEvent, FALSE);
+    KeInitializeSpinLock (&Dev->RecordLock);
     for (ULONG Index = 0; Index < 2; Index++) {
         KeInitializeEvent (&Dev->Stream[Index].IdleEvent, NotificationEvent, TRUE);
         KeInitializeEvent (&Dev->Stream[Index].ReadyEvent, NotificationEvent, FALSE);
@@ -151,6 +153,8 @@ SiaHardwareStop (PSIA_DEVICE Dev)
     PVOID ThreadObject;
     InterlockedExchange (&Dev->Stopping, 1);
     KeSetEvent(&Dev->VoiceDone, IO_NO_INCREMENT, FALSE);
+    InterlockedExchange (&Dev->RecordRequested, 0);
+    KeSetEvent(&Dev->RecordDone, IO_NO_INCREMENT, FALSE);
     SiaVoiceBind(NULL);
     InterlockedExchange (&Dev->Running, 0);
     if (Dev->Thread) {

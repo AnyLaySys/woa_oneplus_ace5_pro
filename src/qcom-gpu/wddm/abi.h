@@ -14,6 +14,7 @@ typedef struct { unsigned Version,Flags,Status,Chip; } A830_ADAPTER_INFO;
 typedef struct { unsigned Version,Reserved; GPU_U64 CompletionEvent,CompletionPage; } A830_CONTEXT_DATA;
 typedef struct { GPU_U64 Submitted,Completed; unsigned Status,Generation; } A830_COMPLETION;
 typedef struct { unsigned Version,Reserved; GPU_U64 CompletionPage; } A830_CONTEXT_QUERY;
+typedef struct { unsigned Version,Rotation; } A830_DISPLAY_ROTATION;
 typedef struct { unsigned Version,Size,Width,Height,Pitch,Format,Flags,Rotation; } A830_RESOURCE;
 static inline unsigned A830PixelBytes(unsigned format) {
     switch(format) {

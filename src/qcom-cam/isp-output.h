@@ -15,7 +15,7 @@ typedef struct {
    and byte coverage never establishes frame completion or valid image data. */
 static inline BOOLEAN CamIspNv12CoverageWidth(CAM_ISP_NV12_COVERAGE *coverage,
     const unsigned char *image,ULONG capacity,ULONG stride,ULONG width,ULONG height) {
-    if(!coverage||!image||!stride||!width||width>stride||!height||(height&1)||stride>4096||height>3072||
+    if(!coverage||!image||!stride||!width||width>stride||!height||(height&1)||stride>4352||height>3072||
        stride*height+stride*height/2>capacity)return FALSE;
     BOOLEAN aligned=(((size_t)image|stride)&7)==0;
     CAM_ISP_NV12_COVERAGE result={0};
@@ -99,6 +99,23 @@ static inline BOOLEAN CamIspNv12PaddedOutput(CAM_ISP_NV12_OUTPUT *layout,ULONG w
     layout->Stride=stride;layout->Bytes=bytes;
     layout->ImageAddress[1]=CamDmaImageAddress(address+luma);layout->AddressOffset[1]=0;
     return TRUE;
+}
+
+/* An odd number of 256-byte blocks per row alternates the observed bit8
+   holes between adjacent rows. Keep padding out of the delivered image. */
+static inline BOOLEAN CamIspNv12AssistOutput(CAM_ISP_NV12_OUTPUT *layout,ULONG width,ULONG height,
+    ULONGLONG address,ULONG capacity) {
+    if((address&511)||!CamIspNv12Output(layout,width,height,address,MAXULONG))return FALSE;
+    ULONG stride=((width+255)/256)|1u;stride*=256;
+    ULONG luma=stride*height,bytes=luma+luma/2;
+    if(bytes>capacity||address>0xfffffffffULL-bytes+1)return FALSE;
+    layout->Stride=stride;layout->Bytes=bytes;
+    layout->ImageAddress[1]=CamDmaImageAddress(address+luma);layout->AddressOffset[1]=0;
+    return TRUE;
+}
+
+static inline ULONG CamIspAssistSlotBytes(ULONG imageBytes) {
+    return max(QCAM_ISP_HYBRID_OFFSET,(imageBytes+8191)&~4095u);
 }
 
 /* Only labelled arithmetic/constant/range probes may intentionally produce

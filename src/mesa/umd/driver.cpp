@@ -75,7 +75,16 @@ HRESULT APIENTRY _Present(DXGI_DDI_ARG_PRESENT *p) {
  if(!flush(d))return FAILED(d->failure)?d->failure:E_FAIL;
  DXGIDDICB_PRESENT present{};present.hSrcAllocation=r->allocation;if(p->hDstResource)present.hDstAllocation=res(p->hDstResource)->allocation;present.hContext=d->context;present.pDXGIContext=p->pDXGIContext;
  EnterCriticalSection(&d->lock);HRESULT hr=d->present->pfnPresentCb(d->runtime,&present);LeaveCriticalSection(&d->lock);
- if(FAILED(hr))error(d,hr);return hr;
+ if(FAILED(hr))error(d,hr);
+ else {
+   DEVMODEW mode{};mode.dmSize=sizeof(mode);
+   if(EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&mode) && mode.dmDisplayOrientation<=DMDO_270) {
+     A830_DISPLAY_ROTATION rotation={A830_ABI_VERSION,mode.dmDisplayOrientation+1};D3DDDICB_ESCAPE e{};
+     e.hDevice=d->runtime;e.pPrivateDriverData=&rotation;e.PrivateDriverDataSize=sizeof(rotation);
+     d->callbacks.pfnEscapeCb(d->adapter,&e);
+   }
+ }
+ return hr;
 }
 HRESULT APIENTRY _ResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *p){Device *d=dev(p->hDevice);return flush(d,true)?S_OK:d->failure;}
 HRESULT APIENTRY _SetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *p){Device *d=dev(p->hDevice);Resource *r=res(p->hResource);if(!r || !r->allocation)return E_INVALIDARG;D3DDDICB_SETDISPLAYMODE mode{};mode.hPrimaryAllocation=r->allocation;return d->callbacks.pfnSetDisplayModeCb(d->runtime,&mode);}

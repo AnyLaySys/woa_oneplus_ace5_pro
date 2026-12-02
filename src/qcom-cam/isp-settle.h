@@ -8,6 +8,15 @@
    across exposures. Slot2/3 match the existing MDL's 256-byte displacement. */
 static inline BOOLEAN CamIspFdFrameLayout(CAM_ISP_NV12_OUTPUT *layout,
     const QCAM_ISP_FD_STATE *state,ULONG frame,ULONG *offset) {
+    if(layout&&state&&offset&&state->Profile==47&&!state->WarmupFrames&&!frame&&state->ImageBytes&&
+       state->BufferOffset%CamIspAssistSlotBytes(state->ImageBytes)==0&&
+       state->BufferOffset/CamIspAssistSlotBytes(state->ImageBytes)<3) {
+        ULONG capacity=QCAM_ARENA_BYTES-8192;
+        if(state->BufferOffset>capacity||state->ImageBytes>capacity-state->BufferOffset||
+           !CamIspNv12AssistOutput(layout,state->Width,state->Height,state->Address,capacity-state->BufferOffset)||
+           layout->Stride!=state->Stride||layout->Bytes!=state->ImageBytes)return FALSE;
+        *offset=state->BufferOffset;return TRUE;
+    }
     if(!layout||!state||!offset||(state->BufferOffset!=0&&state->BufferOffset!=128&&state->BufferOffset!=256&&
        !(state->Profile==47&&!state->WarmupFrames&&(state->BufferOffset==QCAM_FRAME_BYTES*3+256||state->BufferOffset==QCAM_ISP_HYBRID_OFFSET)))||
        (state->WarmupFrames!=0&&state->WarmupFrames!=3)||

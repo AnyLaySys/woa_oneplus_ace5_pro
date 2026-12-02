@@ -7,7 +7,6 @@
 #include "memory-layout.h"
 #include "fence-order.h"
 #include "display-color.h"
-
 #define A830_SEGMENT_ADDRESS 0x70000000ULL
 #define A830_COMMAND_ADDRESS (A830_SEGMENT_ADDRESS+A830_SEGMENT_BYTES)
 #define A830_QUEUE_DEPTH 32
@@ -47,11 +46,12 @@ typedef struct {
     DXGKRNL_INTERFACE Dxgk;
     A830_MEMORY Memory;
     DXGK_DISPLAY_INFORMATION DisplayInfo;
+    volatile LONG DisplayRotation;
     SIZE_T FramebufferSize;
     BOOLEAN PanelOn,AdapterOn,MonitorOn;
     UCHAR Brightness;
     volatile USHORT PanelBrightness;
-    volatile LONG DisplayBlanked;
+    volatile LONG DisplayBlanked,DisplayOverrides;
     BOOLEAN BrightnessQueued;
     PIO_WORKITEM BrightnessWork;
     KEVENT BrightnessIdle;
@@ -115,7 +115,6 @@ VOID A830CancelRendered(A830_ADAPTER *adapter,const A830_DMA *token);
 VOID A830CancelRenderedClient(A830_ADAPTER *adapter,PEPROCESS process,ULONGLONG lease);
 VOID A830FreezeFences(A830_ADAPTER *adapter,ULONG boundaries[A830_NODE_COUNT]);
 A830_JOB *A830TakePending(A830_ADAPTER *adapter);
-
 NTSTATUS A830MemoryStart(A830_ADAPTER *adapter);
 VOID A830MemoryStop(A830_ADAPTER *adapter);
 NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *args);
@@ -164,12 +163,10 @@ NTSTATUS A830BridgeReset(VOID);
 NTSTATUS A830BridgeCloseVideo(VOID);
 VOID A830BridgeStopHardware(A830_ADAPTER *adapter);
 NTSTATUS A830BridgeTimestamp(PULONGLONG counter);
-
 #include "dpu.h"
 #include "scanout.h"
 #include "gpu-scanout.h"
 NTSTATUS A830BridgeReserveDisplay(PVOID adapter,GPU_BO buffers[2]);
-
 NTSTATUS A830DisplayPower(A830_ADAPTER *adapter,ULONG uid,BOOLEAN on);
 NTSTATUS A830DisplayRelease(A830_ADAPTER *adapter);
 VOID A830BrightnessUpdate(A830_ADAPTER *adapter);

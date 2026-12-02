@@ -1,17 +1,13 @@
 using System.Security;
 using Microsoft.Windows.AppNotifications;
-
 namespace Modem.App.Services;
-
 public sealed class NotificationService : IDisposable
 {
     private bool _registered;
-
     public event Action<string, int>? OpenConversationRequested;
     public event Action<string, int, string>? QuickReplySmsRequested;
     public event Action<int, int>? AnswerCallRequested;
     public event Action<int, int>? DeclineCallRequested;
-
     public void Initialize()
     {
         if (_registered) return;
@@ -26,7 +22,6 @@ public sealed class NotificationService : IDisposable
         {
         }
     }
-
     private void OnNotificationInvoked(AppNotificationManager sender, AppNotificationActivatedEventArgs args)
     {
         try
@@ -34,7 +29,6 @@ public sealed class NotificationService : IDisposable
             var map = ParseArgs(args.Argument);
             map.TryGetValue("action", out var action);
             int slot = map.TryGetValue("slot", out var sv) && int.TryParse(sv, out var s) ? s : 0;
-
             if (action == "reply_sms")
             {
                 map.TryGetValue("peer", out var peer);
@@ -63,7 +57,6 @@ public sealed class NotificationService : IDisposable
         }
         catch { }
     }
-
     public void ShowSmsToast(string peerNumber, string displayName, int slotId, string carrier, string body)
     {
         if (!_registered) return;
@@ -75,7 +68,6 @@ public sealed class NotificationService : IDisposable
             string preview = SecurityElement.Escape(body.Length > 200 ? body[..200] + "…" : body);
             string launchArg = SecurityElement.Escape($"action=open_sms&peer={Uri.EscapeDataString(peerNumber)}&slot={slotId}");
             string replyArg = SecurityElement.Escape($"action=reply_sms&peer={Uri.EscapeDataString(peerNumber)}&slot={slotId}");
-
             string xml = $"""
                 <toast launch="{launchArg}">
                   <visual>
@@ -100,7 +92,6 @@ public sealed class NotificationService : IDisposable
         }
         catch { }
     }
-
     public void ShowIncomingCallToast(int slotId, int callId, string carrier, string number, string displayName)
     {
         if (!_registered) return;
@@ -111,7 +102,6 @@ public sealed class NotificationService : IDisposable
             string sub = SecurityElement.Escape($"{number} · {simTag} 来电");
             string ansArg = SecurityElement.Escape($"action=answer_call&slot={slotId}&call_id={callId}");
             string decArg = SecurityElement.Escape($"action=decline_call&slot={slotId}&call_id={callId}");
-
             string xml = $"""
                 <toast scenario="incomingCall" launch="action=open_call">
                   <visual>
@@ -137,13 +127,11 @@ public sealed class NotificationService : IDisposable
         }
         catch { }
     }
-
     public void ClearIncomingCallToasts()
     {
         if (!_registered) return;
         try { _ = AppNotificationManager.Default.RemoveByGroupAsync("call"); } catch { }
     }
-
     private static Dictionary<string, string> ParseArgs(string? raw)
     {
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -158,7 +146,6 @@ public sealed class NotificationService : IDisposable
         }
         return dict;
     }
-
     public void Dispose()
     {
         if (_registered)

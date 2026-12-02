@@ -64,7 +64,7 @@ static VOID VideoMap(CAM *c) {
 }
 
 static NTSTATUS VideoFormat(CAM *c,const QCAM_VIDEO_FORMAT_OPTIONS *o) {
-    if(o->Size!=sizeof(*o)||o->Abi!=QCAM_ABI||o->Width<160||o->Height<120||o->Width>QCAM_VIDEO_MAX_WIDTH||o->Height>QCAM_VIDEO_MAX_HEIGHT||(o->Width&7)||(o->Height&1))return STATUS_INVALID_PARAMETER;
+    if(o->Size!=sizeof(*o)||o->Abi!=QCAM_ABI||!CamVideoDimensionsSupported(o->Width,o->Height))return STATUS_INVALID_PARAMETER;
     if(c->VideoWidth!=o->Width||c->VideoHeight!=o->Height) {
         c->VideoWidth=o->Width;c->VideoHeight=o->Height;c->VideoBytes=o->Width*o->Height*3/2;VideoMap(c);
     }
@@ -182,6 +182,10 @@ static VOID Cleanup(WDFOBJECT object) {
 
 static VOID FileCleanup(WDFFILEOBJECT file) {
     CAM *c=CamContext(WdfFileObjectGetDevice(file));WdfWaitLockAcquire(c->Lock,NULL);
+    if(c->FlashFile==file) {
+        NTSTATUS status=CamFlashStop(c);c->Info.Status=status;
+        if(!NT_SUCCESS(status))c->Faulted=TRUE;
+    }
     if(c->StreamFile==file||c->IspStreamFile==file) {
         NTSTATUS status=CamCaptureStop(c);if(NT_SUCCESS(status))status=CamPowerOff(c);
         if(NT_SUCCESS(status))status=CamIspRouteStop(c);
@@ -331,9 +335,9 @@ static NTSTATUS IspAssistQueue(CAM *c) {
     QCAM_ISP_FD_STATE *s=c->IspFd;
     if(!c->IspAssist||!s||s->Stage!=31||s->CompletedFrames!=1||!s->FrameSof||s->FrameEof<=s->FrameSof||
        !c->DmaActive||!c->RxActive||!c->IspFdOwned||c->Faulted||s->AtFrameMismatch||
-       s->BufferOffset!=0&&s->BufferOffset!=QCAM_ISP_HYBRID_OFFSET)return STATUS_DEVICE_NOT_READY;
+       s->BufferOffset!=0&&s->BufferOffset!=c->IspSlotBytes)return STATUS_DEVICE_NOT_READY;
     if(!c->IspAssistQueued)return STATUS_DEVICE_NOT_READY;
-    ULONG offset=s->BufferOffset?0:QCAM_ISP_HYBRID_OFFSET;
+    ULONG offset=s->BufferOffset?0:c->IspSlotBytes;
     s->StartSof=s->FrameSof;s->StartEof=s->FrameEof;s->FrameSof=s->FrameEof=0;s->Stage&=~16u;s->CompletedFrames=0;
     s->BufferOffset=offset;s->Address=c->FrameAddress.QuadPart+offset;s->PhysicalAddress=MmGetPhysicalAddress((PUCHAR)c->Frame+offset).QuadPart;
     c->IspAssistQueued=FALSE;
@@ -367,27 +371,25 @@ static NTSTATUS IspAssistFrame(CAM *c,WDFREQUEST request,PVOID output) {
             result->QueueTime=KeQueryInterruptTime()-start;
         }
         start=KeQueryInterruptTime();
-        if(NT_SUCCESS(status)&&!CamIspAssistCopy((PUCHAR)c->Frame+result->BufferOffset,output,QCAM_ISP_FD_BYTES,
+        if(NT_SUCCESS(status)&&!c->IspCopy) {
+            c->IspCopy=ExAllocatePool2(POOL_FLAG_NON_PAGED,c->IspFd->ImageBytes,'cIcQ');
+            if(!c->IspCopy)status=STATUS_INSUFFICIENT_RESOURCES;
+        }
+        if(NT_SUCCESS(status)) {
+            KeMemoryBarrier();RtlCopyMemory(c->IspCopy,(PUCHAR)c->Frame+result->BufferOffset,c->IspFd->ImageBytes);KeMemoryBarrier();
+        }
+        if(NT_SUCCESS(status)&&!CamIspAssistCopyGeometry(c->IspCopy,output,c->IspWidth,c->IspHeight,c->IspFd->Stride,
             &result->CopiedBytes,&result->InterpolatedBytes,&result->MissingChanged))status=STATUS_DATA_ERROR;
         result->CopyTime=KeQueryInterruptTime()-start;
         CamIspPumpRelease(c);
     }
-    if(NT_SUCCESS(status)&&c->IspTuning.FocusPosition!=c->FocusPosition) {
-        QCAM_FOCUS_OPTIONS focus={sizeof(focus),QCAM_ABI,c->IspTuning.FocusPosition,QCAM_FOCUS_MANUAL,0};
-        NTSTATUS focused=CamFocusSet(c,&focus);
-        if(NT_SUCCESS(focused))CamFocusFrame(c);
-        if(NT_SUCCESS(focused))focused=c->FocusStatus;
-        c->IspTuning.ApplyStatus=(ULONG)focused;
-        if(NT_SUCCESS(focused)){
-            c->IspTuning.AppliedPosition=c->FocusPosition;c->IspTuning.ApplyCount++;
-        }
-    }
+    if(NT_SUCCESS(status)){CamIspFocusFrame(c,output,c->IspWidth,c->IspHeight);CamFlashFrame(c);}
     if(NT_SUCCESS(status)&&WdfRequestIsCanceled(request))status=STATUS_CANCELLED;
     if(NT_SUCCESS(status)) {
         result->Sequence++;
         c->FrameTime.Size=sizeof(c->FrameTime);c->FrameTime.Abi=QCAM_ABI;c->FrameTime.ClockHz=QCAM_SENSOR_CLOCK;
         if(c->FrameTime.Sequence&&result->Sof>c->FrameTime.Sof) {
-            ULONGLONG elapsed=result->Sof-c->FrameTime.Sof,period=QCAM_SENSOR_CLOCK/60;
+            ULONGLONG elapsed=result->Sof-c->FrameTime.Sof,period=CamSensorFramePeriod(c);
             if(elapsed>period*3/2)c->FrameTime.Dropped+=(ULONG)((elapsed+period/2)/period-1);
         }
         c->FrameTime.Sequence++;c->FrameTime.Sof=result->Sof;c->FrameTime.Eof=result->Eof;
@@ -395,19 +397,35 @@ static NTSTATUS IspAssistFrame(CAM *c,WDFREQUEST request,PVOID output) {
         c->Info.Flags|=QCAM_FRAME_VALID;c->Info.Frames++;c->Info.Stage=10;
     }
     if(!NT_SUCCESS(status)) {
-        PIO_ERROR_LOG_PACKET log=IoAllocateErrorLogEntry(WdfDeviceWdmGetDeviceObject(c->Device),sizeof(IO_ERROR_LOG_PACKET)+24*sizeof(ULONG));
+        CamIspFdFaultSnapshot(c);
+        PIO_ERROR_LOG_PACKET log=IoAllocateErrorLogEntry(WdfDeviceWdmGetDeviceObject(c->Device),sizeof(IO_ERROR_LOG_PACKET)+25*sizeof(ULONG));
         if(log) {
             log->ErrorCode=0xc0040007;log->FinalStatus=status;log->UniqueErrorValue=380;log->MajorFunctionCode=IRP_MJ_DEVICE_CONTROL;
-            log->DumpDataSize=24*sizeof(ULONG);ULONG *d=log->DumpData;
+            log->DumpDataSize=25*sizeof(ULONG);ULONG *d=log->DumpData;
             d[0]=result->Sequence;d[1]=c->Diag.Step;d[2]=c->Diag.Offset;d[3]=c->Diag.Observed;
             d[4]=result->CopiedBytes;d[5]=result->InterpolatedBytes;d[6]=result->MissingChanged;d[7]=result->BufferOffset;
-            d[8]=(ULONG)result->WaitTime;d[9]=(ULONG)result->CopyTime;
+            d[8]=(ULONG)result->WaitTime;d[9]=(ULONG)result->CopyTime;d[24]=(ULONG)result->QueueTime;
             QCAM_ISP_FD_STATE *f=c->IspFd;
             if(f){d[10]=f->Stage;d[11]=f->Status;d[12]=f->IppIrq;d[13]=f->BusIrq;d[14]=f->TopIrq;d[15]=f->PixelViolation;d[16]=f->Overflow;d[17]=f->SizeViolation;d[18]=f->AtFrameMismatch;d[19]=f->CompletedFrames;d[20]=f->YAddress;d[21]=f->CAddress;d[22]=(ULONG)f->FrameSof;d[23]=(ULONG)f->FrameEof;}
             IoWriteErrorLogEntry(log);
         }
     }
     result->Status=(ULONG)status;c->Info.Status=status;c->Diag.Status=status;
+    return status;
+}
+
+static NTSTATUS IspAssistFrameChecked(CAM *c,WDFREQUEST request,PVOID output) {
+    NTSTATUS status=IspAssistFrame(c,request,output);
+    /* A cold start can leave the native bypass violation latched on its
+       first frame. Restart once, then require the ordinary frame checks. */
+    if(status==STATUS_DATA_ERROR&&!c->FrameTime.Sequence&&!c->Faulted&&
+       c->IspFd&&c->IspFd->PixelViolation==0x1d&&!WdfRequestIsCanceled(request)) {
+        status=CamCaptureStop(c);if(NT_SUCCESS(status))status=CamPowerOff(c);
+        if(NT_SUCCESS(status)) {
+            c->ReceiverVerified=FALSE;c->IspFocus.Stage=0;c->IspFocusVerified=FALSE;
+            status=IspAssistFrame(c,request,output);
+        }
+    }
     return status;
 }
 
@@ -467,8 +485,8 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
     GROUP_AFFINITY previousAffinity={0};BOOLEAN bound=FALSE;KPRIORITY previousPriority=0;
     WdfWaitLockAcquire(c->Lock,NULL);
     if(!c->Online){status=STATUS_DEVICE_NOT_READY;goto done;}
-    if((c->StreamFile&&c->StreamFile!=WdfRequestGetFileObject(request)||c->IspStreamFile&&c->IspStreamFile!=WdfRequestGetFileObject(request))&&code!=QCAM_QUERY&&code!=QCAM_DIAGNOSTICS&&code!=QCAM_TRACE_QUERY){status=STATUS_DEVICE_BUSY;goto done;}
-    if(c->IspStreamFile&&code!=QCAM_ISP_PREVIEW_START&&code!=QCAM_ISP_PREVIEW_FRAME&&code!=QCAM_ISP_PREVIEW_FRAME_LEGACY&&code!=QCAM_ISP_FD_CAPTURE_PIANO&&code!=QCAM_ISP_FD_STATE_QUERY&&code!=QCAM_ISP_HYBRID_CAPTURE&&code!=QCAM_ISP_ASSIST_FRAME&&code!=QCAM_ISP_ASSIST_QUERY&&code!=QCAM_STREAM_STOP&&code!=QCAM_FRAME_TIME_QUERY&&code!=QCAM_FOCUS&&code!=QCAM_QUERY&&code!=QCAM_DIAGNOSTICS&&code!=QCAM_TRACE_QUERY&&code!=QCAM_ZOOM&&code!=QCAM_FOCUS_ROI){status=STATUS_DEVICE_BUSY;goto done;}
+    if((c->StreamFile&&c->StreamFile!=WdfRequestGetFileObject(request)||c->IspStreamFile&&c->IspStreamFile!=WdfRequestGetFileObject(request))&&code!=QCAM_QUERY&&code!=QCAM_DIAGNOSTICS&&code!=QCAM_TRACE_QUERY&&!(input==0&&(code==QCAM_FOCUS||code==QCAM_ISP_TUNING))){status=STATUS_DEVICE_BUSY;goto done;}
+    if(c->IspStreamFile&&code!=QCAM_ISP_PREVIEW_START&&code!=QCAM_ISP_PREVIEW_FRAME&&code!=QCAM_ISP_PREVIEW_FRAME_LEGACY&&code!=QCAM_ISP_FD_CAPTURE_PIANO&&code!=QCAM_ISP_FD_STATE_QUERY&&code!=QCAM_ISP_HYBRID_CAPTURE&&code!=QCAM_ISP_ASSIST_FRAME&&code!=QCAM_ISP_ASSIST_QUERY&&code!=QCAM_STREAM_STOP&&code!=QCAM_FRAME_TIME_QUERY&&code!=QCAM_FOCUS&&code!=QCAM_QUERY&&code!=QCAM_DIAGNOSTICS&&code!=QCAM_TRACE_QUERY&&code!=QCAM_ZOOM&&code!=QCAM_FOCUS_ROI&&code!=QCAM_FLASH&&code!=QCAM_FLASH_FRAME_QUERY&&!(code==QCAM_ISP_TUNING&&!input)){status=STATUS_DEVICE_BUSY;goto done;}
     if(code==QCAM_CAMERA) {
         QCAM_CAMERA_OPTIONS *o;
         status=WdfRequestRetrieveInputBuffer(request,sizeof(*o),(PVOID *)&o,NULL);if(!NT_SUCCESS(status))goto done;
@@ -501,7 +519,7 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
             status=WdfRequestRetrieveInputBuffer(request,sizeof(*o),(PVOID *)&o,NULL);if(!NT_SUCCESS(status))goto done;
             if(input!=sizeof(*o)||output||o->Size!=sizeof(*o)||o->Abi!=QCAM_ABI||o->Flags>QCAM_ROI_FOCUS||
                 (o->Flags&&(o->Left>=o->Right||o->Top>=o->Bottom||o->Right>65536||o->Bottom>65536))){status=STATUS_INVALID_PARAMETER;goto done;}
-            c->FocusRoi=*o;c->FocusWindowValid=FALSE;c->FocusComplete=FALSE;c->FocusStable=c->FocusSamples=c->FocusMisses=0;c->PdafFocusCopied=FALSE;status=STATUS_SUCCESS;
+            c->FocusRoi=*o;c->FocusWindowValid=FALSE;c->FocusComplete=FALSE;c->FocusStable=c->FocusSamples=c->FocusMisses=0;c->PdafFocusCopied=FALSE;if(c->IspStreamFile&&(c->IspFocusFlags&QCAM_FOCUS_AUTO))c->IspFocus.Stage=0;status=STATUS_SUCCESS;
         } else {
             status=WdfRequestRetrieveOutputBuffer(request,sizeof(*o),(PVOID *)&o,NULL);
             if(NT_SUCCESS(status)){*o=c->FocusRoi;o->Size=sizeof(*o);o->Abi=QCAM_ABI;bytes=sizeof(*o);}
@@ -513,11 +531,20 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         if(input) {
             status=WdfRequestRetrieveInputBuffer(request,sizeof(*o),(PVOID *)&o,NULL);if(!NT_SUCCESS(status))goto done;
             if(input!=sizeof(*o)||output||o->Size!=sizeof(*o)||o->Abi!=QCAM_ABI||o->Available||o->Fault){status=STATUS_INVALID_PARAMETER;goto done;}
+            if(c->FlashFile&&c->FlashFile!=WdfRequestGetFileObject(request)){status=STATUS_DEVICE_BUSY;goto done;}
             status=CamFlashSet(c,o);
+            if(c->FlashOwned)c->FlashFile=WdfRequestGetFileObject(request);
         } else {
             status=WdfRequestRetrieveOutputBuffer(request,sizeof(*o),(PVOID *)&o,NULL);
-            if(NT_SUCCESS(status)){o->Size=sizeof(*o);o->Abi=QCAM_ABI;o->Mode=c->FlashMode;o->Power=c->FlashPower;o->TimeoutMs=c->FlashTimeout;o->Available=c->FlashAvailable;o->Fault=0;bytes=sizeof(*o);}
+            if(NT_SUCCESS(status)){status=CamFlashQuery(c,o);if(NT_SUCCESS(status))bytes=sizeof(*o);}
         }
+        goto done;
+    }
+    if(code==QCAM_FLASH_FRAME_QUERY) {
+        QCAM_FLASH_FRAME *frame;
+        if(input||output!=sizeof(*frame)){status=STATUS_INVALID_PARAMETER;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,sizeof(*frame),(PVOID *)&frame,NULL);
+        if(NT_SUCCESS(status)){frame->Size=sizeof(*frame);frame->Abi=QCAM_ABI;frame->ClockHz=QCAM_SENSOR_CLOCK;frame->Mode=c->FlashMode;frame->Sof=c->FlashSof;bytes=sizeof(*frame);}
         goto done;
     }
     if(code==QCAM_ZOOM) {
@@ -550,17 +577,10 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         if(input) {
             status=WdfRequestRetrieveInputBuffer(request,sizeof(*o),(PVOID *)&o,NULL);if(!NT_SUCCESS(status))goto done;
             if(input!=sizeof(*o)||output||o->Size!=sizeof(*o)||o->Abi!=QCAM_ABI){status=STATUS_INVALID_PARAMETER;goto done;}
-            if(c->IspStreamFile) {
-                if(o->Flags!=QCAM_FOCUS_MANUAL&&o->Flags!=QCAM_FOCUS_LOCK){status=STATUS_NOT_SUPPORTED;goto done;}
-                if(o->Flags==QCAM_FOCUS_MANUAL) {
-                    if(o->Position<QCAM_FOCUS_MIN||o->Position>QCAM_FOCUS_MAX){status=STATUS_INVALID_PARAMETER;goto done;}
-                    c->IspTuning.FocusPosition=o->Position;
-                }
-                status=STATUS_SUCCESS;
-            } else status=CamFocusSet(c,o);
+            status=c->IspStreamFile?CamIspFocusSet(c,o):CamFocusSet(c,o);
         } else {
             status=WdfRequestRetrieveOutputBuffer(request,sizeof(*o),(PVOID *)&o,NULL);
-            if(NT_SUCCESS(status)){o->Size=sizeof(*o);o->Abi=QCAM_ABI;o->Position=c->IspStreamFile?c->IspTuning.FocusPosition:c->FocusPosition;o->Flags=c->IspStreamFile?QCAM_FOCUS_MANUAL:c->FocusFlags;o->State=c->IspStreamFile?(c->IspTuning.AppliedPosition==c->IspTuning.FocusPosition?3u:2u):CamFocusState(c);bytes=sizeof(*o);}
+            if(NT_SUCCESS(status)){o->Size=sizeof(*o);o->Abi=QCAM_ABI;o->Position=c->IspStreamFile?c->IspTuning.FocusPosition:c->FocusPosition;o->Flags=c->IspStreamFile?c->IspFocusFlags:c->FocusFlags;o->State=c->IspStreamFile?CamIspFocusState(c):CamFocusState(c);bytes=sizeof(*o);}
         }
         goto done;
     }
@@ -570,7 +590,8 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         if(c->StreamFile||c->Powered||c->DmaActive||c->RxActive||c->IspFdOwned||c->JpegPending||c->JpegOwned||c->Faulted){status=STATUS_DEVICE_BUSY;goto done;}
         QCAM_ISP_TUNING_OPTIONS tuning={sizeof(tuning),QCAM_ABI,1184,544,1280,656,MAXULONG,(ULONG)STATUS_PENDING,0};
         status=CamIspRouteStart(c);if(!NT_SUCCESS(status))goto done;
-        c->IspTuning=tuning;c->Info.Exposure=3612;c->Info.Gain=12000;
+        c->IspTuning=tuning;c->IspFocusFlags=QCAM_FOCUS_MANUAL;c->IspFocusVerified=FALSE;RtlZeroMemory(&c->IspFocus,sizeof(c->IspFocus));c->Info.Exposure=3612;c->Info.Gain=12000;
+        c->IspWidth=1280;c->IspHeight=720;c->IspSlotBytes=QCAM_ISP_HYBRID_OFFSET;
         RtlZeroMemory(&c->FrameTime,sizeof(c->FrameTime));c->ReceiverVerified=FALSE;
         c->IspStreamFile=WdfRequestGetFileObject(request);status=STATUS_SUCCESS;goto done;
     }
@@ -603,32 +624,46 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
     }
     if(code==QCAM_ISP_ASSIST_FRAME) {
         PVOID buffer;
-        if(input||output!=QCAM_ISP_FD_BYTES||!c->IspStreamFile){status=STATUS_INVALID_PARAMETER;goto done;}
+        if(input||output!=QCAM_ISP_FD_BYTES||!c->IspStreamFile||c->IspWidth!=1280||c->IspHeight!=720){status=STATUS_INVALID_PARAMETER;goto done;}
         status=WdfRequestRetrieveOutputBuffer(request,QCAM_ISP_FD_BYTES,&buffer,NULL);if(!NT_SUCCESS(status))goto done;
         if(KeQueryActiveProcessorCountEx(0)>=8) {
             GROUP_AFFINITY affinity={0};affinity.Mask=0x40;KeSetSystemGroupAffinityThread(&affinity,&previousAffinity);bound=TRUE;
             previousPriority=KeSetPriorityThread(KeGetCurrentThread(),15);
         }
-        status=IspAssistFrame(c,request,buffer);if(NT_SUCCESS(status))bytes=QCAM_ISP_FD_BYTES;goto done;
+        status=IspAssistFrameChecked(c,request,buffer);if(NT_SUCCESS(status))bytes=QCAM_ISP_FD_BYTES;goto done;
     }
     if(code==QCAM_ISP_FD_STATE_QUERY) {
         QCAM_ISP_FD_STATE *state;
         if(input||output!=sizeof(*state)||!c->IspFd){status=STATUS_INVALID_PARAMETER;goto done;}
+        if(c->IspFd->Status==(ULONG)STATUS_DATA_ERROR)CamIspFdFaultSnapshot(c);
         status=WdfRequestRetrieveOutputBuffer(request,sizeof(*state),(PVOID *)&state,NULL);
         if(NT_SUCCESS(status)){RtlCopyMemory(state,c->IspFd,sizeof(*state));bytes=sizeof(*state);}goto done;
     }
     if(code==QCAM_ISP_PREVIEW_FRAME||code==QCAM_ISP_PREVIEW_FRAME_LEGACY) {
         QCAM_VIDEO_FORMAT_OPTIONS *format;PVOID buffer;
-        if(!c->IspStreamFile||input!=sizeof(*format)||output!=QCAM_ISP_FD_BYTES){status=STATUS_INVALID_PARAMETER;goto done;}
+        if(!c->IspStreamFile||input!=sizeof(*format)){status=STATUS_INVALID_PARAMETER;goto done;}
         status=WdfRequestRetrieveInputBuffer(request,sizeof(*format),(PVOID *)&format,NULL);if(!NT_SUCCESS(status))goto done;
-        if(format->Size!=sizeof(*format)||format->Abi!=QCAM_ABI||format->Width!=1280||format->Height!=720){status=STATUS_INVALID_PARAMETER;goto done;}
-        status=WdfRequestRetrieveOutputBuffer(request,QCAM_ISP_FD_BYTES,&buffer,NULL);if(!NT_SUCCESS(status))goto done;
+        if(format->Size!=sizeof(*format)||format->Abi!=QCAM_ABI||!CamVideoDimensionsSupported(format->Width,format->Height)||
+           output!=format->Width*format->Height*3/2||code==QCAM_ISP_PREVIEW_FRAME_LEGACY&&(format->Width!=1280||format->Height!=720)){status=STATUS_INVALID_PARAMETER;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,output,&buffer,NULL);if(!NT_SUCCESS(status))goto done;
+        if(code==QCAM_ISP_PREVIEW_FRAME&&(c->IspWidth!=format->Width||c->IspHeight!=format->Height)) {
+            ULONG arena=QCAM_ARENA_BYTES;
+            CAM_ISP_NV12_OUTPUT layout;
+            if(!CamIspNv12AssistOutput(&layout,format->Width,format->Height,0x100000,arena-8192)) {status=STATUS_INVALID_PARAMETER;goto done;}
+            ULONG slotBytes=CamIspAssistSlotBytes(layout.Bytes);
+            if(slotBytes>(arena-8192)/3){status=STATUS_INVALID_BUFFER_SIZE;goto done;}
+            if(c->IspAssist) {
+                status=CamCaptureStop(c);if(NT_SUCCESS(status))status=CamPowerOff(c);if(!NT_SUCCESS(status))goto done;
+                c->ReceiverVerified=FALSE;c->IspFocus.Stage=0;c->IspFocusVerified=FALSE;
+            }
+            c->IspWidth=format->Width;c->IspHeight=format->Height;c->IspSlotBytes=slotBytes;
+        }
         if(code==QCAM_ISP_PREVIEW_FRAME&&KeQueryActiveProcessorCountEx(0)>=8) {
             GROUP_AFFINITY affinity={0};affinity.Mask=0x40;KeSetSystemGroupAffinityThread(&affinity,&previousAffinity);bound=TRUE;
             previousPriority=KeSetPriorityThread(KeGetCurrentThread(),15);
         }
-        status=code==QCAM_ISP_PREVIEW_FRAME?IspAssistFrame(c,request,buffer):IspPreviewFrame(c,request,buffer);
-        if(NT_SUCCESS(status))bytes=QCAM_ISP_FD_BYTES;goto done;
+        status=code==QCAM_ISP_PREVIEW_FRAME?IspAssistFrameChecked(c,request,buffer):IspPreviewFrame(c,request,buffer);
+        if(NT_SUCCESS(status))bytes=output;goto done;
     }
     if(code==QCAM_STREAM_STOP) {
         if(input||output){status=STATUS_INVALID_PARAMETER;goto done;}

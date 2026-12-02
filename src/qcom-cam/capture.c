@@ -405,6 +405,11 @@ NTSTATUS CamCaptureStart(CAM *c,const QCAM_CAPTURE_OPTIONS *o) {
     if(!NT_SUCCESS(status)){CamDmaFree(c);return status;}
     ULONG exposure=c->Info.Exposure,gain=c->Info.Gain;
     status=CamPowerOn(c);if(!NT_SUCCESS(status))return status;
+    if(c->IspAssist&&!c->Sensor) {
+        ULONG pixels=c->IspWidth*c->IspHeight;
+        status=CamSensorFrameRate(c,pixels>3840*2160?15:pixels>1280*720?30:60);
+        if(!NT_SUCCESS(status))return status;
+    }
     if(exposure) {status=CamSensorExposure(c,min(exposure,c->Info.FrameLength-48),gain);if(!NT_SUCCESS(status))return status;}
     if(c->PipelineLimit==14&&c->IspFdLumaProfile>=42&&c->IspTuning.Size) {
         c->IspTuning.AppliedPosition=MAXULONG;

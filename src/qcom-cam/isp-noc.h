@@ -1,5 +1,12 @@
 #pragma once
 
+static inline BOOLEAN CamIspNocSparseFault(PUCHAR noc) {
+    if(!noc||CamRead(noc,0x10)!=1)return FALSE;
+    const ULONG expected[]={1,0x114,0,0x11,0,0,0,0,0};
+    for(ULONG i=1;i<9;i++)if(CamRead(noc,0x1c+i*4)!=expected[i])return FALSE;
+    return TRUE;
+}
+
 static inline NTSTATUS CamIspNocClearMatched(PUCHAR noc,const QCAM_NOC_CLEAR_OPTIONS *options) {
     if(!noc||!options||options->Size!=sizeof(*options)||options->Abi!=QCAM_ABI||
        options->Control>1||options->Words[0]!=1)return STATUS_INVALID_PARAMETER;

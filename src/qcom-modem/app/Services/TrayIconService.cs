@@ -1,7 +1,5 @@
 using System.Runtime.InteropServices;
-
 namespace Modem.App.Services;
-
 public sealed class TrayIconService : IDisposable
 {
     private const uint WM_APP_TRAY = 0x8001;
@@ -21,9 +19,7 @@ public sealed class TrayIconService : IDisposable
     private const int IDM_OPEN = 1001;
     private const int IDM_EXIT = 1002;
     private const int GWLP_WNDPROC = -4;
-
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
     private readonly IntPtr _hwnd;
     private readonly IntPtr _icon;
     private readonly bool _ownsIcon;
@@ -31,10 +27,8 @@ public sealed class TrayIconService : IDisposable
     private readonly IntPtr _oldProc;
     private bool _added;
     private bool _disposed;
-
     public event Action? OpenRequested;
     public event Action? ExitRequested;
-
     public TrayIconService(IntPtr ownerHwnd, string tooltip = "通信")
     {
         _hwnd = ownerHwnd;
@@ -46,13 +40,11 @@ public sealed class TrayIconService : IDisposable
         AddOrUpdateIcon(tooltip, NIM_ADD);
         _added = true;
     }
-
     public void UpdateTooltip(string tooltip)
     {
         if (_disposed || !_added) return;
         AddOrUpdateIcon(tooltip, NIM_MODIFY);
     }
-
     private void AddOrUpdateIcon(string tooltip, uint action)
     {
         var nid = new NOTIFYICONDATA
@@ -67,7 +59,6 @@ public sealed class TrayIconService : IDisposable
         };
         Shell_NotifyIcon(action, ref nid);
     }
-
     private IntPtr SubclassProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
         if (msg == WM_APP_TRAY)
@@ -92,7 +83,6 @@ public sealed class TrayIconService : IDisposable
         }
         return CallWindowProc(_oldProc, hWnd, msg, wParam, lParam);
     }
-
     private void ShowContextMenu()
     {
         IntPtr menu = CreatePopupMenu();
@@ -111,7 +101,6 @@ public sealed class TrayIconService : IDisposable
             DestroyMenu(menu);
         }
     }
-
     public void Dispose()
     {
         if (_disposed) return;
@@ -133,7 +122,6 @@ public sealed class TrayIconService : IDisposable
             SetWindowLongPtr(_hwnd, GWLP_WNDPROC, _oldProc);
         }
     }
-
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct NOTIFYICONDATA
     {
@@ -156,43 +144,30 @@ public sealed class TrayIconService : IDisposable
         public Guid guidItem;
         public IntPtr hBalloonIcon;
     }
-
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
-
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern bool Shell_NotifyIcon(uint dwMessage, ref NOTIFYICONDATA lpData);
-
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr LoadIcon(IntPtr hInstance, IntPtr lpIconName);
-
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "LoadImageW")]
     private static extern IntPtr LoadImage(IntPtr hInstance, string name, uint type, int width, int height, uint flags);
-
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr hIcon);
-
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
     private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
-
     [DllImport("user32.dll", EntryPoint = "CallWindowProcW")]
     private static extern IntPtr CallWindowProc(IntPtr lpPrevWndFunc, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
     [DllImport("user32.dll")]
     private static extern IntPtr CreatePopupMenu();
-
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool AppendMenu(IntPtr hMenu, uint uFlags, UIntPtr uIDNewItem, string lpNewItem);
-
     [DllImport("user32.dll")]
     private static extern bool DestroyMenu(IntPtr hMenu);
-
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out POINT lpPoint);
-
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
-
     [DllImport("user32.dll")]
     private static extern bool TrackPopupMenu(IntPtr hMenu, uint uFlags, int x, int y, int nReserved, IntPtr hWnd, IntPtr prcRect);
 }

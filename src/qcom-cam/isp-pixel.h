@@ -78,6 +78,39 @@ static BOOLEAN CamIspPixelReferenceProfile(CAM_ISP_PIXEL_PLAN *plan,ULONG width,
     return CamIspPixelReferenceOutput(plan,width,height,1280,720,nativeGeometry);
 }
 
+/* Preserve the source aspect ratio, then crop the scaled image centrally.
+   The established 720p packet is retained exactly. */
+static inline BOOLEAN CamIspPixelAspectOutput(CAM_ISP_PIXEL_PLAN *plan,ULONG width,ULONG height,ULONG outWidth,ULONG outHeight) {
+    if(outWidth==1280&&outHeight==720)return CamIspPixelReferenceOutput(plan,width,height,outWidth,outHeight,TRUE);
+    ULONG scaledWidth=outWidth,scaledHeight=outHeight,mnds[20],crop[27];
+    if(!outWidth||!outHeight||outWidth>width||outHeight>height)return FALSE;
+    if((ULONGLONG)outWidth*height>=(ULONGLONG)outHeight*width)
+        scaledHeight=(ULONG)(((ULONGLONG)outWidth*height+width-1)/width+1)&~1u;
+    else scaledWidth=(ULONG)(((ULONGLONG)outHeight*width+height-1)/height+1)&~1u;
+    /* Leave a small crop margin around the exact 4x divider. The native
+       MNDS/CRC pair otherwise reports a pixel violation at 1024x768. */
+    if(scaledWidth==1024&&scaledHeight==768){scaledWidth=1032;scaledHeight=774;}
+    if(!CamIspPixelReferenceOutput(plan,width,height,outWidth,outHeight,FALSE)||
+       !CamIspMndsBuild(mnds,width,height,scaledWidth,scaledHeight)||!CamIspFdCropBuild(crop,outWidth,outHeight,2))return FALSE;
+    if(width<2*scaledWidth) {
+        ULONG offset=((2*scaledWidth-width)*16+scaledWidth/2)/scaledWidth;
+        if(offset<16)mnds[9]=offset|(offset<<16);
+    }
+    ULONG left=((scaledWidth-outWidth)/2)&~1u,top=((scaledHeight-outHeight)/2)&~1u;
+    crop[2]=(top<<16)|(top+outHeight-1);crop[3]=(left<<16)|(left+outWidth-1);
+    crop[15]=((top/2)<<16)|(top/2+outHeight/2-1);crop[16]=((left/2)<<16)|(left/2+outWidth/2-1);
+    for(ULONG i=0;i<plan->Count;i++) {
+        ULONG at=plan->Registers[i].Offset;
+        if(at>=0x6f60&&at<=0x6f84)plan->Registers[i].Value=mnds[(at-0x6f60)/4];
+        else if(at>=0x7160&&at<=0x7184)plan->Registers[i].Value=mnds[10+(at-0x7160)/4];
+        else if(at==0x7368)plan->Registers[i].Value=crop[2];
+        else if(at==0x736c)plan->Registers[i].Value=crop[3];
+        else if(at==0x7568)plan->Registers[i].Value=crop[15];
+        else if(at==0x756c)plan->Registers[i].Value=crop[16];
+    }
+    return TRUE;
+}
+
 static inline BOOLEAN CamIspPixelMainBlacklevelReference(CAM_ISP_PIXEL_PLAN *plan) {
     ULONG words[14],found=0;
     if(!plan||plan->Count!=CAM_ISP_PIXEL_REGS||!CamIspChannelGainMainBlacklevelReference(words))return FALSE;

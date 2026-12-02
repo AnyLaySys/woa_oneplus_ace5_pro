@@ -6,61 +6,56 @@ using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Modem.Core.Models;
 using Modem.Core.Sms;
-
 namespace Modem.App;
-
 public sealed partial class MainWindow
 {
-    private FrameworkElement CreateMessage(SmsMessageRecord message, string? code)
+    private FrameworkElement CreateMessage(SmsMessageRecord message, IReadOnlyList<string> codes, string label)
     {
-        bool card = code is not null;
+        bool card = codes.Count > 0;
         var panel = new StackPanel { Spacing = card ? 8 : 4 };
-        if (code is not null)
+        if (card)
         {
             panel.Children.Add(new TextBlock
             {
-                Text = "验证码",
+                Text = label,
                 Style = (Style)RootGrid.Resources["RecordDetailStyle"],
             });
-            panel.Children.Add(new TextBlock
+            foreach (string code in codes)
             {
-                Text = code,
-                FontSize = 32,
-                FontWeight = FontWeights.SemiBold,
-                IsTextSelectionEnabled = true,
-            });
+                panel.Children.Add(new TextBlock
+                {
+                    Text = code, FontSize = 32, FontWeight = FontWeights.SemiBold,
+                    IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap,
+                });
+                panel.Children.Add(CreateCodeCopyButton(code, label));
+            }
         }
-
         panel.Children.Add(CreateMessageBody(message));
-        if (code is not null) panel.Children.Add(CreateVerificationCopyButton(code));
         panel.Children.Add(CreateMessageFooter(message));
         return CreateMessageSurface(message, panel, card);
     }
-
     private FrameworkElement CreateMessageSurface(SmsMessageRecord message, FrameworkElement content, bool card)
     {
+        HighlightText(content, _composingSms ? "" : SmsSearchBox.Text);
         var resources = Application.Current.Resources;
         var bubble = new Border
         {
-            Style = (Style)RootGrid.Resources["MessageBubbleStyle"],
+            Style = (Style)RootGrid.Resources[message.IsOutgoing ? "MessageBubbleStyle"
+                : card ? "MessageCardSurfaceStyle" : "MessageLayerSurfaceStyle"],
             HorizontalAlignment = card ? HorizontalAlignment.Stretch
                 : message.IsOutgoing ? HorizontalAlignment.Right : HorizontalAlignment.Left,
-            Background = (Brush)resources[message.IsOutgoing
-                ? message.SlotId == 1 ? "Sim2BadgeBrush" : "Sim1BadgeBrush"
-                : card ? "CardBackgroundFillColorDefaultBrush" : "LayerFillColorDefaultBrush"],
             BorderThickness = new Thickness(message.IsOutgoing ? 0 : 1),
             Child = content,
         };
+        if (message.IsOutgoing) bubble.Background = (Brush)resources[message.SlotId == 1 ? "Sim2BadgeBrush" : "Sim1BadgeBrush"];
         if (!card) return bubble;
-
         var row = new Grid();
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MaxWidth = bubble.MaxWidth });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.Children.Add(bubble);
         return row;
     }
-
-    private static TextBlock CreateMessageBody(SmsMessageRecord message)
+    private TextBlock CreateMessageBody(SmsMessageRecord message)
     {
         var body = new TextBlock
         {
@@ -69,7 +64,6 @@ public sealed partial class MainWindow
             IsTextSelectionEnabled = true,
         };
         if (message.IsOutgoing) body.Foreground = new SolidColorBrush(Colors.White);
-
         int offset = 0;
         foreach (var link in SmsWebLinks.Find(message.Body))
         {
@@ -82,9 +76,9 @@ public sealed partial class MainWindow
         }
         if (offset == 0) body.Text = message.Body;
         else if (offset < message.Body.Length) body.Inlines.Add(new Run { Text = message.Body[offset..] });
+        SearchHighlight.Apply(body, _composingSms ? "" : SmsSearchBox.Text);
         return body;
     }
-
     private Grid CreateMessageFooter(SmsMessageRecord message)
     {
         string status = message.DeliveryStatus switch

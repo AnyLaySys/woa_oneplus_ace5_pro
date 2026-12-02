@@ -7,42 +7,34 @@ using Modem.Core.Models;
 using Modem.Core.Sms;
 using Windows.Foundation;
 using Windows.System;
-
 namespace Modem.App;
-
 public sealed partial class MainWindow
 {
     private FrameworkElement CreateCarrierMessage(SmsMessageRecord message, SmsCarrierCard card)
     {
-        var resources = Application.Current.Resources;
-        var secondary = (Brush)resources["TextFillColorSecondaryBrush"];
-
+        var detailStyle = (Style)RootGrid.Resources["CarrierDetailStyle"];
         var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         title.Children.Add(new FontIcon
         {
-            Glyph = "\uE8C7", FontSize = 16, Foreground = (Brush)resources["AccentTextFillColorPrimaryBrush"]
+            Glyph = "\uE8C7", FontSize = 16, Style = (Style)RootGrid.Resources["CarrierIconStyle"]
         });
         title.Children.Add(new TextBlock { Text = card.Title, Style = (Style)RootGrid.Resources["RecordTitleStyle"] });
-
         var highlight = new StackPanel { Spacing = 2 };
-        highlight.Children.Add(new TextBlock { Text = card.HighlightLabel, FontSize = 14, Foreground = secondary });
+        highlight.Children.Add(new TextBlock { Text = card.HighlightLabel, FontSize = 14, Style = detailStyle });
         highlight.Children.Add(new TextBlock
         {
             Text = card.Highlight, FontSize = 30, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap
         });
-
         var summary = new StackPanel { Spacing = 14 };
         summary.Children.Add(title);
         summary.Children.Add(highlight);
-        if (card.Details.Count > 0) summary.Children.Add(CreateCarrierDetails(card.Details, secondary));
-
+        if (card.Details.Count > 0) summary.Children.Add(CreateCarrierDetails(card.Details, detailStyle));
         if (card.ActionUri is { } uri)
         {
             var action = CreateMessageCardAction(card.ActionLabel);
             action.Click += async (_, _) => await Launcher.LaunchUriAsync(uri);
             summary.Children.Add(action);
         }
-
         var original = CreateMessageBody(message);
         var body = new Border { Child = summary };
         var toggle = new HyperlinkButton
@@ -63,7 +55,6 @@ public sealed partial class MainWindow
         panel.Children.Add(CreateMessageFooter(message));
         return CreateMessageSurface(message, panel, card: true);
     }
-
     private static Button CreateMessageCardAction(string label) => new()
     {
         Content = label,
@@ -72,14 +63,12 @@ public sealed partial class MainWindow
         HorizontalContentAlignment = HorizontalAlignment.Center,
         Style = (Style)Application.Current.Resources["AccentButtonStyle"]
     };
-
     private void SwitchCardContent(Border bubble, FrameworkElement content)
     {
         double current = bubble.ActualHeight;
         StopElementAnimation(bubble);
         bubble.Child = content;
         if (!_uiSettings.AnimationsEnabled || current == 0) return;
-
         var padding = bubble.Padding;
         var border = bubble.BorderThickness;
         double width = Math.Max(0, bubble.ActualWidth - padding.Left - padding.Right - border.Left - border.Right);
@@ -90,8 +79,7 @@ public sealed partial class MainWindow
         PlayElementAnimation(bubble, animation);
         AnimateEntrance(content, y: 4);
     }
-
-    private static Grid CreateCarrierDetails(IReadOnlyList<SmsCarrierCard.Detail> details, Brush secondary)
+    private static Grid CreateCarrierDetails(IReadOnlyList<SmsCarrierCard.Detail> details, Style detailStyle)
     {
         var grid = new Grid { RowSpacing = 8, ColumnSpacing = 14 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
@@ -100,7 +88,7 @@ public sealed partial class MainWindow
         {
             int row = grid.RowDefinitions.Count;
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var label = new TextBlock { Text = detail.Label, Foreground = secondary, TextWrapping = TextWrapping.Wrap };
+            var label = new TextBlock { Text = detail.Label, Style = detailStyle, TextWrapping = TextWrapping.Wrap };
             var value = new TextBlock { Text = detail.Value, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
             Grid.SetRow(label, row);
             Grid.SetRow(value, row);

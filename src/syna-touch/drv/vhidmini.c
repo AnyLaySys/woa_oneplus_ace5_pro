@@ -1,27 +1,31 @@
-/* Copyright (C) Microsoft Corporation. All rights reserved. */
 #include "vhidmini.h"
 
 static NTSTATUS S3910BringUp(PDEVICE_CONTEXT d);
 static NTSTATUS Transfer(PDEVICE_CONTEXT d,const VOID *input,VOID *output,ULONG bytes);
 static EVT_WDF_TIMER InitializeTimer,PollTimer;
+static NTSTATUS CreateTouchGuard(WDFDEVICE device);
+static EVT_WDF_OBJECT_CONTEXT_CLEANUP TouchGuardCleanup;
+static VOID ResetInput(PDEVICE_CONTEXT d);
 
 #define S3910_POINT 0x05,0x0d,0x09,0x22,0xa1,0x02,0x09,0x42,0x25,0x01,0x75,0x01,0x81,0x02,0x09,0x32, \
     0x81,0x02,0x09,0x47,0x81,0x02,0x95,0x05,0x81,0x03,0x75,0x08,0x95,0x01,0x09,0x51, \
-    0x81,0x02,0x05,0x01,0x26,0xff,0x7f,0x75,0x10,0x09,0x30,0x81,0x02,0x26,0xff,0x7f, \
+    0x25,0x0f,0x81,0x02,0x05,0x01,0x26,0xff,0x7f,0x75,0x10,0x09,0x30,0x81,0x02,0x26,0xff,0x7f, \
     0x09,0x31,0x81,0x02,0xc0
 static const UCHAR ReportDescriptor[]={
-    0x05,0x0d,0x09,0x04,0xa1,0x01,0x85,0x54,0x09,0x22,0xa1,0x02,0x09,0x42,0x14,0x25,
-    0x01,0x75,0x01,0x95,0x01,0x81,0x02,0x09,0x32,0x81,0x02,0x09,0x47,0x81,0x02,0x95,
-    0x05,0x81,0x03,0x75,0x08,0x09,0x51,0x95,0x01,0x81,0x02,0x05,0x01,0x26,0xff,0x7f,
-    0x75,0x10,0x09,0x30,0x81,0x02,0x26,0xff,0x7f,0x09,0x31,0x81,0x02,0xc0,
+    0x05,0x0d,0x09,0x04,0xa1,0x01,0x85,S3910_REPORT_ID,0x15,0x00,0x95,0x01,
+    S3910_POINT,
     S3910_POINT,S3910_POINT,S3910_POINT,S3910_POINT,S3910_POINT,S3910_POINT,S3910_POINT,S3910_POINT,S3910_POINT,
     0x05,0x0d,0x09,0x54,0x75,0x08,0x25,0x0a,0x81,0x02,0x09,0x55,0xb1,0x02,0xc0,
+    0x05,0x01,0x09,0x0d,0xa1,0x01,0x85,S3910_BUTTON_ID,0x09,0x81,0x15,0x00,0x25,0x01,
+    0x75,0x01,0x95,0x01,0x81,0x02,0x05,0x0c,0x09,0xe9,0x09,0xea,
+    0x95,0x02,0x81,0x02,0x95,0x05,0x81,0x03,0xc0,
+    0x05,0x01,0x09,0x06,0xa1,0x01,0x85,S3910_KEYBOARD_ID,
+    0x05,0x07,0x19,0xe0,0x29,0xe7,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x08,0x81,0x02,
+    0x19,0x00,0x29,0x65,0x25,0x65,0x75,0x08,0x95,0x01,0x81,0x00,0xc0,
 };
 #undef S3910_POINT
 static const HID_DESCRIPTOR HidDescriptor={9,0x21,0x0100,0,1,{0x22,sizeof(ReportDescriptor)}};
 static const HID_DEVICE_ATTRIBUTES Attributes={sizeof(HID_DEVICE_ATTRIBUTES),0xDEED,0xFEED,0x0101};
-typedef struct { UCHAR Id,Points[S3910_CONTACTS][6],Count; } TOUCH_REPORT;
-C_ASSERT(sizeof(TOUCH_REPORT)==62);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT object,PUNICODE_STRING path) {
     WDF_DRIVER_CONFIG config;
@@ -38,7 +42,7 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER driver,PWDFDEVICE_INIT init) {
     callbacks.EvtDeviceD0Entry=OnD0Entry;callbacks.EvtDeviceD0Exit=OnD0Exit;
     WdfFdoInitSetFilter(init);WdfDeviceInitSetPnpPowerEventCallbacks(init,&callbacks);
     WDF_OBJECT_ATTRIBUTES attributes;
-    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes,DEVICE_CONTEXT);
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes,DEVICE_CONTEXT);attributes.EvtCleanupCallback=TouchGuardCleanup;
     WDFDEVICE device;
     NTSTATUS status=WdfDeviceCreate(&init,&attributes,&device);
     if(!NT_SUCCESS(status))return status;
@@ -50,7 +54,8 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER driver,PWDFDEVICE_INIT init) {
     if(!NT_SUCCESS(status))return status;
     WDF_IO_QUEUE_CONFIG_INIT(&queue,WdfIoQueueDispatchManual);
     status=WdfIoQueueCreate(device,&queue,WDF_NO_OBJECT_ATTRIBUTES,&d->Reports);
-    return NT_SUCCESS(status)?WdfIoTargetCreate(device,WDF_NO_OBJECT_ATTRIBUTES,&d->Haptics):status;
+    if(NT_SUCCESS(status))status=WdfIoTargetCreate(device,WDF_NO_OBJECT_ATTRIBUTES,&d->Control);
+    return NT_SUCCESS(status)?CreateTouchGuard(device):status;
 }
 NTSTATUS OnPrepareHardware(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST resources) {
     UNREFERENCED_PARAMETER(raw);
@@ -88,7 +93,7 @@ static NTSTATUS Stop(PDEVICE_CONTEXT d) {
     InterlockedExchange(&d->Stopping,1);
     if(d->InitTimer)WdfTimerStop(d->InitTimer,TRUE);
     if(d->PollTimer)WdfTimerStop(d->PollTimer,TRUE);
-    RtlZeroMemory(&d->Tap,sizeof(d->Tap));
+    ResetInput(d);
     d->Ready=FALSE;return ReleaseSpi(d);
 }
 NTSTATUS OnReleaseHardware(WDFDEVICE device,WDFCMRESLIST resources) {
@@ -128,6 +133,47 @@ static NTSTATUS CopyReport(WDFREQUEST request,const VOID *source,size_t bytes) {
     if(NT_SUCCESS(status))WdfRequestSetInformation(request,bytes);
     return status;
 }
+static BOOLEAN SendReport(PDEVICE_CONTEXT d,const VOID *data,size_t bytes) {
+    WDFREQUEST request;
+    if(!NT_SUCCESS(WdfIoQueueRetrieveNextRequest(d->Reports,&request)))return FALSE;
+    NTSTATUS status=CopyReport(request,data,bytes);WdfRequestComplete(request,status);
+    return NT_SUCCESS(status);
+}
+static VOID ReleaseTouch(PDEVICE_CONTEXT d,ULONG active) {
+    TOUCH_REPORT report={0};report.Id=S3910_REPORT_ID;
+    for(UCHAR i=0;i<d->Touch.Count;i++)if(active&(1u<<d->Touch.Points[i][1])) {
+        UCHAR *point=report.Points[report.Count++];RtlCopyMemory(point,d->Touch.Points[i],6);point[0]=0x06;
+    }
+    if(!report.Count){report.Count=1;report.Points[0][0]=0x06;}
+    d->Touch=report;if(!d->TouchPending)d->TouchPending=TOUCH_READY;
+}
+static VOID FlushTouch(PDEVICE_CONTEXT d,UCHAR action) {
+    if(d->TouchPending==TOUCH_DEFERRED) {
+        if(d->Tap.Edge)return;
+        d->TouchPending=action?TOUCH_IDLE:TOUCH_REPLAY;
+    }
+    if(d->TouchPending==TOUCH_REPLAY) {
+        TOUCH_REPORT report={0};report.Id=S3910_REPORT_ID;report.Count=1;
+        RtlCopyMemory(report.Points[0],d->DeferredPoint,sizeof(d->DeferredPoint));
+        if(!SendReport(d,&report,sizeof(report)))return;
+        d->TouchPending=TOUCH_READY;
+    }
+    if(d->TouchPending==TOUCH_READY && SendReport(d,&d->Touch,sizeof(d->Touch)))d->TouchPending=TOUCH_IDLE;
+}
+static VOID FlushKeys(PDEVICE_CONTEXT d) {
+    if(!d->Keys || (d->Keys==1 && KeQueryInterruptTime()<d->KeyDue))return;
+    static const UCHAR keys[][2]={{3,0},{8,0x10},{8,0x2b},{9,0x50},{9,0x4f}};
+    UCHAR report[3]={d->Action==1?S3910_BUTTON_ID:S3910_KEYBOARD_ID,0,0};
+    if(d->Keys==2)RtlCopyMemory(report+1,keys[d->Action-1],sizeof(keys[0]));
+    if(SendReport(d,report,d->Action==1?2:3)){d->Keys--;d->KeyDue=KeQueryInterruptTime()+600000;}
+}
+static VOID ResetInput(PDEVICE_CONTEXT d) {
+    if(d->Tap.Active || d->TouchPending!=TOUCH_READY){d->TouchPending=TOUCH_IDLE;ReleaseTouch(d,d->Tap.Active);}
+    RtlZeroMemory(&d->Tap,sizeof(d->Tap));
+    if(d->Keys==2)d->Keys=0;
+    d->KeyDue=0;FlushKeys(d);FlushTouch(d,0);
+}
+#include "guard.inc"
 static NTSTATUS GetFeature(WDFREQUEST request) {
     WDF_REQUEST_PARAMETERS parameters;WDF_REQUEST_PARAMETERS_INIT(&parameters);
     WdfRequestGetParameters(request,&parameters);
@@ -180,30 +226,37 @@ static VOID InitializeTimer(WDFTIMER timer) {
          status==STATUS_DEVICE_BUSY || status==STATUS_IO_DEVICE_ERROR || status==STATUS_DEVICE_NOT_READY) &&
         !InterlockedCompareExchange(&d->Stopping,0,0))WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(1000));
 }
-static VOID Pulse(PDEVICE_CONTEXT d,ULONG voltage) {
-    UNICODE_STRING name=RTL_CONSTANT_STRING(L"\\Device\\QcomHaptics");WDF_IO_TARGET_OPEN_PARAMS p;
-    WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&p,&name,GENERIC_WRITE);p.ShareAccess=FILE_SHARE_READ|FILE_SHARE_WRITE;
-    if(!NT_SUCCESS(WdfIoTargetOpen(d->Haptics,&p)))return;
+static NTSTATUS SendControl(PDEVICE_CONTEXT d,PCWSTR path,ULONG code,ULONG *value,BOOLEAN output) {
+    UNICODE_STRING name;RtlInitUnicodeString(&name,path);WDF_IO_TARGET_OPEN_PARAMS p;
+    WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&p,&name,output?GENERIC_READ:GENERIC_WRITE);p.ShareAccess=FILE_SHARE_READ|FILE_SHARE_WRITE;
+    NTSTATUS status=WdfIoTargetOpen(d->Control,&p);if(!NT_SUCCESS(status))return status;
     WDF_REQUEST_SEND_OPTIONS options;WDF_REQUEST_SEND_OPTIONS_INIT(&options,WDF_REQUEST_SEND_OPTION_TIMEOUT);
     WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&options,WDF_REL_TIMEOUT_IN_MS(10));
-    WDF_MEMORY_DESCRIPTOR input;WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&input,&voltage,sizeof(voltage));
-    WdfIoTargetSendIoctlSynchronously(d->Haptics,NULL,QH_PULSE,&input,NULL,&options,NULL);
-    WdfIoTargetClose(d->Haptics);
+    WDF_MEMORY_DESCRIPTOR buffer;WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&buffer,value,sizeof(*value));
+    status=WdfIoTargetSendIoctlSynchronously(d->Control,NULL,code,output?NULL:&buffer,output?&buffer:NULL,&options,NULL);
+    WdfIoTargetClose(d->Control);return status;
+}
+static VOID Pulse(PDEVICE_CONTEXT d,ULONG voltage) {SendControl(d,L"\\Device\\QcomHaptics",QH_PULSE,&voltage,FALSE);}
+static VOID ReadRotation(PDEVICE_CONTEXT d) {
+    ULONG rotation=0;
+    if(NT_SUCCESS(SendControl(d,L"\\Device\\QcomGpu",GPU_IOCTL_DISPLAY_ROTATION,&rotation,TRUE)) && rotation>=1 && rotation<=4)
+        d->Rotation=(UCHAR)(rotation-1);
 }
 static VOID PollTimer(WDFTIMER timer) {
     PDEVICE_CONTEXT d=GetDeviceContext(WdfTimerGetParentObject(timer));
     if(!d->Ready || InterlockedCompareExchange(&d->Stopping,0,0))return;
+    FlushKeys(d);FlushTouch(d,0);
     ULONG pressed=0;
     NTSTATUS transfer=Transfer(d,NULL,d->Reply,S3910_TOUCH_BYTES);
-    if(NT_SUCCESS(transfer) && d->Reply[1]==0x11) {
+    if(NT_SUCCESS(transfer) && InterlockedCompareExchange(&d->Suppressed,0,0)) {
+        RtlZeroMemory(&d->Tap,sizeof(d->Tap));
+    } else if(NT_SUCCESS(transfer) && d->Reply[1]==0x11) {
         UCHAR count=d->Reply[2];
         if(count>=0x1f && (count-0x1f)%12==0) {
             count=(count-0x1f)/12;
-            if(count<=S3910_CONTACTS && (!count ||
-                (35+12*(count-1)+4<S3910_TOUCH_BYTES && d->PanelMaxX && d->PanelMaxY))) {
-                TOUCH_REPORT report={0};report.Id=S3910_REPORT_ID;report.Count=count?count:1;
-                if(!count)report.Points[0][0]=0x06;
-                else for(ULONG i=0;i<count;i++) {
+            if(count<=S3910_CONTACTS && (!count || (d->PanelMaxX && d->PanelMaxY))) {
+                TOUCH_REPORT report={0};report.Id=S3910_REPORT_ID;report.Count=count;
+                for(ULONG i=0;i<count;i++) {
                     const UCHAR *point=d->Reply+35+12*i;
                     ULONG x=point[1]|((ULONG)point[2]<<8),y=point[3]|((ULONG)point[4]<<8);
                     x=min(x,d->PanelMaxX)*32767/d->PanelMaxX;y=min(y,d->PanelMaxY)*32767/d->PanelMaxY;
@@ -211,23 +264,30 @@ static VOID PollTimer(WDFTIMER timer) {
                     report.Points[i][2]=(UCHAR)x;report.Points[i][3]=(UCHAR)(x>>8);
                     report.Points[i][4]=(UCHAR)y;report.Points[i][5]=(UCHAR)(y>>8);
                 }
-                pressed=TapUpdate(&d->Tap,KeQueryInterruptTime(),count,report.Points);
-                WDFREQUEST request;
-                if(NT_SUCCESS(WdfIoQueueRetrieveNextRequest(d->Reports,&request))) {
-                    NTSTATUS status=CopyReport(request,&report,sizeof(report));WdfRequestComplete(request,status);
+                ULONG previous=d->Tap.Active;
+                if(count && !previous)ReadRotation(d);
+                pressed=TapUpdate(&d->Tap,KeQueryInterruptTime(),count,report.Points,d->PanelMaxX,d->PanelMaxY,d->Rotation);
+                if(!previous && d->Tap.Edge && d->TouchPending!=TOUCH_REPLAY) {
+                    d->TouchPending=TOUCH_DEFERRED;RtlCopyMemory(d->DeferredPoint,report.Points[0],sizeof(d->DeferredPoint));
+                }
+                if(!count)ReleaseTouch(d,previous);
+                else {
+                    for(UCHAR i=0;i<count;i++)if(d->Tap.Consumed&(1u<<report.Points[i][1]))report.Points[i][0]=0x06;
+                    d->Touch=report;if(!d->TouchPending)d->TouchPending=TOUCH_READY;
                 }
             }
         }
     } else if(!NT_SUCCESS(transfer)) {
-        TOUCH_REPORT report={0};report.Id=S3910_REPORT_ID;report.Count=1;report.Points[0][0]=0x06;
-        WDFREQUEST request;
-        if(NT_SUCCESS(WdfIoQueueRetrieveNextRequest(d->Reports,&request)))
-            WdfRequestComplete(request,CopyReport(request,&report,sizeof(report)));
-        RtlZeroMemory(&d->Tap,sizeof(d->Tap));d->Ready=FALSE;
+        ResetInput(d);d->Ready=FALSE;
         if(!InterlockedCompareExchange(&d->Stopping,0,0))WdfTimerStart(d->InitTimer,WDF_REL_TIMEOUT_IN_MS(1000));
         return;
     }
-    ULONG held=TapHold(&d->Tap,KeQueryInterruptTime());
+    ULONG consumed=d->Tap.Consumed,held=TapHold(&d->Tap,KeQueryInterruptTime());
+    if(d->Tap.Consumed!=consumed)ReleaseTouch(d,d->Tap.Active);
+    UCHAR action=(UCHAR)((pressed|held)>>16);
+    FlushTouch(d,action);
+    if(action && !d->Keys){d->Action=action;d->Keys=2;FlushKeys(d);}
+    pressed&=0xffff;held&=0xffff;
     for(; (pressed|held) && !InterlockedCompareExchange(&d->Stopping,0,0);pressed>>=1,held>>=1) {
         if(pressed&1)Pulse(d,800);
         if(held&1)Pulse(d,1200);
@@ -235,14 +295,8 @@ static VOID PollTimer(WDFTIMER timer) {
     if(d->Ready && !InterlockedCompareExchange(&d->Stopping,0,0))WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(8));
 }
 static NTSTATUS Transfer(PDEVICE_CONTEXT d,const VOID *input,VOID *output,ULONG bytes) {
-    static const struct hsp_cfg config={4,0,0,2,0,0};
-    UCHAR tx[HSP_DATA_BYTES],rx[HSP_DATA_BYTES];
     if(!d->Spi || !d->Ready)return STATUS_DEVICE_NOT_READY;
-    if(!bytes || bytes>HSP_DATA_BYTES)return STATUS_INVALID_PARAMETER;
-    if(input)RtlCopyMemory(tx,input,bytes);else RtlFillMemory(tx,bytes,0xff);
-    NTSTATUS status=HspXfer(d->Spi,&config,tx,rx,bytes);
-    if(NT_SUCCESS(status) && output)RtlCopyMemory(output,rx,bytes);
-    return status;
+    return HspXfer(d->Spi,input,output,bytes);
 }
 static VOID Delay(LONGLONG milliseconds) {
     LARGE_INTEGER interval;interval.QuadPart=-milliseconds*10000;

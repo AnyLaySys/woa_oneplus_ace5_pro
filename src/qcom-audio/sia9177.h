@@ -95,6 +95,14 @@ typedef struct _SIA_DEVICE {
     volatile NTSTATUS VoiceStatus;
     KEVENT VoiceDone;
     LONGLONG VoiceRetryAt;
+    KSPIN_LOCK RecordLock;
+    PFILE_OBJECT RecordOwner;
+    volatile LONG RecordRequested, RecordActive;
+    volatile NTSTATUS RecordStatus;
+    SIA_RECORD_DIAGNOSTICS RecordDiagnostics;
+    KEVENT RecordDone;
+    ULONG RecordHead, RecordTail, RecordCount;
+    UCHAR RecordPcm[SIA_RECORD_BUFFER_BYTES];
 } SIA_DEVICE, *PSIA_DEVICE;
 
 typedef struct _SIA_MIC SIA_MIC, *PSIA_MIC;
@@ -128,6 +136,10 @@ BOOLEAN QcomRpcFast(VOID);
 VOID SiaVoiceInit(PDRIVER_OBJECT Driver);
 VOID SiaVoiceBind(PSIA_DEVICE Dev);
 NTSTATUS SiaVoiceControl(PIRP Irp, PULONG Bytes);
+NTSTATUS SiaDspDiagnostics(PIRP Irp, PULONG Bytes);
+NTSTATUS SiaRecordControl(PIRP Irp, PULONG Bytes);
+NTSTATUS SiaRecordDiagnostics(PIRP Irp, PULONG Bytes);
+VOID SiaRecordDetach(PFILE_OBJECT File);
 VOID QcomRpcInit(VOID);
 VOID QcomRpcDetach(PFILE_OBJECT file);
 NTSTATUS QcomRpcInvoke(PIRP Irp,PULONG bytes);

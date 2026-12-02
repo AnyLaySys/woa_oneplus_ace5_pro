@@ -1,9 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Modem.Core.Models;
 using Modem.Core.Sms;
-
 namespace Modem.Core.Storage;
-
 public sealed partial class PhoneDatabase
 {
     public SmsReceiveResult? StoreIncomingSms(IncomingSmsEvent ev, string carrier = "")
@@ -16,17 +14,17 @@ public sealed partial class PhoneDatabase
         string norm = NormalizePeer(peer);
         var time = MultipartSmsAssembler.GetMessageTime(ev.Timestamp, DateTimeOffset.Now);
         long sent = time.ToUnixTimeSeconds();
-
         lock (_lock)
         {
-            if (IsPeerBlocked(peer)) return null;
+            bool blocked = IsPeerBlocked(peer);
             using var tx = _conn.BeginTransaction();
             long groupId = 0, messageId = 0;
             using (var find = _conn.CreateCommand())
             {
                 find.Transaction = tx;
                 find.CommandText = """
-                    SELECT g.id, g.message_id, p.body FROM sms_receive_groups g
+                    SELECT g.id, g.message_id, p.body, m.is_blocked FROM sms_receive_groups g
+                    JOIN sms_messages m ON m.id = g.message_id
                     LEFT JOIN sms_receive_parts p ON p.group_id = g.id AND p.seq = $seq
                     WHERE g.norm_peer = $norm AND g.slot_id = $slot AND g.iccid = $iccid
                       AND g.concat_ref = $ref AND g.total = $total
@@ -49,19 +47,20 @@ public sealed partial class PhoneDatabase
                     if (!reader.IsDBNull(2)) return null;
                     groupId = reader.GetInt64(0);
                     messageId = reader.GetInt64(1);
+                    blocked |= reader.GetInt32(3) != 0;
                 }
             }
-
             if (groupId == 0)
             {
                 using var create = _conn.CreateCommand();
                 create.Transaction = tx;
                 create.CommandText = """
                     INSERT INTO sms_messages(peer_number, norm_peer, slot_id, iccid, carrier,
-                                             is_outgoing, body, created_at, is_read, delivery_status)
-                    VALUES($peer, $norm, $slot, $iccid, $carrier, 0, '', $time, 0, 'receiving');
+                                             is_outgoing, body, created_at, is_read, delivery_status, is_blocked)
+                    VALUES($peer, $norm, $slot, $iccid, $carrier, 0, '', $time, $blocked, 'receiving', $blocked);
                     SELECT last_insert_rowid();
                     """;
+                create.Parameters.AddWithValue("$blocked", blocked);
                 create.Parameters.AddWithValue("$peer", peer);
                 create.Parameters.AddWithValue("$norm", norm);
                 create.Parameters.AddWithValue("$slot", ev.Slot);
@@ -86,7 +85,6 @@ public sealed partial class PhoneDatabase
                 group.Parameters.AddWithValue("$source", ev.Timestamp);
                 groupId = (long)group.ExecuteScalar()!;
             }
-
             using (var part = _conn.CreateCommand())
             {
                 part.Transaction = tx;
@@ -112,10 +110,12 @@ public sealed partial class PhoneDatabase
             {
                 update.Transaction = tx;
                 update.CommandText = """
-                    UPDATE sms_messages SET body = $body, delivery_status = $status,
+                    UPDATE sms_messages SET body = $body, delivery_status = $status, is_blocked = $blocked,
+                        is_read = CASE WHEN $blocked = 1 THEN 1 ELSE is_read END,
                         created_at = CASE WHEN julianday(created_at) > julianday($time) THEN $time ELSE created_at END
                     WHERE id = $id;
                     """;
+                update.Parameters.AddWithValue("$blocked", blocked);
                 update.Parameters.AddWithValue("$body", body);
                 update.Parameters.AddWithValue("$status", complete ? "received" : "receiving");
                 update.Parameters.AddWithValue("$time", time.ToString("O"));
@@ -127,8 +127,8 @@ public sealed partial class PhoneDatabase
             {
                 Id = messageId, PeerNumber = peer, SlotId = ev.Slot, Iccid = ev.Iccid, Carrier = carrier,
                 Body = body, CreatedAt = time, DeliveryStatus = complete ? "received" : "receiving",
-                TotalParts = total, ReceivedParts = parts.Count,
-            }, complete);
+                TotalParts = total, ReceivedParts = parts.Count, IsBlocked = blocked, IsRead = blocked,
+            }, complete && !blocked);
         }
     }
 }

@@ -4,6 +4,7 @@
 #include "uapi.h"
 #include "../qcom-smmu/client.h"
 #include "pdaf.h"
+#include "focus-contrast.h"
 #include "video/raw-row.h"
 
 enum { CamGcc,CamCc,CamMclk,CamCci,CamPhy,CamCsid,CamTfe,CamCpas,CamNoc,CamSmmu,CamTlmm,CamSpmi,CamOwners,CamObserve,CamChannels,CamRsc,CamDb,CamCrm,CamCdm,CamHfTbu,CamSfTbu,CamMnoc,CamRpmh,CamCci1,CamPhy1,CamPhy3,CamPhy4,CamJpeg,CamNocNrt,CamRegionCount };
@@ -29,6 +30,8 @@ typedef struct {
     BOOLEAN IspFdOwned;
     BOOLEAN IspHybrid,IspAssist,IspAssistQueued;
     QCAM_ISP_ASSIST_STATE IspAssistState;
+    ULONG IspWidth,IspHeight,IspSlotBytes;
+    PUCHAR IspCopy;
     struct CAM_ISP_PUMP *IspPump;
     ULONG IspHybridSaved[2][33];
     ULONG IspHybridSaveCount;
@@ -82,6 +85,9 @@ typedef struct {
     BOOLEAN LensReady;
     ULONG FocusPosition,FocusTarget,FocusFlags,FocusWait;
     LONG FocusStatus;
+    ULONG IspFocusFlags;
+    BOOLEAN IspFocusVerified;
+    CAM_CONTRAST_FOCUS IspFocus;
     CAM_PDAF_CAL FocusCalibration,MainFocusCalibration;
     UCHAR MainQsc[3072];BOOLEAN MainQscValid;
     CAM_PDAF_RESULT FocusResult;
@@ -107,6 +113,8 @@ typedef struct {
     BOOLEAN FlashAvailable,FlashOwned;
     ULONG FlashMode,FlashPower,FlashTimeout;
     ULONGLONG FlashDeadline;
+    ULONGLONG FlashSof;
+    WDFFILEOBJECT FlashFile;
     UCHAR FlashSaved[10];
     ULONG FrameSlot,FrameStamp;
     QCAM_FRAME_TIME FrameTime;
@@ -169,6 +177,7 @@ NTSTATUS CamPowerOff(CAM *c);
 NTSTATUS CamReset(CAM *c,BOOLEAN high);
 NTSTATUS CamPmic(CAM *c,ULONG ppid,UCHAR reg,UCHAR *value,BOOLEAN write);
 NTSTATUS CamFlashSet(CAM *c,const QCAM_FLASH_OPTIONS *options);
+NTSTATUS CamFlashQuery(CAM *c,QCAM_FLASH_OPTIONS *options);
 NTSTATUS CamFlashStop(CAM *c);
 VOID CamFlashFrame(CAM *c);
 NTSTATUS CamCciInit(CAM *c);
@@ -179,6 +188,8 @@ NTSTATUS CamOtherSensorInit(CAM *c);
 NTSTATUS CamOtherSensorStream(CAM *c,BOOLEAN on);
 NTSTATUS CamOtherSensorExposure(CAM *c,ULONG lines,ULONG gain);
 NTSTATUS CamSensorInit(CAM *c);
+NTSTATUS CamSensorFrameRate(CAM *c,ULONG fps);
+ULONGLONG CamSensorFramePeriod(CAM *c);
 NTSTATUS CamSensorStream(CAM *c,BOOLEAN on);
 NTSTATUS CamSensorExposure(CAM *c,ULONG lines,ULONG gain);
 NTSTATUS CamCaptureStart(CAM *c,const QCAM_CAPTURE_OPTIONS *options);
@@ -193,6 +204,7 @@ NTSTATUS CamIspPixelClocksOn(CAM *c);
 NTSTATUS CamJpegClocksOn(CAM *c,QCAM_JPEG_DMA_STATE *state);
 NTSTATUS CamIspFdStart(CAM *c);
 BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status);
+VOID CamIspFdFaultSnapshot(CAM *c);
 NTSTATUS CamIspFdStop(CAM *c);
 NTSTATUS CamIspFdRestore(CAM *c);
 NTSTATUS CamCdmGamma(CAM *c,QCAM_ISP_GAMMA_STATE *state);
@@ -239,6 +251,9 @@ NTSTATUS CamFocusStop(CAM *c);
 NTSTATUS CamFocusSet(CAM *c,const QCAM_FOCUS_OPTIONS *options);
 NTSTATUS CamFocusMove(CAM *c,ULONG position,ULONG *observed);
 VOID CamFocusFrame(CAM *c);
+NTSTATUS CamIspFocusSet(CAM *c,const QCAM_FOCUS_OPTIONS *options);
+VOID CamIspFocusFrame(CAM *c,const UCHAR *luma,ULONG width,ULONG height);
+ULONG CamIspFocusState(CAM *c);
 ULONG CamFocusState(CAM *c);
 NTSTATUS CamPdafFrame(CAM *c);
 NTSTATUS CamPdafPrepare(CAM *c);

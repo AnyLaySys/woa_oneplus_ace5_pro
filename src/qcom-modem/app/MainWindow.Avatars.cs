@@ -15,9 +15,7 @@ using Windows.Storage.Pickers;
 using Windows.Storage.Streams;
 using Windows.UI;
 using WinRT.Interop;
-
 namespace Modem.App;
-
 public sealed partial class MainWindow
 {
     private static readonly Color[] AvatarColors =
@@ -27,34 +25,11 @@ public sealed partial class MainWindow
         Color.FromArgb(255, 146, 76, 39), Color.FromArgb(255, 57, 104, 74),
         Color.FromArgb(255, 149, 58, 72), Color.FromArgb(255, 65, 89, 142),
     ];
-
     private bool _avatarPickerOpen;
-
     private FrameworkElement CreateRecordMarker(ListView list, object entry, string peer, string name, long contactId, int unreadCount = 0)
     {
         if (_batchList == list) return CreateRecordCheck(entry, name);
-
-        string initial = contactId > 0 && !string.IsNullOrWhiteSpace(name) ? name.Trim() :
-            PhoneDatabase.IsPhoneNumber(peer) || string.IsNullOrWhiteSpace(peer) ? "1" : peer.Trim();
-        string identity = contactId > 0 ? $"contact:{contactId}" : PhoneDatabase.NormalizePeer(peer);
-        int colorIndex = SHA256.HashData(Encoding.UTF8.GetBytes(identity))[0] % AvatarColors.Length;
-        var character = new TextBlock
-        {
-            Text = StringInfo.GetNextTextElement(initial),
-            FontSize = 18,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(Colors.White),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var avatar = new Border
-        {
-            Width = 40,
-            Height = 40,
-            CornerRadius = new CornerRadius(20),
-            Background = new SolidColorBrush(AvatarColors[colorIndex]),
-            Child = character,
-        };
+        var avatar = CreatePeerAvatar(peer, name, contactId);
         var button = new Button
         {
             Width = 44,
@@ -74,9 +49,7 @@ public sealed partial class MainWindow
         {
             if (list != ConversationListView || !_conversationHeld) await PickAvatarAsync(peer, contactId);
         };
-        button.Loaded += LoadAvatar;
         if (unreadCount <= 0) return button;
-
         string count = unreadCount.ToString(CultureInfo.CurrentCulture);
         double size = Math.Max(20, 6 * count.Length + 8);
         var badge = new Border
@@ -86,8 +59,7 @@ public sealed partial class MainWindow
             CornerRadius = new CornerRadius(size / 2),
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
-            Background = (Brush)Application.Current.Resources["CallEndBrush"],
-            BorderBrush = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            Style = (Style)Application.Current.Resources["AvatarBadgeStyle"],
             BorderThickness = new Thickness(1),
             IsHitTestVisible = false,
             Child = new TextBlock
@@ -102,10 +74,39 @@ public sealed partial class MainWindow
         };
         AutomationProperties.SetHelpText(button, $"{unreadCount} 条未读信息");
         return new Grid { Width = 44, Height = 44, Children = { button, badge } };
-
+    }
+    private Border CreatePeerAvatar(string peer, string name, long contactId, double size = 40)
+    {
+        string initial = contactId > 0 && !string.IsNullOrWhiteSpace(name) ? name.Trim() :
+            PhoneDatabase.IsPhoneNumber(peer) || string.IsNullOrWhiteSpace(peer) ? "1" : peer.Trim();
+        string identity = contactId > 0 ? $"contact:{contactId}" : PhoneDatabase.NormalizePeer(peer);
+        int colorIndex = SHA256.HashData(Encoding.UTF8.GetBytes(identity))[0] % AvatarColors.Length;
+        var character = new TextBlock
+        {
+            Text = StringInfo.GetNextTextElement(initial),
+            FontSize = size * 0.45,
+            TextAlignment = TextAlignment.Center,
+            TextLineBounds = TextLineBounds.Tight,
+            OpticalMarginAlignment = OpticalMarginAlignment.TrimSideBearings,
+            IsTextScaleFactorEnabled = false,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(Colors.White),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var avatar = new Border
+        {
+            Width = size,
+            Height = size,
+            CornerRadius = new CornerRadius(size / 2),
+            Background = new SolidColorBrush(AvatarColors[colorIndex]),
+            Child = character,
+        };
+        avatar.Loaded += LoadAvatar;
+        return avatar;
         async void LoadAvatar(object sender, RoutedEventArgs e)
         {
-            button.Loaded -= LoadAvatar;
+            avatar.Loaded -= LoadAvatar;
             if (_ctrl.Db.GetAvatar(peer, contactId) is not { } bytes) return;
             try
             {
@@ -118,7 +119,6 @@ public sealed partial class MainWindow
             catch (Exception ex) when (ex is COMException or ArgumentException or IOException) { }
         }
     }
-
     private async Task PickAvatarAsync(string peer, long contactId)
     {
         if (_avatarPickerOpen) return;
@@ -130,7 +130,6 @@ public sealed partial class MainWindow
                 picker.FileTypeFilter.Add(extension);
             InitializeWithWindow.Initialize(picker, _hwnd);
             if (await picker.PickSingleFileAsync() is not { } file) return;
-
             using var input = await file.OpenReadAsync();
             var decoder = await BitmapDecoder.CreateAsync(input);
             double scale = Math.Min(1, 256.0 / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
@@ -155,13 +154,12 @@ public sealed partial class MainWindow
         }
         catch (Exception ex) when (ex is COMException or ArgumentException or IOException or UnauthorizedAccessException)
         {
-            await new ContentDialog
+            await ShowDialogAsync(new ContentDialog
             {
                 Title = "无法更换头像",
                 Content = "请选择一张可读取的图片。",
                 CloseButtonText = "确定",
-                XamlRoot = RootGrid.XamlRoot,
-            }.ShowAsync();
+            });
         }
         finally
         {

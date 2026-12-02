@@ -3,9 +3,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using Modem.Core.Models;
-
 namespace Modem.Core.Ipc;
-
 public sealed class PipeModemClient : IAsyncDisposable
 {
     private readonly string _pipeName;
@@ -17,20 +15,16 @@ public sealed class PipeModemClient : IAsyncDisposable
     private StreamWriter? _writer;
     private int _nextId;
     private int _disposed;
-
     public bool IsConnected { get; private set; }
     public ModemStateSnapshot? LatestState { get; private set; }
-
     public event Action<bool>? ConnectionChanged;
     public event Action<ModemStateSnapshot>? StateChanged;
     public event Action<int, IReadOnlyList<CallSession>>? CallStatusChanged;
     public event Action<IncomingSmsEvent>? SmsReceived;
-
     public PipeModemClient(string pipeName = "QcomPhone")
     {
         _pipeName = pipeName;
     }
-
     public void Start()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -38,7 +32,6 @@ public sealed class PipeModemClient : IAsyncDisposable
         _cts = new CancellationTokenSource();
         _loopTask = Task.Run(() => ConnectionLoopAsync(_cts.Token));
     }
-
     private async Task ConnectionLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -48,18 +41,15 @@ public sealed class PipeModemClient : IAsyncDisposable
             {
                 pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
                 await pipe.ConnectAsync(3000, ct).ConfigureAwait(false);
-
                 _pipe = pipe;
                 _writer = new StreamWriter(pipe, new UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
                 IsConnected = true;
                 ConnectionChanged?.Invoke(true);
-
                 _ = Task.Run(async () =>
                 {
                     try { await RefreshCallsAsync(ct).ConfigureAwait(false); } catch { }
                     try { await GetStateAsync(ct).ConfigureAwait(false); } catch { }
                 }, ct);
-
                 using var reader = new StreamReader(pipe, Encoding.UTF8, false, 4096, leaveOpen: true);
                 while (!ct.IsCancellationRequested && pipe.IsConnected)
                 {
@@ -91,11 +81,9 @@ public sealed class PipeModemClient : IAsyncDisposable
                     try { await pipe.DisposeAsync().ConfigureAwait(false); } catch { }
                 }
             }
-
             try { await Task.Delay(1500, ct).ConfigureAwait(false); } catch { break; }
         }
     }
-
     private void HandleIncomingLine(string line)
     {
         JsonDocument? doc = null;
@@ -108,7 +96,6 @@ public sealed class PipeModemClient : IAsyncDisposable
                 doc.Dispose();
                 return;
             }
-
             var msgType = typeEl.GetString();
             if (msgType == "resp")
             {
@@ -134,7 +121,6 @@ public sealed class PipeModemClient : IAsyncDisposable
                 doc.Dispose();
                 return;
             }
-
             if (msgType == "event" && root.TryGetProperty("event", out var evEl))
             {
                 var evName = evEl.GetString();
@@ -170,7 +156,6 @@ public sealed class PipeModemClient : IAsyncDisposable
             doc?.Dispose();
         }
     }
-
     private void FailAllPending(string reason)
     {
         foreach (var kv in _pending)
@@ -181,16 +166,13 @@ public sealed class PipeModemClient : IAsyncDisposable
             }
         }
     }
-
     private async Task<JsonDocument> SendRawAsync(object payload, int id, int timeoutMs, CancellationToken ct)
     {
         var writer = _writer;
         if (!IsConnected || writer is null)
             throw new IOException("Modem service not connected");
-
         var tcs = new TaskCompletionSource<JsonDocument>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
-
         try
         {
             var json = JsonSerializer.Serialize(payload);
@@ -203,7 +185,6 @@ public sealed class PipeModemClient : IAsyncDisposable
             {
                 _writeLock.Release();
             }
-
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(timeoutMs);
             using var reg = timeoutCts.Token.Register(() =>
@@ -214,7 +195,6 @@ public sealed class PipeModemClient : IAsyncDisposable
                     else removed.TrySetException(new TimeoutException("IPC request timed out"));
                 }
             });
-
             return await tcs.Task.ConfigureAwait(false);
         }
         catch
@@ -223,9 +203,7 @@ public sealed class PipeModemClient : IAsyncDisposable
             throw;
         }
     }
-
     private int NextId() => Interlocked.Increment(ref _nextId);
-
     public async Task<ModemStateSnapshot?> GetStateAsync(CancellationToken ct = default)
     {
         int id = NextId();
@@ -234,56 +212,48 @@ public sealed class PipeModemClient : IAsyncDisposable
         if (!result.Ok) throw new IOException(result.Error ?? "State request failed");
         return JsonSerializer.Deserialize<ModemStateSnapshot>(doc.RootElement.GetRawText());
     }
-
     public async Task<PipeCommandResult> DialAsync(int slot, string number, CancellationToken ct = default)
     {
         int id = NextId();
         using var doc = await SendRawAsync(new { id, cmd = "dial", slot, number }, id, 8000, ct).ConfigureAwait(false);
         return ParseResult(doc.RootElement);
     }
-
     public async Task<PipeCommandResult> RefreshCallsAsync(CancellationToken ct = default)
     {
         int id = NextId();
         using var doc = await SendRawAsync(new { id, cmd = "refresh_calls" }, id, 5000, ct).ConfigureAwait(false);
         return ParseResult(doc.RootElement);
     }
-
     public async Task<PipeCommandResult> AnswerAsync(int slot, int callId = 0, CancellationToken ct = default)
     {
         int id = NextId();
         using var doc = await SendRawAsync(new { id, cmd = "answer", slot, call_id = callId }, id, 6000, ct).ConfigureAwait(false);
         return ParseResult(doc.RootElement);
     }
-
     public async Task<PipeCommandResult> HangupAsync(int slot, int callId = 0, CancellationToken ct = default)
     {
         int id = NextId();
         using var doc = await SendRawAsync(new { id, cmd = "hangup", slot, call_id = callId }, id, 6000, ct).ConfigureAwait(false);
         return ParseResult(doc.RootElement);
     }
-
     public async Task<PipeCommandResult> SendDtmfAsync(int slot, int callId, string digit, CancellationToken ct = default)
     {
         int id = NextId();
         using var doc = await SendRawAsync(new { id, cmd = "dtmf", slot, call_id = callId, digit }, id, 5000, ct).ConfigureAwait(false);
         return ParseResult(doc.RootElement);
     }
-
     public async Task<PipeCommandResult> SendSmsAsync(int slot, string to, string text, CancellationToken ct = default)
     {
         int id = NextId();
         using var doc = await SendRawAsync(new { id, cmd = "send_sms", slot, to, text }, id, 25000, ct).ConfigureAwait(false);
         return ParseResult(doc.RootElement);
     }
-
     public async Task<PipeCommandResult> SwitchSlotAsync(int slot, CancellationToken ct = default)
     {
         int id = NextId();
         using var doc = await SendRawAsync(new { id, cmd = "switch_slot", slot }, id, 8000, ct).ConfigureAwait(false);
         return ParseResult(doc.RootElement);
     }
-
     public async Task<PipeCommandResult> SetAudioAsync(string? route = null, bool? mute = null, CancellationToken ct = default)
     {
         int id = NextId();
@@ -293,7 +263,6 @@ public sealed class PipeModemClient : IAsyncDisposable
         using var doc = await SendRawAsync(payload, id, 4000, ct).ConfigureAwait(false);
         return ParseResult(doc.RootElement);
     }
-
     private static PipeCommandResult ParseResult(JsonElement root) => new()
     {
         Ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean(),
@@ -302,7 +271,6 @@ public sealed class PipeModemClient : IAsyncDisposable
         MsgId = root.TryGetProperty("msg_id", out var mEl) && mEl.TryGetInt32(out var mid) ? mid : 0,
         Parts = root.TryGetProperty("parts", out var pEl) && pEl.TryGetInt32(out var p) ? p : 0,
     };
-
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;

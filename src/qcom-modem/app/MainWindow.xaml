@@ -5,205 +5,192 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:Modem.App"
     Title="通信">
-
     <Grid x:Name="RootGrid" Background="Transparent" SizeChanged="OnRootSizeChanged"
           CharacterReceived="OnDialCharacterReceived" PreviewKeyDown="OnDialKeyDown">
         <Grid.Resources>
-            <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUnchecked" ResourceKey="AccentFillColorDefaultBrush" />
-            <Style x:Key="RecordSearchStyle" TargetType="TextBox">
-                <Setter Property="MinHeight" Value="36" />
-                <Setter Property="CornerRadius" Value="8" />
-                <Setter Property="FontSize" Value="15" />
-                <Setter Property="VerticalContentAlignment" Value="Center" />
-            </Style>
-            <Style x:Key="RecordListItemStyle" TargetType="ListViewItem">
-                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                <Setter Property="Padding" Value="0" />
-                <Setter Property="Margin" Value="0,0,0,6" />
-            </Style>
-            <Style x:Key="RecordCardStyle" TargetType="Border">
-                <Setter Property="CornerRadius" Value="12" />
-                <Setter Property="Padding" Value="10,5" />
-                <Setter Property="Background" Value="Transparent" />
-                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
-                <Setter Property="BorderThickness" Value="1" />
-            </Style>
-            <Style x:Key="RecordTitleStyle" TargetType="TextBlock">
-                <Setter Property="FontSize" Value="20" />
-                <Setter Property="FontWeight" Value="SemiBold" />
-                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-            </Style>
-            <Style x:Key="RecordTimeStyle" TargetType="TextBlock">
-                <Setter Property="FontSize" Value="14" />
-                <Setter Property="FontWeight" Value="SemiBold" />
-                <Setter Property="VerticalAlignment" Value="Center" />
-            </Style>
-            <Style x:Key="RecordDetailStyle" TargetType="TextBlock">
-                <Setter Property="FontSize" Value="15" />
-                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
-            </Style>
-            <Style x:Key="RecordSimStyle" TargetType="TextBlock">
-                <Setter Property="FontSize" Value="13" />
-                <Setter Property="FontWeight" Value="SemiBold" />
-                <Setter Property="VerticalAlignment" Value="Center" />
-                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
-            </Style>
-            <Style x:Key="MessageBubbleStyle" TargetType="Border" BasedOn="{StaticResource RecordCardStyle}">
-                <Setter Property="MaxWidth" Value="460" />
-                <Setter Property="Padding" Value="12,8" />
-            </Style>
-            <Style x:Key="RecordEditButtonStyle" TargetType="Button">
-                <Setter Property="Width" Value="40" />
-                <Setter Property="MinHeight" Value="36" />
-                <Setter Property="Padding" Value="0" />
-                <Setter Property="CornerRadius" Value="8" />
-                <Setter Property="HorizontalContentAlignment" Value="Center" />
-            </Style>
-            <Style x:Key="SmsThreadButtonStyle" TargetType="Button" BasedOn="{StaticResource RecordEditButtonStyle}">
-                <Setter Property="Width" Value="44" />
-                <Setter Property="Height" Value="44" />
-                <Setter Property="VerticalAlignment" Value="Center" />
-            </Style>
+            <ResourceDictionary>
+                <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUnchecked" ResourceKey="AccentFillColorDefaultBrush" />
+                <Style x:Key="RecordSearchStyle" TargetType="TextBox">
+                    <Setter Property="MinHeight" Value="36" />
+                    <Setter Property="CornerRadius" Value="8" />
+                    <Setter Property="FontSize" Value="15" />
+                    <Setter Property="VerticalContentAlignment" Value="Center" />
+                </Style>
+                <Style x:Key="RecordListItemStyle" TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="Margin" Value="0,0,0,6" />
+                </Style>
+                <Style x:Key="RecordCardStyle" TargetType="Border">
+                    <Setter Property="CornerRadius" Value="12" />
+                    <Setter Property="Padding" Value="10,5" />
+                    <Setter Property="Background" Value="Transparent" />
+                    <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                    <Setter Property="BorderThickness" Value="1" />
+                </Style>
+                <Style x:Key="RecordTitleStyle" TargetType="TextBlock">
+                    <Setter Property="FontSize" Value="20" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                </Style>
+                <Style x:Key="RecordTimeStyle" TargetType="TextBlock">
+                    <Setter Property="FontSize" Value="14" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
+                <Style x:Key="RecordDetailStyle" TargetType="TextBlock">
+                    <Setter Property="FontSize" Value="15" />
+                    <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                    <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                </Style>
+                <Style x:Key="RecordSimStyle" TargetType="TextBlock">
+                    <Setter Property="FontSize" Value="13" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                    <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                </Style>
+                <Style x:Key="MessageBubbleStyle" TargetType="Border" BasedOn="{StaticResource RecordCardStyle}">
+                    <Setter Property="MaxWidth" Value="460" />
+                    <Setter Property="Padding" Value="12,8" />
+                </Style>
+                <Style x:Key="MessageLayerSurfaceStyle" TargetType="Border" BasedOn="{StaticResource MessageBubbleStyle}">
+                    <Setter Property="Background" Value="{ThemeResource LayerFillColorDefaultBrush}" />
+                </Style>
+                <Style x:Key="MessageCardSurfaceStyle" TargetType="Border" BasedOn="{StaticResource MessageBubbleStyle}">
+                    <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                </Style>
+                <Style x:Key="CarrierDetailStyle" TargetType="TextBlock">
+                    <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                </Style>
+                <Style x:Key="CarrierIconStyle" TargetType="FontIcon">
+                    <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                </Style>
+                <Style x:Key="RecordEditButtonStyle" TargetType="Button">
+                    <Setter Property="Width" Value="40" />
+                    <Setter Property="MinHeight" Value="36" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="CornerRadius" Value="8" />
+                    <Setter Property="HorizontalContentAlignment" Value="Center" />
+                </Style>
+                <Style x:Key="RecordActionButtonStyle" TargetType="Button" BasedOn="{StaticResource RecordEditButtonStyle}">
+                    <Setter Property="Height" Value="40" />
+                    <Setter Property="MinHeight" Value="40" />
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
+                <Style x:Key="SmsComposerButtonStyle" TargetType="Button">
+                    <Setter Property="Width" Value="40" />
+                    <Setter Property="Height" Value="40" />
+                    <Setter Property="MinWidth" Value="0" />
+                    <Setter Property="MinHeight" Value="0" />
+                    <Setter Property="CornerRadius" Value="20" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="HorizontalContentAlignment" Value="Center" />
+                    <Setter Property="VerticalContentAlignment" Value="Center" />
+                    <Setter Property="VerticalAlignment" Value="Bottom" />
+                </Style>
+                <Style x:Key="SmsThreadButtonStyle" TargetType="Button" BasedOn="{StaticResource RecordEditButtonStyle}">
+                    <Setter Property="Width" Value="44" />
+                    <Setter Property="Height" Value="44" />
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
+                <Style x:Key="DialKeySurfaceStyle" TargetType="Control">
+                    <Setter Property="HorizontalAlignment" Value="Stretch" />
+                    <Setter Property="VerticalAlignment" Value="Stretch" />
+                    <Setter Property="HorizontalContentAlignment" Value="Center" />
+                    <Setter Property="VerticalContentAlignment" Value="Center" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="CornerRadius" Value="30" />
+                    <Setter Property="MinWidth" Value="0" />
+                    <Setter Property="MinHeight" Value="0" />
+                    <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+                </Style>
+                <SolidColorBrush x:Key="DialActionBrush" Color="#FF107C10" />
+                <Style x:Key="CallActionStyle" TargetType="Button">
+                    <Setter Property="HorizontalAlignment" Value="Stretch" />
+                    <Setter Property="HorizontalContentAlignment" Value="Center" />
+                    <Setter Property="MinWidth" Value="0" />
+                    <Setter Property="VerticalAlignment" Value="Stretch" />
+                    <Setter Property="CornerRadius" Value="24" />
+                    <Setter Property="Foreground" Value="White" />
+                </Style>
+                <DataTemplate x:Key="ConversationRowTemplate" x:DataType="local:ConversationItem">
+                    <Border Style="{StaticResource RecordCardStyle}" Tag="{x:Bind Conversation}"
+                            IsHoldingEnabled="False" ContextRequested="OnRecordContextRequested">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <ContentPresenter Content="{x:Bind Marker}" VerticalAlignment="Center" />
+                            <Grid Grid.Column="1" RowSpacing="2" ColumnSpacing="8" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="{x:Bind DisplayName}" local:SearchHighlight.Query="{x:Bind Query}" Style="{StaticResource RecordTitleStyle}"
+                                           ToolTipService.ToolTip="{x:Bind DisplayName}" />
+                                <TextBlock Grid.Column="1" Text="{x:Bind TimeLabel}" Style="{StaticResource RecordTimeStyle}" />
+                                <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{x:Bind Preview}" local:SearchHighlight.Query="{x:Bind Query}"
+                                           Style="{StaticResource RecordDetailStyle}" MaxLines="1" />
+                                <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="{x:Bind SimLabel}" Style="{StaticResource RecordSimStyle}" />
+                                    <FontIcon Glyph="&#xE718;" FontSize="14" Visibility="{x:Bind PinVisibility}"
+                                              AutomationProperties.Name="已置顶" />
+                                </StackPanel>
+                            </Grid>
+                        </Grid>
+                    </Border>
+                </DataTemplate>
+            </ResourceDictionary>
         </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition Height="44" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-
-        <Grid x:Name="AppTitleBar" Grid.Row="0" Padding="14,0,140,0" Background="Transparent">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <Grid x:Name="AppTitleBar" Grid.Row="0" Padding="14,0,140,0" ColumnSpacing="8" Background="Transparent">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+            <StackPanel x:Name="AppTitleIdentity" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Image Source="Assets/AppIcon.png" Width="22" Height="22" />
                 <TextBlock Text="通信" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" />
-                <Ellipse x:Name="ConnDot" Width="8" Height="8" Fill="#FFD13438" VerticalAlignment="Center" Margin="4,0,0,0" />
-                <TextBlock x:Name="ConnLabel" Text="连接基带中..." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
             </StackPanel>
-
-            <StackPanel x:Name="TitleSimPills" Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                        CornerRadius="12" Padding="10,3">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <Border Background="{StaticResource Sim1BadgeBrush}" CornerRadius="4" Padding="5,1">
-                            <TextBlock Text="SIM1" FontSize="10" FontWeight="Bold" Foreground="White" />
+            <Grid x:Name="HeaderSimStatus" Grid.Column="1" Height="28" HorizontalAlignment="Right" ColumnSpacing="6">
+                <Grid.Resources>
+                    <Style x:Key="SimStatusStyle" TargetType="Border">
+                        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                        <Setter Property="BorderThickness" Value="1" />
+                        <Setter Property="CornerRadius" Value="10" />
+                        <Setter Property="Padding" Value="6,0" />
+                    </Style>
+                </Grid.Resources>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <Border x:Name="Sim1Status" Style="{StaticResource SimStatusStyle}">
+                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Border Background="{StaticResource Sim1BadgeBrush}" CornerRadius="4" Padding="4,2">
+                            <TextBlock x:Name="Sim1HeaderBadge" Text="SIM 1" Foreground="White" FontSize="10" FontWeight="Bold" />
                         </Border>
-                        <TextBlock x:Name="Sim1PillText" Text="检测中" FontSize="11" VerticalAlignment="Center" />
+                        <TextBlock x:Name="Sim1StatusText" Text="检测中" FontSize="12" VerticalAlignment="Center" />
+                        <FontIcon x:Name="Sim1Signal" Glyph="&#xE871;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
                 </Border>
-                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                        CornerRadius="12" Padding="10,3">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <Border Background="{StaticResource Sim2BadgeBrush}" CornerRadius="4" Padding="5,1">
-                            <TextBlock Text="SIM2" FontSize="10" FontWeight="Bold" Foreground="White" />
+                <Border x:Name="Sim2Status" Grid.Column="1" Style="{StaticResource SimStatusStyle}">
+                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Border Background="{StaticResource Sim2BadgeBrush}" CornerRadius="4" Padding="4,2">
+                            <TextBlock x:Name="Sim2HeaderBadge" Text="SIM 2" Foreground="White" FontSize="10" FontWeight="Bold" />
                         </Border>
-                        <TextBlock x:Name="Sim2PillText" Text="未插卡" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="Sim2StatusText" Text="检测中" FontSize="12" VerticalAlignment="Center" />
+                        <FontIcon x:Name="Sim2Signal" Glyph="&#xE871;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
                 </Border>
-            </StackPanel>
+            </Grid>
         </Grid>
-
-        <Border x:Name="ActiveCallBanner" Grid.Row="1" Visibility="Collapsed"
-                Margin="14,4,14,8" Padding="16,14" CornerRadius="14"
-                Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="1.5">
-            <StackPanel Spacing="12">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-
-                    <Border Width="48" Height="48" CornerRadius="24" Background="{ThemeResource AccentFillColorDefaultBrush}">
-                        <FontIcon Glyph="&#xE717;" FontSize="22" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
-
-                    <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center" Spacing="2">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Border x:Name="CallSimBadge" Background="{StaticResource Sim1BadgeBrush}" CornerRadius="4" Padding="6,1">
-                                <TextBlock x:Name="CallSimBadgeText" Text="SIM1" FontSize="11" FontWeight="Bold" Foreground="White" />
-                            </Border>
-                            <TextBlock x:Name="CallModeText" Text="VoNR" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                        </StackPanel>
-                        <TextBlock x:Name="CallPeerTitle" Text="" FontSize="20" FontWeight="SemiBold" />
-                        <TextBlock x:Name="CallStateSub" Text="正在呼叫..." FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    </StackPanel>
-
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Button x:Name="CallAnswerBtn" Visibility="Collapsed" Click="OnAnswerCallClick"
-                                Background="{StaticResource CallAcceptBrush}" Foreground="White"
-                                CornerRadius="22" Height="44" Padding="18,0">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <FontIcon Glyph="&#xE717;" FontSize="16" />
-                                <TextBlock Text="接听" FontWeight="SemiBold" />
-                            </StackPanel>
-                        </Button>
-                        <Button x:Name="CallHangupBtn" Click="OnHangupCallClick"
-                                Background="{StaticResource CallEndBrush}" Foreground="White"
-                                CornerRadius="22" Height="44" Padding="18,0">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <FontIcon Glyph="&#xE778;" FontSize="16" />
-                                <TextBlock Text="挂断" FontWeight="SemiBold" />
-                            </StackPanel>
-                        </Button>
-                    </StackPanel>
-                </Grid>
-
-                <StackPanel x:Name="InCallControlsRow" Orientation="Horizontal" Spacing="10">
-                    <ToggleButton x:Name="CallMuteBtn" Click="OnToggleMuteClick" CornerRadius="10" Padding="14,6">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE74F;" FontSize="14" />
-                            <TextBlock Text="静音" FontSize="13" />
-                        </StackPanel>
-                    </ToggleButton>
-                    <ToggleButton x:Name="CallSpeakerBtn" Click="OnToggleSpeakerClick" CornerRadius="10" Padding="14,6">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE767;" FontSize="14" />
-                            <TextBlock Text="免提" FontSize="13" />
-                        </StackPanel>
-                    </ToggleButton>
-                    <ToggleButton x:Name="CallDtmfToggleBtn" Click="OnToggleDtmfPadClick" CornerRadius="10" Padding="14,6">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE75F;" FontSize="14" />
-                            <TextBlock Text="按键音" FontSize="13" />
-                        </StackPanel>
-                    </ToggleButton>
-                </StackPanel>
-
-                <Grid x:Name="InCallDtmfPanel" Visibility="Collapsed" HorizontalAlignment="Left" RowSpacing="6" ColumnSpacing="6">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="46" /><ColumnDefinition Width="46" /><ColumnDefinition Width="46" />
-                        <ColumnDefinition Width="46" /><ColumnDefinition Width="46" /><ColumnDefinition Width="46" />
-                    </Grid.ColumnDefinitions>
-                    <Button Grid.Row="0" Grid.Column="0" Content="1" Tag="1" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                    <Button Grid.Row="0" Grid.Column="1" Content="2" Tag="2" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                    <Button Grid.Row="0" Grid.Column="2" Content="3" Tag="3" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                    <Button Grid.Row="0" Grid.Column="3" Content="4" Tag="4" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                    <Button Grid.Row="0" Grid.Column="4" Content="5" Tag="5" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                    <Button Grid.Row="0" Grid.Column="5" Content="6" Tag="6" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                    <Button Grid.Row="1" Grid.Column="0" Content="7" Tag="7" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                    <Button Grid.Row="1" Grid.Column="1" Content="8" Tag="8" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                    <Button Grid.Row="1" Grid.Column="2" Content="9" Tag="9" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                    <Button Grid.Row="1" Grid.Column="3" Content="*" Tag="*" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                    <Button Grid.Row="1" Grid.Column="4" Content="0" Tag="0" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                    <Button Grid.Row="1" Grid.Column="5" Content="#" Tag="#" Click="OnDtmfKeyClick" HorizontalAlignment="Stretch" />
-                </Grid>
-            </StackPanel>
-        </Border>
-
-        <Grid Grid.Row="2">
+        <Grid x:Name="MainPagesHost" Grid.Row="2">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -218,6 +205,21 @@
                         <Setter Property="MinHeight" Value="44" />
                         <Setter Property="CornerRadius" Value="8" />
                     </Style>
+                    <Style x:Key="TabBadgeStyle" TargetType="InfoBadge">
+                        <Setter Property="Height" Value="18" />
+                        <Setter Property="MinWidth" Value="18" />
+                        <Setter Property="VerticalAlignment" Value="Center" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="InfoBadge">
+                                    <Border Background="{StaticResource CallEndBrush}" CornerRadius="9" Padding="4,0">
+                                        <TextBlock Text="{Binding Value, RelativeSource={RelativeSource TemplatedParent}}" FontSize="11" FontWeight="SemiBold" Foreground="White"
+                                                   TextAlignment="Center" TextLineBounds="Tight" IsTextScaleFactorEnabled="False" VerticalAlignment="Center" />
+                                    </Border>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
                 </Grid.Resources>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -226,29 +228,28 @@
                 </Grid.ColumnDefinitions>
                 <ToggleButton x:Name="CallsTab" Style="{StaticResource TopTabStyle}" IsChecked="True" Click="OnTopTabClick"
                               AutomationProperties.Name="通话">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                         <SymbolIcon Symbol="Phone" />
                         <TextBlock Text="通话" VerticalAlignment="Center" />
+                        <InfoBadge x:Name="CallsBadge" Style="{StaticResource TabBadgeStyle}" Visibility="Collapsed" AutomationProperties.Name="未接来电" />
                     </StackPanel>
                 </ToggleButton>
                 <ToggleButton x:Name="MessagesTab" Grid.Column="1" Style="{StaticResource TopTabStyle}" Click="OnTopTabClick"
                               AutomationProperties.Name="信息">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                         <SymbolIcon Symbol="Message" />
                         <TextBlock Text="信息" VerticalAlignment="Center" />
-                        <InfoBadge x:Name="MessagesBadge" Visibility="Collapsed" VerticalAlignment="Center" />
+                        <InfoBadge x:Name="MessagesBadge" Style="{StaticResource TabBadgeStyle}" Visibility="Collapsed" AutomationProperties.Name="未读信息" />
                     </StackPanel>
                 </ToggleButton>
-                <ToggleButton x:Name="StatusTab" Grid.Column="2" Style="{StaticResource TopTabStyle}" Click="OnTopTabClick"
-                              AutomationProperties.Name="状态">
+                <ToggleButton x:Name="SettingsTab" Grid.Column="2" Style="{StaticResource TopTabStyle}" Click="OnTopTabClick"
+                              AutomationProperties.Name="设置">
                     <StackPanel Orientation="Horizontal" Spacing="6">
-                        <SymbolIcon Symbol="CellPhone" />
-                        <TextBlock Text="状态" VerticalAlignment="Center" />
+                        <SymbolIcon Symbol="Setting" />
+                        <TextBlock Text="设置" VerticalAlignment="Center" />
                     </StackPanel>
                 </ToggleButton>
             </Grid>
-
-
             <Grid x:Name="BatchPanel" Grid.Row="1" Margin="16,6,16,0" ColumnSpacing="6"
                   Visibility="Collapsed" IsHitTestVisible="False">
                 <Grid.ColumnDefinitions>
@@ -268,12 +269,10 @@
                 </Button>
                 <Button Grid.Column="3" Content="完成" Click="OnEndBatchClick" MinHeight="36" />
             </Grid>
-
             <Grid x:Name="PageViewport" Grid.Row="2" Padding="16,10,16,16" SizeChanged="OnPageViewportSizeChanged">
                 <Grid.Clip>
                     <RectangleGeometry x:Name="PageViewportClip" />
                 </Grid.Clip>
-
                 <Grid x:Name="PageCalls" Background="Transparent" SizeChanged="OnCallPageSizeChanged">
                     <Grid.RenderTransform>
                         <TranslateTransform x:Name="CallsPageOffset" />
@@ -286,100 +285,149 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-
-                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    <Border x:Name="CallHistoryPane" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                             CornerRadius="16">
                         <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
-                            <Grid Margin="8,6,8,0" ColumnSpacing="6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBox x:Name="CallSearchBox" Style="{StaticResource RecordSearchStyle}"
-                                         PlaceholderText="搜索号码、联系人或归属地" AutomationProperties.Name="搜索通话记录"
-                                         InputScope="Default" TextChanged="OnCallSearchChanged" />
-                                <Button Grid.Column="1" Click="OnBeginCallBatchClick"
-                                        Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="编辑通话记录"
-                                        ToolTipService.ToolTip="编辑通话记录">
-                                    <SymbolIcon Symbol="Edit" />
-                                </Button>
-                            </Grid>
-                            <ListView x:Name="CallLogsList" Grid.Row="1" Padding="8" SelectionMode="None" IsSwipeEnabled="False"
-                                      ScrollViewer.VerticalScrollMode="Disabled" ManipulationMode="None"
-                                      IsItemClickEnabled="True" ItemClick="OnCallLogItemClick"
-                                      ItemContainerStyle="{StaticResource RecordListItemStyle}" AutomationProperties.Name="通话记录">
-                                <ListView.ItemTemplate>
-                                    <DataTemplate x:DataType="local:CallHistoryItem">
-                                        <Border Style="{StaticResource RecordCardStyle}" Tag="{x:Bind Call}" ContextRequested="OnRecordContextRequested">
-                                            <Grid ColumnSpacing="8">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="44" />
-                                                    <ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-                                                <ContentPresenter Content="{x:Bind Marker}" VerticalAlignment="Center" />
-                                                <Grid Grid.Column="1" ColumnSpacing="8" RowSpacing="2">
+                            <Grid x:Name="CallHistoryContent">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Grid x:Name="BlockedCallsHeader" Margin="8,6,8,0" ColumnSpacing="8" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <Button Click="OnCallInterceptionClick" Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="返回通话记录" ToolTipService.ToolTip="返回"><SymbolIcon Symbol="Back" /></Button>
+                                    <TextBlock Grid.Column="1" Text="骚扰拦截" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </Grid>
+                                <Grid Grid.Row="1" Margin="8,6,8,0" ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="CallSearchBox" Style="{StaticResource RecordSearchStyle}"
+                                             PlaceholderText="搜索号码、联系人或归属地" AutomationProperties.Name="搜索通话记录"
+                                             InputScope="Default" TextChanged="OnCallSearchChanged" />
+                                    <Button Grid.Column="1" Click="OnBeginCallBatchClick"
+                                            Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="编辑通话记录"
+                                            ToolTipService.ToolTip="编辑通话记录">
+                                        <SymbolIcon Symbol="Edit" />
+                                    </Button>
+                                    <Button x:Name="CallInterceptionButton" Grid.Column="2" Click="OnCallInterceptionClick" Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="骚扰拦截" ToolTipService.ToolTip="骚扰拦截"><SymbolIcon Symbol="BlockContact" /></Button>
+                                </Grid>
+                                <ListView x:Name="CallLogsList" Grid.Row="2" Padding="8" SelectionMode="None" IsSwipeEnabled="False"
+                                          ScrollViewer.VerticalScrollMode="Disabled" ManipulationMode="None"
+                                          IsItemClickEnabled="True" ItemClick="OnCallLogItemClick"
+                                          ItemContainerStyle="{StaticResource RecordListItemStyle}" AutomationProperties.Name="通话记录">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="local:CallHistoryItem">
+                                            <Border Style="{StaticResource RecordCardStyle}" Tag="{x:Bind Call}" ContextRequested="OnRecordContextRequested">
+                                                <Grid ColumnSpacing="8">
                                                     <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="20" />
+                                                        <ColumnDefinition Width="44" />
                                                         <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
-                                                    <Grid.RowDefinitions>
-                                                        <RowDefinition Height="Auto" />
-                                                        <RowDefinition Height="Auto" />
-                                                        <RowDefinition Height="Auto" />
-                                                    </Grid.RowDefinitions>
-                                                    <FontIcon Glyph="{x:Bind DirectionGlyph}" FontSize="20" VerticalAlignment="Center"
-                                                              Foreground="{x:Bind DirectionBrush}" AutomationProperties.Name="{x:Bind DirectionLabel}" />
-                                                    <TextBlock Grid.Column="1" Text="{x:Bind NumberLabel}" Style="{StaticResource RecordTitleStyle}"
-                                                               ToolTipService.ToolTip="{x:Bind NumberLabel}" />
-                                                    <TextBlock Grid.Column="2" Text="{x:Bind TimeLabel}" Style="{StaticResource RecordTimeStyle}" />
-                                                    <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="{x:Bind DetailLabel}"
-                                                               Style="{StaticResource RecordDetailStyle}" Visibility="{x:Bind DetailVisibility}" />
-                                                    <Grid Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" ColumnSpacing="8">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <Grid ColumnSpacing="8" VerticalAlignment="Center">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="Auto" />
-                                                                <ColumnDefinition Width="*" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <TextBlock Text="{x:Bind SimLabel}" Style="{StaticResource RecordSimStyle}"
-                                                                       ToolTipService.ToolTip="{x:Bind NetworkLabel}" />
-                                                            <TextBlock Grid.Column="1" Text="{x:Bind DurationLabel}" FontSize="14" TextWrapping="Wrap"
-                                                                       VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                                        </Grid>
-                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4"
-                                                                    HorizontalAlignment="Right" Visibility="{x:Bind ActionsVisibility}">
-                                                            <Button Tag="{x:Bind Call}" Click="OnCallLogDialClick" Width="44" Height="40"
-                                                                    Padding="0" CornerRadius="8" ToolTipService.ToolTip="{x:Bind DialLabel}"
-                                                                    AutomationProperties.Name="{x:Bind DialLabel}">
-                                                                <SymbolIcon Symbol="Phone" />
-                                                            </Button>
-                                                            <Button Tag="{x:Bind Call}" Click="OnCallLogSmsClick" Width="44" Height="40"
-                                                                    Padding="0" CornerRadius="8" ToolTipService.ToolTip="发信息"
-                                                                    AutomationProperties.Name="发信息">
-                                                                <SymbolIcon Symbol="Message" />
-                                                            </Button>
+                                                    <ContentPresenter Content="{x:Bind Marker}" VerticalAlignment="Center" />
+                                                    <Grid Grid.Column="1" ColumnSpacing="8">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                        <StackPanel Spacing="0" VerticalAlignment="Center">
+                                                            <Grid ColumnSpacing="8">
+                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="16" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                                <FontIcon Glyph="&#xE74A;" FontSize="14" Width="16" Height="16"
+                                                                    HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"
+                                                                    Style="{x:Bind DirectionStyle}" AutomationProperties.Name="{x:Bind DirectionLabel}">
+                                                                    <FontIcon.RenderTransform><RotateTransform Angle="{x:Bind DirectionAngle}" /></FontIcon.RenderTransform>
+                                                                </FontIcon>
+                                                                <TextBlock Grid.Column="1" Text="{x:Bind NumberLabel}" local:SearchHighlight.Query="{x:Bind Query}" Style="{StaticResource RecordTitleStyle}"
+                                                                    ToolTipService.ToolTip="{x:Bind NumberLabel}" />
+                                                            </Grid>
+                                                            <TextBlock Text="{x:Bind DetailLabel}" local:SearchHighlight.Query="{x:Bind Query}" Margin="24,0,0,0"
+                                                                Style="{StaticResource RecordDetailStyle}" Visibility="{x:Bind DetailVisibility}" />
+                                                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="24,0,0,0">
+                                                                <TextBlock Text="{x:Bind SimLabel}" Style="{StaticResource RecordSimStyle}"
+                                                                    ToolTipService.ToolTip="{x:Bind NetworkLabel}" />
+                                                                <TextBlock Text="{x:Bind DurationLabel}" FontSize="14" VerticalAlignment="Center"
+                                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                            </StackPanel>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                            <TextBlock Text="{x:Bind TimeLabel}" Style="{StaticResource RecordTimeStyle}" HorizontalAlignment="Right" />
+                                                            <StackPanel Orientation="Horizontal" Spacing="4" Visibility="{x:Bind ActionsVisibility}">
+                                                                <Button Tag="{x:Bind Call}" Click="OnCallLogSmsClick" Style="{StaticResource RecordActionButtonStyle}" ToolTipService.ToolTip="发信息" AutomationProperties.Name="发信息">
+                                                                    <SymbolIcon Symbol="Message" />
+                                                                </Button>
+                                                                <Button Tag="{x:Bind Call}" Click="OnCallPropertiesClick" Style="{StaticResource RecordActionButtonStyle}" ToolTipService.ToolTip="号码属性" AutomationProperties.Name="号码属性">
+                                                                    <FontIcon Glyph="&#xE946;" FontSize="22" />
+                                                                </Button>
+                                                            </StackPanel>
                                                         </StackPanel>
                                                     </Grid>
                                                 </Grid>
-                                            </Grid>
-                                        </Border>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
-                            <TextBlock x:Name="CallLogsEmpty" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                       IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <TextBlock x:Name="CallLogsEmpty" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Grid>
+                            <Grid x:Name="ActiveCallBanner" Visibility="Collapsed" Padding="12" RowSpacing="8">
+                                <Grid.Resources>
+                                    <Style x:Key="CallControlStyle" TargetType="ToggleButton" BasedOn="{StaticResource DialKeySurfaceStyle}">
+                                        <Setter Property="Height" Value="56" />
+                                    </Style>
+                                </Grid.Resources>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="CallModeText" Text="语音通话" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <Border x:Name="CallSimBadge" Grid.Column="1" Background="{StaticResource Sim1BadgeBrush}" CornerRadius="6" Padding="8,3">
+                                        <TextBlock x:Name="CallSimBadgeText" Text="SIM 1" FontSize="12" FontWeight="SemiBold" Foreground="White" />
+                                    </Border>
+                                </Grid>
+                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
+                                    HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Center">
+                                    <StackPanel x:Name="CallPeerPanel" Spacing="4">
+                                        <ContentControl x:Name="CallPeerAvatar" Width="64" Height="64" HorizontalAlignment="Center" IsTabStop="False" />
+                                        <TextBlock x:Name="CallPeerTitle" FontSize="26" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
+                                        <TextBlock x:Name="CallPeerNumber" FontSize="14" TextAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock x:Name="CallPeerRegionText" FontSize="12" TextAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock x:Name="CallStateSub" Text="正在呼叫" FontSize="14" TextAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                    </StackPanel>
+                                </ScrollViewer>
+                                <Grid x:Name="InCallControlsRow" Grid.Row="2" ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <ToggleButton x:Name="CallRecordBtn" Click="OnToggleCallRecordingClick" Style="{StaticResource CallControlStyle}" AutomationProperties.Name="通话录音">
+                                        <StackPanel Spacing="2">
+                                            <FontIcon Glyph="&#xE7C8;" FontSize="24" />
+                                            <TextBlock x:Name="CallRecordLabel" Text="录音" FontSize="12" TextAlignment="Center" />
+                                        </StackPanel>
+                                    </ToggleButton>
+                                    <ToggleButton x:Name="CallMuteBtn" Grid.Column="1" Click="OnToggleMuteClick" Style="{StaticResource CallControlStyle}" AutomationProperties.Name="静音">
+                                        <StackPanel Spacing="2">
+                                            <FontIcon Glyph="&#xE720;" FontSize="24" />
+                                            <TextBlock Text="静音" FontSize="12" TextAlignment="Center" />
+                                        </StackPanel>
+                                    </ToggleButton>
+                                    <ToggleButton x:Name="CallSpeakerBtn" Grid.Column="2" Click="OnToggleSpeakerClick" Style="{StaticResource CallControlStyle}" AutomationProperties.Name="免提">
+                                        <StackPanel Spacing="2">
+                                            <FontIcon Glyph="&#xE767;" FontSize="24" />
+                                            <TextBlock Text="免提" FontSize="12" TextAlignment="Center" />
+                                        </StackPanel>
+                                    </ToggleButton>
+                                </Grid>
+                                <StackPanel Grid.Row="3" Spacing="4">
+                                    <TextBlock x:Name="CallRecordingStatusText" Visibility="Collapsed" FontSize="12" TextAlignment="Center" TextWrapping="Wrap"
+                                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" AutomationProperties.LiveSetting="Polite" />
+                                    <TextBlock x:Name="CallFeedbackText" Visibility="Collapsed" FontSize="12" TextAlignment="Center" TextWrapping="Wrap"
+                                        Foreground="{StaticResource CallEndBrush}" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                            </Grid>
                         </Grid>
                     </Border>
-
                     <Grid x:Name="DialerHost" Grid.Column="1" Width="0" Background="Transparent"
                           SizeChanged="OnDialerHostSizeChanged">
                         <Grid.Clip>
@@ -400,12 +448,13 @@
                                     <RowDefinition Height="*" MinHeight="52" />
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
-
                                 <Grid x:Name="DialNumberPanel" Height="0" Visibility="Collapsed" SizeChanged="OnDialNumberPanelSizeChanged">
                                     <Grid.Clip>
                                         <RectangleGeometry x:Name="DialNumberClip" />
                                     </Grid.Clip>
                                     <StackPanel x:Name="DialNumberContent" Height="46" VerticalAlignment="Top">
+                                        <TextBlock x:Name="CallDtmfNumberText" Visibility="Collapsed" Height="31" FontSize="26" FontWeight="SemiBold"
+                                            TextAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.Name="通话号码或已发送的按键" />
                                         <TextBox x:Name="DialNumberBox" Height="31" MinHeight="0" InputScope="TelephoneNumber"
                                                  FontSize="26" FontWeight="SemiBold" TextAlignment="Center" VerticalContentAlignment="Center"
                                                  Padding="0" BorderThickness="0" Background="Transparent" AutomationProperties.Name="电话号码"
@@ -418,19 +467,20 @@
                                                 <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
                                             </TextBox.Resources>
                                         </TextBox>
-                                        <TextBlock x:Name="DialNumberRegionText" FontSize="12" TextAlignment="Center" Visibility="Collapsed"
+                                        <TextBlock x:Name="DialNumberRegionText" FontSize="12" HorizontalAlignment="Center" TextAlignment="Center" Visibility="Collapsed"
                                                    TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     </StackPanel>
                                 </Grid>
-
-                                <Grid x:Name="DialPad" Grid.Row="1" Margin="0,6" RowSpacing="6" ColumnSpacing="6">
+                                <Grid x:Name="DialPad" Grid.Row="1" Margin="0,6" RowSpacing="6" ColumnSpacing="6" SizeChanged="OnDialPadSizeChanged">
                                     <Grid.Resources>
-                                        <Style x:Key="DialPadKeyStyle" TargetType="Button">
-                                            <Setter Property="HorizontalAlignment" Value="Stretch" />
-                                            <Setter Property="VerticalAlignment" Value="Stretch" />
-                                            <Setter Property="Padding" Value="0" />
-                                            <Setter Property="CornerRadius" Value="30" />
+                                        <Style x:Key="DialPadKeyStyle" TargetType="Button" BasedOn="{StaticResource DialKeySurfaceStyle}">
                                             <Setter Property="IsDoubleTapEnabled" Value="False" />
+                                        </Style>
+                                        <Style x:Key="DialPadLetterStyle" TargetType="TextBlock">
+                                            <Setter Property="FontSize" Value="11" />
+                                            <Setter Property="CharacterSpacing" Value="85" />
+                                            <Setter Property="TextAlignment" Value="Center" />
+                                            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </Style>
                                     </Grid.Resources>
                                     <Grid.RowDefinitions>
@@ -441,8 +491,7 @@
                                         <ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                 </Grid>
-
-                                <Grid Grid.Row="2" ColumnSpacing="6">
+                                <Grid x:Name="DialActions" Grid.Row="2" ColumnSpacing="6">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="2*" />
@@ -453,14 +502,14 @@
                                             AutomationProperties.Name="给此号码发信息">
                                         <SymbolIcon Symbol="Message" />
                                     </Button>
-                                    <Grid Grid.Column="1">
+                                    <Grid x:Name="DialSimActions" Grid.Column="1">
                                         <Grid.Resources>
-                                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FF118511" />
-                                            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FF0D650D" />
+                                            <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="DialActionBrush" />
+                                            <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="DialActionBrush" />
                                             <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White" />
                                             <SolidColorBrush x:Key="ButtonForegroundPressed" Color="White" />
                                             <Style x:Key="DialSegmentStyle" TargetType="Button">
-                                                <Setter Property="Background" Value="{StaticResource CallAcceptBrush}" />
+                                                <Setter Property="Background" Value="{StaticResource DialActionBrush}" />
                                                 <Setter Property="Foreground" Value="White" />
                                                 <Setter Property="VerticalAlignment" Value="Stretch" />
                                                 <Setter Property="MinWidth" Value="0" />
@@ -492,103 +541,177 @@
                                         <Border Grid.ColumnSpan="2" CornerRadius="25" BorderThickness="1" IsHitTestVisible="False"
                                                 BorderBrush="{ThemeResource ButtonBorderBrush}" />
                                     </Grid>
+                                    <Grid x:Name="CallAnswerAction" Grid.Column="0" Visibility="Collapsed">
+                                        <Button x:Name="CallAnswerBtn" Click="OnAnswerCallClick" Style="{StaticResource CallActionStyle}"
+                                            Background="{StaticResource CallAcceptBrush}" AutomationProperties.Name="接听">
+                                            <Button.Resources>
+                                                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FF118511" />
+                                                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FF0D650D" />
+                                                <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White" />
+                                                <SolidColorBrush x:Key="ButtonForegroundPressed" Color="White" />
+                                            </Button.Resources>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <FontIcon Glyph="&#xE717;" FontSize="18" />
+                                                <TextBlock Text="接听" FontSize="16" />
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                    <Button x:Name="CallHangupBtn" Grid.Column="1" Visibility="Collapsed" Click="OnHangupCallClick"
+                                        Style="{StaticResource CallActionStyle}" Background="{StaticResource DialActionBrush}"
+                                        AutomationProperties.Name="挂断">
+                                        <Button.Resources>
+                                            <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="DialActionBrush" />
+                                            <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="DialActionBrush" />
+                                            <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White" />
+                                            <SolidColorBrush x:Key="ButtonForegroundPressed" Color="White" />
+                                        </Button.Resources>
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <FontIcon Glyph="&#xF405;" FontSize="18" />
+                                            <TextBlock Text="挂断" FontSize="16" />
+                                        </StackPanel>
+                                    </Button>
                                     <Button x:Name="DialBackspaceBtn" Grid.Column="2" Click="OnDialBackspaceClick"
                                             HorizontalAlignment="Stretch" VerticalAlignment="Stretch" CornerRadius="25" Padding="0"
                                             IsDoubleTapEnabled="False"
-                                            ToolTipService.ToolTip="退格，长按清空号码" AutomationProperties.Name="退格"
-                                            AutomationProperties.HelpText="长按清空号码">
+                                            AutomationProperties.Name="退格">
                                         <FontIcon Glyph="&#xE750;" FontSize="20" />
                                     </Button>
                                 </Grid>
-
                                 <TextBlock x:Name="DialStatus" Grid.Row="3" Visibility="Collapsed" Margin="0,4,0,0" FontSize="12"
                                            HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
                                            AutomationProperties.LiveSetting="Polite"
                                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                             </Grid>
                         </ScrollViewer>
+                        <Border x:Name="PeerDetailsPane" Visibility="Collapsed" Margin="12,0,0,0" CornerRadius="16"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <Grid RowSpacing="6">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                <Grid Margin="8,6,8,0" ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <Button Click="OnClosePeerDetailsClick" Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="返回">
+                                        <FontIcon Glyph="&#xE72B;" FontSize="16" />
+                                    </Button>
+                                    <TextBlock Grid.Column="1" Text="号码属性" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <Button x:Name="PeerEditButton" Grid.Column="2" Click="OnEditPeerContactClick" Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="编辑联系人">
+                                        <SymbolIcon Symbol="Edit" />
+                                    </Button>
+                                </Grid>
+                                <ListView x:Name="PeerCallList" Grid.Row="1" Padding="8" SelectionMode="None" IsItemClickEnabled="False"
+                                    ItemContainerStyle="{StaticResource RecordListItemStyle}" AutomationProperties.Name="此号码的通话记录">
+                                    <ListView.Header>
+                                        <StackPanel Spacing="8" Margin="4,4,4,10">
+                                            <ContentControl x:Name="PeerDetailsAvatar" Width="64" Height="64" HorizontalAlignment="Center" IsTabStop="False" />
+                                            <TextBlock x:Name="PeerDetailsName" FontSize="24" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
+                                            <ComboBox x:Name="PeerNumberPicker" HorizontalAlignment="Stretch" SelectionChanged="OnPeerNumberChanged" AutomationProperties.Name="联系人号码" />
+                                            <TextBlock x:Name="PeerDetailsRegion" FontSize="13" TextAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock x:Name="PeerDetailsNotes" FontSize="13" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <Grid ColumnSpacing="6">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                <Button Click="OnPeerDialClick" HorizontalAlignment="Stretch" CornerRadius="8" AutomationProperties.Name="呼叫此号码">
+                                                    <SymbolIcon Symbol="Phone" />
+                                                </Button>
+                                                <Button Grid.Column="1" Click="OnPeerSmsClick" HorizontalAlignment="Stretch" CornerRadius="8" AutomationProperties.Name="给此号码发信息">
+                                                    <SymbolIcon Symbol="Message" />
+                                                </Button>
+                                            </Grid>
+                                            <TextBlock x:Name="PeerHistoryHeading" Text="通话记录" FontSize="16" FontWeight="SemiBold" Margin="0,4,0,0" />
+                                        </StackPanel>
+                                    </ListView.Header>
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="local:CallHistoryItem">
+                                            <Border Style="{StaticResource RecordCardStyle}">
+                                                <Grid ColumnSpacing="6">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock Text="{x:Bind ExactTimeLabel}" FontSize="14" FontWeight="SemiBold" />
+                                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                                            <FontIcon Glyph="&#xE72A;" FontSize="14" RenderTransformOrigin="0.5,0.5" Style="{x:Bind DirectionStyle}" AutomationProperties.Name="{x:Bind DirectionLabel}">
+                                                                <FontIcon.RenderTransform><RotateTransform Angle="{x:Bind DirectionAngle}" /></FontIcon.RenderTransform>
+                                                            </FontIcon>
+                                                            <TextBlock Text="{x:Bind SimLabel}" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                            <TextBlock Text="{x:Bind DurationLabel}" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                        </StackPanel>
+                                                        <TextBlock Text="{x:Bind NetworkLabel}" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    </StackPanel>
+                                                    <Button Grid.Column="1" Tag="{x:Bind}" Click="OnPlayPeerRecordingClick" Visibility="{x:Bind RecordingVisibility}"
+                                                        Style="{StaticResource RecordEditButtonStyle}" VerticalAlignment="Center" AutomationProperties.Name="播放此通话的录音" ToolTipService.ToolTip="播放录音">
+                                                        <SymbolIcon Symbol="Play" />
+                                                    </Button>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                    <ListView.Footer>
+                                        <TextBlock x:Name="PeerHistoryEmpty" Text="暂无通话记录" FontSize="13" Margin="8,10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </ListView.Footer>
+                                </ListView>
+                                <StackPanel Grid.Row="2" Spacing="4" Margin="8,0,8,8">
+                                    <TextBlock x:Name="PeerPlaybackError" Visibility="Collapsed" FontSize="12" TextWrapping="Wrap" Foreground="{StaticResource CallEndBrush}" />
+                                    <MediaPlayerElement x:Name="PeerRecordingPlayer" Height="80" Visibility="Collapsed" AreTransportControlsEnabled="True">
+                                        <MediaPlayerElement.TransportControls>
+                                            <MediaTransportControls IsCompact="True" />
+                                        </MediaPlayerElement.TransportControls>
+                                    </MediaPlayerElement>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
                     </Grid>
-
                 </Grid>
-
                 <Grid x:Name="PageSms" Visibility="Collapsed" ColumnSpacing="14">
+                    <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="0" /></Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition x:Name="SmsListColumn" Width="320" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-
                     <Border x:Name="SmsListPane" Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="16">
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
-
-                            <Grid Margin="8,6,8,0" ColumnSpacing="6">
+                            <Grid x:Name="BlockedSmsHeader" Margin="8,6,8,0" ColumnSpacing="8" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                <Button Click="OnSmsInterceptionClick" Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="返回信息" ToolTipService.ToolTip="返回"><SymbolIcon Symbol="Back" /></Button>
+                                <TextBlock Grid.Column="1" Text="骚扰拦截" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </Grid>
+                            <Grid Grid.Row="1" Margin="8,6,8,0" ColumnSpacing="6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <TextBox x:Name="SmsSearchBox" Style="{StaticResource RecordSearchStyle}"
-                                         PlaceholderText="搜索信息或号码" TextChanged="OnSmsSearchChanged" />
-                                <Button Grid.Column="1" Click="OnNewSmsClick" Style="{StaticResource AccentButtonStyle}"
+                                         PlaceholderText="搜索信息或号码" TextChanged="OnSmsSearchChanged" PreviewKeyDown="OnRecipientKeyDown" />
+                                <Button x:Name="SmsNewButton" Grid.Column="1" Click="OnNewSmsClick" Style="{StaticResource AccentButtonStyle}"
                                         Width="40" MinHeight="36" Padding="0" CornerRadius="8" ToolTipService.ToolTip="新建信息"
                                         AutomationProperties.Name="新建信息">
-                                    <SymbolIcon Symbol="Add" />
+                                    <SymbolIcon x:Name="SmsNewIcon" Symbol="Add" />
                                 </Button>
-                                <Button Grid.Column="2" Click="OnBeginMessageBatchClick"
-                                        Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="编辑信息会话"
-                                        ToolTipService.ToolTip="编辑信息会话">
-                                    <SymbolIcon Symbol="Edit" />
+                                <Button x:Name="SmsListActionButton" Grid.Column="2" Click="OnSmsListActionClick"
+                                        Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="骚扰拦截"
+                                        ToolTipService.ToolTip="骚扰拦截">
+                                    <SymbolIcon x:Name="SmsListActionIcon" Symbol="BlockContact" />
                                 </Button>
                             </Grid>
-
-                            <ListView x:Name="ConversationListView" Grid.Row="1" Padding="8" SelectionMode="None" IsItemClickEnabled="True"
+                            <Grid x:Name="SmsRecipientSources" Grid.Row="2" Margin="8,6,8,0" ColumnSpacing="4" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                <ToggleButton x:Name="RecipientCallsTab" Content="通话" Tag="0" Click="OnRecipientSourceClick" MinWidth="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+                                <ToggleButton x:Name="RecipientMessagesTab" Grid.Column="1" Content="信息" Tag="1" Click="OnRecipientSourceClick" MinWidth="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+                                <ToggleButton x:Name="RecipientContactsTab" Grid.Column="2" Content="联系人" Tag="2" IsChecked="True" Click="OnRecipientSourceClick" MinWidth="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+                            </Grid>
+                            <ListView x:Name="ConversationListView" Grid.Row="3" Padding="8" SelectionMode="None" IsItemClickEnabled="True"
                                       ItemClick="OnConversationClick" ItemContainerStyle="{StaticResource RecordListItemStyle}"
-                                      AutomationProperties.Name="信息会话">
-                                <ListView.ItemTemplate>
-                                    <DataTemplate x:DataType="local:ConversationItem">
-                                        <Border Style="{StaticResource RecordCardStyle}" Tag="{x:Bind Conversation}"
-                                                IsHoldingEnabled="False" ContextRequested="OnRecordContextRequested">
-                                            <Grid ColumnSpacing="8">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="44" />
-                                                    <ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-                                                <ContentPresenter Content="{x:Bind Marker}" VerticalAlignment="Center" />
-                                                <Grid Grid.Column="1" RowSpacing="2" ColumnSpacing="8" VerticalAlignment="Center">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <Grid.RowDefinitions>
-                                                        <RowDefinition Height="Auto" />
-                                                        <RowDefinition Height="Auto" />
-                                                        <RowDefinition Height="Auto" />
-                                                    </Grid.RowDefinitions>
-                                                    <TextBlock Text="{x:Bind DisplayName}" Style="{StaticResource RecordTitleStyle}"
-                                                               ToolTipService.ToolTip="{x:Bind DisplayName}" />
-                                                    <TextBlock Grid.Column="1" Text="{x:Bind TimeLabel}" Style="{StaticResource RecordTimeStyle}" />
-                                                    <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{x:Bind Preview}"
-                                                               Style="{StaticResource RecordDetailStyle}" MaxLines="1" />
-                                                    <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
-                                                        <TextBlock Text="{x:Bind SimLabel}" Style="{StaticResource RecordSimStyle}" />
-                                                        <FontIcon Glyph="&#xE718;" FontSize="14" Visibility="{x:Bind PinVisibility}"
-                                                                  AutomationProperties.Name="已置顶" />
-                                                    </StackPanel>
-                                                </Grid>
-                                            </Grid>
-                                        </Border>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
+                                      AutomationProperties.Name="信息会话" ItemTemplate="{StaticResource ConversationRowTemplate}">
                             </ListView>
-                            <TextBlock x:Name="ConversationsEmpty" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+                            <TextBlock x:Name="ConversationsEmpty" Grid.Row="3" HorizontalAlignment="Center" VerticalAlignment="Center"
                                        IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </Grid>
                     </Border>
-
                     <Border x:Name="SmsThreadPane" Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                             CornerRadius="16" Padding="12">
@@ -598,7 +721,6 @@
                                 <RowDefinition Height="*" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-
                             <Grid ColumnSpacing="6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
@@ -611,11 +733,15 @@
                                         AutomationProperties.Name="返回信息列表">
                                     <SymbolIcon Symbol="Back" />
                                 </Button>
-                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <StackPanel x:Name="SmsThreadIdentity" Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                                     <TextBlock x:Name="SmsThreadName" Style="{StaticResource RecordTitleStyle}"
                                                FontWeight="Bold" Visibility="Collapsed" />
                                     <TextBlock x:Name="SmsThreadNumber" Style="{StaticResource RecordTitleStyle}" FontWeight="Bold" />
                                 </StackPanel>
+                                <ScrollViewer x:Name="SmsRecipientHeader" Grid.Column="1" Grid.ColumnSpan="3" Visibility="Collapsed"
+                                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
+                                    <StackPanel x:Name="SmsRecipientChips" Orientation="Horizontal" Spacing="4" />
+                                </ScrollViewer>
                                 <Button x:Name="SmsThreadCallBtn" Grid.Column="2" Click="OnCallCurrentSmsPeerClick"
                                         Style="{StaticResource SmsThreadButtonStyle}" ToolTipService.ToolTip="拨打电话"
                                         AutomationProperties.Name="拨打电话">
@@ -627,159 +753,194 @@
                                     <SymbolIcon Symbol="Edit" />
                                 </Button>
                             </Grid>
-
                             <ScrollViewer x:Name="MessagesScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
                                           HorizontalContentAlignment="Stretch">
                                 <StackPanel x:Name="MessagesPanel" Spacing="10" Padding="0,6" />
                             </ScrollViewer>
-
-                            <Border Grid.Row="2" CornerRadius="12" Padding="8"
-                                    Background="{ThemeResource LayerFillColorDefaultBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                                <Grid ColumnSpacing="8" RowSpacing="8">
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                    </Grid.RowDefinitions>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="104" />
-                                    </Grid.ColumnDefinitions>
-                                    <Grid Grid.ColumnSpan="2" ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <ComboBox x:Name="SmsSlotPicker" MaxWidth="154" MinWidth="0" MinHeight="36"
-                                                  HorizontalAlignment="Left" CornerRadius="8" SelectedIndex="0">
-                                            <ComboBoxItem Content="SIM 1" Tag="0" />
-                                            <ComboBoxItem Content="SIM 2" Tag="1" />
-                                        </ComboBox>
-                                        <TextBlock x:Name="SmsSegmentLabel" Grid.Column="1" FontSize="12" VerticalAlignment="Center"
-                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    </Grid>
-                                    <TextBox x:Name="SmsInputBox" Grid.Row="1" PlaceholderText="输入信息" FontSize="16"
-                                             AcceptsReturn="True" TextWrapping="Wrap" MinHeight="48" MaxHeight="128"
-                                             CornerRadius="8" VerticalContentAlignment="Center" TextChanged="OnSmsInputChanged"
-                                             PreviewKeyDown="OnSmsInputKeyDown" />
-                                    <Button x:Name="SmsSendBtn" Grid.Row="1" Grid.Column="1" Click="OnSendSmsClick"
-                                            Style="{StaticResource AccentButtonStyle}" Height="48" CornerRadius="8"
-                                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalAlignment="Bottom">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <StackPanel x:Name="SmsComposerPanel" Grid.Row="2" Spacing="6">
+                                <TextBlock x:Name="SmsComposerFeedback" Visibility="Collapsed" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{StaticResource CallEndBrush}" AutomationProperties.LiveSetting="Polite" />
+                                <Border CornerRadius="26" Padding="6" Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <Button x:Name="SmsSlotButton" Click="OnSmsSlotClick" Style="{StaticResource SmsComposerButtonStyle}">
+                                            <TextBlock x:Name="SmsSlotNumber" Text="1" FontSize="18" FontWeight="SemiBold" TextAlignment="Center" />
+                                        </Button>
+                                        <TextBox x:Name="SmsInputBox" Grid.Column="1" PlaceholderText="输入信息" FontSize="16" MinWidth="0"
+                                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="40" MaxHeight="144"
+                                                 Padding="4,8" BorderThickness="0" Background="Transparent" VerticalContentAlignment="Center"
+                                                 TextChanged="OnSmsInputChanged" PreviewKeyDown="OnSmsInputKeyDown" AutomationProperties.Name="输入信息">
+                                            <TextBox.Resources>
+                                                <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+                                                <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+                                                <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
+                                                <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
+                                            </TextBox.Resources>
+                                        </TextBox>
+                                        <Button x:Name="SmsSendButton" Grid.Column="2" Click="OnSendSmsClick"
+                                                Style="{StaticResource SmsComposerButtonStyle}" Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                                Foreground="White" BorderThickness="0">
+                                            <Button.Resources>
+                                                <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+                                                <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+                                            </Button.Resources>
                                             <FontIcon Glyph="&#xE724;" FontSize="18" />
-                                            <TextBlock Text="发送" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </Button>
+                                        </Button>
+                                    </Grid>
+                                </Border>
+                                <TextBlock x:Name="SmsSegmentLabel" Visibility="Collapsed" Margin="12,0" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+                <Grid x:Name="PageContacts" Visibility="Collapsed" Background="Transparent">
+                    <Grid.RenderTransform><TranslateTransform x:Name="ContactsPageOffset" /></Grid.RenderTransform>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <Border x:Name="ContactListPane" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <Grid Margin="8,6,8,0" ColumnSpacing="6">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <TextBox x:Name="ContactSearchBox" PlaceholderText="搜索姓名或号码" Style="{StaticResource RecordSearchStyle}" TextChanged="OnContactSearchChanged" />
+                                <Button x:Name="ContactAddButton" Grid.Column="1" Click="OnAddContactClick" Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="新建联系人" ToolTipService.ToolTip="新建联系人"><SymbolIcon Symbol="Add" /></Button>
+                                <Button Grid.Column="2" Click="OnBeginContactBatchClick" Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="编辑联系人" ToolTipService.ToolTip="编辑联系人"><SymbolIcon Symbol="Edit" /></Button>
+                            </Grid>
+                            <ListView x:Name="ContactsList" Grid.Row="1" Padding="8" SelectionMode="None" IsSwipeEnabled="False" IsItemClickEnabled="True"
+                                      ScrollViewer.VerticalScrollMode="Disabled" ManipulationMode="None" ItemContainerStyle="{StaticResource RecordListItemStyle}"
+                                      ItemClick="OnContactItemClick" AutomationProperties.Name="联系人" />
+                            <TextBlock x:Name="ContactsEmpty" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </Grid>
+                    </Border>
+                    <Grid x:Name="ContactDetailsHost" Grid.Column="1" Width="0">
+                        <Border x:Name="ContactEditorPane" Visibility="Collapsed" CornerRadius="12"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <Grid RowSpacing="6">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                                <Grid Margin="8,6,8,0" ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <Button Click="OnCancelContactEditClick" Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="取消" ToolTipService.ToolTip="取消"><SymbolIcon Symbol="Back" /></Button>
+                                    <TextBlock x:Name="ContactEditorHeading" Grid.Column="1" Text="新建联系人" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <Button x:Name="ContactSaveButton" Grid.Column="2" Click="OnSaveContactClick" Style="{StaticResource RecordEditButtonStyle}" IsEnabled="False" AutomationProperties.Name="保存联系人" ToolTipService.ToolTip="保存"><SymbolIcon Symbol="Accept" /></Button>
+                                </Grid>
+                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+                                    <StackPanel Margin="12,8,12,12" Spacing="12">
+                                        <ContentControl x:Name="ContactEditorAvatar" Width="64" Height="64" HorizontalAlignment="Center" IsTabStop="False" />
+                                        <TextBox x:Name="ContactNameBox" Header="姓名" TextChanged="OnContactEditorChanged" />
+                                        <TextBox x:Name="ContactNumberBox" Header="主要号码" TextChanged="OnContactEditorChanged" />
+                                        <TextBox x:Name="ContactExtraNumbersBox" Header="其他号码（每行一个）" AcceptsReturn="True" MaxHeight="120" TextChanged="OnContactEditorChanged" />
+                                        <ComboBox x:Name="ContactSlotPicker" Header="首选卡槽" HorizontalAlignment="Stretch">
+                                            <ComboBoxItem Content="跟随默认" /><ComboBoxItem Content="SIM 1" /><ComboBoxItem Content="SIM 2" />
+                                        </ComboBox>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Grid>
+                <Grid x:Name="PageSettings" Visibility="Collapsed">
+                    <ScrollViewer x:Name="SettingsOverview" VerticalScrollBarVisibility="Auto"
+                                  HorizontalContentAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Spacing="14" HorizontalAlignment="Stretch">
+                            <TextBlock Text="双卡管理" FontSize="20" FontWeight="SemiBold" />
+                            <Grid x:Name="SimCards" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                <Border x:Name="Sim1Card" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
+                                    <Grid RowSpacing="8">
+                                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                        <Grid ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                            <Border Background="{StaticResource Sim1BadgeBrush}" CornerRadius="5" Padding="5,2" VerticalAlignment="Center"><TextBlock Text="SIM 1" FontSize="10" FontWeight="Bold" Foreground="White" /></Border>
+                                            <TextBlock x:Name="Sim1CardCarrier" Grid.Column="1" Text="检测中" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        </Grid>
+                                        <TextBlock x:Name="Sim1CardDetails" Grid.Row="1" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                        <Button x:Name="DefaultSim1Button" Grid.Row="2" Content="默认" Click="OnSetDefaultSim1Click" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinWidth="0" Padding="8,6" CornerRadius="8" />
+                                    </Grid>
+                                </Border>
+                                <Border x:Name="Sim2Card" Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
+                                    <Grid RowSpacing="8">
+                                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                        <Grid ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                            <Border Background="{StaticResource Sim2BadgeBrush}" CornerRadius="5" Padding="5,2" VerticalAlignment="Center"><TextBlock Text="SIM 2" FontSize="10" FontWeight="Bold" Foreground="White" /></Border>
+                                            <TextBlock x:Name="Sim2CardCarrier" Grid.Column="1" Text="未插卡" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        </Grid>
+                                        <TextBlock x:Name="Sim2CardDetails" Grid.Row="1" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                        <Button x:Name="DefaultSim2Button" Grid.Row="2" Content="默认" Click="OnSetDefaultSim2Click" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinWidth="0" Padding="8,6" CornerRadius="8" />
+                                    </Grid>
+                                </Border>
+                            </Grid>
+                            <TextBlock Text="通话" FontSize="20" FontWeight="SemiBold" />
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12" Padding="16">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="4"><TextBlock Text="自动录音" FontSize="16" FontWeight="SemiBold" /><TextBlock Text="接通后自动开始，可随时手动停止" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></StackPanel>
+                                    <ToggleSwitch x:Name="AutoRecordingToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Width="44" VerticalAlignment="Center" Toggled="OnAutoRecordingChanged" AutomationProperties.Name="自动录音" />
                                 </Grid>
                             </Border>
-                        </Grid>
-                    </Border>
-                </Grid>
-
-                <Grid x:Name="PageContacts" Visibility="Collapsed" RowSpacing="10" Background="Transparent">
-                    <Grid.RenderTransform>
-                        <TranslateTransform x:Name="ContactsPageOffset" />
-                    </Grid.RenderTransform>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-                    <Grid ColumnSpacing="10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="联系人" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <TextBox x:Name="ContactSearchBox" Grid.Column="1" PlaceholderText="搜索姓名或号码..." MaxWidth="320" HorizontalAlignment="Stretch" TextChanged="OnContactSearchChanged" CornerRadius="8" />
-                        <Button Grid.Column="2" Click="OnAddContactClick" Style="{StaticResource AccentButtonStyle}" CornerRadius="8">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <FontIcon Glyph="&#xE710;" FontSize="14" />
-                                <TextBlock Text="新建联系人" />
-                            </StackPanel>
-                        </Button>
-                        <Button Grid.Column="3" Click="OnBeginContactBatchClick"
-                                Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="编辑联系人"
-                                ToolTipService.ToolTip="编辑联系人">
-                            <SymbolIcon Symbol="Edit" />
-                        </Button>
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12" Padding="16">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="4"><TextBlock Text="按键音" FontSize="16" FontWeight="SemiBold" /><TextBlock Text="拨号和通话键盘使用标准双音多频声音" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></StackPanel>
+                                    <ToggleSwitch x:Name="DialKeyTonesToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Width="44" VerticalAlignment="Center" Toggled="OnDialKeyTonesChanged" AutomationProperties.Name="按键音" />
+                                </Grid>
+                            </Border>
+                            <TextBlock Text="外观" FontSize="20" FontWeight="SemiBold" />
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12" Padding="16">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="应用主题" FontSize="16" FontWeight="SemiBold" />
+                                    <ComboBox x:Name="AppThemePicker" HorizontalAlignment="Stretch" SelectionChanged="OnAppThemeChanged" AutomationProperties.Name="应用主题">
+                                        <ComboBoxItem Content="跟随系统" /><ComboBoxItem Content="浅色" /><ComboBoxItem Content="深色" />
+                                    </ComboBox>
+                                </StackPanel>
+                            </Border>
+                            <TextBlock Text="隐私" FontSize="20" FontWeight="SemiBold" />
+                            <Button x:Name="BlacklistSettingsButton" Click="OnManageBlacklistClick" HorizontalAlignment="Stretch"
+                                    HorizontalContentAlignment="Stretch" CornerRadius="12" Padding="16"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <SymbolIcon Symbol="BlockContact" VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" Spacing="4"><TextBlock Text="黑名单" FontSize="16" FontWeight="SemiBold" /><TextBlock Text="管理屏蔽的来电和信息" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></StackPanel>
+                                    <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="16" VerticalAlignment="Center" />
+                                </Grid>
+                            </Button>
+                            <TextBlock x:Name="SettingsError" Visibility="Collapsed" FontSize="12" TextWrapping="Wrap" Foreground="{StaticResource CallEndBrush}" AutomationProperties.LiveSetting="Polite" />
+                        </StackPanel>
+                    </ScrollViewer>
+                <Grid x:Name="BlacklistPane" Visibility="Collapsed" RowSpacing="10">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <Grid ColumnSpacing="8" Margin="11,0,11,0">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <Button Click="OnBlacklistBackClick" Style="{StaticResource RecordActionButtonStyle}" AutomationProperties.Name="返回" ToolTipService.ToolTip="返回"><SymbolIcon Symbol="Back" /></Button>
+                        <TextBlock x:Name="BlacklistHeading" Grid.Column="1" Text="黑名单" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Button x:Name="BlacklistAddButton" Grid.Column="2" Click="OnBlacklistAddClick" Style="{StaticResource RecordActionButtonStyle}" AutomationProperties.Name="添加黑名单" ToolTipService.ToolTip="添加黑名单"><SymbolIcon x:Name="BlacklistAddIcon" Symbol="Add" /></Button>
                     </Grid>
-                    <Border Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                            CornerRadius="12" Padding="10">
-                        <Grid>
-                            <ListView x:Name="ContactsList" SelectionMode="None" IsSwipeEnabled="False"
-                                      ScrollViewer.VerticalScrollMode="Disabled" ManipulationMode="None"
-                                      ItemClick="OnContactItemClick" AutomationProperties.Name="联系人">
-                                <ListView.ItemContainerStyle>
-                                    <Style TargetType="ListViewItem">
-                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                        <Setter Property="Padding" Value="0" />
-                                        <Setter Property="Margin" Value="0,0,0,8" />
-                                    </Style>
-                                </ListView.ItemContainerStyle>
-                            </ListView>
-                            <TextBlock x:Name="ContactsEmpty" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                       IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </Grid>
-                    </Border>
+                    <TextBox x:Name="BlacklistSearchBox" Grid.Row="1" Style="{StaticResource RecordSearchStyle}" AutomationProperties.Name="号码或发件人" TextChanged="OnBlacklistSearchChanged" PreviewKeyDown="OnBlacklistKeyDown" />
+                    <ScrollViewer x:Name="BlacklistChipScroll" Grid.Row="2" Visibility="Collapsed" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="BlacklistChips" Orientation="Horizontal" Spacing="4" />
+                    </ScrollViewer>
+                    <Grid x:Name="BlacklistSources" Grid.Row="3" Visibility="Collapsed" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <ToggleButton x:Name="BlacklistCallsTab" Tag="0" Click="OnBlacklistSourceClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" AutomationProperties.Name="通话记录" ToolTipService.ToolTip="通话记录"><SymbolIcon Symbol="Phone" /></ToggleButton>
+                        <ToggleButton x:Name="BlacklistMessagesTab" Grid.Column="1" Tag="1" Click="OnBlacklistSourceClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" AutomationProperties.Name="信息记录" ToolTipService.ToolTip="信息记录"><SymbolIcon Symbol="Message" /></ToggleButton>
+                        <ToggleButton x:Name="BlacklistContactsTab" Grid.Column="2" Tag="2" Click="OnBlacklistSourceClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" AutomationProperties.Name="联系人" ToolTipService.ToolTip="联系人"><SymbolIcon Symbol="Contact" /></ToggleButton>
+                    </Grid>
+                    <ListView x:Name="BlacklistList" Grid.Row="4" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnBlacklistItemClick" ItemContainerStyle="{StaticResource RecordListItemStyle}" AutomationProperties.Name="黑名单" />
+                    <TextBlock x:Name="BlacklistEmpty" Grid.Row="4" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
-
-                <ScrollViewer x:Name="PageSims" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                    <StackPanel Spacing="14" MaxWidth="760" HorizontalAlignment="Stretch">
-                        <Grid ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="双卡管理与基带状态" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            <Button Grid.Column="1" Content="黑名单" Click="OnManageBlacklistClick" CornerRadius="8" />
-                        </Grid>
-
-                        <Grid x:Name="SimCards" ColumnSpacing="14" RowSpacing="14">
-                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-
-                            <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                                    CornerRadius="12" Padding="16">
-                                <StackPanel Spacing="8">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <Border Background="{StaticResource Sim1BadgeBrush}" CornerRadius="6" Padding="8,2">
-                                            <TextBlock Text="SIM 1" FontSize="12" FontWeight="Bold" Foreground="White" />
-                                        </Border>
-                                        <TextBlock x:Name="Sim1CardCarrier" Text="检测中..." FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                    <TextBlock x:Name="Sim1CardDetails" Text="" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                                    <Button Content="设为当前活动卡槽" Click="OnSwitchToSim1Click" CornerRadius="8" />
-                                </StackPanel>
-                            </Border>
-
-                            <Border x:Name="Sim2Card" Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                                    CornerRadius="12" Padding="16">
-                                <StackPanel Spacing="8">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <Border Background="{StaticResource Sim2BadgeBrush}" CornerRadius="6" Padding="8,2">
-                                            <TextBlock Text="SIM 2" FontSize="12" FontWeight="Bold" Foreground="White" />
-                                        </Border>
-                                        <TextBlock x:Name="Sim2CardCarrier" Text="未插卡" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                    <TextBlock x:Name="Sim2CardDetails" Text="" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                                    <Button Content="设为当前活动卡槽" Click="OnSwitchToSim2Click" CornerRadius="8" />
-                                </StackPanel>
-                            </Border>
-                        </Grid>
-                    </StackPanel>
-                </ScrollViewer>
-
+                </Grid>
             </Grid>
         </Grid>
         <Border x:Name="DialerBottomEdge" Grid.Row="2" Height="32" VerticalAlignment="Bottom"
                 Background="Transparent" Visibility="Collapsed" />
+        <InfoBar x:Name="CallRecordingNotice" Grid.Row="2" Canvas.ZIndex="20" Margin="16,0,16,16"
+                 VerticalAlignment="Bottom" IsOpen="False" IsClosable="True">
+            <InfoBar.ActionButton>
+                <Button Content="打开录音文件夹" Click="OnOpenCallRecordingsClick" />
+            </InfoBar.ActionButton>
+        </InfoBar>
     </Grid>
 </Window>
