@@ -3,7 +3,6 @@
 DRIVER_INITIALIZE DriverEntry;
 
 typedef struct {
-    ULONG Active;
     WDFWAITLOCK IpaInitLock;
 } MODEM_DEVICE_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MODEM_DEVICE_CONTEXT, ModemContext);
@@ -306,16 +305,13 @@ static VOID ModemIoControl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, s
 
 static NTSTATUS ModemD0Entry(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous) {
     UNREFERENCED_PARAMETER(previous);
-    MODEM_DEVICE_CONTEXT *ctx = ModemContext(device);
     QcomIpaSetDevice(device);
-    ctx->Active = 1u;
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS ModemD0Exit(WDFDEVICE device, WDF_POWER_DEVICE_STATE target) {
+    UNREFERENCED_PARAMETER(device);
     UNREFERENCED_PARAMETER(target);
-    MODEM_DEVICE_CONTEXT *ctx = ModemContext(device);
-    ctx->Active = 0u;
     NTSTATUS status = QcomIpaStop();
     if (!NT_SUCCESS(status)) return status;
     QcomModemTransportStop();

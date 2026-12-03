@@ -118,19 +118,18 @@ static VkResult create_image(VkDevice handle,void *resource,VkImage vk_image,
    if(result!=VK_SUCCESS){destroy_image(handle,image);return result;}
    *out=image;return VK_SUCCESS;
 }
-static VkResult prepare_image(VkDevice handle,void *first,void *second,uint32_t *selected) {
+static VkResult prepare_image(VkDevice handle,void *const *buffers,uint32_t count,uint32_t *selected) {
    VK_FROM_HANDLE(tu_device, dev, handle);auto ctx=(windows_context *)dev->windows_context;
    auto state=(windows_wsi *)dev->windows_wsi;
-   auto a=(A830_IMAGE *)first;auto b=(A830_IMAGE *)second;
+   if(!buffers || !count)return VK_ERROR_OUT_OF_DATE_KHR;
+   auto first=(A830_IMAGE *)buffers[0];
    EnterCriticalSection(&state->lock);
-   A830_IMAGE current=*a;
+   A830_IMAGE current=*first;
    HRESULT hr=state->context->host.QueryImage(state->context->host.User,&current);
-   if(FAILED(hr) || (current.Address!=a->Address && current.Address!=b->Address)) {
-      LeaveCriticalSection(&state->lock);return VK_ERROR_OUT_OF_DATE_KHR;
-   }
-   *selected=current.Address==a->Address?0:1;
-   /* DXGI queued the next buffer's reuse dependencies on its native context.
-      Put the wait after application rendering, immediately before the transfer. */
+   uint32_t match=count;
+   if(SUCCEEDED(hr))for(uint32_t i=0;i<count;i++)if(((A830_IMAGE *)buffers[i])->Address==current.Address){match=i;break;}
+   if(match==count){LeaveCriticalSection(&state->lock);return VK_ERROR_OUT_OF_DATE_KHR;}
+   *selected=match;
    state->immediate->Flush();
    NTSTATUS status=fence_signal(state->context,state->present_available,++state->available_serial);
    if(status>=0) {
@@ -148,19 +147,21 @@ static void finish_present(VkDevice handle) {
    VK_FROM_HANDLE(tu_device, dev, handle);auto state=(windows_wsi *)dev->windows_wsi;
    LeaveCriticalSection(&state->lock);
 }
-static VkResult present_image(VkDevice handle,VkFence ready) {
-   VK_FROM_HANDLE(tu_device, dev, handle);auto ctx=(windows_context *)dev->windows_context;
+static VkResult signal_present(tu_device *dev) {
+   auto ctx=(windows_context *)dev->windows_context;
    auto state=(windows_wsi *)dev->windows_wsi;
-   VK_FROM_HANDLE(vk_fence, fence, ready);
-   VkResult result=vk_device_flush(&dev->vk);
-   if(result==VK_SUCCESS)result=vk_sync_wait(&dev->vk,vk_fence_get_active_sync(fence),0,VK_SYNC_WAIT_PENDING,UINT64_MAX);
-   if(result!=VK_SUCCESS)return result;
    AcquireSRWLockExclusive(&ctx->submit_lock);
    NTSTATUS status=fence_signal(ctx,state->ready,++state->ready_serial);
    ReleaseSRWLockExclusive(&ctx->submit_lock);
    if(status>=0)status=fence_wait(state->context,state->present_ready,state->ready_serial);
-   return status>=0 && SUCCEEDED(state->device->GetDeviceRemovedReason())?
-      VK_SUCCESS:vk_device_set_lost(&dev->vk,nullptr);
+   return status>=0?VK_SUCCESS:vk_device_set_lost(&dev->vk,nullptr);
+}
+static VkResult present_image(VkDevice handle,VkFence ready) {
+   VK_FROM_HANDLE(tu_device, dev, handle);
+   VK_FROM_HANDLE(vk_fence, fence, ready);
+   VkResult result=vk_device_flush(&dev->vk);
+   if(result==VK_SUCCESS)result=vk_sync_wait(&dev->vk,vk_fence_get_active_sync(fence),0,VK_SYNC_WAIT_PENDING,UINT64_MAX);
+   return result==VK_SUCCESS?signal_present(dev):result;
 }
 void tu_windows_wsi_init(wsi_device *wsi) {
    wsi->win32.get_d3d11_device=get_device;
@@ -227,26 +228,18 @@ static VkResult WINAPI composition_open_image(VkDevice handle,void *swapchain,un
    if(result!=VK_SUCCESS)composition_close_image(handle,out);
    return result;
 }
+static VkResult WINAPI composition_prepare(VkDevice handle,void *first,void *second,uint32_t *selected) {
+   void *buffers[2]={first,second};
+   return prepare_image(handle,buffers,2,selected);
+}
 static VkResult WINAPI composition_ready(VkDevice handle) {
    VK_FROM_HANDLE(tu_device,dev,handle);
-   auto ctx=(windows_context *)dev->windows_context;
-   auto state=(windows_wsi *)dev->windows_wsi;
-   /* The caller drains the D3D12 submission worker, then holds its Vulkan
-    * queue lock. Order the native present behind the GPU copy, without a
-    * CPU wait for pixel data or GPU completion.
-    */
    VkResult result=vk_device_flush(&dev->vk);
-   if(result!=VK_SUCCESS)return result;
-   AcquireSRWLockExclusive(&ctx->submit_lock);
-   NTSTATUS status=fence_signal(ctx,state->ready,++state->ready_serial);
-   ReleaseSRWLockExclusive(&ctx->submit_lock);
-   if(status>=0)status=fence_wait(state->context,state->present_ready,state->ready_serial);
-   return status>=0 && SUCCEEDED(state->device->GetDeviceRemovedReason())?
-      VK_SUCCESS:vk_device_set_lost(&dev->vk,nullptr);
+   return result==VK_SUCCESS?signal_present(dev):result;
 }
 const void *VKAPI_CALL tu_windows_get_composition_api() {
    static const A830_COMPOSITION_API api={A830_COMPOSITION_VERSION,sizeof(A830_COMPOSITION_API),
-      composition_create,composition_open_image,composition_close_image,prepare_image,
+      composition_create,composition_open_image,composition_close_image,composition_prepare,
       composition_ready,finish_present};
    return &api;
 }

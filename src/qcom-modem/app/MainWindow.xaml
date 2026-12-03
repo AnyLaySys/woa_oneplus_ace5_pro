@@ -147,14 +147,14 @@
                                 <Button Visibility="{x:Bind AvatarVisibility}" Tag="{x:Bind}" Click="OnRecordAvatarClick"
                                         Style="{StaticResource AvatarButtonStyle}" IsHitTestVisible="{x:Bind CanPickAvatar}"
                                         IsTabStop="{x:Bind CanPickAvatar}" AutomationProperties.Name="{x:Bind AvatarLabel}"
-                                        AutomationProperties.HelpText="{x:Bind UnreadHelpText}" ToolTipService.ToolTip="更换头像">
+                                        AutomationProperties.HelpText="{x:Bind UnreadHelpText, Mode=OneWay}" ToolTipService.ToolTip="更换头像">
                                     <Border Width="40" Height="40" CornerRadius="20" local:PeerAvatar.Spec="{x:Bind Avatar}" />
                                 </Button>
-                                <Grid Visibility="{x:Bind UnreadVisibility}" Width="20" Height="20"
+                                <Grid Visibility="{x:Bind UnreadVisibility, Mode=OneWay}" Width="20" Height="20"
                                       HorizontalAlignment="Right" VerticalAlignment="Top" IsHitTestVisible="False">
                                     <Ellipse Style="{StaticResource AvatarBadgeStyle}" />
                                     <Viewbox StretchDirection="DownOnly" Margin="2.5,0" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <TextBlock Text="{x:Bind UnreadText}" FontSize="10" FontWeight="Bold" Foreground="White"
+                                        <TextBlock Text="{x:Bind UnreadText, Mode=OneWay}" FontSize="10" FontWeight="Bold" Foreground="White"
                                                    TextAlignment="Center" TextLineBounds="Tight" IsTextScaleFactorEnabled="False" />
                                     </Viewbox>
                                 </Grid>
@@ -343,9 +343,6 @@
                     <RectangleGeometry x:Name="PageViewportClip" />
                 </Grid.Clip>
                 <Grid x:Name="PageCalls" Background="Transparent" SizeChanged="OnCallPageSizeChanged">
-                    <Grid.RenderTransform>
-                        <TranslateTransform x:Name="CallsPageOffset" />
-                    </Grid.RenderTransform>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" />
                         <RowDefinition Height="0" />
@@ -831,10 +828,43 @@
                                     <SymbolIcon Symbol="Edit" />
                                 </Button>
                             </Grid>
-                            <ScrollViewer x:Name="MessagesScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                                          HorizontalContentAlignment="Stretch">
-                                <StackPanel x:Name="MessagesPanel" Spacing="10" Padding="0,6" />
-                            </ScrollViewer>
+                            <ListView x:Name="MessagesList" Grid.Row="1" SelectionMode="None" IsItemClickEnabled="False"
+                                      ShowsScrollingPlaceholders="False" Padding="0,6"
+                                      ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                      ContainerContentChanging="OnMessageContainerContentChanging"
+                                      AutomationProperties.Name="信息内容">
+                                <ListView.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <ItemsStackPanel ItemsUpdatingScrollMode="KeepLastItemInView" />
+                                    </ItemsPanelTemplate>
+                                </ListView.ItemsPanel>
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem">
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                        <Setter Property="Padding" Value="0" />
+                                        <Setter Property="Margin" Value="0,0,0,10" />
+                                        <Setter Property="MinHeight" Value="0" />
+                                        <Setter Property="IsTabStop" Value="False" />
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListViewItem">
+                                                    <ContentPresenter Margin="{TemplateBinding Padding}"
+                                                                      HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                                <ListView.ItemContainerTransitions>
+                                    <TransitionCollection />
+                                </ListView.ItemContainerTransitions>
+                                <ListView.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border HorizontalAlignment="Stretch" />
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
                             <StackPanel x:Name="SmsComposerPanel" Grid.Row="2" Spacing="6">
                                 <TextBlock x:Name="SmsComposerFeedback" Visibility="Collapsed" FontSize="12" TextWrapping="Wrap"
                                            Foreground="{StaticResource CallEndBrush}" AutomationProperties.LiveSetting="Polite" />
@@ -874,7 +904,6 @@
                     </Border>
                 </Grid>
                 <Grid x:Name="PageContacts" Visibility="Collapsed" Background="Transparent">
-                    <Grid.RenderTransform><TranslateTransform x:Name="ContactsPageOffset" /></Grid.RenderTransform>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                     <Border x:Name="ContactListPane" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12">

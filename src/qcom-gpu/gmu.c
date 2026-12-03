@@ -166,7 +166,8 @@ static NTSTATUS Configure(GPU *g) {
         g->PerfKhz[index]=opp->Khz;g->PerfBw[index]=opp->Bandwidth;
         if(opp->Acd){acd[2]|=1u<<index;acd[5+acd[4]++]=opp->Acd;}
     }
-    g->MaxKhz=g->FixedKhz=g->DownSamples=g->CoolingBand=g->SweetBand=0;
+    g->MaxKhz=g->FixedKhz=g->DownSamples=0;
+    g->ThermalLimit=g->PerfCount-1;g->ThermalAt=0;
     g->TemperatureAverage=MINLONG;
     perf[3]=g->PerfCount;ULONG at=5+g->PerfCount*3;
     perf[at++]=2;perf[at++]=2;perf[at++]=0;perf[at++]=0;perf[at++]=cx;perf[at++]=500000;
@@ -212,16 +213,21 @@ static VOID GovernLocked(GPU *g) {
     g->PerfLast=now;g->BusyLast=busy;
     ULONG utilization=delta>=ticks?100:(ULONG)(delta*100/ticks);
     LONG temperature=GpuTemperature(g);
-    if(temperature!=MINLONG) {
-        g->CoolingBand=DvfsCoolingBand(g->CoolingBand,temperature);
-        g->TemperatureAverage=DvfsTemperatureAverage(g->TemperatureAverage,temperature);
-        g->SweetBand=DvfsSustainableBand(g->SweetBand,g->TemperatureAverage/8);
-    }
     ULONG maximum=g->PerfCount-1;
     if(g->MaxKhz)while(maximum>1 && g->PerfKhz[maximum]>g->MaxKhz)maximum--;
-    ULONG limit=GpuCoolingKhz(g->CoolingBand);
-    if(limit)while(maximum>1 && g->PerfKhz[maximum]>limit)maximum--;
     if(temperature==MINLONG)maximum=1;
+    else {
+        g->TemperatureAverage=DvfsTemperatureAverage(g->TemperatureAverage,temperature);
+        LONG avg=g->TemperatureAverage/8;
+        if(!g->ThermalLimit || g->ThermalLimit>maximum)g->ThermalLimit=maximum;
+        if(temperature>=1110){g->ThermalLimit=1;g->ThermalAt=now;}
+        else if(avg>=1050 || temperature>=1060) {
+            if(g->ThermalLimit>1 && (!g->ThermalAt || now-g->ThermalAt>=2700000ULL)){g->ThermalLimit--;g->ThermalAt=now;}
+        } else if(avg<=1010 && temperature<=1020) {
+            if(g->ThermalLimit<maximum && (!g->ThermalAt || now-g->ThermalAt>=5400000ULL)){g->ThermalLimit++;g->ThermalAt=now;}
+        }
+        maximum=g->ThermalLimit;
+    }
     KIRQL old;KeAcquireSpinLock(&g->RingLock,&old);
     ULONGLONG completed=g->Memory.Cpu?*(volatile ULONGLONG *)g->Memory.Cpu:0;
     BOOLEAN pending=g->Submitted>completed;
@@ -233,13 +239,8 @@ static VOID GovernLocked(GPU *g) {
     BOOLEAN slow=pending && g->PendingSince && now-g->PendingSince>=DVFS_SAMPLE_100NS;
     if(utilization>=63 || slow)g->RaisedAt=now;
     BOOLEAN hold=DvfsHold(now,g->RaisedAt,pending,lastSubmit);
-    ULONG target;
-    if(g->FixedKhz)target=GpuChooseLevel(g->PerfKhz,maximum,g->FixedKhz);
-    else {
-        ULONG sweet=GpuChooseLevel(g->PerfKhz,maximum,GpuSustainableKhz(g->SweetBand));
-        if(slow && !g->SweetBand && sweet<maximum)++sweet;
-        target=GpuResponsiveDemand(g->PerfKhz,g->PerfIndex,utilization,maximum,sweet,slow,hold);
-    }
+    ULONG target=g->FixedKhz?GpuChooseLevel(g->PerfKhz,maximum,g->FixedKhz):
+        GpuResponsiveDemand(g->PerfKhz,g->PerfIndex,utilization,maximum,slow,hold);
     target=DvfsDelayDown(target,g->PerfIndex,utilization,maximum,&g->DownSamples);
     if(target!=g->PerfIndex) {
         ULONG previous=g->PerfIndex;

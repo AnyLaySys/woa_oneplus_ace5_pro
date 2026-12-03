@@ -219,3 +219,19 @@ NTSTATUS GpuPower(GPU *g,BOOLEAN enable) {
     GpuSmc(registers);
     return registers[0] || registers[1]?STATUS_DEVICE_HARDWARE_ERROR:STATUS_SUCCESS;
 }
+BOOLEAN GpuLlc(GPU *g,BOOLEAN enable) {
+    static const ULONG slices[]={9,11};
+    if(!g->LlcBcast || !g->LlcBcastAnd){g->LlcMask=0;return FALSE;}
+    for(ULONG i=0;i<RTL_NUMBER_OF(slices);i++) {
+        ULONG base=slices[i]*0x1000u,st=base+4u,bit=1u<<i;
+        if(enable?(GpuRead(g->LlcBcastAnd,st)&1u):!(g->LlcMask&bit))continue;
+        ULONG op=enable?2u:4u;
+        GpuWrite(g->LlcBcast,base,op|1u);GpuWrite(g->LlcBcast,base,op);
+        NTSTATUS s=GpuPoll(g->LlcBcastAnd,st,0x10u,0x10u,1000);
+        if(NT_SUCCESS(s))s=GpuPoll(g->LlcBcast,st,enable?2u:1u,0,1000);
+        GpuWrite(g->LlcBcast,base+8u,1u);
+        if(enable && NT_SUCCESS(s))g->LlcMask|=bit;
+    }
+    if(!enable){g->LlcMask=0;return FALSE;}
+    return (GpuRead(g->LlcBcastAnd,slices[0]*0x1000u+4u)&1u)!=0;
+}

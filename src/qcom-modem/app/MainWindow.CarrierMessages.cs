@@ -1,22 +1,21 @@
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
-using Modem.Core.Models;
 using Modem.Core.Sms;
 using Windows.Foundation;
 using Windows.System;
 namespace Modem.App;
 public sealed partial class MainWindow
 {
-    private FrameworkElement CreateCarrierMessage(SmsMessageRecord message, SmsCarrierCard card)
+    private FrameworkElement CreateCarrierMessage(MessageItem item, SmsCarrierCard card)
     {
+        var message = item.Message;
         var detailStyle = (Style)RootGrid.Resources["CarrierDetailStyle"];
         var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         title.Children.Add(new FontIcon
         {
-            Glyph = "\uE8C7", FontSize = 16, Style = (Style)RootGrid.Resources["CarrierIconStyle"]
+            Glyph = "\xE8C7", FontSize = 16, Style = (Style)RootGrid.Resources["CarrierIconStyle"]
         });
         title.Children.Add(new TextBlock { Text = card.Title, Style = (Style)RootGrid.Resources["RecordTitleStyle"] });
         var highlight = new StackPanel { Spacing = 2 };
@@ -35,25 +34,27 @@ public sealed partial class MainWindow
             action.Click += async (_, _) => await Launcher.LaunchUriAsync(uri);
             summary.Children.Add(action);
         }
-        var original = CreateMessageBody(message);
-        var body = new Border { Child = summary };
+        FrameworkElement? original = item.ShowOriginal ? CreateMessageBody(message, item.Query) : null;
+        var body = new Border { Child = item.ShowOriginal ? original : summary };
         var toggle = new HyperlinkButton
         {
-            Content = "原文",
+            Content = item.ShowOriginal ? "卡片" : "原文",
             HorizontalAlignment = HorizontalAlignment.Left,
             Padding = new Thickness(0, 4, 0, 4),
         };
         toggle.Click += (_, _) =>
         {
             bool showOriginal = body.Child == summary;
-            SwitchCardContent(body, showOriginal ? original : summary);
+            item.ShowOriginal = showOriginal;
+            if (showOriginal) original ??= CreateMessageBody(message, item.Query);
+            SwitchCardContent(body, showOriginal ? original! : summary);
             toggle.Content = showOriginal ? "卡片" : "原文";
         };
         var panel = new StackPanel { Spacing = 6 };
         panel.Children.Add(body);
         panel.Children.Add(toggle);
         panel.Children.Add(CreateMessageFooter(message));
-        return CreateMessageSurface(message, panel, card: true);
+        return CreateMessageSurface(message, panel, card: true, item.Query);
     }
     private static Button CreateMessageCardAction(string label) => new()
     {
@@ -76,7 +77,7 @@ public sealed partial class MainWindow
         double height = content.DesiredSize.Height + padding.Top + padding.Bottom + border.Top + border.Bottom;
         var animation = new Storyboard();
         AddMotion(animation, bubble, nameof(FrameworkElement.Height), current, height, 210, layout: true);
-        PlayElementAnimation(bubble, animation);
+        PlayElementAnimation(bubble, animation, () => bubble.Height = double.NaN);
         AnimateEntrance(content, y: 4);
     }
     private static Grid CreateCarrierDetails(IReadOnlyList<SmsCarrierCard.Detail> details, Style detailStyle)

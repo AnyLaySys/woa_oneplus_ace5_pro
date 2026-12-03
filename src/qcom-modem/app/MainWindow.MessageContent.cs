@@ -9,8 +9,16 @@ using Modem.Core.Sms;
 namespace Modem.App;
 public sealed partial class MainWindow
 {
-    private FrameworkElement CreateMessage(SmsMessageRecord message, IReadOnlyList<string> codes, string label)
+    private static readonly SolidColorBrush MessageWhiteBrush = new(Colors.White);
+    private FrameworkElement CreateMessageView(MessageItem item) =>
+        item.CarrierCard is { } carrierCard
+            ? CreateCarrierMessage(item, carrierCard)
+            : CreateMessage(item);
+    private FrameworkElement CreateMessage(MessageItem item)
     {
+        var message = item.Message;
+        var codes = item.Codes;
+        string label = item.CodeLabel;
         bool card = codes.Count > 0;
         var panel = new StackPanel { Spacing = card ? 8 : 4 };
         if (card)
@@ -30,13 +38,13 @@ public sealed partial class MainWindow
                 panel.Children.Add(CreateCodeCopyButton(code, label));
             }
         }
-        panel.Children.Add(CreateMessageBody(message));
+        panel.Children.Add(CreateMessageBody(message, item.Query));
         panel.Children.Add(CreateMessageFooter(message));
-        return CreateMessageSurface(message, panel, card);
+        return CreateMessageSurface(message, panel, card, item.Query);
     }
-    private FrameworkElement CreateMessageSurface(SmsMessageRecord message, FrameworkElement content, bool card)
+    private FrameworkElement CreateMessageSurface(SmsMessageRecord message, FrameworkElement content, bool card, string query)
     {
-        HighlightText(content, _composingSms ? "" : SmsSearchBox.Text);
+        if (!string.IsNullOrWhiteSpace(query)) HighlightText(content, query);
         var resources = Application.Current.Resources;
         var bubble = new Border
         {
@@ -55,7 +63,7 @@ public sealed partial class MainWindow
         row.Children.Add(bubble);
         return row;
     }
-    private TextBlock CreateMessageBody(SmsMessageRecord message)
+    private TextBlock CreateMessageBody(SmsMessageRecord message, string query)
     {
         var body = new TextBlock
         {
@@ -63,20 +71,20 @@ public sealed partial class MainWindow
             TextWrapping = TextWrapping.Wrap,
             IsTextSelectionEnabled = true,
         };
-        if (message.IsOutgoing) body.Foreground = new SolidColorBrush(Colors.White);
+        if (message.IsOutgoing) body.Foreground = MessageWhiteBrush;
         int offset = 0;
         foreach (var link in SmsWebLinks.Find(message.Body))
         {
             if (link.Start > offset) body.Inlines.Add(new Run { Text = message.Body[offset..link.Start] });
             offset = link.Start + link.Length;
             var hyperlink = new Hyperlink { NavigateUri = link.Target, FontWeight = FontWeights.SemiBold };
-            if (message.IsOutgoing) hyperlink.Foreground = body.Foreground;
+            if (message.IsOutgoing) hyperlink.Foreground = MessageWhiteBrush;
             hyperlink.Inlines.Add(new Run { Text = message.Body[link.Start..offset] });
             body.Inlines.Add(hyperlink);
         }
         if (offset == 0) body.Text = message.Body;
         else if (offset < message.Body.Length) body.Inlines.Add(new Run { Text = message.Body[offset..] });
-        SearchHighlight.Apply(body, _composingSms ? "" : SmsSearchBox.Text);
+        if (!string.IsNullOrWhiteSpace(query)) SearchHighlight.Apply(body, query);
         return body;
     }
     private Grid CreateMessageFooter(SmsMessageRecord message)
@@ -102,7 +110,7 @@ public sealed partial class MainWindow
             Text = RecordTime.Format(message.CreatedAt),
             Style = sim.Style,
         };
-        if (message.IsOutgoing) sim.Foreground = time.Foreground = new SolidColorBrush(Colors.White);
+        if (message.IsOutgoing) sim.Foreground = time.Foreground = MessageWhiteBrush;
         footer.Children.Add(sim);
         Grid.SetColumn(time, 1);
         footer.Children.Add(time);

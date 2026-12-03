@@ -36,7 +36,7 @@ static __inline BOOLEAN A830GpuPte(const DXGK_PTE *p,ULONG level,ULONGLONG physi
     if(level) {
         *out=physical|3|(p->ReadOnly?0x4000000000000000ULL:0)|(p->NoExecute?0x1800000000000000ULL:0);
     } else {
-        *out=physical|0xE43ULL|(p->CacheCoherent?4ULL:0)|(p->ReadOnly?0x80ULL:0)|
+        *out=physical|(p->CacheCoherent?0xF47ULL:0xE43ULL)|(p->ReadOnly?0x80ULL:0)|
             (p->NoExecute?0x60000000000000ULL:0);
     }
     return TRUE;

@@ -977,6 +977,37 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         if(NT_SUCCESS(status))bytes=sizeof(*state);
         c->Diag.Status=status;goto done;
     }
+    if(code==CTL_CODE(FILE_DEVICE_UNKNOWN,0x995,METHOD_BUFFERED,FILE_READ_ACCESS|FILE_WRITE_ACCESS)) {
+        ULONG *out;
+        if(input||output!=64*sizeof(ULONG)||c->StreamFile||c->Powered||c->DmaActive||c->RxActive||c->IspFdOwned||
+           c->ScmPending||c->CdmPending||c->TbuPending||c->CrmPending){status=STATUS_INVALID_DEVICE_STATE;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,64*sizeof(ULONG),(PVOID *)&out,NULL);
+        if(!NT_SUCCESS(status))goto done;
+        RtlZeroMemory(out,64*sizeof(ULONG));
+        c->ProbeLimit=0;c->PipelineLimit=1;
+        status=CamPowerOn(c);
+        if(NT_SUCCESS(status))status=CamBusOn(c);
+        if(NT_SUCCESS(status))status=CamEnsureStaticQos(c);
+        if(NT_SUCCESS(status)) {
+            const ULONG nocOff[]={
+                0x4008,0x4020,0x4024,0x4e08,
+                0x4088,0x40a0,0x40a4,0x4e88,
+                0x4108,0x4120,0x4124,0x4f08,
+                0x4188,0x41a0,0x41a4,0x4f88,
+                0x5408,0x240,0x248,0x280,0x288,0x290,0x4790,0x4798,0x47a0
+            };
+            for(ULONG i=0;i<RTL_NUMBER_OF(nocOff);i++)out[i]=CamRead(c->Base[CamNoc],nocOff[i]);
+            out[25]=CamRead(c->Base[CamCpas],0x1c);
+            out[26]=CamRead(c->Base[CamCpas],0xdc);
+            PHYSICAL_ADDRESS pa;pa.QuadPart=0x017d0000ULL;
+            PUCHAR mdp=MmMapIoSpaceEx(pa,0x1000,PAGE_READWRITE|PAGE_NOCACHE);
+            if(mdp){out[27]=CamRead(mdp,0);out[28]=CamRead(mdp,0xc00);out[29]=CamRead(mdp,0xc08);MmUnmapIoSpace(mdp,0x1000);}
+        }
+        out[61]=(ULONG)status;
+        NTSTATUS stopped=CamCaptureStop(c);out[62]=(ULONG)stopped;
+        NTSTATUS off=NT_SUCCESS(stopped)?CamPowerOff(c):STATUS_DEVICE_BUSY;out[63]=(ULONG)off;
+        c->PipelineLimit=0;bytes=64*sizeof(ULONG);status=STATUS_SUCCESS;goto done;
+    }
     if(code==QCAM_JPEG_DMA_CONTROL) {
         QCAM_JPEG_DMA_CONTROL_STATE *state;
         if(c->Powered||c->BusOn||c->StreamFile||c->IspStreamFile||c->DmaActive||c->RxActive||c->IspFdOwned||

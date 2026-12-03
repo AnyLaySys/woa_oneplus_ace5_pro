@@ -68,11 +68,4 @@ public sealed partial class MainWindow
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
             HighlightText(VisualTreeHelper.GetChild(root, i), query);
     }
-    private static bool HasSearchHighlight(DependencyObject root)
-    {
-        if (root is TextBlock text && text.TextHighlighters.Count > 0) return true;
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-            if (HasSearchHighlight(VisualTreeHelper.GetChild(root, i))) return true;
-        return false;
-    }
 }

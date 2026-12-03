@@ -157,6 +157,7 @@ static NTSTATUS Core(GPU *g) {
     if(!NT_SUCCESS(status))return status;
     g->Stage=6;
     Pipe(g,0);Gw(g,REG_A6XX_GBIF_HALT,0);Gw(g,REG_A8XX_RBBM_GBIF_HALT,0);
+    if((g->Llc=GpuLlc(g,TRUE))!=FALSE){Gw(g,REG_A6XX_GBIF_SCACHE_CNTL1,0x09249249u);Gw(g,REG_A6XX_GBIF_SCACHE_CNTL0,0x02492500u);}
     Gw(g,REG_A6XX_RBBM_SECVID_TSB_CNTL,0);Gw64(g,REG_A6XX_RBBM_SECVID_TSB_TRUSTED_BASE,0);Gw(g,REG_A6XX_RBBM_SECVID_TSB_TRUSTED_SIZE,0);
     Gw(g,REG_A8XX_RBBM_PERFCTR_GPU_BUSY_MASKED,MAXULONG);
     for(ULONG i=0;i<RTL_NUMBER_OF(GpuRegisters);i++)for(ULONG p=0;p<3;p++)if(GpuRegisters[i].Pipes&(1u<<p)) {
@@ -231,6 +232,7 @@ static VOID StopLocked(GPU *g) {
         Gw(g,REG_A6XX_GBIF_HALT,0);
     }
     if(g->Powered && g->Stage>=3)GpuGmuStop(g);
+    g->Llc=GpuLlc(g,FALSE);
     BOOLEAN powered=g->Powered;g->Powered=FALSE;KeMemoryBarrier();
     if(g->Synchronize)g->Synchronize(g->Host);
     if(powered)GpuMmuStop(g);

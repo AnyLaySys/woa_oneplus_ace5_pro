@@ -506,16 +506,6 @@ static NTSTATUS Io(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG i
             KeMemoryBarrier();*(PULONGLONG)out=*(volatile ULONGLONG *)(bo->Cpu+(SIZE_T)(address-bo->Address));
             bytes=sizeof(ULONGLONG);status=STATUS_SUCCESS;break;
         }
-    } else if(code==GPU_IOCTL_CACHE && inLength==sizeof(GPU_CACHE)) {
-        GPU_CACHE range=*(GPU_CACHE *)in;
-        if(!range.Handle || range.Handle>RTL_NUMBER_OF(c->Buffers) || range.Readback>1 || c->Deferred.Buffers[range.Handle-1])return STATUS_INVALID_PARAMETER;
-        GPU_BO *bo=c->Buffers+range.Handle-1;
-        if(!bo->Mdl || !bo->Cached || !range.Size || range.Offset>=bo->Size || range.Size>bo->Size-range.Offset)return STATUS_INVALID_PARAMETER;
-        PVOID virtualAddress=(PVOID)((ULONG_PTR)MmGetMdlVirtualAddress(bo->Mdl)+range.Offset);
-        PMDL mdl=IoAllocateMdl(virtualAddress,range.Size,FALSE,FALSE,NULL);
-        if(!mdl)return STATUS_INSUFFICIENT_RESOURCES;
-        IoBuildPartialMdl(bo->Mdl,mdl,virtualAddress,range.Size);
-        KeFlushIoBuffers(mdl,range.Readback!=0,TRUE);IoFreeMdl(mdl);status=STATUS_SUCCESS;
     } else if(code==GPU_IOCTL_FREE && inLength==sizeof(ULONG)) {
         ULONG id=*(PULONG)in;
         if(id && id<=RTL_NUMBER_OF(c->Buffers) && c->Buffers[id-1].Mdl && !c->Deferred.Buffers[id-1]) {

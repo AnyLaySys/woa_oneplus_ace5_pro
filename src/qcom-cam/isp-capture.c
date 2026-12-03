@@ -305,6 +305,18 @@ NTSTATUS CamIspFdStart(CAM *c) {
     CamWrite(t,0x808,0x7ffffff);
     CAM_ISP_NV12_OUTPUT layout;ULONG displacement;
     if(!CamIspFdFrameLayout(&layout,state,0,&displacement))return STATUS_INVALID_PARAMETER;
+    if(c->IspFdNativeDma&&c->FrameTables&&c->FrameDomain) {
+        CamWrite(t,0x140c,(480u<<16)|256u);CamWrite(t,0x1414,512u);CamWrite(t,0x1408,(512u*480u)>>8);
+        CamWrite(t,0x150c,(240u<<16)|256u);CamWrite(t,0x1514,512u);CamWrite(t,0x1508,(512u*240u)>>8);
+        layout.ImageAddress[0]=CamDmaImageAddress(c->FrameAddress.QuadPart);
+        layout.ImageAddress[1]=CamDmaImageAddress(c->FrameAddress.QuadPart+512u*480u);
+        for(ULONG p=0;p<QCAM_ARENA_BYTES/4096;p++)((PULONGLONG)c->FrameTables)[(p/512+2)*512+(p&511)]=0;
+        PMDL tm=IoAllocateMdl(c->FrameTables,CAM_FRAME_MAP_TABLE_BYTES,FALSE,FALSE,NULL);
+        if(!tm)return STATUS_INSUFFICIENT_RESOURCES;
+        MmBuildMdlForNonPagedPool(tm);KeFlushIoBuffers(tm,FALSE,TRUE);IoFreeMdl(tm);KeMemoryBarrier();
+        NTSTATUS synced=QcomSmmuDomain('FMAC',c->FrameDomain,QCOM_SMMU_SYNC,0);
+        if(!NT_SUCCESS(synced))return synced;
+    }
     c->DmaActive=TRUE;state->Stage|=8;
     state->StartSof=CamRead64(s,0x6a8);state->StartEof=CamRead64(s,0x6b8);
     state->DrainStatus=state->RestoreStatus=state->StopStatus=state->ResetStatus=(ULONG)STATUS_PENDING;
@@ -373,7 +385,8 @@ VOID CamIspFdFaultSnapshot(CAM *c) {
 static VOID FdPollNoc(CAM *c,ULONG location) {
     QCAM_ISP_FD_STATE *state=c->IspFd;
     if(!state->NocLoggerOwned||state->NocFirstFaultLocation)return;
-    if(CamRead(c->Base[CamNoc],0x10)) {
+    if(CamRead(c->Base[CamNoc],0x10)||
+       (c->IspFdNativeDma&&c->FrameMapBank<16&&CamSmmuFault(CamRead(c->Base[CamSmmu],0x80000+c->FrameMapBank*4096+0x58)))) {
         if(c->IspFdNativeDma&&c->FrameMapped&&c->FrameContextOwned&&c->FrameDomain&&c->IspFdOwned&&c->DmaActive&&c->Powered&&c->BusOn)
             CamDmaFaultRead(c->Base[CamSmmu],c->Base[CamNoc],&c->AndroidDmaFault,c->FrameMapBank,c->Trace.SmmuState[3],state->NocPollCount,location,state->DiscardSofCount);
         state->NocFirstFaultPoll=state->NocPollCount;

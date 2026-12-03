@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using Microsoft.UI.Xaml;
 using Modem.Core.Models;
+using Modem.Core.Sms;
 using Modem.Core.Storage;
 namespace Modem.App;
 internal abstract class RecordItem(object entry, object key, bool selecting, bool selected, AvatarSpec avatar, string peerNumber, long contactId, string displayLabel) : INotifyPropertyChanged
@@ -9,6 +10,7 @@ internal abstract class RecordItem(object entry, object key, bool selecting, boo
     private bool _selected = selected;
     protected bool Selecting { get; } = selecting;
     public event PropertyChangedEventHandler? PropertyChanged;
+    protected void NotifyPropertyChanged(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     public object Entry { get; } = entry;
     public object Key { get; } = key;
     public AvatarSpec Avatar { get; } = avatar;
@@ -21,7 +23,7 @@ internal abstract class RecordItem(object entry, object key, bool selecting, boo
         {
             if (_selected == value) return;
             _selected = value;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
+            NotifyPropertyChanged(nameof(IsSelected));
         }
     }
     public Visibility CheckVisibility => Selecting ? Visibility.Visible : Visibility.Collapsed;
@@ -86,6 +88,38 @@ internal sealed class ConversationItem(ConversationSummary conversation, bool se
     public Visibility UnreadVisibility => !Selecting && !recipient && Conversation.UnreadCount > 0 ? Visibility.Visible : Visibility.Collapsed;
     public string UnreadText => Conversation.UnreadCount > 99 ? "99+" : Conversation.UnreadCount.ToString(CultureInfo.CurrentCulture);
     public string UnreadHelpText => !recipient && Conversation.UnreadCount > 0 ? $"{Conversation.UnreadCount} 条未读信息" : "";
+    public void ClearUnread()
+    {
+        if (Conversation.UnreadCount == 0) return;
+        Conversation.UnreadCount = 0;
+        NotifyPropertyChanged(nameof(UnreadVisibility));
+        NotifyPropertyChanged(nameof(UnreadText));
+        NotifyPropertyChanged(nameof(UnreadHelpText));
+    }
+}
+internal sealed class MessageItem(SmsMessageRecord message, string query, bool animate = false)
+{
+    private bool _parsed;
+    private IReadOnlyList<string> _codes = [];
+    private string _codeLabel = "";
+    private SmsCarrierCard? _carrierCard;
+    public SmsMessageRecord Message { get; } = message;
+    public string Query { get; } = query;
+    public bool Animate { get; set; } = animate;
+    public bool ShowOriginal { get; set; }
+    public IReadOnlyList<string> Codes { get { EnsureParsed(); return _codes; } }
+    public string CodeLabel { get { EnsureParsed(); return _codeLabel; } }
+    public SmsCarrierCard? CarrierCard { get { EnsureParsed(); return _carrierCard; } }
+    private void EnsureParsed()
+    {
+        if (_parsed) return;
+        _parsed = true;
+        if (Message.IsOutgoing || Message.DeliveryStatus == "receiving") return;
+        var codes = SmsPickupCode.Find(Message.Body);
+        if (codes.Count > 0) { _codes = codes; _codeLabel = "取件码"; return; }
+        if (SmsVerificationCode.Find(Message.Body) is { } verification) { _codes = [verification]; _codeLabel = "验证码"; return; }
+        _carrierCard = SmsCarrierCard.Parse(Message.PeerNumber, Message.Body);
+    }
 }
 internal sealed class ContactItem(ContactEntry contact, bool selecting, bool selected, AvatarSpec avatar, string query = "")
     : RecordItem(contact, contact.Id, selecting, selected, avatar, contact.PhoneNumber, contact.Id, contact.Name)

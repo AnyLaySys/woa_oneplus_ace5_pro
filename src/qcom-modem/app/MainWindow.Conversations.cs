@@ -120,7 +120,7 @@ public sealed partial class MainWindow
     {
         if (ConversationsEmpty is null) return;
         RefreshConversationsUi();
-        if (!_composingSms && _selectedPeer is { } peer) RenderMessages(peer);
+        if (!_composingSms && _selectedPeer is { } peer) RenderMessages(peer, animateNew: false);
     }
     private void OnNewSmsClick(object sender, RoutedEventArgs e)
     {
@@ -132,12 +132,16 @@ public sealed partial class MainWindow
     {
         if (_conversationHeld || e.ClickedItem is not ConversationItem item) return;
         if (_composingSms) AddSmsRecipient(item.Conversation.PeerNumber);
-        else if (!ToggleRecordSelection(ConversationListView, item)) OpenSmsWithPeer(item.Conversation.PeerNumber, item.Conversation.LastSlotId, blocked: _blockedSms);
+        else if (!ToggleRecordSelection(ConversationListView, item))
+            OpenSmsWithPeer(item.Conversation.PeerNumber, item.Conversation.LastSlotId, blocked: _blockedSms,
+                knownName: item.Conversation.DisplayName, conversationItem: item);
     }
-    private void UpdateSmsThreadHeader()
+    private void UpdateSmsThreadHeader(string? knownName = null)
     {
         if (_selectedPeer is not { } peer) return;
-        string? name = _ctrl.Db.GetContactName(peer);
+        string? name = knownName is not null
+            ? (knownName == peer ? null : knownName)
+            : _ctrl.Db.GetContactName(peer);
         SmsThreadName.Text = name ?? "";
         SmsThreadName.Visibility = name is null ? Visibility.Collapsed : Visibility.Visible;
         SmsThreadNumber.Text = peer;

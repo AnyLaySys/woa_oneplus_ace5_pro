@@ -92,10 +92,6 @@ static VkResult device_init(tu_device *dev) {
    }
    CloseHandle(dev->windows_handle);dev->windows_handle=nullptr;return VK_ERROR_INITIALIZATION_FAILED;
 }
-bool tu_windows_cached_memory(tu_physical_device *dev) {
-   GPU_INFO info={};
-   return a830_ioctl(dev->windows_handle,GPU_IOCTL_QUERY,nullptr,0,&info,sizeof(info)) && info.Version>=3;
-}
 static void device_finish(tu_device *dev);
 static int gpu_timestamp(tu_device *,uint64_t *) { return -1; }
 static int suspend_count(tu_device *,uint64_t *value) { *value=0;return 0; }
@@ -131,13 +127,8 @@ static VkResult bo_init(tu_device *dev,vk_object_base *base,tu_bo **out,uint64_t
 static VkResult bo_map(tu_device *,tu_bo *bo,void *placed) {
    return !placed && bo->map?VK_SUCCESS:VK_ERROR_MEMORY_MAP_FAILED;
 }
-void tu_windows_bo_sync_cache(tu_device *dev,tu_bo *bo,VkDeviceSize offset,VkDeviceSize size,tu_mem_sync_op op) {
-   if(!bo->cached_non_coherent)return;
-   if(size==VK_WHOLE_SIZE)size=bo->size-offset;
-   if(!size || offset>bo->size || size>bo->size-offset)return;
-   GPU_CACHE range={bo->gem_handle,(uint32_t)offset,(uint32_t)size,op==TU_MEM_SYNC_CACHE_FROM_GPU};
-   if(!a830_ioctl(dev->windows_handle,GPU_IOCTL_CACHE,&range,sizeof(range),nullptr,0))
-      vk_device_set_lost(&dev->vk,nullptr);
+void tu_windows_bo_sync_cache(tu_device *,tu_bo *bo,VkDeviceSize,VkDeviceSize,tu_mem_sync_op) {
+   if(bo->cached_non_coherent)MemoryBarrier();
 }
 static void bo_finish(tu_device *dev,tu_bo *bo) {
    if(!p_atomic_dec_zero(&bo->refcnt))return;
@@ -275,6 +266,7 @@ VkResult tu_knl_windows_load(tu_instance *instance) {
    device->ubwc_config.highest_bank_bit=16;device->ubwc_config.bank_swizzle_levels=6;device->ubwc_config.macrotile_mode=FDL_MACROTILE_8_CHANNEL;
    ULONG sparse=0;
    device->has_sparse=device->has_sparse_prr=a830_ioctl(handle,GPU_IOCTL_SPARSE_CAPS,nullptr,0,&sparse,sizeof(sparse)) && sparse==1;
+   device->has_cached_coherent_memory=true;
    device->submitqueue_priority_count=1;
    device->heap.size=device->va_size;device->heap.flags=VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
    device->sync_types[0]=&windows_sync_type;

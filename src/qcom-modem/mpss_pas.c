@@ -1085,6 +1085,8 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     }
     if (!NT_SUCCESS(st)) goto cleanup;
 
+    QcomModemTransportPrepareBoot();
+
     st = PilLoadAndAuth(chosen_dir, L"modem_dtb", MPSS_DTB_PAS_ID, MPSS_DTB_MEM_PHYS, MPSS_DTB_MEM_SIZE, &dtb_meta, &dtb_meta_sz, reply);
     if (!NT_SUCCESS(st)) goto cleanup;
 

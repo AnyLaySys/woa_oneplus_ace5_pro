@@ -226,6 +226,8 @@ struct Device : Batch {
  UINT sample_mask = ~0u, stencil_ref = 0;
  bool recording = false;
  HRESULT failure = S_OK;
+ UINT last_rotation = 0;
+ ULONGLONG rotation_check = 0;
  Storage dummy_buffer;
  Resource dummy_image;
  View dummy_view;

@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
 using Modem.App.Services;
 using Modem.Core.Models;
@@ -47,7 +48,10 @@ public sealed partial class MainWindow : Window
     private Storyboard? _dialNumberAnimation;
     private string? _selectedPeer;
     private string? _renderedMessagesPeer;
+    private string _renderedMessagesQuery = "";
+    private bool _renderedMessagesBlocked;
     private long _latestRenderedMessageId;
+    private ObservableCollection<MessageItem> _messageItems = [];
     private DialHistorySearch? _dialHistory;
     private List<CallLogEntry>? _searchableCallHistory;
     private readonly Dictionary<string, string> _callRegions = new(StringComparer.Ordinal);
@@ -134,6 +138,12 @@ public sealed partial class MainWindow : Window
             Grid.SetRow(DialerHost, compact ? 1 : 0);
             UpdateDialerLayout();
         }
+        UpdateSmsPaneLayout();
+        UpdatePeerDetailsLayout();
+    }
+    private void UpdateSmsPaneLayout()
+    {
+        bool compact = _compactCalls;
         SmsListColumn.Width = compact ? new GridLength(1, GridUnitType.Star)
             : new GridLength(Math.Clamp(RootGrid.ActualWidth * 0.42, 310, 400));
         PageSms.ColumnDefinitions[1].Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
@@ -145,7 +155,6 @@ public sealed partial class MainWindow : Window
         SmsListPane.Visibility = compact && !_composingSms && _selectedPeer != null ? Visibility.Collapsed : Visibility.Visible;
         SmsThreadPane.Visibility = _selectedPeer is null && !_composingSms ? Visibility.Collapsed : Visibility.Visible;
         SmsBackBtn.Visibility = compact || _composingSms ? Visibility.Visible : Visibility.Collapsed;
-        UpdatePeerDetailsLayout();
     }
     private void OnSmsBackClick(object sender, RoutedEventArgs e)
     {
@@ -157,14 +166,21 @@ public sealed partial class MainWindow : Window
     {
         _smsViewVersion++;
         _selectedPeer = null;
-        UpdateResponsiveLayout();
-        AnimateEntrance(SmsListPane, x: -16, y: 0);
+        UpdateSmsPaneLayout();
+        AnimateEntrance(SmsListPane, x: -28, y: 0);
+    }
+    private void ClearMessagesView()
+    {
+        _renderedMessagesPeer = null;
+        _renderedMessagesQuery = "";
+        _latestRenderedMessageId = 0;
+        _messageItems.Clear();
+        MessagesList.ItemsSource = null;
     }
     private void CloseSmsThread()
     {
-        _renderedMessagesPeer = null;
         SmsInputBox.Text = "";
-        MessagesPanel.Children.Clear();
+        ClearMessagesView();
         ShowConversationList();
     }
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -234,24 +250,41 @@ public sealed partial class MainWindow : Window
             RefreshConversationsUi();
         }
     }
-    private void OpenSmsWithPeer(string peer, int slot, bool navigate = true, bool blocked = false)
+    private void OpenSmsWithPeer(string peer, int slot, bool navigate = true, bool blocked = false,
+        string? knownName = null, ConversationItem? conversationItem = null)
     {
         EndBatch();
         EndSmsComposition();
         SetSmsInterception(blocked);
-        _smsViewVersion++;
+        int version = ++_smsViewVersion;
         SmsInputBox.Text = "";
         SmsComposerFeedback.Visibility = Visibility.Collapsed;
         if (navigate && MessagesTab.IsChecked != true) SelectTopTab(MessagesTab, resumeConversation: false);
         _selectedPeer = peer;
-        UpdateSmsThreadHeader();
+        UpdateSmsThreadHeader(knownName);
         _smsSlot = Math.Clamp(slot, 0, 1);
         UpdateSmsComposer();
-        UpdateResponsiveLayout();
-        _ctrl.Db.MarkConversationRead(peer, _blockedSms);
-        RefreshConversationsUi();
-        RenderMessages(peer);
-        AnimateEntrance(SmsThreadPane, x: _compactCalls ? 16 : 0);
+        bool hadUnread = conversationItem is null || conversationItem.Conversation.UnreadCount > 0;
+        conversationItem?.ClearUnread();
+        _ = OpenSmsMessagesAsync(peer, _blockedSms, version, hadUnread, refreshList: conversationItem is null);
+    }
+    private async Task OpenSmsMessagesAsync(string peer, bool blocked, int version, bool markRead, bool refreshList)
+    {
+        List<SmsMessageRecord> msgs = string.IsNullOrWhiteSpace(peer)
+            ? []
+            : await Task.Run(() => _ctrl.Db.GetMessages(peer, blocked: blocked));
+        if (version != _smsViewVersion) return;
+        UpdateSmsPaneLayout();
+        ApplyMessages(peer, blocked, msgs, animateNew: false);
+        AnimateEntrance(SmsThreadPane, x: _compactCalls ? 28 : 0, y: _compactCalls ? 0 : 8);
+        if (!markRead || string.IsNullOrWhiteSpace(peer)) return;
+        int unread = await Task.Run(() =>
+        {
+            _ctrl.Db.MarkConversationRead(peer, blocked);
+            return _ctrl.Db.GetUnreadCount();
+        });
+        UpdateTabBadge(MessagesBadge, MessagesBadgeText, unread);
+        if (refreshList) RefreshConversationsUi();
     }
     private void RefreshModemUi()
     {
@@ -787,39 +820,101 @@ public sealed partial class MainWindow : Window
         string num = (call?.Number ?? DialNumberBox.Text).Trim();
         OpenSmsWithPeer(num, call?.Slot ?? _ctrl.GetDefaultSlot());
     }
-    private void RenderMessages(string peer)
+    private void RenderMessages(string peer, bool animateNew = true)
     {
-        MessagesPanel.Children.Clear();
-        string normalizedPeer = PhoneDatabase.NormalizePeer(peer);
-        long previousId = _renderedMessagesPeer == normalizedPeer ? _latestRenderedMessageId : long.MaxValue;
-        _renderedMessagesPeer = normalizedPeer;
-        _latestRenderedMessageId = 0;
-        if (string.IsNullOrWhiteSpace(peer)) return;
-        var msgs = _ctrl.Db.GetMessages(peer, blocked: _blockedSms);
-        foreach (var m in msgs)
+        int version = _smsViewVersion;
+        bool blocked = _blockedSms;
+        _ = RefreshMessagesAsync(peer, blocked, version, animateNew);
+    }
+    private async Task RefreshMessagesAsync(string peer, bool blocked, int version, bool animateNew)
+    {
+        List<SmsMessageRecord> msgs = string.IsNullOrWhiteSpace(peer)
+            ? []
+            : await Task.Run(() => _ctrl.Db.GetMessages(peer, blocked: blocked));
+        if (version != _smsViewVersion || _selectedPeer is null ||
+            PhoneDatabase.NormalizePeer(_selectedPeer) != PhoneDatabase.NormalizePeer(peer)) return;
+        ApplyMessages(peer, blocked, msgs, animateNew);
+    }
+    private void ApplyMessages(string peer, bool blocked, List<SmsMessageRecord> msgs, bool animateNew)
+    {
+        if (string.IsNullOrWhiteSpace(peer))
         {
-            _latestRenderedMessageId = Math.Max(_latestRenderedMessageId, m.Id);
-            bool animate = m.Id > previousId && PageSms.Visibility == Visibility.Visible;
-            bool received = !m.IsOutgoing && m.DeliveryStatus != "receiving";
-            IReadOnlyList<string> codes = received ? SmsPickupCode.Find(m.Body) : [];
-            string? verification = received && codes.Count == 0 ? SmsVerificationCode.Find(m.Body) : null;
-            if (verification is not null) codes = [verification];
-            if (received && codes.Count == 0 && SmsCarrierCard.Parse(m.PeerNumber, m.Body) is { } carrierCard)
-            {
-                var card = CreateCarrierMessage(m, carrierCard);
-                MessagesPanel.Children.Add(card);
-                if (animate) AnimateEntrance(card);
-                continue;
-            }
-            var bubble = CreateMessage(m, codes, verification is not null ? "验证码" : "取件码");
-            MessagesPanel.Children.Add(bubble);
-            if (animate) AnimateEntrance(bubble);
+            ClearMessagesView();
+            return;
         }
-        MessagesScroll.UpdateLayout();
-        var match = string.IsNullOrWhiteSpace(SmsSearchBox.Text) ? null : MessagesPanel.Children
-            .OfType<FrameworkElement>().FirstOrDefault(HasSearchHighlight);
-        double scroll = match is null ? MessagesScroll.ScrollableHeight : match.TransformToVisual(MessagesPanel).TransformPoint(new Point()).Y;
-        MessagesScroll.ChangeView(null, scroll, null);
+        string normalizedPeer = PhoneDatabase.NormalizePeer(peer);
+        string query = _composingSms ? "" : SmsSearchBox.Text;
+        bool sameView = _renderedMessagesPeer == normalizedPeer &&
+            _renderedMessagesBlocked == blocked &&
+            string.Equals(_renderedMessagesQuery, query, StringComparison.Ordinal) &&
+            ReferenceEquals(MessagesList.ItemsSource, _messageItems);
+        long previousId = sameView ? _latestRenderedMessageId : long.MaxValue;
+        _renderedMessagesPeer = normalizedPeer;
+        _renderedMessagesBlocked = blocked;
+        _renderedMessagesQuery = query;
+        _latestRenderedMessageId = msgs.Count > 0 ? msgs[^1].Id : 0;
+        if (sameView && msgs.Count >= _messageItems.Count && IsIncrementalUpdate(_messageItems, msgs))
+        {
+            for (int i = 0; i < _messageItems.Count; i++)
+            {
+                if (!SameMessageContent(_messageItems[i].Message, msgs[i]))
+                    _messageItems[i] = new MessageItem(msgs[i], query);
+            }
+            for (int i = _messageItems.Count; i < msgs.Count; i++)
+            {
+                bool animate = animateNew && msgs[i].Id > previousId && PageSms.Visibility == Visibility.Visible;
+                _messageItems.Add(new MessageItem(msgs[i], query, animate));
+            }
+            if (_messageItems.Count > 0 && string.IsNullOrWhiteSpace(query))
+                MessagesList.ScrollIntoView(_messageItems[^1]);
+            return;
+        }
+        _messageItems = new ObservableCollection<MessageItem>(msgs.Select(m => new MessageItem(m, query)));
+        MessagesList.ItemsSource = _messageItems;
+        if (_messageItems.Count == 0) return;
+        MessageItem? match = string.IsNullOrWhiteSpace(query)
+            ? null
+            : _messageItems.FirstOrDefault(item => MatchesSearch(item.Message, query));
+        MessageItem target = match ?? _messageItems[^1];
+        ScrollIntoViewAlignment alignment = match is not null ? ScrollIntoViewAlignment.Leading : ScrollIntoViewAlignment.Default;
+        MessagesList.ScrollIntoView(target, alignment);
+        if (MessagesList.ActualHeight == 0)
+        {
+            int version = _smsViewVersion;
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (version == _smsViewVersion && ReferenceEquals(MessagesList.ItemsSource, _messageItems))
+                    MessagesList.ScrollIntoView(target, alignment);
+            });
+        }
+    }
+    private void OnMessageContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.ItemContainer.ContentTemplateRoot is not Border host) return;
+        if (args.InRecycleQueue) { host.Child = null; return; }
+        if (args.Item is not MessageItem item) return;
+        var view = CreateMessageView(item);
+        host.Child = view;
+        if (item.Animate)
+        {
+            item.Animate = false;
+            AnimateEntrance(view, y: 8);
+        }
+    }
+    private static bool IsIncrementalUpdate(ObservableCollection<MessageItem> current, List<SmsMessageRecord> next)
+    {
+        for (int i = 0; i < current.Count; i++)
+            if (current[i].Message.Id != next[i].Id) return false;
+        return true;
+    }
+    private static bool SameMessageContent(SmsMessageRecord a, SmsMessageRecord b) =>
+        a.Id == b.Id && a.Body == b.Body && a.DeliveryStatus == b.DeliveryStatus &&
+        a.ReceivedParts == b.ReceivedParts && a.TotalParts == b.TotalParts;
+    private static bool MatchesSearch(SmsMessageRecord message, string query)
+    {
+        foreach (string term in query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            if (message.Body.Contains(term, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
     private static Button CreateCodeCopyButton(string code, string label)
     {

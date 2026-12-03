@@ -13,6 +13,17 @@ diff --git a/include/drm-uapi/drm.h b/include/drm-uapi/drm.h
 diff --git a/meson.build b/meson.build
 --- a/meson.build
 +++ b/meson.build
+@@ -1170,9 +1170,7 @@
+   add_project_link_arguments('-Wl,--gdb-index', language : ['c', 'cpp'])
+ endif
+
+-with_shader_cache = get_option('shader-cache') \
+-  .require(host_machine.system() != 'windows', error_message : 'Shader Cache does not currently work on Windows') \
+-  .allowed()
++with_shader_cache = get_option('shader-cache').allowed()
+
+ if with_shader_cache
+   pre_args += '-DENABLE_SHADER_CACHE'
 @@ -1737,7 +1737,7 @@
 
  # Check for some linker flags
@@ -236,16 +247,40 @@ diff --git a/src/freedreno/ir3/instr-a3xx.h b/src/freedreno/ir3/instr-a3xx.h
 diff --git a/src/freedreno/ir3/ir3_disk_cache.c b/src/freedreno/ir3/ir3_disk_cache.c
 --- a/src/freedreno/ir3/ir3_disk_cache.c
 +++ b/src/freedreno/ir3/ir3_disk_cache.c
-@@ -30,6 +30,8 @@
+@@ -30,22 +30,28 @@
  void
  ir3_disk_cache_init(struct ir3_compiler *compiler)
  {
 +   compiler->disk_cache = NULL;
-+#if HAVE_BUILD_ID && defined(ENABLE_SHADER_CACHE)
++#if defined(ENABLE_SHADER_CACHE) && (HAVE_BUILD_ID || DETECT_OS_WINDOWS)
     if (ir3_shader_debug & IR3_DBG_NOCACHE)
        return;
 
-@@ -55,6 +57,7 @@
+    const char *renderer = fd_dev_name(compiler->dev_id);
++   blake3_hasher ctx;
++   uint8_t blake3[BLAKE3_KEY_LEN];
++   _mesa_blake3_init(&ctx);
++#if HAVE_BUILD_ID
+    const struct build_id_note *note =
+       build_id_find_nhdr_for_addr(ir3_disk_cache_init);
+    unsigned build_id_len = build_id_length(note);
+    assert(note && build_id_len == BUILD_ID_EXPECTED_HASH_LENGTH); /* sha1 */
+
+    const uint8_t *id_sha1 = build_id_data(note);
+    assert(id_sha1);
+-
+-   blake3_hasher ctx;
+-   uint8_t blake3[BLAKE3_KEY_LEN];
+-   _mesa_blake3_init(&ctx);
+    _mesa_blake3_update(&ctx, id_sha1, build_id_len);
++#else
++   if (!disk_cache_get_function_identifier((void *)ir3_disk_cache_init, &ctx))
++      return;
++#endif
+    _mesa_blake3_update(&ctx, &compiler->options.uche_trap_base,
+                      sizeof(compiler->options.uche_trap_base));
+    _mesa_blake3_final(&ctx, blake3);
+@@ -55,6 +61,7 @@
 
     uint64_t driver_flags = ir3_shader_debug_hash_key();
     compiler->disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
@@ -630,19 +665,18 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 
     /* VK_KHR_ray_query */
     features->rayQuery = true;
-@@ -1761,6 +1775,11 @@
+@@ -1761,6 +1775,10 @@
     device->level1_dcache_size = util_cache_granularity();
     device->has_cached_non_coherent_memory =
        device->level1_dcache_size > 0 && !DETECT_ARCH_ARM;
 +#ifdef TU_HAS_WINDOWS
 +   if(!device->level1_dcache_size)device->level1_dcache_size=128;
-+   extern bool tu_windows_cached_memory(tu_physical_device *);
-+   device->has_cached_non_coherent_memory=tu_windows_cached_memory(device);
++   device->has_cached_non_coherent_memory=true;
 +#endif
     device->preferred_uncached_as_cached_index = -1;
 
     device->memory.type_count = 1;
-@@ -1896,6 +1915,9 @@
+@@ -1896,6 +1914,9 @@
     tu_wsi_finish(device);
  #endif
 
@@ -1130,6 +1164,227 @@ diff --git a/src/mesa/program/program_lexer.l b/src/mesa/program/program_lexer.l
  #include <unistd.h>
  #endif
 
+diff --git a/src/util/disk_cache.c b/src/util/disk_cache.c
+--- a/src/util/disk_cache.c
++++ b/src/util/disk_cache.c
+@@ -23,6 +23,210 @@
+
+ #ifdef ENABLE_SHADER_CACHE
+
++#include "util/detect_os.h"
++#if DETECT_OS_WINDOWS
++#include <windows.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "util/compress.h"
++#include "util/crc32.h"
++#include "util/disk_cache.h"
++#include "util/mesa-blake3.h"
++#include "util/u_debug.h"
++#include "util/u_queue.h"
++
++#define WIN_CACHE_MAGIC 0x4D534331u
++#define WIN_CACHE_INDEX_BYTES (65536u * CACHE_KEY_SIZE)
++#define WIN_CACHE_MAX_ITEM (64u * 1024u * 1024u)
++
++struct win_cache_header { uint32_t magic, crc, uncompressed_size, compressed_size; };
++struct disk_cache {
++   WCHAR path[MAX_PATH];
++   struct util_queue queue;
++   uint8_t *driver_keys, *index;
++   size_t driver_keys_size;
++   HANDLE index_map, index_file;
++};
++struct win_cache_job { struct util_queue_fence fence; struct disk_cache *cache; cache_key key; void *data; size_t size; };
++
++static void win_cache_paths(const struct disk_cache *cache, const cache_key key, WCHAR *bucket, WCHAR *file) {
++   static const WCHAR d[] = L"0123456789abcdef";
++   WCHAR hex[CACHE_KEY_SIZE * 2 + 1];
++   for (size_t i = 0; i < CACHE_KEY_SIZE; i++) { hex[i * 2] = d[key[i] >> 4]; hex[i * 2 + 1] = d[key[i] & 15]; }
++   hex[CACHE_KEY_SIZE * 2] = 0;
++   if (bucket) swprintf(bucket, MAX_PATH + 8, L"%ls\\%c%c", cache->path, hex[0], hex[1]);
++   swprintf(file, MAX_PATH + 128, L"%ls\\%c%c\\%ls", cache->path, hex[0], hex[1], hex);
++}
++static bool win_cache_dir(WCHAR out[MAX_PATH], const char *custom) {
++   if (debug_get_bool_option("MESA_SHADER_CACHE_DISABLE", false)) return false;
++   DWORD n = GetEnvironmentVariableW(L"MESA_SHADER_CACHE_DIR", out, MAX_PATH - 8);
++   if (!n || n >= MAX_PATH - 8) {
++      WCHAR base[MAX_PATH], root[MAX_PATH], sub[64];
++      n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH - 80);
++      if (!n || n >= MAX_PATH - 80) n = GetTempPathW(MAX_PATH - 80, base);
++      if (!n || n >= MAX_PATH - 80) return false;
++      while (n && (base[n - 1] == L'\\' || base[n - 1] == L'/')) base[--n] = 0;
++      if (swprintf(root, MAX_PATH, L"%ls\\AnyLaySys", base) <= 0) return false;
++      CreateDirectoryW(root, NULL);
++      const char *name = custom && *custom ? custom : "ShaderCache";
++      size_t i = 0;
++      for (; name[i] && i < 63; i++) sub[i] = (WCHAR)(unsigned char)name[i];
++      sub[i] = 0;
++      if (swprintf(out, MAX_PATH, L"%ls\\%ls", root, sub) <= 0) return false;
++   } else {
++      while (n && (out[n - 1] == L'\\' || out[n - 1] == L'/')) out[--n] = 0;
++   }
++   CreateDirectoryW(out, NULL);
++   DWORD attr = GetFileAttributesW(out);
++   return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
++}
++static bool win_cache_io(HANDLE h, void *buf, DWORD len, bool write) {
++   uint8_t *p = buf;
++   while (len) {
++      DWORD n = 0;
++      if (!(write ? WriteFile(h, p, len, &n, NULL) : ReadFile(h, p, len, &n, NULL)) || !n) return false;
++      p += n; len -= n;
++   }
++   return true;
++}
++static void win_cache_put_worker(void *ptr, void *gdata, int thread_index) {
++   (void)gdata; (void)thread_index;
++   struct win_cache_job *job = ptr;
++   if (!job->data || !job->size || job->size > WIN_CACHE_MAX_ITEM) return;
++   WCHAR bucket[MAX_PATH + 8], file[MAX_PATH + 128];
++   win_cache_paths(job->cache, job->key, bucket, file);
++   if (GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES) return;
++   CreateDirectoryW(bucket, NULL);
++   size_t max_comp = util_compress_max_compressed_len(job->size);
++   uint8_t *comp = malloc(max_comp);
++   if (!comp) return;
++   size_t comp_size = util_compress_deflate(job->data, job->size, comp, max_comp);
++   if (comp_size && comp_size <= UINT32_MAX) {
++      struct win_cache_header hdr = { WIN_CACHE_MAGIC, util_hash_crc32(comp, comp_size), (uint32_t)job->size, (uint32_t)comp_size };
++      WCHAR tmp[MAX_PATH + 128];
++      swprintf(tmp, MAX_PATH + 128, L"%ls.t%lx_%lx", file, (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId());
++      HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++      if (h != INVALID_HANDLE_VALUE) {
++         bool ok = win_cache_io(h, &hdr, sizeof(hdr), true) && win_cache_io(h, comp, (DWORD)comp_size, true);
++         CloseHandle(h);
++         if (!ok || !MoveFileExW(tmp, file, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp);
++      }
++   }
++   free(comp);
++}
++static void win_cache_put_cleanup(void *ptr, void *gdata, int thread_index) {
++   (void)gdata; (void)thread_index;
++   struct win_cache_job *job = ptr;
++   free(job->data); free(job);
++}
++struct disk_cache *disk_cache_create_custom(const char *gpu_name, const char *driver_id, uint64_t driver_flags, const char *cache_dir_name, uint32_t max_size) {
++   (void)max_size;
++   if (!gpu_name || !driver_id) return NULL;
++   struct disk_cache *cache = calloc(1, sizeof(*cache));
++   if (!cache) return NULL;
++   cache->index_file = INVALID_HANDLE_VALUE;
++   if (!win_cache_dir(cache->path, cache_dir_name)) { free(cache); return NULL; }
++   uint8_t ver = 1, ptr_size = sizeof(void *);
++   size_t id_len = strlen(driver_id) + 1, gpu_len = strlen(gpu_name) + 1;
++   cache->driver_keys_size = sizeof(ver) + id_len + gpu_len + sizeof(ptr_size) + sizeof(driver_flags);
++   cache->driver_keys = malloc(cache->driver_keys_size);
++   if (!cache->driver_keys) { free(cache); return NULL; }
++   uint8_t *p = cache->driver_keys;
++   memcpy(p, &ver, sizeof(ver)); p += sizeof(ver);
++   memcpy(p, driver_id, id_len); p += id_len;
++   memcpy(p, gpu_name, gpu_len); p += gpu_len;
++   memcpy(p, &ptr_size, sizeof(ptr_size)); p += sizeof(ptr_size);
++   memcpy(p, &driver_flags, sizeof(driver_flags));
++   WCHAR idx_path[MAX_PATH + 16];
++   swprintf(idx_path, MAX_PATH + 16, L"%ls\\index", cache->path);
++   cache->index_file = CreateFileW(idx_path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++   if (cache->index_file != INVALID_HANDLE_VALUE) {
++      cache->index_map = CreateFileMappingW(cache->index_file, NULL, PAGE_READWRITE, 0, WIN_CACHE_INDEX_BYTES, NULL);
++      if (cache->index_map) cache->index = MapViewOfFile(cache->index_map, FILE_MAP_ALL_ACCESS, 0, 0, WIN_CACHE_INDEX_BYTES);
++   }
++   if (!util_queue_init(&cache->queue, "disk$", 32, 2, UTIL_QUEUE_INIT_RESIZE_IF_FULL | UTIL_QUEUE_INIT_USE_MINIMUM_PRIORITY, NULL)) {
++      disk_cache_destroy(cache); return NULL;
++   }
++   return cache;
++}
++struct disk_cache *disk_cache_create(const char *gpu_name, const char *driver_id, uint64_t driver_flags) {
++   return disk_cache_create_custom(gpu_name, driver_id, driver_flags, NULL, 0);
++}
++void disk_cache_destroy(struct disk_cache *cache) {
++   if (!cache) return;
++   if (util_queue_is_initialized(&cache->queue)) util_queue_destroy(&cache->queue);
++   if (cache->index) UnmapViewOfFile(cache->index);
++   if (cache->index_map) CloseHandle(cache->index_map);
++   if (cache->index_file != INVALID_HANDLE_VALUE) CloseHandle(cache->index_file);
++   free(cache->driver_keys); free(cache);
++}
++void disk_cache_wait_for_idle(struct disk_cache *cache) {
++   if (cache && util_queue_is_initialized(&cache->queue)) util_queue_finish(&cache->queue);
++}
++void disk_cache_remove(struct disk_cache *cache, const cache_key key) {
++   if (!cache) return;
++   WCHAR file[MAX_PATH + 128]; win_cache_paths(cache, key, NULL, file); DeleteFileW(file);
++}
++void disk_cache_put_nocopy(struct disk_cache *cache, const cache_key key, void *data, size_t size, struct cache_item_metadata *meta) {
++   (void)meta;
++   if (!cache || !data || !size || !util_queue_is_initialized(&cache->queue)) { free(data); return; }
++   struct win_cache_job *job = malloc(sizeof(*job));
++   if (!job) { free(data); return; }
++   job->cache = cache; memcpy(job->key, key, CACHE_KEY_SIZE); job->data = data; job->size = size;
++   util_queue_fence_init(&job->fence);
++   util_queue_add_job(&cache->queue, job, &job->fence, win_cache_put_worker, win_cache_put_cleanup, size);
++}
++void disk_cache_put(struct disk_cache *cache, const cache_key key, const void *data, size_t size, struct cache_item_metadata *meta) {
++   if (!cache || !data || !size || !util_queue_is_initialized(&cache->queue)) return;
++   void *copy = malloc(size);
++   if (!copy) return;
++   memcpy(copy, data, size);
++   disk_cache_put_nocopy(cache, key, copy, size, meta);
++}
++void *disk_cache_get(struct disk_cache *cache, const cache_key key, size_t *size) {
++   if (size) *size = 0;
++   if (!cache) return NULL;
++   WCHAR file[MAX_PATH + 128]; win_cache_paths(cache, key, NULL, file);
++   HANDLE h = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
++   if (h == INVALID_HANDLE_VALUE) return NULL;
++   LARGE_INTEGER fsz; struct win_cache_header hdr;
++   bool ok = GetFileSizeEx(h, &fsz) && fsz.QuadPart > (LONGLONG)sizeof(hdr) &&
++             fsz.QuadPart <= (LONGLONG)WIN_CACHE_MAX_ITEM && win_cache_io(h, &hdr, sizeof(hdr), false) &&
++             hdr.magic == WIN_CACHE_MAGIC && hdr.uncompressed_size && hdr.uncompressed_size <= WIN_CACHE_MAX_ITEM &&
++             hdr.compressed_size && (uint64_t)sizeof(hdr) + hdr.compressed_size == (uint64_t)fsz.QuadPart;
++   uint8_t *comp = ok ? malloc(hdr.compressed_size) : NULL;
++   ok = ok && comp && win_cache_io(h, comp, hdr.compressed_size, false);
++   CloseHandle(h);
++   void *out = NULL;
++   if (ok && util_hash_crc32(comp, hdr.compressed_size) == hdr.crc) {
++      out = malloc(hdr.uncompressed_size);
++      if (out && !util_compress_inflate(comp, hdr.compressed_size, out, hdr.uncompressed_size)) { free(out); out = NULL; }
++   }
++   free(comp);
++   if (!out) { DeleteFileW(file); return NULL; }
++   if (size) *size = hdr.uncompressed_size;
++   return out;
++}
++void disk_cache_put_key(struct disk_cache *cache, const cache_key key) {
++   if (!cache || !cache->index) return;
++   uint32_t k; memcpy(&k, key, sizeof(k));
++   memcpy(cache->index + (size_t)(k & 0xFFFFu) * CACHE_KEY_SIZE, key, CACHE_KEY_SIZE);
++}
++bool disk_cache_has_key(struct disk_cache *cache, const cache_key key) {
++   if (!cache || !cache->index) return false;
++   uint32_t k; memcpy(&k, key, sizeof(k));
++   return memcmp(cache->index + (size_t)(k & 0xFFFFu) * CACHE_KEY_SIZE, key, CACHE_KEY_SIZE) == 0;
++}
++void disk_cache_compute_key(struct disk_cache *cache, const void *data, size_t size, cache_key key) {
++   blake3_hasher ctx; _mesa_blake3_init(&ctx);
++   _mesa_blake3_update(&ctx, cache->driver_keys, cache->driver_keys_size);
++   if (size) _mesa_blake3_update(&ctx, data, size);
++   _mesa_blake3_final(&ctx, key);
++}
++void disk_cache_set_callbacks(struct disk_cache *cache, disk_cache_put_cb put, disk_cache_get_cb get) { (void)cache; (void)put; (void)get; }
++#else
++
+ #include <ctype.h>
+ #include <ftw.h>
+ #include <string.h>
+@@ -702,4 +906,6 @@
+    disk_cache_init_queue(cache);
+ }
+
++#endif
++
+ #endif /* ENABLE_SHADER_CACHE */
 diff --git a/src/util/meson.build b/src/util/meson.build
 --- a/src/util/meson.build
 +++ b/src/util/meson.build
@@ -1418,8 +1673,8 @@ diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
 +                                    const VkAllocationCallbacks *alloc,
 +                                    VkDeviceMemory *memory, void **data);
 +      void (*destroy_d3d11_image)(VkDevice device, void *data);
-+      VkResult (*prepare_d3d11_image)(VkDevice device, void *first, void *second,
-+                                     uint32_t *selected);
++      VkResult (*prepare_d3d11_image)(VkDevice device, void *const *buffers,
++                                     uint32_t count, uint32_t *selected);
 +      void (*finish_d3d11_present)(VkDevice device);
 +      VkResult (*present_d3d11_image)(VkDevice device, VkFence ready);
 +      VkResult (*signal_d3d11_acquire)(VkDevice device, VkFence previous,
@@ -1449,7 +1704,7 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
 +         VkImage image;
 +         VkDeviceMemory memory;
 +         VkCommandBuffer *commands;
-+      } buffers[2];
++      } buffers[3];
     } dxgi;
     struct {
        HDC dc;
@@ -1463,7 +1718,7 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
 +       * to the current native backbuffer. Its image pool need not match DXGI's
 +       * two imported allocations or their presentation order.
 +       */
-+      caps->surfaceCapabilities.minImageCount = 2;
++      caps->surfaceCapabilities.minImageCount = 3;
 +      caps->surfaceCapabilities.maxImageCount = 0;
 +   } else if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
        /* DXGI doesn't support random presenting order (images need to
@@ -1513,7 +1768,7 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
  wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
                            const struct wsi_image_info *info,
                            struct wsi_image *image)
-@@ -452,16 +494,34 @@
+@@ -452,16 +494,35 @@
 
     struct wsi_win32_image *win32_image =
        container_of(image, struct wsi_win32_image, base);
@@ -1523,14 +1778,15 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
 -   if (FAILED(chain->dxgi->GetBuffer(image_idx,
 -                                     IID_PPV_ARGS(&win32_image->dxgi.swapchain_res))))
 +   if (wsi->win32.get_d3d11_device) {
-+      VkResult result = wsi_create_d3d11_buffer(drv_chain, info, win32_image, 0);
-+      image->blit.image = win32_image->dxgi.buffers[0].image;
-+      image->blit.memory = win32_image->dxgi.buffers[0].memory;
-+      if (result != VK_SUCCESS)
-+         return result;
-+      result = wsi_create_d3d11_buffer(drv_chain, info, win32_image, 1);
-+      if (result != VK_SUCCESS)
-+         return result;
++      for (uint32_t i = 0; i < 3; i++) {
++         VkResult result = wsi_create_d3d11_buffer(drv_chain, info, win32_image, i);
++         if (!i) {
++            image->blit.image = win32_image->dxgi.buffers[0].image;
++            image->blit.memory = win32_image->dxgi.buffers[0].memory;
++         }
++         if (result != VK_SUCCESS)
++            return result;
++      }
 +      VkMemoryRequirements reqs;
 +      wsi->GetImageMemoryRequirements(chain->base.device, image->image, &reqs);
 +      VkMemoryDedicatedAllocateInfo dedicated = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO };
@@ -1554,7 +1810,7 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
                                       &chain->base.alloc,
                                       chain->base.blit.type == WSI_SWAPCHAIN_NO_BLIT ?
                                       &image->memory : &image->blit.memory);
-@@ -540,6 +600,35 @@
+@@ -540,6 +601,37 @@
     return VK_SUCCESS;
  }
 
@@ -1563,16 +1819,18 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
 +                       struct wsi_win32_image *image)
 +{
 +   const struct wsi_device *wsi = chain->base.wsi;
-+   if (image->dxgi.buffers[1].commands) {
-+      uint32_t count = chain->base.blit.queue ? 1 : wsi->queue_family_count;
-+      for (uint32_t i = 0; i < count; i++)
-+         if (chain->base.cmd_pools[i] && image->dxgi.buffers[1].commands[i])
-+            wsi->FreeCommandBuffers(chain->base.device, chain->base.cmd_pools[i],
-+                                     1, &image->dxgi.buffers[1].commands[i]);
-+      vk_free(&chain->base.alloc, image->dxgi.buffers[1].commands);
++   for (uint32_t i = 1; i < 3; i++) {
++      if (image->dxgi.buffers[i].commands) {
++         uint32_t count = chain->base.blit.queue ? 1 : wsi->queue_family_count;
++         for (uint32_t q = 0; q < count; q++)
++            if (chain->base.cmd_pools[q] && image->dxgi.buffers[i].commands[q])
++               wsi->FreeCommandBuffers(chain->base.device, chain->base.cmd_pools[q],
++                                        1, &image->dxgi.buffers[i].commands[q]);
++         vk_free(&chain->base.alloc, image->dxgi.buffers[i].commands);
++      }
++      wsi->DestroyImage(chain->base.device, image->dxgi.buffers[i].image, &chain->base.alloc);
++      wsi->FreeMemory(chain->base.device, image->dxgi.buffers[i].memory, &chain->base.alloc);
 +   }
-+   wsi->DestroyImage(chain->base.device, image->dxgi.buffers[1].image, &chain->base.alloc);
-+   wsi->FreeMemory(chain->base.device, image->dxgi.buffers[1].memory, &chain->base.alloc);
 +   for (auto &buffer : image->dxgi.buffers) {
 +      if (buffer.data)
 +         wsi->win32.destroy_d3d11_image(chain->base.device, buffer.data);
@@ -1590,7 +1848,7 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
  static VkResult
  wsi_win32_image_init(VkDevice device_h,
                       struct wsi_win32_swapchain *chain,
-@@ -549,15 +638,34 @@
+@@ -549,15 +641,36 @@
  {
     VkResult result = wsi_create_image(&chain->base, &chain->base.image_info,
                                        &image->base);
@@ -1610,16 +1868,18 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
 +   if (chain->dxgi) {
 +      if (chain->base.wsi->win32.get_d3d11_device) {
 +         image->dxgi.buffers[0].commands = image->base.blit.cmd_buffers;
-+         struct wsi_image alternate = {};
-+         alternate.image = image->base.image;
-+         alternate.blit.image = image->dxgi.buffers[1].image;
-+         alternate.blit.memory = image->dxgi.buffers[1].memory;
-+         result = wsi_finish_create_blit_context(&chain->base, &chain->base.image_info, &alternate);
-+         image->dxgi.buffers[1].commands = alternate.blit.cmd_buffers;
-+         if (result != VK_SUCCESS) {
-+            wsi_win32_release_dxgi(chain, image);
-+            wsi_destroy_image(&chain->base, &image->base);
-+            return result;
++         for (uint32_t i = 1; i < 3; i++) {
++            struct wsi_image alternate = {};
++            alternate.image = image->base.image;
++            alternate.blit.image = image->dxgi.buffers[i].image;
++            alternate.blit.memory = image->dxgi.buffers[i].memory;
++            result = wsi_finish_create_blit_context(&chain->base, &chain->base.image_info, &alternate);
++            image->dxgi.buffers[i].commands = alternate.blit.cmd_buffers;
++            if (result != VK_SUCCESS) {
++               wsi_win32_release_dxgi(chain, image);
++               wsi_destroy_image(&chain->base, &image->base);
++               return result;
++            }
 +         }
 +      }
        return VK_SUCCESS;
@@ -1660,7 +1920,7 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
     if (wsi_win32_find_idle_image(chain, image_index))
        return VK_SUCCESS;
 
-@@ -760,6 +883,29 @@
+@@ -760,6 +888,30 @@
  }
 
  static VkResult
@@ -1669,8 +1929,9 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
 +   auto chain = (struct wsi_win32_swapchain *)base;
 +   auto image = &chain->images[index];
 +   uint32_t selected;
++   void *buffers[3] = { image->dxgi.buffers[0].data, image->dxgi.buffers[1].data, image->dxgi.buffers[2].data };
 +   VkResult result = base->wsi->win32.prepare_d3d11_image(
-+      base->device, image->dxgi.buffers[0].data, image->dxgi.buffers[1].data, &selected);
++      base->device, buffers, 3, &selected);
 +   if (result != VK_SUCCESS)
 +      return result;
 +   const auto &target = image->dxgi.buffers[selected];
@@ -1717,7 +1978,7 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
 
     DXGI_ALPHA_MODE alpha_mode;
     switch (create_info->compositeAlpha) {
-@@ -867,11 +1022,17 @@
+@@ -867,11 +1028,14 @@
     DXGI_SWAP_CHAIN_DESC1 desc = {
        create_info->imageExtent.width,
        create_info->imageExtent.height,
@@ -1730,10 +1991,7 @@ diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win
        { 1 },                              // SampleDesc
        0,                                  // Usage (filled in below)
 -      create_info->minImageCount,
-+      /* The D3D11 transfer targets import exactly two native allocations.
-+       * Additional Vulkan images only expand the independent render pool.
-+       */
-+      wsi->wsi->win32.get_d3d11_device ? 2u : create_info->minImageCount,
++      wsi->wsi->win32.get_d3d11_device ? 3u : create_info->minImageCount,
        DXGI_SCALING_STRETCH,
        DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
        alpha_mode,

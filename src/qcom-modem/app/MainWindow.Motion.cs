@@ -1,14 +1,24 @@
+using System.Numerics;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.Foundation;
 namespace Modem.App;
 public sealed partial class MainWindow
 {
+    private sealed record CompositionMotion(int Token, CompositionAnimation[] Animations);
     private readonly Dictionary<FrameworkElement, Storyboard> _elementAnimations = new();
-    private Storyboard? _callPageAnimation;
+    private readonly Dictionary<UIElement, CompositionMotion> _compositionMotions = new();
+    private CubicBezierEasingFunction? _decelerateEase;
+    private int _motionSequence;
+    private int _callPageToken;
+    private CompositionAnimation[]? _callPageAnimations;
     private bool _contactsShown;
     private bool _callPageMoving;
+    private Compositor MotionCompositor => ElementCompositionPreview.GetElementVisual(RootGrid).Compositor;
+    private CubicBezierEasingFunction DecelerateEase => _decelerateEase ??=
+        MotionCompositor.CreateCubicBezierEasingFunction(new Vector2(0.1f, 0.9f), new Vector2(0.2f, 1f));
     private double CallPageWidth => PageViewport.ActualWidth - PageViewport.Padding.Left - PageViewport.Padding.Right;
     private void OnPageViewportSizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -17,20 +27,26 @@ public sealed partial class MainWindow
             Math.Max(0, e.NewSize.Width - padding.Left - padding.Right),
             Math.Max(0, e.NewSize.Height - padding.Top - padding.Bottom));
         if (!_callPageMoving || e.NewSize.Width == e.PreviousSize.Width) return;
-        if (_callPageAnimation is not null) ApplyCallPage(_contactsShown);
-        else SetCallPageOffset(Math.Clamp(CallsPageOffset.X, -Math.Max(0, CallPageWidth), 0), Math.Max(0, CallPageWidth));
+        if (_callPageAnimations is not null) ApplyCallPage(_contactsShown);
+        else SetCallPageOffset(Math.Clamp(PageCalls.Translation.X, -Math.Max(0, CallPageWidth), 0), Math.Max(0, CallPageWidth));
+    }
+    private void StopCallPageAnimation()
+    {
+        _callPageToken++;
+        if (_callPageAnimations is not { } animations) return;
+        _callPageAnimations = null;
+        PageCalls.StopAnimation(animations[0]);
+        PageContacts.StopAnimation(animations[1]);
     }
     private void ApplyCallPage(bool contacts)
     {
-        var previous = _callPageAnimation;
-        _callPageAnimation = null;
-        previous?.Stop();
+        StopCallPageAnimation();
         _contactsShown = contacts;
         _callPageMoving = false;
         bool callsSelected = CallsTab.IsChecked == true;
         PageCalls.Visibility = callsSelected && !contacts ? Visibility.Visible : Visibility.Collapsed;
         PageContacts.Visibility = callsSelected && contacts ? Visibility.Visible : Visibility.Collapsed;
-        CallsPageOffset.X = ContactsPageOffset.X = 0;
+        PageCalls.Translation = PageContacts.Translation = Vector3.Zero;
         PageCalls.IsHitTestVisible = PageContacts.IsHitTestVisible = true;
         UpdateDialerBottomEdge();
     }
@@ -48,8 +64,8 @@ public sealed partial class MainWindow
     }
     private void SetCallPageOffset(double offset, double width)
     {
-        CallsPageOffset.X = offset;
-        ContactsPageOffset.X = offset + width;
+        PageCalls.Translation = new Vector3((float)offset, 0f, 0f);
+        PageContacts.Translation = new Vector3((float)(offset + width), 0f, 0f);
     }
     private void MoveCallPageWithTouch(bool fromContacts, double distance)
     {
@@ -68,28 +84,65 @@ public sealed partial class MainWindow
             ApplyCallPage(contacts);
             return;
         }
-        double current = CallsPageOffset.X;
+        bool interrupting = _callPageAnimations is not null;
+        double current = PageCalls.Translation.X;
         double destination = contacts ? -width : 0;
-        if (Math.Abs(destination - current) < 1)
+        if (!interrupting && Math.Abs(destination - current) < 1)
         {
             ApplyCallPage(contacts);
             return;
         }
         _contactsShown = contacts;
-        var previous = _callPageAnimation;
-        _callPageAnimation = null;
-        previous?.Stop();
-        SetCallPageOffset(current, width);
-        int duration = (int)(140 + 100 * Math.Abs(destination - current) / width);
-        var animation = new Storyboard();
-        AddMotion(animation, CallsPageOffset, nameof(TranslateTransform.X), current, destination, duration);
-        AddMotion(animation, ContactsPageOffset, nameof(TranslateTransform.X), current + width, destination + width, duration);
-        _callPageAnimation = animation;
-        animation.Completed += (_, _) =>
+        int token = ++_callPageToken;
+        int duration = (int)(160 + 100 * Math.Clamp(Math.Abs(destination - current) / width, 0.2, 1));
+        var callsAnim = CreateTranslationAnimation(interrupting ? null : new Vector3((float)current, 0f, 0f),
+            new Vector3((float)destination, 0f, 0f), duration);
+        var contactsAnim = CreateTranslationAnimation(interrupting ? null : new Vector3((float)(current + width), 0f, 0f),
+            new Vector3((float)(destination + width), 0f, 0f), duration);
+        _callPageAnimations = [callsAnim, contactsAnim];
+        var batch = MotionCompositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        PageCalls.StartAnimation(callsAnim);
+        PageContacts.StartAnimation(contactsAnim);
+        batch.Completed += (_, _) =>
         {
-            if (_callPageAnimation == animation) ApplyCallPage(contacts);
+            if (_callPageToken == token) ApplyCallPage(contacts);
         };
-        animation.Begin();
+        batch.End();
+    }
+    private Vector3KeyFrameAnimation CreateTranslationAnimation(Vector3? from, Vector3 to, int milliseconds)
+    {
+        var animation = MotionCompositor.CreateVector3KeyFrameAnimation();
+        animation.Target = "Translation";
+        if (from is { } start) animation.InsertKeyFrame(0f, start);
+        else animation.InsertExpressionKeyFrame(0f, "this.StartingValue");
+        animation.InsertKeyFrame(1f, to, DecelerateEase);
+        animation.Duration = TimeSpan.FromMilliseconds(milliseconds);
+        return animation;
+    }
+    private ScalarKeyFrameAnimation CreateOpacityAnimation(float? from, float to, int milliseconds)
+    {
+        var animation = MotionCompositor.CreateScalarKeyFrameAnimation();
+        animation.Target = "Opacity";
+        if (from is { } start) animation.InsertKeyFrame(0f, start);
+        else animation.InsertExpressionKeyFrame(0f, "this.StartingValue");
+        animation.InsertKeyFrame(1f, to, DecelerateEase);
+        animation.Duration = TimeSpan.FromMilliseconds(milliseconds);
+        return animation;
+    }
+    private void PlayCompositionAnimation(UIElement element, CompositionAnimation[] animations, Action? finish = null)
+    {
+        int token = ++_motionSequence;
+        _compositionMotions[element] = new CompositionMotion(token, animations);
+        var batch = MotionCompositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        foreach (var animation in animations) element.StartAnimation(animation);
+        batch.Completed += (_, _) =>
+        {
+            if (!_compositionMotions.TryGetValue(element, out var current) || current.Token != token) return;
+            _compositionMotions.Remove(element);
+            finish?.Invoke();
+            foreach (var animation in animations) element.StopAnimation(animation);
+        };
+        batch.End();
     }
     private static void AddMotion(Storyboard storyboard, DependencyObject target, string property,
         double from, double to, int milliseconds, bool layout = false)
@@ -106,6 +159,8 @@ public sealed partial class MainWindow
     private void StopElementAnimation(FrameworkElement element)
     {
         if (_elementAnimations.Remove(element, out var animation)) animation.Stop();
+        if (_compositionMotions.Remove(element, out var motion))
+            foreach (var anim in motion.Animations) element.StopAnimation(anim);
     }
     private void PlayElementAnimation(FrameworkElement element, Storyboard animation, Action? finish = null)
     {
@@ -121,46 +176,40 @@ public sealed partial class MainWindow
     }
     private void CrossFadePanels(FrameworkElement outgoing, FrameworkElement incoming)
     {
-        double outgoingOpacity = outgoing.Visibility == Visibility.Visible ? outgoing.Opacity : 0;
-        double incomingOpacity = incoming.Visibility == Visibility.Visible ? incoming.Opacity : 0;
+        bool outgoingMoving = _compositionMotions.ContainsKey(outgoing);
+        bool incomingMoving = _compositionMotions.ContainsKey(incoming);
         StopElementAnimation(outgoing);
         StopElementAnimation(incoming);
         outgoing.IsHitTestVisible = false;
         incoming.IsHitTestVisible = true;
         incoming.Visibility = Visibility.Visible;
+        incoming.Opacity = 1;
         if (!_uiSettings.AnimationsEnabled)
         {
             outgoing.Visibility = Visibility.Collapsed;
-            outgoing.Opacity = incoming.Opacity = 1;
+            outgoing.Opacity = 1;
             return;
         }
         outgoing.Visibility = Visibility.Visible;
-        var animation = new Storyboard();
-        AddMotion(animation, outgoing, nameof(UIElement.Opacity), outgoingOpacity, 0, 200);
-        AddMotion(animation, incoming, nameof(UIElement.Opacity), incomingOpacity, 1, 200);
-        PlayElementAnimation(incoming, animation, () =>
+        outgoing.Opacity = 1;
+        PlayCompositionAnimation(outgoing, [CreateOpacityAnimation(outgoingMoving ? null : 1f, 0f, 180)], () =>
         {
             outgoing.Visibility = Visibility.Collapsed;
-            outgoing.Opacity = incoming.Opacity = 1;
+            outgoing.Opacity = 1;
         });
+        PlayCompositionAnimation(incoming, [CreateOpacityAnimation(incomingMoving ? null : 0f, 1f, 180)]);
     }
     private void AnimateEntrance(FrameworkElement element, double x = 0, double y = 6)
     {
-        bool moving = _elementAnimations.ContainsKey(element);
-        var offset = element.RenderTransform as TranslateTransform;
-        double fromX = moving ? offset?.X ?? 0 : x;
-        double fromY = moving ? offset?.Y ?? 0 : y;
-        double opacity = moving ? element.Opacity : 0.65;
         StopElementAnimation(element);
-        if (offset is null) element.RenderTransform = offset = new TranslateTransform();
-        offset.X = offset.Y = 0;
+        element.Translation = Vector3.Zero;
         element.Opacity = 1;
         if (!_uiSettings.AnimationsEnabled) return;
-        var animation = new Storyboard();
-        if (fromX != 0) AddMotion(animation, offset, nameof(TranslateTransform.X), fromX, 0, 220);
-        if (fromY != 0) AddMotion(animation, offset, nameof(TranslateTransform.Y), fromY, 0, 220);
-        AddMotion(animation, element, nameof(UIElement.Opacity), opacity, 1, 180);
-        PlayElementAnimation(element, animation);
+        var animations = new List<CompositionAnimation>(2);
+        if (x != 0 || y != 0)
+            animations.Add(CreateTranslationAnimation(new Vector3((float)x, (float)y, 0f), Vector3.Zero, 220));
+        animations.Add(CreateOpacityAnimation(0.15f, 1f, 150));
+        PlayCompositionAnimation(element, [.. animations]);
     }
     private void AnimatePanelVisibility(FrameworkElement element, bool show, double availableWidth)
     {

@@ -33,17 +33,17 @@ public sealed partial class MainWindow
         _selectedPeer = _renderedMessagesPeer = null;
         _smsSlot = _ctrl.GetDefaultSlot();
         _smsRecipients.Clear();
-        MessagesPanel.Children.Clear();
+        ClearMessagesView();
         SmsInputBox.Text = "";
         SmsComposerFeedback.Visibility = Visibility.Collapsed;
         SetSmsCompositionLayout();
         SmsSearchBox.Text = "";
         RenderSmsRecipientChips();
         RefreshConversationsUi();
-        UpdateResponsiveLayout();
+        UpdateSmsPaneLayout();
         UpdateSmsComposer();
         SmsSearchBox.Focus(FocusState.Programmatic);
-        AnimateEntrance(SmsThreadPane, x: _compactCalls ? 0 : 16);
+        AnimateEntrance(SmsThreadPane, x: _compactCalls ? 0 : 20, y: _compactCalls ? 8 : 0);
     }
     private void EndSmsComposition()
     {
@@ -61,7 +61,7 @@ public sealed partial class MainWindow
     {
         SmsSearchBox.PlaceholderText = _composingSms ? "收件人" : "搜索信息或号码";
         SmsRecipientSources.Visibility = SmsRecipientHeader.Visibility = _composingSms ? Visibility.Visible : Visibility.Collapsed;
-        MessagesScroll.Visibility = _composingSms ? Visibility.Collapsed : Visibility.Visible;
+        MessagesList.Visibility = _composingSms ? Visibility.Collapsed : Visibility.Visible;
         SmsThreadIdentity.Visibility = SmsThreadCallBtn.Visibility = SmsThreadEditBtn.Visibility = _composingSms ? Visibility.Collapsed : Visibility.Visible;
         SmsNewButton.Visibility = SmsListActionButton.Visibility = _blockedSms ? Visibility.Collapsed : Visibility.Visible;
         SmsListActionIcon.Symbol = _composingSms ? Symbol.Cancel : Symbol.BlockContact;

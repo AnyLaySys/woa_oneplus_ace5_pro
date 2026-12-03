@@ -40,7 +40,7 @@ VOID GpuFree(GPU_BO *bo) {
 }
 static NTSTATUS Tables(GPU_VM *vm) {
     if(vm->Tables.Mdl)return STATUS_SUCCESS;
-    NTSTATUS status=GpuAllocateContiguous(&vm->Tables,GPU_TABLE_BYTES,MmWriteCombined,0xFFFFFFFF,0);
+    NTSTATUS status=GpuAllocateContiguous(&vm->Tables,GPU_TABLE_BYTES,MmCached,0xFFFFFFFF,0);
     if(NT_SUCCESS(status))vm->Used=1;
     return status;
 }
@@ -73,6 +73,10 @@ static NTSTATUS MapRangeLocked(GPU *g,ULONG vm,ULONGLONG address,ULONGLONG size,
     ULONG attributes=0xE43;
     if(bo==&g->Sqe || bo==&g->Aqe)attributes|=0x80;
     else if(address<(vm?0x60000000:0x44000000))attributes&=~0x40u;
+    else if(!vm && bo && address>=GPU_CLIENT_VA_BASE && address<GPU_CLIENT_VA_END) {
+        if(bo->Cached)attributes=0xF47;
+        else if(g->Llc)attributes|=0xC;
+    }
     for(ULONGLONG at=0;at<size;) {
         ULONGLONG current=address+at;
         ULONG count=(ULONG)(min(size-at,0x200000-(current&0x1fffff))>>12);
@@ -112,14 +116,14 @@ static NTSTATUS MmuStartLocked(GPU *g) {
         NTSTATUS status=Tables(vm);if(!NT_SUCCESS(status))return status;
         PUCHAR cb=m+g->CbBase+i*4096;
         GpuWrite(cb,0,0);
+        GpuWrite(cb,4,0x303);
         GpuWrite(m,0x1000+i*4,0x1F300);
         GpuWrite(m,0x1800+i*4,1);
         GpuWrite(cb,0x10,0x38000|((id2>>4)&15)|0x10);
-        /* AArch64 stage-1, 4K granule, 39-bit input (T0SZ=25). */
-        GpuWrite(cb,0x30,0x803019);
+        GpuWrite(cb,0x30,0x803519);
         GpuWrite(cb,0x20,(ULONG)vm->Tables.Physical);GpuWrite(cb,0x24,(ULONG)(vm->Tables.Physical>>32));
         GpuWrite(cb,0x28,0);GpuWrite(cb,0x2C,0);
-        GpuWrite(cb,0x38,0xFF44);GpuWrite(cb,0x3C,0);
+        GpuWrite(cb,0x38,0xF404FF44u);GpuWrite(cb,0x3C,0);
         GpuWrite(cb,0x58,0xFFFFFFFF);
         GpuWrite(cb,0,0x1167);
     }

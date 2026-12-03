@@ -19,13 +19,14 @@ namespace Modem.App;
 public readonly record struct AvatarSpec(string Peer, string Name, long ContactId, double Size = 40, int Version = 0);
 public static class PeerAvatar
 {
-    private static readonly Color[] AvatarColors =
+    private static readonly SolidColorBrush[] AvatarBrushes =
     [
-        Color.FromArgb(255, 39, 97, 149), Color.FromArgb(255, 93, 73, 157),
-        Color.FromArgb(255, 36, 113, 103), Color.FromArgb(255, 149, 65, 102),
-        Color.FromArgb(255, 146, 76, 39), Color.FromArgb(255, 57, 104, 74),
-        Color.FromArgb(255, 149, 58, 72), Color.FromArgb(255, 65, 89, 142),
+        new(Color.FromArgb(255, 39, 97, 149)), new(Color.FromArgb(255, 93, 73, 157)),
+        new(Color.FromArgb(255, 36, 113, 103)), new(Color.FromArgb(255, 149, 65, 102)),
+        new(Color.FromArgb(255, 146, 76, 39)), new(Color.FromArgb(255, 57, 104, 74)),
+        new(Color.FromArgb(255, 149, 58, 72)), new(Color.FromArgb(255, 65, 89, 142)),
     ];
+    private static readonly SolidColorBrush WhiteBrush = new(Colors.White);
     private static readonly Dictionary<string, BitmapImage?> Cache = new(StringComparer.Ordinal);
     private static int _version;
     public static readonly DependencyProperty SpecProperty = DependencyProperty.RegisterAttached(
@@ -52,8 +53,8 @@ public static class PeerAvatar
             border.Child = null;
             return;
         }
-        int colorIndex = SHA256.HashData(Encoding.UTF8.GetBytes(identity))[0] % AvatarColors.Length;
-        border.Background = new SolidColorBrush(AvatarColors[colorIndex]);
+        int colorIndex = SHA256.HashData(Encoding.UTF8.GetBytes(identity))[0] % AvatarBrushes.Length;
+        border.Background = AvatarBrushes[colorIndex];
         border.Child = CreatePlaceholder(spec);
         if (!Cache.ContainsKey(identity)) LoadAsync(border, spec, identity, token, _version);
     }
@@ -70,7 +71,7 @@ public static class PeerAvatar
             {
                 Glyph = "\xE77B",
                 FontSize = size * 0.45,
-                Foreground = new SolidColorBrush(Colors.White),
+                Foreground = WhiteBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -83,7 +84,7 @@ public static class PeerAvatar
             OpticalMarginAlignment = OpticalMarginAlignment.TrimSideBearings,
             IsTextScaleFactorEnabled = false,
             FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(Colors.White),
+            Foreground = WhiteBrush,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
         };

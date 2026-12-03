@@ -77,11 +77,15 @@ HRESULT APIENTRY _Present(DXGI_DDI_ARG_PRESENT *p) {
  EnterCriticalSection(&d->lock);HRESULT hr=d->present->pfnPresentCb(d->runtime,&present);LeaveCriticalSection(&d->lock);
  if(FAILED(hr))error(d,hr);
  else {
-   DEVMODEW mode{};mode.dmSize=sizeof(mode);
-   if(EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&mode) && mode.dmDisplayOrientation<=DMDO_270) {
-     A830_DISPLAY_ROTATION rotation={A830_ABI_VERSION,mode.dmDisplayOrientation+1};D3DDDICB_ESCAPE e{};
-     e.hDevice=d->runtime;e.pPrivateDriverData=&rotation;e.PrivateDriverDataSize=sizeof(rotation);
-     d->callbacks.pfnEscapeCb(d->adapter,&e);
+   ULONGLONG now=GetTickCount64();
+   if(!d->last_rotation || now-d->rotation_check>=500) {
+     d->rotation_check=now;DEVMODEW mode{};mode.dmSize=sizeof(mode);
+     if(EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&mode) && mode.dmDisplayOrientation<=DMDO_270 && mode.dmDisplayOrientation+1!=d->last_rotation) {
+       d->last_rotation=mode.dmDisplayOrientation+1;
+       A830_DISPLAY_ROTATION rotation={A830_ABI_VERSION,d->last_rotation};D3DDDICB_ESCAPE e{};
+       e.hDevice=d->runtime;e.pPrivateDriverData=&rotation;e.PrivateDriverDataSize=sizeof(rotation);
+       d->callbacks.pfnEscapeCb(d->adapter,&e);
+     }
    }
  }
  return hr;
