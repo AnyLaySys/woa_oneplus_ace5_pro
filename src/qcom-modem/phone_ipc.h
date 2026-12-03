@@ -4,36 +4,36 @@
 #include <windows.h>
 #include "phone_ipc_proto.h"
 
-#define QCOM_PHONE_IPC_PIPE_NAME_W      L"\\\\.\\pipe\\QcomPhone"
-#define QCOM_PHONE_IPC_MAX_CLIENTS      4u
+#define TELEPHONY_IPC_PIPE_NAME_W       L"\\\\.\\pipe\\Telephony"
+#define TELEPHONY_IPC_MAX_CLIENTS       4u
 
-typedef dm_u32 (*QCOM_PHONE_REQ_FN)(void *ctx, const QCOM_PHONE_REQ *req, char *resp_out, dm_u32 resp_cap);
+typedef dm_u32 (*TELEPHONY_REQ_FN)(void *ctx, const TELEPHONY_REQ *req, char *resp_out, dm_u32 resp_cap);
 
-typedef struct QCOM_PHONE_IPC QCOM_PHONE_IPC;
+typedef struct TELEPHONY_IPC TELEPHONY_IPC;
 
 typedef struct {
-    QCOM_PHONE_IPC *Owner;
+    TELEPHONY_IPC *Owner;
     HANDLE Pipe;
     HANDLE Thread;
     HANDLE ReadEv;
     HANDLE WriteEv;
     CRITICAL_SECTION WriteLock;
     volatile LONG Active;
-} QCOM_PHONE_CLIENT;
+} TELEPHONY_CLIENT;
 
-struct QCOM_PHONE_IPC {
+struct TELEPHONY_IPC {
     HANDLE StopEvent;
     HANDLE AcceptThread;
     CRITICAL_SECTION ClientsLock;
-    QCOM_PHONE_CLIENT Clients[QCOM_PHONE_IPC_MAX_CLIENTS];
-    QCOM_PHONE_REQ_FN OnReq;
+    TELEPHONY_CLIENT Clients[TELEPHONY_IPC_MAX_CLIENTS];
+    TELEPHONY_REQ_FN OnReq;
     void *OnReqCtx;
     int Started;
 };
 
-int QcomPhoneIpcStart(QCOM_PHONE_IPC *ipc, HANDLE stop_event,
-                      QCOM_PHONE_REQ_FN on_req, void *on_req_ctx);
-void QcomPhoneIpcBroadcast(QCOM_PHONE_IPC *ipc, const char *data, dm_u32 len);
-void QcomPhoneIpcStop(QCOM_PHONE_IPC *ipc);
+int TelephonyIpcStart(TELEPHONY_IPC *ipc, HANDLE stop_event,
+                      TELEPHONY_REQ_FN on_req, void *on_req_ctx);
+void TelephonyIpcBroadcast(TELEPHONY_IPC *ipc, const char *data, dm_u32 len);
+void TelephonyIpcStop(TELEPHONY_IPC *ipc);
 
 #endif

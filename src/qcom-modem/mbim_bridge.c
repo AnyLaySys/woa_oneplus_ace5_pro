@@ -634,7 +634,7 @@ static void wms_sync_storage(QCOM_MBIM_BRIDGE *b, dm_u8 storage_type) {
     }
 }
 
-static void build_phone_state_snapshot(QCOM_MBIM_BRIDGE *b, QCOM_PHONE_STATE_SNAPSHOT *out) {
+static void build_phone_state_snapshot(QCOM_MBIM_BRIDGE *b, TELEPHONY_STATE_SNAPSHOT *out) {
     memset(out, 0, sizeof(*out));
     EnterCriticalSection(&b->StateLock);
     out->ActiveSlot = (dm_u8)(b->State.ActiveSlot < 2u ? b->State.ActiveSlot : 0u);
@@ -652,8 +652,8 @@ static void build_phone_state_snapshot(QCOM_MBIM_BRIDGE *b, QCOM_PHONE_STATE_SNA
     dm_u32 pct = 0u;
     if (b->State.Rssi <= 31u) pct = (b->State.Rssi * 100u) / 31u;
 
-    for (dm_u32 i = 0; i < QCOM_PHONE_MAX_SIMS; i++) {
-        QCOM_PHONE_SIM_SNAPSHOT *s = &out->Sims[i];
+    for (dm_u32 i = 0; i < TELEPHONY_MAX_SIMS; i++) {
+        TELEPHONY_SIM_SNAPSHOT *s = &out->Sims[i];
         s->Slot = (dm_u8)i;
         s->Active = (i == out->ActiveSlot) ? 1u : 0u;
         s->Present = (b->State.SlotStates[i] != QCOM_MBIM_SLOT_OFF_EMPTY) ? 1u : 0u;
@@ -685,13 +685,13 @@ static void build_phone_state_snapshot(QCOM_MBIM_BRIDGE *b, QCOM_PHONE_STATE_SNA
 
 static void broadcast_phone_state(QCOM_MBIM_BRIDGE *b) {
     if (!b || !b->PhoneIpc.Started) return;
-    static QCOM_PHONE_STATE_SNAPSHOT snap;
+    static TELEPHONY_STATE_SNAPSHOT snap;
     static char jbuf[4096];
     EnterCriticalSection(&b->StateLock);
     build_phone_state_snapshot(b, &snap);
-    dm_u32 jlen = QcomPhoneFormatState(jbuf, sizeof(jbuf), 1, 0u, &snap);
+    dm_u32 jlen = TelephonyFormatState(jbuf, sizeof(jbuf), 1, 0u, &snap);
     LeaveCriticalSection(&b->StateLock);
-    if (jlen > 0u) QcomPhoneIpcBroadcast(&b->PhoneIpc, jbuf, jlen);
+    if (jlen > 0u) TelephonyIpcBroadcast(&b->PhoneIpc, jbuf, jlen);
 }
 
 static void broadcast_phone_sms(QCOM_MBIM_BRIDGE *b, const QCOM_SMS_DECODED *dec, dm_u8 on_ims) {
@@ -702,11 +702,11 @@ static void broadcast_phone_sms(QCOM_MBIM_BRIDGE *b, const QCOM_SMS_DECODED *dec
     EnterCriticalSection(&b->StateLock);
     slot = (dm_u8)(b->State.ActiveSlot < 2u ? b->State.ActiveSlot : 0u);
     mb_strcpy(iccid, sizeof(iccid), b->State.SimIccId);
-    dm_u32 jlen = QcomPhoneFormatSmsEvent(jbuf, sizeof(jbuf), slot, iccid,
+    dm_u32 jlen = TelephonyFormatSmsEvent(jbuf, sizeof(jbuf), slot, iccid,
                                           dec->Sender, dec->Text, dec->Timestamp,
                                           on_ims ? 1 : 0, dec->ConcatRef, dec->ConcatSeq, dec->ConcatTotal);
     LeaveCriticalSection(&b->StateLock);
-    if (jlen > 0u) QcomPhoneIpcBroadcast(&b->PhoneIpc, jbuf, jlen);
+    if (jlen > 0u) TelephonyIpcBroadcast(&b->PhoneIpc, jbuf, jlen);
 }
 
 static void voice_stash_indication(QCOM_MBIM_BRIDGE *b, const QCOM_MBIM_QRTR_SLOT *item) {
@@ -834,8 +834,8 @@ static void handle_voice_indication_packet(QCOM_MBIM_BRIDGE *b, const dm_u8 *dat
 
     if (b->PhoneIpc.Started && !b->VoiceNeedsReconcile) {
         static char jbuf[2048];
-        dm_u32 jlen = QcomPhoneFormatCallEvent(jbuf, sizeof(jbuf), slot, calls.Calls, calls.Count);
-        if (jlen > 0u) QcomPhoneIpcBroadcast(&b->PhoneIpc, jbuf, jlen);
+        dm_u32 jlen = TelephonyFormatCallEvent(jbuf, sizeof(jbuf), slot, calls.Calls, calls.Count);
+        if (jlen > 0u) TelephonyIpcBroadcast(&b->PhoneIpc, jbuf, jlen);
     }
 }
 
@@ -1404,28 +1404,28 @@ static int voice_send_dtmf_locked(QCOM_MBIM_BRIDGE *b, dm_u8 cid, dm_u8 mode, co
     return 1;
 }
 
-static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_out, dm_u32 resp_cap) {
+static dm_u32 phone_ipc_on_req(void *ctx, const TELEPHONY_REQ *req, char *resp_out, dm_u32 resp_cap) {
     QCOM_MBIM_BRIDGE *b = (QCOM_MBIM_BRIDGE *)ctx;
     if (!b || !req) return 0u;
 
-    if (req->Cmd == QCOM_PHONE_CMD_PING) {
-        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 1, NULL, 0u, 0u, 0u);
+    if (req->Cmd == TELEPHONY_CMD_PING) {
+        return TelephonyFormatResp(resp_out, resp_cap, req->Id, 1, NULL, 0u, 0u, 0u);
     }
 
-    if (req->Cmd == QCOM_PHONE_CMD_GET_STATE) {
-        QCOM_PHONE_STATE_SNAPSHOT *snap = (QCOM_PHONE_STATE_SNAPSHOT *)VirtualAlloc(
+    if (req->Cmd == TELEPHONY_CMD_GET_STATE) {
+        TELEPHONY_STATE_SNAPSHOT *snap = (TELEPHONY_STATE_SNAPSHOT *)VirtualAlloc(
             NULL, sizeof(*snap), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        if (!snap) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "oom", 0u, 0u, 0u);
+        if (!snap) return TelephonyFormatResp(resp_out, resp_cap, req->Id, 0, "oom", 0u, 0u, 0u);
         build_phone_state_snapshot(b, snap);
-        dm_u32 n = QcomPhoneFormatState(resp_out, resp_cap, 0, req->Id, snap);
+        dm_u32 n = TelephonyFormatState(resp_out, resp_cap, 0, req->Id, snap);
         VirtualFree(snap, 0, MEM_RELEASE);
         return n;
     }
 
-    if (req->Cmd == QCOM_PHONE_CMD_DIAL) {
-        if (!req->Number[0]) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "empty_number", 0u, 0u, 0u);
-        if (!b->State.SwRadioState) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "radio_off", 0u, 0u, 0u);
-        if (req->Slot != b->State.ActiveSlot) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "inactive_slot", 0u, 0u, 0u);
+    if (req->Cmd == TELEPHONY_CMD_DIAL) {
+        if (!req->Number[0]) return TelephonyFormatResp(resp_out, resp_cap, req->Id, 0, "empty_number", 0u, 0u, 0u);
+        if (!b->State.SwRadioState) return TelephonyFormatResp(resp_out, resp_cap, req->Id, 0, "radio_off", 0u, 0u, 0u);
+        if (req->Slot != b->State.ActiveSlot) return TelephonyFormatResp(resp_out, resp_cap, req->Id, 0, "inactive_slot", 0u, 0u, 0u);
         ensure_voice_initialized(b);
         EnterCriticalSection(&b->VoiceOpLock);
         static dm_u8 qreq[128], qresp[256];
@@ -1445,11 +1445,11 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
         LeaveCriticalSection(&b->VoiceOpLock);
         broadcast_phone_state(b);
 
-        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok,
+        return TelephonyFormatResp(resp_out, resp_cap, req->Id, ok,
                                    ok ? NULL : (vr.QmiError == 13u ? "no_network" : "dial_failed"), vr.CallId, 0u, 0u);
     }
 
-    if (req->Cmd == QCOM_PHONE_CMD_ANSWER) {
+    if (req->Cmd == TELEPHONY_CMD_ANSWER) {
         dm_u8 cid = req->CallId;
         if (cid == 0u) {
             EnterCriticalSection(&b->StateLock);
@@ -1462,7 +1462,7 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
             }
             LeaveCriticalSection(&b->StateLock);
         }
-        if (cid == 0u) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "no_incoming_call", 0u, 0u, 0u);
+        if (cid == 0u) return TelephonyFormatResp(resp_out, resp_cap, req->Id, 0, "no_incoming_call", 0u, 0u, 0u);
         EnterCriticalSection(&b->VoiceOpLock);
         static dm_u8 qreq[64], qresp[256];
         dm_u32 rlen = 0;
@@ -1476,10 +1476,10 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
         LeaveCriticalSection(&b->VoiceOpLock);
         broadcast_phone_state(b);
 
-        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "answer_failed", cid, 0u, 0u);
+        return TelephonyFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "answer_failed", cid, 0u, 0u);
     }
 
-    if (req->Cmd == QCOM_PHONE_CMD_HANGUP) {
+    if (req->Cmd == TELEPHONY_CMD_HANGUP) {
         dm_u8 cid = req->CallId;
         if (cid == 0u) {
             EnterCriticalSection(&b->StateLock);
@@ -1491,7 +1491,7 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
             }
             LeaveCriticalSection(&b->StateLock);
         }
-        if (cid == 0u) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 1, NULL, 0u, 0u, 0u);
+        if (cid == 0u) return TelephonyFormatResp(resp_out, resp_cap, req->Id, 1, NULL, 0u, 0u, 0u);
         EnterCriticalSection(&b->VoiceOpLock);
         static dm_u8 qreq[64], qresp[256];
         dm_u32 rlen = 0;
@@ -1513,15 +1513,15 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
         LeaveCriticalSection(&b->VoiceOpLock);
         broadcast_phone_state(b);
 
-        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "hangup_failed", cid, 0u, 0u);
+        return TelephonyFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "hangup_failed", cid, 0u, 0u);
     }
 
-    if (req->Cmd == QCOM_PHONE_CMD_DTMF) {
-        if (!req->Text[0] || strlen(req->Text) > 32u) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "bad_dtmf", 0u, 0u, 0u);
+    if (req->Cmd == TELEPHONY_CMD_DTMF) {
+        if (!req->Text[0] || strlen(req->Text) > 32u) return TelephonyFormatResp(resp_out, resp_cap, req->Id, 0, "bad_dtmf", 0u, 0u, 0u);
         for (dm_u32 i = 0; req->Text[i]; i++) {
             char c = req->Text[i];
             if (!((c >= '0' && c <= '9') || c == '*' || c == '#' || (c >= 'A' && c <= 'D') || (c >= 'a' && c <= 'd')))
-                return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "bad_dtmf", 0u, 0u, 0u);
+                return TelephonyFormatResp(resp_out, resp_cap, req->Id, 0, "bad_dtmf", 0u, 0u, 0u);
         }
         EnterCriticalSection(&b->VoiceOpLock);
         dm_u8 cid = 0, mode = 0;
@@ -1537,12 +1537,12 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
         LeaveCriticalSection(&b->StateLock);
         int ok = cid && voice_send_dtmf_locked(b, cid, mode, req->Text);
         LeaveCriticalSection(&b->VoiceOpLock);
-        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : cid ? "dtmf_failed" : "no_active_call", cid, 0u, 0u);
+        return TelephonyFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : cid ? "dtmf_failed" : "no_active_call", cid, 0u, 0u);
     }
 
-    if (req->Cmd == QCOM_PHONE_CMD_SET_AUDIO) {
+    if (req->Cmd == TELEPHONY_CMD_SET_AUDIO) {
         if (req->Route[0] && strcmp(req->Route, "earpiece") && strcmp(req->Route, "speaker"))
-            return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "invalid_audio_route", 0u, 0u, 0u);
+            return TelephonyFormatResp(resp_out, resp_cap, req->Id, 0, "invalid_audio_route", 0u, 0u, 0u);
         EnterCriticalSection(&b->VoiceOpLock);
         EnterCriticalSection(&b->StateLock);
         if (req->Route[0]) mb_strcpy(b->AudioRoute, sizeof(b->AudioRoute), req->Route);
@@ -1551,26 +1551,26 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
         int ok = SetEvent(b->AudioEvent) != 0;
         LeaveCriticalSection(&b->VoiceOpLock);
         broadcast_phone_state(b);
-        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "audio_unavailable", 0u, 0u, 0u);
+        return TelephonyFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "audio_unavailable", 0u, 0u, 0u);
     }
 
-    if (req->Cmd == QCOM_PHONE_CMD_REFRESH_CALLS) {
+    if (req->Cmd == TELEPHONY_CMD_REFRESH_CALLS) {
         ensure_voice_initialized(b);
         EnterCriticalSection(&b->VoiceOpLock);
         int ok = refresh_voice_calls_locked(b);
         LeaveCriticalSection(&b->VoiceOpLock);
         if (ok) broadcast_phone_state(b);
-        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "refresh_failed", 0u, 0u, 0u);
+        return TelephonyFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "refresh_failed", 0u, 0u, 0u);
     }
 
-    if (req->Cmd == QCOM_PHONE_CMD_SEND_SMS) {
+    if (req->Cmd == TELEPHONY_CMD_SEND_SMS) {
         if (!req->Number[0] || !req->Text[0]) {
-            return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "empty_sms", 0u, 0u, 0u);
+            return TelephonyFormatResp(resp_out, resp_cap, req->Id, 0, "empty_sms", 0u, 0u, 0u);
         }
         ensure_wms_initialized(b);
         dm_u8 (*pdus)[QCOM_SMS_MAX_PDU_BYTES] = (dm_u8 (*)[QCOM_SMS_MAX_PDU_BYTES])VirtualAlloc(
             NULL, 8u * QCOM_SMS_MAX_PDU_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        if (!pdus) return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "oom", 0u, 0u, 0u);
+        if (!pdus) return TelephonyFormatResp(resp_out, resp_cap, req->Id, 0, "oom", 0u, 0u, 0u);
         dm_u16 lens[8];
         dm_u32 parts = 0;
         dm_u8 ref = ++b->NextSmsConcatRef;
@@ -1587,18 +1587,18 @@ static dm_u32 phone_ipc_on_req(void *ctx, const QCOM_PHONE_REQ *req, char *resp_
             last_msg_id = mid;
         }
         VirtualFree(pdus, 0, MEM_RELEASE);
-        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, all_ok,
+        return TelephonyFormatResp(resp_out, resp_cap, req->Id, all_ok,
                                    all_ok ? NULL : (enc_ok ? "sms_send_failed" : "sms_encode_failed"),
                                    0u, last_msg_id, parts);
     }
 
-    if (req->Cmd == QCOM_PHONE_CMD_SWITCH_SLOT) {
+    if (req->Cmd == TELEPHONY_CMD_SWITCH_SLOT) {
         int ok = mbim_op_switch_slot(b, req->Slot, &b->State);
         if (ok) broadcast_phone_state(b);
-        return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "switch_slot_failed", 0u, 0u, 0u);
+        return TelephonyFormatResp(resp_out, resp_cap, req->Id, ok, ok ? NULL : "switch_slot_failed", 0u, 0u, 0u);
     }
 
-    return QcomPhoneFormatResp(resp_out, resp_cap, req->Id, 0, "unknown_cmd", 0u, 0u, 0u);
+    return TelephonyFormatResp(resp_out, resp_cap, req->Id, 0, "unknown_cmd", 0u, 0u, 0u);
 }
 
 static DWORD WINAPI wwansvc_refresh_thread(LPVOID param) {
@@ -1813,7 +1813,7 @@ int QcomMbimBridgeStart(QCOM_MBIM_BRIDGE *b, HANDLE modem_dev, HANDLE stop_event
     b->Started = 1;
     if (b->AudioEvent) b->AudioThread = CreateThread(NULL, 0, voice_audio_thread, b, 0, NULL);
     if (!b->AudioEvent || !b->AudioThread) return 0;
-    (void)QcomPhoneIpcStart(&b->PhoneIpc, stop_event, phone_ipc_on_req, b);
+    (void)TelephonyIpcStart(&b->PhoneIpc, stop_event, phone_ipc_on_req, b);
     b->Thread = CreateThread(NULL, 0, mbim_thread_fn, b, 0, NULL);
     return b->Thread != NULL ? 1 : 0;
 }
@@ -1821,7 +1821,7 @@ int QcomMbimBridgeStart(QCOM_MBIM_BRIDGE *b, HANDLE modem_dev, HANDLE stop_event
 void QcomMbimBridgeStop(QCOM_MBIM_BRIDGE *b) {
     if (!b || !b->Started) return;
     b->Started = 0;
-    QcomPhoneIpcStop(&b->PhoneIpc);
+    TelephonyIpcStop(&b->PhoneIpc);
 
     if (b->QrtrRxEvent) SetEvent(b->QrtrRxEvent);
     if (b->WmsRxEvent) SetEvent(b->WmsRxEvent);

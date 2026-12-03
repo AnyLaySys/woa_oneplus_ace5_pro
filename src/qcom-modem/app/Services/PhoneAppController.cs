@@ -36,9 +36,9 @@ public sealed class PhoneAppController : IAsyncDisposable
     {
         var dbPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Qcom", "Phone", "data.db");
+            "Telephony", "data.db");
         Db = new PhoneDatabase(dbPath);
-        Modem = new PipeModemClient("QcomPhone");
+        Modem = new PipeModemClient("Telephony");
         SmsAssembler = new MultipartSmsAssembler(Db);
         Notifications = new NotificationService();
         Modem.ConnectionChanged += connected =>

@@ -4,7 +4,7 @@
     <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
     <RootNamespace>Modem.App</RootNamespace>
-    <AssemblyName>通信</AssemblyName>
+    <AssemblyName>Telephony</AssemblyName>
     <Title>通信</Title>
     <Product>通信</Product>
     <Description>通信</Description>

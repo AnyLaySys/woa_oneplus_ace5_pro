@@ -229,7 +229,7 @@ NTSTATUS CamJpegDmaControl(CAM *c,QCAM_JPEG_DMA_CONTROL_STATE *state) {
         if(status!=STATUS_DEVICE_BUSY)c->TbuPending=FALSE;
     }
     for(ULONG i=0;NT_SUCCESS(status)&&i<2;i++) {
-        ULONG offset=i?plan.SourceBytes-512+255:0;c->TbuPending=TRUE;
+        ULONG offset=i?plan.SourceBytes-512:0;c->TbuPending=TRUE;
         status=CamTbuTranslateExpected(c->Base[CamSfTbu],0x18a0,s->SourceAddress+offset,
             MmGetPhysicalAddress(source+offset).QuadPart,0x408,state->SourceTranslation[i]);
         if(status!=STATUS_DEVICE_BUSY)c->TbuPending=FALSE;

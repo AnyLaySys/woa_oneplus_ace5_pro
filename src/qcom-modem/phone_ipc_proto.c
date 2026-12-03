@@ -211,7 +211,7 @@ static int skip_json_value(const char *s, dm_u32 len, dm_u32 *pos) {
     return 1;
 }
 
-int QcomPhoneParseReq(const char *line, dm_u32 len, QCOM_PHONE_REQ *out) {
+int TelephonyParseReq(const char *line, dm_u32 len, TELEPHONY_REQ *out) {
     if (!line || !out || len == 0u) return 0;
     memset(out, 0, sizeof(*out));
     dm_u32 pos = 0;
@@ -222,7 +222,7 @@ int QcomPhoneParseReq(const char *line, dm_u32 len, QCOM_PHONE_REQ *out) {
     while (pos < len) {
         skip_ws(line, len, &pos);
         if (pos < len && line[pos] == '}') {
-            return out->Cmd != QCOM_PHONE_CMD_NONE ? 1 : 0;
+            return out->Cmd != TELEPHONY_CMD_NONE ? 1 : 0;
         }
         char key[32];
         if (!parse_json_string(line, len, &pos, key, sizeof(key))) return 0;
@@ -238,16 +238,16 @@ int QcomPhoneParseReq(const char *line, dm_u32 len, QCOM_PHONE_REQ *out) {
         } else if (strcmp(key, "cmd") == 0) {
             char cmd[32];
             if (!parse_json_string(line, len, &pos, cmd, sizeof(cmd))) return 0;
-            if (strcmp(cmd, "ping") == 0) out->Cmd = QCOM_PHONE_CMD_PING;
-            else if (strcmp(cmd, "get_state") == 0) out->Cmd = QCOM_PHONE_CMD_GET_STATE;
-            else if (strcmp(cmd, "dial") == 0) out->Cmd = QCOM_PHONE_CMD_DIAL;
-            else if (strcmp(cmd, "answer") == 0) out->Cmd = QCOM_PHONE_CMD_ANSWER;
-            else if (strcmp(cmd, "hangup") == 0) out->Cmd = QCOM_PHONE_CMD_HANGUP;
-            else if (strcmp(cmd, "dtmf") == 0) out->Cmd = QCOM_PHONE_CMD_DTMF;
-            else if (strcmp(cmd, "send_sms") == 0) out->Cmd = QCOM_PHONE_CMD_SEND_SMS;
-            else if (strcmp(cmd, "switch_slot") == 0) out->Cmd = QCOM_PHONE_CMD_SWITCH_SLOT;
-            else if (strcmp(cmd, "set_audio") == 0) out->Cmd = QCOM_PHONE_CMD_SET_AUDIO;
-            else if (strcmp(cmd, "refresh_calls") == 0) out->Cmd = QCOM_PHONE_CMD_REFRESH_CALLS;
+            if (strcmp(cmd, "ping") == 0) out->Cmd = TELEPHONY_CMD_PING;
+            else if (strcmp(cmd, "get_state") == 0) out->Cmd = TELEPHONY_CMD_GET_STATE;
+            else if (strcmp(cmd, "dial") == 0) out->Cmd = TELEPHONY_CMD_DIAL;
+            else if (strcmp(cmd, "answer") == 0) out->Cmd = TELEPHONY_CMD_ANSWER;
+            else if (strcmp(cmd, "hangup") == 0) out->Cmd = TELEPHONY_CMD_HANGUP;
+            else if (strcmp(cmd, "dtmf") == 0) out->Cmd = TELEPHONY_CMD_DTMF;
+            else if (strcmp(cmd, "send_sms") == 0) out->Cmd = TELEPHONY_CMD_SEND_SMS;
+            else if (strcmp(cmd, "switch_slot") == 0) out->Cmd = TELEPHONY_CMD_SWITCH_SLOT;
+            else if (strcmp(cmd, "set_audio") == 0) out->Cmd = TELEPHONY_CMD_SET_AUDIO;
+            else if (strcmp(cmd, "refresh_calls") == 0) out->Cmd = TELEPHONY_CMD_REFRESH_CALLS;
         } else if (strcmp(key, "slot") == 0) {
             dm_u32 v = 0;
             if (!parse_json_u32(line, len, &pos, &v)) return 0;
@@ -275,7 +275,7 @@ int QcomPhoneParseReq(const char *line, dm_u32 len, QCOM_PHONE_REQ *out) {
         if (pos < len && line[pos] == ',') {
             pos++;
         } else if (pos < len && line[pos] == '}') {
-            return out->Cmd != QCOM_PHONE_CMD_NONE ? 1 : 0;
+            return out->Cmd != TELEPHONY_CMD_NONE ? 1 : 0;
         } else {
             return 0;
         }
@@ -296,7 +296,7 @@ static void jb_call_obj(JBUF *j, dm_u8 slot, const QCOM_VOICE_CALL_INFO *c) {
     jb_ch(j, '}');
 }
 
-dm_u32 QcomPhoneFormatResp(char *out, dm_u32 cap, dm_u32 id, int ok, const char *err,
+dm_u32 TelephonyFormatResp(char *out, dm_u32 cap, dm_u32 id, int ok, const char *err,
                            dm_u32 call_id, dm_u32 msg_id, dm_u32 parts) {
     if (!out || cap < 32u) return 0;
     JBUF j = { out, cap, 0 };
@@ -318,8 +318,8 @@ dm_u32 QcomPhoneFormatResp(char *out, dm_u32 cap, dm_u32 id, int ok, const char 
     return j.Len;
 }
 
-dm_u32 QcomPhoneFormatState(char *out, dm_u32 cap, int is_event, dm_u32 req_id,
-                            const QCOM_PHONE_STATE_SNAPSHOT *st) {
+dm_u32 TelephonyFormatState(char *out, dm_u32 cap, int is_event, dm_u32 req_id,
+                            const TELEPHONY_STATE_SNAPSHOT *st) {
     if (!out || !st || cap < 64u) return 0;
     JBUF j = { out, cap, 0 };
     if (is_event) {
@@ -335,8 +335,8 @@ dm_u32 QcomPhoneFormatState(char *out, dm_u32 cap, int is_event, dm_u32 req_id,
     jb_raw(&j, ",\"mute\":"); jb_bool(&j, st->AudioMute != 0u);
     jb_raw(&j, ",\"ready\":"); jb_bool(&j, st->AudioReady != 0u);
     jb_raw(&j, "},\"sims\":[");
-    for (dm_u32 i = 0; i < QCOM_PHONE_MAX_SIMS; i++) {
-        const QCOM_PHONE_SIM_SNAPSHOT *s = &st->Sims[i];
+    for (dm_u32 i = 0; i < TELEPHONY_MAX_SIMS; i++) {
+        const TELEPHONY_SIM_SNAPSHOT *s = &st->Sims[i];
         if (i > 0u) jb_ch(&j, ',');
         jb_raw(&j, "{\"slot\":"); jb_u32(&j, s->Slot);
         jb_raw(&j, ",\"active\":"); jb_bool(&j, s->Active != 0u);
@@ -364,7 +364,7 @@ dm_u32 QcomPhoneFormatState(char *out, dm_u32 cap, int is_event, dm_u32 req_id,
     return j.Len;
 }
 
-dm_u32 QcomPhoneFormatCallEvent(char *out, dm_u32 cap, dm_u8 slot,
+dm_u32 TelephonyFormatCallEvent(char *out, dm_u32 cap, dm_u8 slot,
                                 const QCOM_VOICE_CALL_INFO *calls, dm_u32 count) {
     if (!out || cap < 64u) return 0;
     JBUF j = { out, cap, 0 };
@@ -379,7 +379,7 @@ dm_u32 QcomPhoneFormatCallEvent(char *out, dm_u32 cap, dm_u8 slot,
     return j.Len;
 }
 
-dm_u32 QcomPhoneFormatSmsEvent(char *out, dm_u32 cap, dm_u8 slot, const char *iccid,
+dm_u32 TelephonyFormatSmsEvent(char *out, dm_u32 cap, dm_u8 slot, const char *iccid,
                                const char *from, const char *text, const char *timestamp,
                                int on_ims, dm_u16 concat_ref, dm_u8 concat_seq, dm_u8 concat_total) {
     if (!out || cap < 64u) return 0;

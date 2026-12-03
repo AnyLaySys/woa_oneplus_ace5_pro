@@ -206,4 +206,4 @@ UFS 与开机显示保留固件路由；Adreno 自身的独立 GPU SMMU 仍由 G
 IPA 的私有映射包括 SM8750 原厂 `sun-ipa.dtsi` 指定的 `0x14683000..0x14684FFF` IMEM 表。硬件请求队列随设备电源状态暂停，IPA 初始化串行执行；停止、重置或释放 DMA/SMMU 失败时保留所有映射和缓冲区，须重启恢复，避免硬件写入已重新分配的系统内存。当前停止后的 IPA 初始化需要重启，尚不支持完整的基带休眠恢复。
 
 
-`src/qcom-modem/app` 是配套的 WinUI 通信应用，运行 `build.cmd modem-app` 构建 ARM64 自包含产物到 `out/app/modem`，以登录用户运行产物中的 `通信.exe`。应用连接 `QcomPhone` 管道，提供双卡状态、拨号、短信、联系人与通话记录，支持竖屏布局及托盘常驻。基带服务根据通话状态自动启停音频，支持听筒、免提、静音及双卡 VSID。厂商语音图和配套算法已通过设备通话试听验证，固件来源与校验值见 `fw/sia9177` 和 `fw/manifest.sha256`。
+`src/qcom-modem/app` 是配套的 WinUI 通信应用，运行 `build.cmd modem-app` 构建 ARM64 自包含产物到 `out/app/modem`，以登录用户运行产物中的 `Telephony.exe`。应用连接 `Telephony` 管道，提供双卡状态、拨号、短信、联系人与通话记录，支持竖屏布局及托盘常驻。基带服务根据通话状态自动启停音频，支持听筒、免提、静音及双卡 VSID。厂商语音图和配套算法已通过设备通话试听验证，固件来源与校验值见 `fw/sia9177` 和 `fw/manifest.sha256`。

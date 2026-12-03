@@ -21,7 +21,7 @@ public sealed class PipeModemClient : IAsyncDisposable
     public event Action<ModemStateSnapshot>? StateChanged;
     public event Action<int, IReadOnlyList<CallSession>>? CallStatusChanged;
     public event Action<IncomingSmsEvent>? SmsReceived;
-    public PipeModemClient(string pipeName = "QcomPhone")
+    public PipeModemClient(string pipeName = "Telephony")
     {
         _pipeName = pipeName;
     }

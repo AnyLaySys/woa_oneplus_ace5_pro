@@ -77,7 +77,7 @@ typedef struct {
     dm_u8 AudioReady;
     dm_u32 AudioRequest;
     HANDLE AudioEvent, AudioThread;
-    QCOM_PHONE_IPC PhoneIpc;
+    TELEPHONY_IPC PhoneIpc;
 
     dm_u16 NextQmiTxn;
     dm_u32 ActivePdh;

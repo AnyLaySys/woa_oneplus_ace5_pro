@@ -14,7 +14,7 @@ public partial class App : Application
     {
         try
         {
-            var instance = AppInstance.FindOrRegisterForKey("Qcom.Phone");
+            var instance = AppInstance.FindOrRegisterForKey("Telephony");
             if (!instance.IsCurrent)
             {
                 await instance.RedirectActivationToAsync(AppInstance.GetCurrent().GetActivatedEventArgs());

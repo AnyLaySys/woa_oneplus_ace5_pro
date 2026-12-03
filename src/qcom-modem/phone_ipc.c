@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-static int pipe_write_all(QCOM_PHONE_CLIENT *cli, const char *data, dm_u32 len) {
+static int pipe_write_all(TELEPHONY_CLIENT *cli, const char *data, dm_u32 len) {
     if (!cli || !cli->Active || cli->Pipe == INVALID_HANDLE_VALUE || !data || len == 0u) return 0;
     int ok = 1;
     EnterCriticalSection(&cli->WriteLock);
@@ -40,8 +40,8 @@ static int pipe_write_all(QCOM_PHONE_CLIENT *cli, const char *data, dm_u32 len) 
 }
 
 static DWORD WINAPI client_thread_fn(LPVOID param) {
-    QCOM_PHONE_CLIENT *cli = (QCOM_PHONE_CLIENT *)param;
-    QCOM_PHONE_IPC *ipc = cli->Owner;
+    TELEPHONY_CLIENT *cli = (TELEPHONY_CLIENT *)param;
+    TELEPHONY_IPC *ipc = cli->Owner;
     char *line = (char *)VirtualAlloc(NULL, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     char *resp = (char *)VirtualAlloc(NULL, 8192u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     char chunk[512];
@@ -73,16 +73,16 @@ static DWORD WINAPI client_thread_fn(LPVOID param) {
                 if (c == '\n') {
                     if (line_len > 0u) {
                         line[line_len] = '\0';
-                        QCOM_PHONE_REQ req;
+                        TELEPHONY_REQ req;
                         dm_u32 rlen = 0;
-                        if (QcomPhoneParseReq(line, line_len, &req)) {
+                        if (TelephonyParseReq(line, line_len, &req)) {
                             if (ipc->OnReq) {
                                 rlen = ipc->OnReq(ipc->OnReqCtx, &req, resp, 8192u);
                             } else {
-                                rlen = QcomPhoneFormatResp(resp, 8192u, req.Id, 0, "no_handler", 0u, 0u, 0u);
+                                rlen = TelephonyFormatResp(resp, 8192u, req.Id, 0, "no_handler", 0u, 0u, 0u);
                             }
                         } else {
-                            rlen = QcomPhoneFormatResp(resp, 8192u, 0u, 0, "bad_json", 0u, 0u, 0u);
+                            rlen = TelephonyFormatResp(resp, 8192u, 0u, 0, "bad_json", 0u, 0u, 0u);
                         }
                         if (rlen > 0u) {
                             if (!pipe_write_all(cli, resp, rlen)) {
@@ -128,10 +128,10 @@ static HANDLE create_pipe_instance(void) {
     }
 
     HANDLE h = CreateNamedPipeW(
-        QCOM_PHONE_IPC_PIPE_NAME_W,
+        TELEPHONY_IPC_PIPE_NAME_W,
         PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-        QCOM_PHONE_IPC_MAX_CLIENTS + 1u,
+        TELEPHONY_IPC_MAX_CLIENTS + 1u,
         16384u,
         8192u,
         0u,
@@ -142,7 +142,7 @@ static HANDLE create_pipe_instance(void) {
 }
 
 static DWORD WINAPI accept_thread_fn(LPVOID param) {
-    QCOM_PHONE_IPC *ipc = (QCOM_PHONE_IPC *)param;
+    TELEPHONY_IPC *ipc = (TELEPHONY_IPC *)param;
     HANDLE conn_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!conn_ev) return 0;
 
@@ -184,8 +184,8 @@ static DWORD WINAPI accept_thread_fn(LPVOID param) {
 
         int assigned = 0;
         EnterCriticalSection(&ipc->ClientsLock);
-        for (dm_u32 i = 0; i < QCOM_PHONE_IPC_MAX_CLIENTS; i++) {
-            QCOM_PHONE_CLIENT *c = &ipc->Clients[i];
+        for (dm_u32 i = 0; i < TELEPHONY_IPC_MAX_CLIENTS; i++) {
+            TELEPHONY_CLIENT *c = &ipc->Clients[i];
             if (!c->Active && c->Pipe == INVALID_HANDLE_VALUE) {
                 if (c->Thread) {
                     WaitForSingleObject(c->Thread, 100u);
@@ -216,15 +216,15 @@ static DWORD WINAPI accept_thread_fn(LPVOID param) {
     return 0;
 }
 
-int QcomPhoneIpcStart(QCOM_PHONE_IPC *ipc, HANDLE stop_event,
-                      QCOM_PHONE_REQ_FN on_req, void *on_req_ctx) {
+int TelephonyIpcStart(TELEPHONY_IPC *ipc, HANDLE stop_event,
+                      TELEPHONY_REQ_FN on_req, void *on_req_ctx) {
     if (!ipc || !stop_event) return 0;
     memset(ipc, 0, sizeof(*ipc));
     ipc->StopEvent = stop_event;
     ipc->OnReq = on_req;
     ipc->OnReqCtx = on_req_ctx;
     InitializeCriticalSection(&ipc->ClientsLock);
-    for (dm_u32 i = 0; i < QCOM_PHONE_IPC_MAX_CLIENTS; i++) {
+    for (dm_u32 i = 0; i < TELEPHONY_IPC_MAX_CLIENTS; i++) {
         ipc->Clients[i].Owner = ipc;
         ipc->Clients[i].Pipe = INVALID_HANDLE_VALUE;
         ipc->Clients[i].ReadEv = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -236,16 +236,16 @@ int QcomPhoneIpcStart(QCOM_PHONE_IPC *ipc, HANDLE stop_event,
     return ipc->AcceptThread != NULL ? 1 : 0;
 }
 
-void QcomPhoneIpcBroadcast(QCOM_PHONE_IPC *ipc, const char *data, dm_u32 len) {
+void TelephonyIpcBroadcast(TELEPHONY_IPC *ipc, const char *data, dm_u32 len) {
     if (!ipc || !ipc->Started || !data || len == 0u) return;
-    for (dm_u32 i = 0; i < QCOM_PHONE_IPC_MAX_CLIENTS; i++) {
+    for (dm_u32 i = 0; i < TELEPHONY_IPC_MAX_CLIENTS; i++) {
         if (ipc->Clients[i].Active) {
             (void)pipe_write_all(&ipc->Clients[i], data, len);
         }
     }
 }
 
-void QcomPhoneIpcStop(QCOM_PHONE_IPC *ipc) {
+void TelephonyIpcStop(TELEPHONY_IPC *ipc) {
     if (!ipc || !ipc->Started) return;
     ipc->Started = 0;
     if (ipc->AcceptThread) {
@@ -253,8 +253,8 @@ void QcomPhoneIpcStop(QCOM_PHONE_IPC *ipc) {
         CloseHandle(ipc->AcceptThread);
         ipc->AcceptThread = NULL;
     }
-    for (dm_u32 i = 0; i < QCOM_PHONE_IPC_MAX_CLIENTS; i++) {
-        QCOM_PHONE_CLIENT *c = &ipc->Clients[i];
+    for (dm_u32 i = 0; i < TELEPHONY_IPC_MAX_CLIENTS; i++) {
+        TELEPHONY_CLIENT *c = &ipc->Clients[i];
         c->Active = 0;
         if (c->Pipe != INVALID_HANDLE_VALUE) {
             CancelIoEx(c->Pipe, NULL);
