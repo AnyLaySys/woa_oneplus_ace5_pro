@@ -1,5 +1,30 @@
 #pragma once
 #include "video-modes.h"
+#define QCAM_ISP_FD_CAPTURE_ANDROID_DMA CTL_CODE(FILE_DEVICE_UNKNOWN,0x98f,METHOD_BUFFERED,FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+#define QCAM_ISP_ANDROID_DMA_QUERY CTL_CODE(FILE_DEVICE_UNKNOWN,0x990,METHOD_BUFFERED,FILE_READ_ACCESS)
+typedef struct {
+    ULONG Size,Abi,Mask,Status[3],Route[3][6],Context[3][16],LeafFlags,TableCpuAttribute;
+    ULONGLONG Iova,Physical,TablePhysical,RootDescriptor;
+} QCAM_ISP_ANDROID_DMA_STATE;
+
+#define QCAM_ISP_ANDROID_DMA_POST_QUERY CTL_CODE(FILE_DEVICE_UNKNOWN,0x991,METHOD_BUFFERED,FILE_READ_ACCESS)
+typedef struct {
+    ULONG Size,Abi,Status,Mask,ReceiverAttempted,ReceiverStatus,GlobalScr0,BeforeRoute[3];
+    ULONG RouteSlot,RouteControl,FaultBefore[5],FaultAfter[5],NocBefore[9],NocAfter[9],SampleStatus[8];
+    ULONGLONG Iova[8],Physical[8],Translation[8][8];
+} QCAM_ISP_ANDROID_DMA_POST_STATE;
+
+#define QCAM_ISP_ANDROID_DMA_FAULT_QUERY CTL_CODE(FILE_DEVICE_UNKNOWN,0x992,METHOD_BUFFERED,FILE_READ_ACCESS)
+typedef struct {
+    ULONG FsrBefore,FsrAfter,DetailMeasured,FarLow,FarHigh,Fsynr0,Fsynr1,Cbfrsynra,Sctlr;
+} QCAM_ISP_ANDROID_DMA_FAULT_BANK;
+typedef struct {
+    ULONG Size,Abi,Captured,Status,Poll,Location,DiscardSofs,OwnedBank,RouteSlot;
+    ULONG RouteSmr,RouteControl,RouteSmrAfter,RouteControlAfter,SlotCount,BankCount,FaultCount;
+    ULONG Noc[9],GlobalBefore[4],GlobalAfter[4],Smr[132],S2cr[132];
+    ULONGLONG StartTime,EndTime;
+    QCAM_ISP_ANDROID_DMA_FAULT_BANK Banks[83];
+} QCAM_ISP_ANDROID_DMA_FAULT_STATE;
 
 #define QCAM_ISP_PREVIEW_START CTL_CODE(FILE_DEVICE_UNKNOWN,0x987,METHOD_BUFFERED,FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define QCAM_ISP_PREVIEW_FRAME CTL_CODE(FILE_DEVICE_UNKNOWN,0x988,METHOD_OUT_DIRECT,FILE_READ_ACCESS | FILE_WRITE_ACCESS)
@@ -20,6 +45,15 @@ typedef struct {
     ULONG NocControlBefore,NocOwned,NocBefore,NocCount,NocWords[9],NocRestoreStatus;
     ULONGLONG SourceAddress,OutputAddress,SourceSof,SourceEof,Translation[4][8],SfAfter[2];
 } QCAM_JPEG_DMA_PACK_STATE;
+#define QCAM_JPEG_DMA_CONTROL CTL_CODE(FILE_DEVICE_UNKNOWN,0x993,METHOD_BUFFERED,FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+typedef struct {
+    ULONG Size,Abi,Status,Stage,MapStatus,StopStatus,PowerStatus,Bank,Slot,Control,Context[13];
+    ULONGLONG NativeIova,Physical,TablePhysical;
+    QCAM_JPEG_DMA_PACK_STATE Jpeg;
+    ULONGLONG SourceTranslation[2][8];
+    ULONG GlobalFault[4],FaultBanks[83],FaultSids[83],NocAtCompletion[9],WriterAtCompletion[8];
+    QCAM_ISP_ANDROID_DMA_FAULT_BANK OwnedFault;
+} QCAM_JPEG_DMA_CONTROL_STATE;
 #define QCAM_JPEG_DMA_QUERY CTL_CODE(FILE_DEVICE_UNKNOWN,0x982,METHOD_BUFFERED,FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 typedef struct {
     ULONG Size,Abi,Status,Stage,StopStatus,PowerStatus,ReadCount;

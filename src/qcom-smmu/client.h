@@ -38,10 +38,14 @@ static __inline NTSTATUS QcomSmmuRoute(ULONG tag,ULONG count,const QCOM_SMMU_STR
     RtlCopyMemory(request.streams,streams,count*sizeof(*streams));return QcomSmmuCall(&request,reply);
 }
 
-static __inline NTSTATUS QcomSmmuCreate(ULONG tag,ULONGLONG table,ULONG count,const QCOM_SMMU_STREAM *streams,QCOM_SMMU_REPLY *reply) {
+static __inline NTSTATUS QcomSmmuCreatePolicy(ULONG tag,ULONGLONG table,ULONG count,const QCOM_SMMU_STREAM *streams,ULONG flags,QCOM_SMMU_REPLY *reply) {
     if(!count||count>QCOM_SMMU_STREAMS)return STATUS_INVALID_PARAMETER;
-    QCOM_SMMU_REQUEST request={0};request.operation=QCOM_SMMU_CREATE;request.tag=tag;request.table=table;request.count=count;
+    QCOM_SMMU_REQUEST request={0};request.operation=QCOM_SMMU_CREATE;request.tag=tag;request.table=table;request.count=count;request.flags=flags;
     RtlCopyMemory(request.streams,streams,count*sizeof(*streams));return QcomSmmuCall(&request,reply);
+}
+
+static __inline NTSTATUS QcomSmmuCreate(ULONG tag,ULONGLONG table,ULONG count,const QCOM_SMMU_STREAM *streams,QCOM_SMMU_REPLY *reply) {
+    return QcomSmmuCreatePolicy(tag,table,count,streams,0,reply);
 }
 
 static __inline NTSTATUS QcomSmmuDomain(ULONG tag,ULONG domain,ULONG operation,ULONG flags) {

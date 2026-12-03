@@ -197,6 +197,10 @@ NTSTATUS CamCrmOff(CAM *c) {
 NTSTATUS CamBusOff(CAM *c) {
     if(c->Trace.RawNoc.Owned)return STATUS_DEVICE_BUSY;
     if(!c->BusOn)return STATUS_SUCCESS;
+    if(c->AndroidQosOwned) {
+        NTSTATUS restored=CamScmAndroidQos(c,TRUE);
+        if(!NT_SUCCESS(restored))return restored;
+    }
     CamWrite(c->Base[CamCpas],0xec,0);
     CamWrite(c->Base[CamCpas],0xf4,0);
     NTSTATUS status=CamWait(c->Base[CamCpas],0xf0,1,0,50000);

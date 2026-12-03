@@ -14,12 +14,17 @@ static VOID CollectSparse(A830_BRIDGE *g,A830_CLIENT *c) {
     PLIST_ENTRY e=c->Sparse.Flink;
     while(e!=&c->Sparse) {
         A830_SPARSE *s=CONTAINING_RECORD(e,A830_SPARSE,Entry);e=e->Flink;
-        if(s->Released)FreeSparse(g,c,s);
+        if(s->Released){FreeSparse(g,c,s);c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);}
     }
     if(IsListEmpty(&c->Sparse) && c->SparseRefs){ExFreePoolWithTag(c->SparseRefs,GPU_TAG);c->SparseRefs=NULL;}
 }
 static VOID CleanupSparse(A830_BRIDGE *g,A830_CLIENT *c) {
-    while(!IsListEmpty(&c->Sparse))FreeSparse(g,c,CONTAINING_RECORD(c->Sparse.Flink,A830_SPARSE,Entry));
+    while(!IsListEmpty(&c->Sparse)) {
+        A830_SPARSE *s=CONTAINING_RECORD(c->Sparse.Flink,A830_SPARSE,Entry);
+        BOOLEAN released=s->Released;
+        FreeSparse(g,c,s);
+        if(released){c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);}
+    }
     if(c->SparseRefs){ExFreePoolWithTag(c->SparseRefs,GPU_TAG);c->SparseRefs=NULL;}
 }
 static NTSTATUS ResetSparse(A830_BRIDGE *g,A830_CLIENT *c) {
@@ -62,7 +67,7 @@ static NTSTATUS SparseIo(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,U
     }
     if(code==GPU_IOCTL_VA_RELEASE && inLength==sizeof(ULONG) && !outLength) {
         A830_SPARSE *s=FindSparse(c,*(PULONG)data);if(!s)return STATUS_INVALID_HANDLE;
-        s->Released=TRUE;if(c->Deferred.Fence<g->Hardware->Submitted)c->Deferred.Fence=g->Hardware->Submitted;
+        s->Released=TRUE;c->Deferred.Pending++;InterlockedIncrement(&g->DeferredPending);if(c->Deferred.Fence<g->Hardware->Submitted)c->Deferred.Fence=g->Hardware->Submitted;
         CollectClientDeferred(g,c);return STATUS_SUCCESS;
     }
     if(code!=GPU_IOCTL_VA_BIND || !inLength || inLength%sizeof(GPU_VA_BIND) || outLength)return STATUS_INVALID_PARAMETER;

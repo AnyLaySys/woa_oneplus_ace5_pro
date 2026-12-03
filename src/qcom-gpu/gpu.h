@@ -22,7 +22,7 @@ typedef struct {
     KEVENT Event;
     GPU_SYNCHRONIZE Synchronize;
     PVOID Host;
-    ULONG Stage,Fault,Sequence,WriteIndex,ClockMask,Gdscr;
+    ULONG Stage,Fault,Sequence,WriteIndex,ReadIndex,ClockMask,Gdscr;
     ULONGLONG Submitted;
     KSPIN_LOCK RingLock;
     KMUTEX MappingLock,PowerLock;

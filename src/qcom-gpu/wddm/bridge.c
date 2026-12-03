@@ -52,6 +52,7 @@ typedef struct {
     EX_RUNDOWN_REF ClockAccess;
     BOOLEAN ClockStopped;
     BOOLEAN DeviceDeleted;
+    volatile LONG DeferredPending;
     KEVENT GovernorStop;
     HANDLE GovernorThread;
     PDRIVER_DISPATCH Previous[IRP_MJ_MAXIMUM_FUNCTION+1];
@@ -83,7 +84,7 @@ static BOOLEAN FenceComplete(GPU *hardware,ULONGLONG fence) {
 }
 static VOID MarkDeferred(A830_BRIDGE *g,A830_CLIENT *c,ULONG slot,BOOLEAN imported) {
     ULONGLONG fence=g->Hardware?g->Hardware->Submitted:0;
-    GpuDeferFree(&c->Deferred,slot,imported,fence);
+    if(GpuDeferFree(&c->Deferred,slot,imported,fence))InterlockedIncrement(&g->DeferredPending);
     if(g->Adapter)A830WakeDisplay(g->Adapter);
 }
 NTSTATUS A830SharedCreate(A830_ALLOCATION *allocation) {
@@ -134,10 +135,11 @@ NTSTATUS A830BridgeReserveDisplay(PVOID context,GPU_BO buffers[2]) {
 }
 static VOID SharedRelease(A830_ALLOCATION *allocation) {
     if(allocation->References && --allocation->References)return;
-    if(!allocation->ReleasePending){allocation->ReleaseFence=Bridge.Hardware?Bridge.Hardware->Submitted:0;allocation->ReleasePending=TRUE;}
+    if(!allocation->ReleasePending){allocation->ReleaseFence=Bridge.Hardware?Bridge.Hardware->Submitted:0;allocation->ReleasePending=TRUE;InterlockedIncrement(&Bridge.DeferredPending);}
     if(!FenceComplete(Bridge.Hardware,allocation->ReleaseFence))return;
     if(InterlockedCompareExchange(&allocation->ScanoutReferences,0,0))return;
     if(Bridge.Adapter && A830DpuReferences(Bridge.Adapter,allocation->Buffer.Physical))return;
+    if(allocation->ReleasePending){allocation->ReleasePending=FALSE;InterlockedDecrement(&Bridge.DeferredPending);}
     if(allocation->Buffer.Mdl) {
         RemoveEntryList(&allocation->Entry);
         if(Bridge.Hardware && Bridge.Hardware->Online) {
@@ -205,17 +207,18 @@ static VOID CollectClientDeferred(A830_BRIDGE *g,A830_CLIENT *c) {
             }
             if(bo->Mdl && g->Hardware && g->Hardware->Online)GpuUnmap(g->Hardware,0,bo);
             FreeAddress(g,address,bo->Size);
-            GpuFree(bo);c->Deferred.Buffers[i]=FALSE;
+            GpuFree(bo);c->Deferred.Buffers[i]=FALSE;c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);
         }
     }
     if(attached)KeUnstackDetachProcess(&state);
     for(ULONG i=0;i<GPU_MAX_BUFFERS;i++)if(c->Deferred.Imports[i]) {
-        A830_ALLOCATION *allocation=c->Imports[i];c->Imports[i]=NULL;c->Deferred.Imports[i]=FALSE;
+        A830_ALLOCATION *allocation=c->Imports[i];c->Imports[i]=NULL;c->Deferred.Imports[i]=FALSE;c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);
         if(allocation)SharedRelease(allocation);
     }
-    c->Deferred.Fence=0;
+    if(!c->Deferred.Pending)c->Deferred.Fence=0;
 }
 VOID A830BridgeCollectShared(VOID) {
+    if(!InterlockedCompareExchange(&Bridge.DeferredPending,0,0))return;
     KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
     for(PLIST_ENTRY e=Bridge.Clients.Flink;e!=&Bridge.Clients;e=e->Flink)
         CollectClientDeferred(&Bridge,CONTAINING_RECORD(e,A830_CLIENT,Entry));
@@ -288,12 +291,13 @@ static VOID Cleanup(A830_BRIDGE *g,A830_CLIENT *c) {
         if(c->Maps[i])MmUnmapLockedPages(c->Maps[i],bo->Mdl);
         c->Maps[i]=NULL;
         FreeAddress(g,address,bo->Size);
-        GpuFree(bo);c->Deferred.Buffers[i]=FALSE;
+        GpuFree(bo);
+        if(c->Deferred.Buffers[i]){c->Deferred.Buffers[i]=FALSE;c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);}
     }
     if(attach)KeUnstackDetachProcess(&state);
     for(ULONG i=0;i<RTL_NUMBER_OF(c->Imports);i++) {
         if(c->Imports[i]){SharedRelease(c->Imports[i]);c->Imports[i]=NULL;}
-        c->Deferred.Imports[i]=FALSE;
+        if(c->Deferred.Imports[i]){c->Deferred.Imports[i]=FALSE;c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);}
     }
     c->Deferred.Fence=0;
     ObDereferenceObject(c->Owner);c->Owner=NULL;
@@ -353,7 +357,7 @@ VOID A830ReleasePrepared(A830_PREPARED *p) {
     KIRQL old;KeAcquireSpinLock(&p->Client->RefLock,&old);
     if(!InterlockedDecrement(&p->Client->PendingRefs)) {
         KeSetEvent(&p->Client->Drained,IO_NO_INCREMENT,FALSE);
-        if(Bridge.Adapter)A830WakeDisplay(Bridge.Adapter);
+        if(Bridge.Adapter && InterlockedCompareExchange(&Bridge.DeferredPending,0,0))A830WakeDisplay(Bridge.Adapter);
     }
     KeReleaseSpinLock(&p->Client->RefLock,old);
     ExFreeToNPagedLookasideList(&Bridge.PreparedPool,p);

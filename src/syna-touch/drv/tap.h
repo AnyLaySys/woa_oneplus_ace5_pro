@@ -2,6 +2,7 @@
 #define TAP_SCREENSHOT (1u<<16)
 #define TAP_HOME (2u<<16)
 #define TAP_OVERVIEW (3u<<16)
+#define TAP_OVERVIEW_DELAY 90000
 #define TAP_PREVIOUS (4u<<16)
 #define TAP_NEXT (5u<<16)
 typedef struct { ULONGLONG Started;ULONG X,Y; } TAP_POINT;
@@ -40,11 +41,11 @@ static ULONG TapUpdate(TAP *tap,ULONGLONG now,UCHAR count,const UCHAR points[][6
             if(!tap->Up){tap->AnchorX=x;tap->AnchorY=y;}
             if(count!=1 || y>p->Y+512 || (!tap->Up && now-p->Started>9000000))tap->Edge=0;
             else if(!tap->Up) {
-                if(y+2048<=p->Y && dx<=1800) {
+                if(y+1800<=p->Y && dx<=900) {
                     tap->Up=TRUE;tap->Moved=now;
                 } else if(dx>=4096 && dy<=2048) {
                     tap->Consumed|=bit;tap->Edge=0;action=x>p->X?TAP_PREVIOUS:TAP_NEXT;
-                } else if(dx>1800 && dy>2048)tap->Edge=0;
+                } else if(dx>900 && dy>=1800)tap->Edge=0;
             } else {
                 if(y+1024>=p->Y)tap->Edge=0;
                 if(TapDistance(x,tap->AnchorX)>512 || TapDistance(y,tap->AnchorY)>512) {
@@ -73,7 +74,7 @@ static ULONG TapUpdate(TAP *tap,ULONGLONG now,UCHAR count,const UCHAR points[][6
 }
 static ULONG TapHold(TAP *tap,ULONGLONG now) {
     ULONG held=0;
-    if(tap->Edge && tap->Up && tap->Active==tap->Edge && now-tap->Moved>=2500000) {
+    if(tap->Edge && tap->Up && tap->Active==tap->Edge && now-tap->Moved>=TAP_OVERVIEW_DELAY) {
         tap->Consumed|=tap->Edge;tap->Pending&=~tap->Edge;tap->Edge=0;held=TAP_OVERVIEW;
     }
     for(UCHAR i=0;i<16;i++) {

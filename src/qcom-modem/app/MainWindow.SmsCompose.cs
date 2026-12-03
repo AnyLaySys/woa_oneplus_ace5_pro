@@ -92,9 +92,8 @@ public sealed partial class MainWindow
         RecipientContactsTab.IsChecked = _recipientSource == 2;
         string filter = SmsSearchBox.Text.Trim();
         var options = GetRecipientOptions(_recipientSource, filter).Where(option => ValidSmsRecipient(option.PeerNumber));
-        PrepareRecordRefresh(ConversationListView);
-        var items = options.Select(option => new ConversationItem(option,
-            CreatePeerAvatar(option.PeerNumber, option.DisplayName, option.ContactId), recipient: true, query: filter)).ToArray();
+        var items = options.Select(option => new ConversationItem(option, false, false,
+            PeerAvatar.Create(option.PeerNumber, option.DisplayName, option.ContactId), recipient: true, query: filter)).ToArray();
         ReplaceRecordItems(ConversationListView, items);
         ConversationsEmpty.Text = filter.Length == 0 ? "暂无可添加的号码" : "没有匹配的号码";
         ConversationsEmpty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;

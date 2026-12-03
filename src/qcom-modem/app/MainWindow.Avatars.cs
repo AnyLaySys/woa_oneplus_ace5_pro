@@ -2,10 +2,10 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Data.Sqlite;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -16,7 +16,8 @@ using Windows.Storage.Streams;
 using Windows.UI;
 using WinRT.Interop;
 namespace Modem.App;
-public sealed partial class MainWindow
+public readonly record struct AvatarSpec(string Peer, string Name, long ContactId, double Size = 40, int Version = 0);
+public static class PeerAvatar
 {
     private static readonly Color[] AvatarColors =
     [
@@ -25,63 +26,55 @@ public sealed partial class MainWindow
         Color.FromArgb(255, 146, 76, 39), Color.FromArgb(255, 57, 104, 74),
         Color.FromArgb(255, 149, 58, 72), Color.FromArgb(255, 65, 89, 142),
     ];
-    private bool _avatarPickerOpen;
-    private FrameworkElement CreateRecordMarker(ListView list, object entry, string peer, string name, long contactId, int unreadCount = 0)
+    private static readonly Dictionary<string, BitmapImage?> Cache = new(StringComparer.Ordinal);
+    private static int _version;
+    public static readonly DependencyProperty SpecProperty = DependencyProperty.RegisterAttached(
+        "Spec", typeof(AvatarSpec), typeof(PeerAvatar), new PropertyMetadata(default(AvatarSpec), OnSpecChanged));
+    private static readonly DependencyProperty TokenProperty = DependencyProperty.RegisterAttached(
+        "Token", typeof(int), typeof(PeerAvatar), new PropertyMetadata(0));
+    public static AvatarSpec GetSpec(DependencyObject target) => (AvatarSpec)target.GetValue(SpecProperty);
+    public static void SetSpec(DependencyObject target, AvatarSpec value) => target.SetValue(SpecProperty, value);
+    public static AvatarSpec Create(string peer, string name, long contactId, double size = 40) => new(peer, name, contactId, size, _version);
+    public static void Invalidate()
     {
-        if (_batchList == list) return CreateRecordCheck(entry, name);
-        var avatar = CreatePeerAvatar(peer, name, contactId);
-        var button = new Button
+        _version++;
+        Cache.Clear();
+    }
+    private static void OnSpecChanged(DependencyObject target, DependencyPropertyChangedEventArgs e)
+    {
+        if (target is not Border border || e.NewValue is not AvatarSpec spec) return;
+        int token = (int)border.GetValue(TokenProperty) + 1;
+        border.SetValue(TokenProperty, token);
+        string identity = spec.ContactId > 0 ? $"contact:{spec.ContactId}" : PhoneDatabase.NormalizePeer(spec.Peer ?? "");
+        if (Cache.TryGetValue(identity, out var cached) && cached is not null)
         {
-            Width = 44,
-            Height = 44,
-            CornerRadius = new CornerRadius(22),
-            Padding = new Thickness(0),
-            BorderThickness = new Thickness(0),
-            Background = new SolidColorBrush(Colors.Transparent),
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Content = avatar,
-        };
-        AutomationProperties.SetName(button, "更换头像 " + name);
-        ToolTipService.SetToolTip(button, "更换头像");
-        button.Click += async (_, _) =>
-        {
-            if (list != ConversationListView || !_conversationHeld) await PickAvatarAsync(peer, contactId);
-        };
-        if (unreadCount <= 0) return button;
-        string count = unreadCount.ToString(CultureInfo.CurrentCulture);
-        double size = Math.Max(20, 6 * count.Length + 8);
-        var badge = new Border
-        {
-            Width = size,
-            Height = size,
-            CornerRadius = new CornerRadius(size / 2),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Top,
-            Style = (Style)Application.Current.Resources["AvatarBadgeStyle"],
-            BorderThickness = new Thickness(1),
-            IsHitTestVisible = false,
-            Child = new TextBlock
+            border.Background = new ImageBrush { ImageSource = cached, Stretch = Stretch.UniformToFill };
+            border.Child = null;
+            return;
+        }
+        int colorIndex = SHA256.HashData(Encoding.UTF8.GetBytes(identity))[0] % AvatarColors.Length;
+        border.Background = new SolidColorBrush(AvatarColors[colorIndex]);
+        border.Child = CreatePlaceholder(spec);
+        if (!Cache.ContainsKey(identity)) LoadAsync(border, spec, identity, token, _version);
+    }
+    private static UIElement CreatePlaceholder(AvatarSpec spec)
+    {
+        double size = spec.Size > 0 ? spec.Size : 40;
+        string peer = spec.Peer ?? "";
+        string name = spec.Name ?? "";
+        string? initial = spec.ContactId > 0 && !string.IsNullOrWhiteSpace(name) ? name.Trim() :
+            !string.IsNullOrWhiteSpace(name) && !PhoneDatabase.IsPhoneNumber(name) && name != "未知号码" ? name.Trim() :
+            !string.IsNullOrWhiteSpace(peer) && !PhoneDatabase.IsPhoneNumber(peer) && peer != "未知号码" ? peer.Trim() : null;
+        if (initial is null)
+            return new FontIcon
             {
-                Text = count,
-                FontSize = 10,
-                FontWeight = FontWeights.Bold,
+                Glyph = "\xE77B",
+                FontSize = size * 0.45,
                 Foreground = new SolidColorBrush(Colors.White),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-            },
-        };
-        AutomationProperties.SetHelpText(button, $"{unreadCount} 条未读信息");
-        return new Grid { Width = 44, Height = 44, Children = { button, badge } };
-    }
-    private Border CreatePeerAvatar(string peer, string name, long contactId, double size = 40)
-    {
-        string initial = contactId > 0 && !string.IsNullOrWhiteSpace(name) ? name.Trim() :
-            PhoneDatabase.IsPhoneNumber(peer) || string.IsNullOrWhiteSpace(peer) ? "1" : peer.Trim();
-        string identity = contactId > 0 ? $"contact:{contactId}" : PhoneDatabase.NormalizePeer(peer);
-        int colorIndex = SHA256.HashData(Encoding.UTF8.GetBytes(identity))[0] % AvatarColors.Length;
-        var character = new TextBlock
+            };
+        return new TextBlock
         {
             Text = StringInfo.GetNextTextElement(initial),
             FontSize = size * 0.45,
@@ -94,30 +87,49 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var avatar = new Border
+    }
+    private static async void LoadAsync(Border border, AvatarSpec spec, string cacheKey, int token, int version)
+    {
+        byte[]? bytes;
+        try { bytes = await Task.Run(() => App.Controller.Db.GetAvatar(spec.Peer ?? "", spec.ContactId)); }
+        catch (Exception ex) when (ex is ObjectDisposedException or SqliteException) { return; }
+        if (version != _version) return;
+        if (bytes is null)
         {
-            Width = size,
-            Height = size,
-            CornerRadius = new CornerRadius(size / 2),
-            Background = new SolidColorBrush(AvatarColors[colorIndex]),
-            Child = character,
-        };
-        avatar.Loaded += LoadAvatar;
-        return avatar;
-        async void LoadAvatar(object sender, RoutedEventArgs e)
-        {
-            avatar.Loaded -= LoadAvatar;
-            if (_ctrl.Db.GetAvatar(peer, contactId) is not { } bytes) return;
-            try
-            {
-                using var stream = new MemoryStream(bytes).AsRandomAccessStream();
-                var image = new BitmapImage();
-                await image.SetSourceAsync(stream);
-                avatar.Background = new ImageBrush { ImageSource = image, Stretch = Stretch.UniformToFill };
-                character.Visibility = Visibility.Collapsed;
-            }
-            catch (Exception ex) when (ex is COMException or ArgumentException or IOException) { }
+            Cache[cacheKey] = null;
+            return;
         }
+        try
+        {
+            using var stream = new MemoryStream(bytes).AsRandomAccessStream();
+            var image = new BitmapImage();
+            await image.SetSourceAsync(stream);
+            if (version != _version) return;
+            Cache[cacheKey] = image;
+            if ((int)border.GetValue(TokenProperty) != token) return;
+            border.Background = new ImageBrush { ImageSource = image, Stretch = Stretch.UniformToFill };
+            border.Child = null;
+        }
+        catch (Exception ex) when (ex is COMException or ArgumentException or IOException)
+        {
+            if (version == _version) Cache[cacheKey] = null;
+        }
+    }
+}
+public sealed partial class MainWindow
+{
+    private bool _avatarPickerOpen;
+    private async void OnRecordAvatarClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: RecordItem item }) return;
+        if (item is ConversationItem && _conversationHeld) return;
+        await PickAvatarAsync(item.PeerNumber, item.ContactId);
+    }
+    private static Border CreatePeerAvatar(string peer, string name, long contactId, double size = 40)
+    {
+        var avatar = new Border { Width = size, Height = size, CornerRadius = new CornerRadius(size / 2) };
+        PeerAvatar.SetSpec(avatar, PeerAvatar.Create(peer, name, contactId, size));
+        return avatar;
     }
     private async Task PickAvatarAsync(string peer, long contactId)
     {

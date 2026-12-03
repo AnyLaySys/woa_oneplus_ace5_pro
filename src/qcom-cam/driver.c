@@ -217,6 +217,14 @@ static NTSTATUS WaitFrame(CAM *c,WDFREQUEST request,ULONG timeout) {
 
 static VOID IspFdOptions(CAM *c,ULONG code) {
     BOOLEAN pair=code==QCAM_ISP_FD_CAPTURE_PIANO_PAIR,hybrid=code==QCAM_ISP_HYBRID_CAPTURE,lutProbe=code==QCAM_ISP_FD_LUT_PROBE;
+    c->IspFdNativeDma=code==QCAM_ISP_FD_CAPTURE_ANDROID_DMA;
+    if(c->IspFdNativeDma){
+        RtlZeroMemory(&c->AndroidDma,sizeof(c->AndroidDma));c->AndroidDma.Size=sizeof(c->AndroidDma);c->AndroidDma.Abi=QCAM_ABI;
+        RtlZeroMemory(&c->AndroidDmaPost,sizeof(c->AndroidDmaPost));c->AndroidDmaPost.Size=sizeof(c->AndroidDmaPost);c->AndroidDmaPost.Abi=QCAM_ABI;
+        c->AndroidDmaPost.Status=(ULONG)STATUS_PENDING;c->AndroidDmaPost.BeforeRoute[0]=MAXULONG;
+        RtlZeroMemory(&c->AndroidDmaFault,sizeof(c->AndroidDmaFault));c->AndroidDmaFault.Size=sizeof(c->AndroidDmaFault);c->AndroidDmaFault.Abi=QCAM_ABI;
+        c->AndroidDmaFault.Status=(ULONG)STATUS_DEVICE_NOT_READY;
+    }
     c->IspFdHalf=code==QCAM_ISP_FD_CAPTURE_HALF;
     c->IspFdExact=code==QCAM_ISP_FD_CAPTURE_EXACT;
     c->IspFdByte=code==QCAM_ISP_FD_CAPTURE_BYTE;
@@ -226,14 +234,14 @@ static VOID IspFdOptions(CAM *c,ULONG code) {
     c->IspFdChroma=code==QCAM_ISP_FD_CAPTURE_CHROMA;
     c->IspFdCstBias=code==QCAM_ISP_FD_CAPTURE_CST_BIAS;
     c->IspFdCompand=code==QCAM_ISP_FD_CAPTURE_COMPAND;
-    c->IspFdCoherent=code==QCAM_ISP_FD_CAPTURE_COHERENT;
+    c->IspFdCoherent=c->IspFdNativeDma||code==QCAM_ISP_FD_CAPTURE_COHERENT;
     c->IspFdDmi64=code==QCAM_ISP_FD_CAPTURE_NATIVE_DMI64;
     c->IspFdSettled=code==QCAM_ISP_FD_CAPTURE_NATIVE_SETTLED;
-    c->IspFdDiscard=hybrid||pair||code==QCAM_ISP_FD_CAPTURE_PIANO_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_PADDED||code==QCAM_ISP_FD_CAPTURE_PIANO||code==QCAM_ISP_FD_CAPTURE_NATIVE_VIRTUAL||code==QCAM_ISP_FD_CAPTURE_NATIVE_CONTEXT||code==QCAM_ISP_FD_CAPTURE_NATIVE_NOC||code==QCAM_ISP_FD_CAPTURE_NATIVE_NO_PREFETCH||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI_Y_BYPASS||code==QCAM_ISP_FD_CAPTURE_NATIVE_DISCARD||code==QCAM_ISP_FD_CAPTURE_GAIN16||code==QCAM_ISP_FD_CAPTURE_DEMOSAIC_BYPASS;
-    c->IspFdCommonBuffer32=c->IspFdDiscard||c->IspFdSettled||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER32||code==QCAM_ISP_FD_CAPTURE_NATIVE_BLACKLEVEL;
+    c->IspFdDiscard=c->IspFdNativeDma||hybrid||pair||code==QCAM_ISP_FD_CAPTURE_PIANO_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_PADDED||code==QCAM_ISP_FD_CAPTURE_PIANO||code==QCAM_ISP_FD_CAPTURE_NATIVE_VIRTUAL||code==QCAM_ISP_FD_CAPTURE_NATIVE_CONTEXT||code==QCAM_ISP_FD_CAPTURE_NATIVE_NOC||code==QCAM_ISP_FD_CAPTURE_NATIVE_NO_PREFETCH||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI_Y_BYPASS||code==QCAM_ISP_FD_CAPTURE_NATIVE_DISCARD||code==QCAM_ISP_FD_CAPTURE_GAIN16||code==QCAM_ISP_FD_CAPTURE_DEMOSAIC_BYPASS;
+    c->IspFdCommonBuffer32=!c->IspFdNativeDma&&(c->IspFdDiscard||c->IspFdSettled||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER32||code==QCAM_ISP_FD_CAPTURE_NATIVE_BLACKLEVEL);
     c->IspFdCommonBuffer=c->IspFdCommonBuffer32||lutProbe||c->IspFdDmi64||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER||code==QCAM_ISP_FD_CAPTURE_OFFSET128;
     c->IspFdPrecisionChain=code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN||code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN_BDS2;
-    c->IspFdLumaProfile=(pair||hybrid)?47:code==QCAM_ISP_FD_CAPTURE_PIANO_LIMITED?44:code==QCAM_ISP_FD_CAPTURE_PIANO_AXI?45:code==QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED?46:code==QCAM_ISP_FD_CAPTURE_PIANO_PADDED?43:code==QCAM_ISP_FD_CAPTURE_PIANO?42:code==QCAM_ISP_FD_CAPTURE_NATIVE_VIRTUAL?41:code==QCAM_ISP_FD_CAPTURE_NATIVE_CONTEXT?40:code==QCAM_ISP_FD_CAPTURE_NATIVE_NOC?38:code==QCAM_ISP_FD_CAPTURE_NATIVE_NO_PREFETCH?39:code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI?36:code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI_Y_BYPASS?37:code==QCAM_ISP_FD_CAPTURE_GAIN16?34:code==QCAM_ISP_FD_CAPTURE_DEMOSAIC_BYPASS?35:(c->IspFdDiscard||c->IspFdSettled||code==QCAM_ISP_FD_CAPTURE_NATIVE_BLACKLEVEL)?33:code==QCAM_ISP_FD_CAPTURE_OFFSET128?32:c->IspFdDmi64?31:c->IspFdCommonBuffer?30:code==QCAM_ISP_FD_CAPTURE_COHERENT?27:code==QCAM_ISP_FD_CAPTURE_CST_16BIT?28:code==QCAM_ISP_FD_CAPTURE_CST_14BIT?29:code==QCAM_ISP_FD_CAPTURE_CST_BYPASS?26:code==QCAM_ISP_FD_CAPTURE_LUMA_CLAMP?24:code==QCAM_ISP_FD_CAPTURE_ZERO_CLAMP?25:code==QCAM_ISP_FD_CAPTURE_NATIVE_LUMA_BIAS?19:code==QCAM_ISP_FD_CAPTURE_POSITIVE_GREEN?20:code==QCAM_ISP_FD_CAPTURE_NEGATIVE_GREEN?21:0;
+    c->IspFdLumaProfile=c->IspFdNativeDma?42:(pair||hybrid)?47:code==QCAM_ISP_FD_CAPTURE_PIANO_LIMITED?44:code==QCAM_ISP_FD_CAPTURE_PIANO_AXI?45:code==QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED?46:code==QCAM_ISP_FD_CAPTURE_PIANO_PADDED?43:code==QCAM_ISP_FD_CAPTURE_PIANO?42:code==QCAM_ISP_FD_CAPTURE_NATIVE_VIRTUAL?41:code==QCAM_ISP_FD_CAPTURE_NATIVE_CONTEXT?40:code==QCAM_ISP_FD_CAPTURE_NATIVE_NOC?38:code==QCAM_ISP_FD_CAPTURE_NATIVE_NO_PREFETCH?39:code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI?36:code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI_Y_BYPASS?37:code==QCAM_ISP_FD_CAPTURE_GAIN16?34:code==QCAM_ISP_FD_CAPTURE_DEMOSAIC_BYPASS?35:(c->IspFdDiscard||c->IspFdSettled||code==QCAM_ISP_FD_CAPTURE_NATIVE_BLACKLEVEL)?33:code==QCAM_ISP_FD_CAPTURE_OFFSET128?32:c->IspFdDmi64?31:c->IspFdCommonBuffer?30:code==QCAM_ISP_FD_CAPTURE_COHERENT?27:code==QCAM_ISP_FD_CAPTURE_CST_16BIT?28:code==QCAM_ISP_FD_CAPTURE_CST_14BIT?29:code==QCAM_ISP_FD_CAPTURE_CST_BYPASS?26:code==QCAM_ISP_FD_CAPTURE_LUMA_CLAMP?24:code==QCAM_ISP_FD_CAPTURE_ZERO_CLAMP?25:code==QCAM_ISP_FD_CAPTURE_NATIVE_LUMA_BIAS?19:code==QCAM_ISP_FD_CAPTURE_POSITIVE_GREEN?20:code==QCAM_ISP_FD_CAPTURE_NEGATIVE_GREEN?21:0;
     c->IspFdCbLuma=code==QCAM_ISP_FD_CAPTURE_CB_LUMA;
     c->IspFdInverseLuma=code==QCAM_ISP_FD_CAPTURE_INVERSE_LUMA;
     c->IspFdGamma=c->IspFdPrecisionChain||c->IspFdLumaProfile||c->IspFdCbLuma||c->IspFdInverseLuma||code==QCAM_ISP_FD_CAPTURE_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2;
@@ -242,11 +250,13 @@ static VOID IspFdOptions(CAM *c,ULONG code) {
     c->IspFdWbBypass=code==QCAM_ISP_FD_CAPTURE_WB_BYPASS;
     c->IspFdLumaBias=code==QCAM_ISP_FD_CAPTURE_LUMA_BIAS;
     c->IspFdBds2=code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN_BDS2||code==QCAM_ISP_FD_CAPTURE_BDS2||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2;
-    c->IspFdGtm=!hybrid&&!pair&&code!=QCAM_ISP_FD_CAPTURE_PIANO_LIMITED&&code!=QCAM_ISP_FD_CAPTURE_PIANO_AXI&&code!=QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED&&code!=QCAM_ISP_FD_CAPTURE_PIANO_PADDED&&code!=QCAM_ISP_FD_CAPTURE_PIANO&&(c->IspFdPrecisionChain||c->IspFdLumaProfile||c->IspFdCbLuma||c->IspFdInverseLuma||code==QCAM_ISP_FD_CAPTURE_GTM||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2);
+    c->IspFdGtm=!c->IspFdNativeDma&&!hybrid&&!pair&&code!=QCAM_ISP_FD_CAPTURE_PIANO_LIMITED&&code!=QCAM_ISP_FD_CAPTURE_PIANO_AXI&&code!=QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED&&code!=QCAM_ISP_FD_CAPTURE_PIANO_PADDED&&code!=QCAM_ISP_FD_CAPTURE_PIANO&&(c->IspFdPrecisionChain||c->IspFdLumaProfile||c->IspFdCbLuma||c->IspFdInverseLuma||code==QCAM_ISP_FD_CAPTURE_GTM||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2);
     c->IspFdUncached=!c->IspFdCoherent&&(code==QCAM_ISP_FD_CAPTURE_UNCACHED||c->IspFdOffset||c->IspFdConstant||c->IspFdChroma||c->IspFdCstBias||c->IspFdCompand||c->IspFdGamma||c->IspFdCcBypass||c->IspFdBlsBypass||c->IspFdWbBypass||c->IspFdLumaBias||c->IspFdBds2||c->IspFdGtm);
     c->IspFdLow=code==QCAM_ISP_FD_CAPTURE_LOW;
     if(hybrid)c->IspFdAddressOffset=QCAM_ISP_HYBRID_OFFSET;
 }
+
+static NTSTATUS IspPreviewReceiver(CAM *c);
 
 static NTSTATUS IspFdCapture(CAM *c,WDFREQUEST request,ULONG code,QCAM_ISP_FD_STATE *state,BOOLEAN exportFrames,ULONG_PTR *returned,ULONGLONG *captured) {
     NTSTATUS status=STATUS_SUCCESS;ULONG_PTR bytes=sizeof(*state);
@@ -256,6 +266,12 @@ static NTSTATUS IspFdCapture(CAM *c,WDFREQUEST request,ULONG code,QCAM_ISP_FD_ST
     RtlZeroMemory(state,sizeof(*state));state->Size=sizeof(*state);state->Abi=QCAM_ABI;
     if(c->IspFd&&!c->IspFdOwned)RtlZeroMemory(c->IspFd,sizeof(*c->IspFd));
     IspFdOptions(c,code);
+    if(c->IspFdNativeDma&&!c->ReceiverVerified) {
+        c->AndroidDmaPost.ReceiverAttempted=1;
+        status=IspPreviewReceiver(c);c->AndroidDmaPost.ReceiverStatus=(ULONG)status;
+        c->IspFdCommonBuffer=c->IspFdCommonBuffer32=FALSE;
+        if(!NT_SUCCESS(status)){state->Status=(ULONG)status;*returned=sizeof(*state);return status;}
+    }
     ULONGLONG pairSof=0,pairEof=0,pairAddress=0;
     for(ULONG part=0;part<(pair?2u:1u);part++) {
         if(pair){c->IspFdAddressOffset=part?0:QCAM_FRAME_BYTES*3+256;c->IspPairPreserve=part==1;}
@@ -322,12 +338,12 @@ static NTSTATUS IspPreviewReceiver(CAM *c) {
         CamDelay(100000);CamSnapshot(c);
         if(!c->Info.Packets)status=STATUS_IO_TIMEOUT;
         else if(c->Info.CsidRxIrq&0x25fff000u)status=STATUS_DATA_ERROR;
-        c->ReceiverVerified=NT_SUCCESS(status);
     }
     NTSTATUS stopped=CamCaptureStop(c);
     if(NT_SUCCESS(status))status=stopped;
     NTSTATUS off=NT_SUCCESS(stopped)?CamPowerOff(c):STATUS_DEVICE_BUSY;
     if(NT_SUCCESS(status))status=off;
+    c->ReceiverVerified=NT_SUCCESS(status);
     c->PipelineLimit=0;return status;
 }
 
@@ -761,6 +777,24 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         QCAM_INFO *info;status=WdfRequestRetrieveOutputBuffer(request,sizeof(*info),(PVOID *)&info,NULL);
         if(NT_SUCCESS(status)){*info=c->Info;bytes=sizeof(*info);}goto done;
     }
+    if(code==QCAM_ISP_ANDROID_DMA_QUERY) {
+        QCAM_ISP_ANDROID_DMA_STATE *state;
+        if(input||output!=sizeof(*state)){status=STATUS_INVALID_PARAMETER;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,sizeof(*state),(PVOID *)&state,NULL);
+        if(NT_SUCCESS(status)){*state=c->AndroidDma;state->Size=sizeof(*state);state->Abi=QCAM_ABI;bytes=sizeof(*state);}goto done;
+    }
+    if(code==QCAM_ISP_ANDROID_DMA_POST_QUERY) {
+        QCAM_ISP_ANDROID_DMA_POST_STATE *state;
+        if(input||output!=sizeof(*state)){status=STATUS_INVALID_PARAMETER;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,sizeof(*state),(PVOID *)&state,NULL);
+        if(NT_SUCCESS(status)){*state=c->AndroidDmaPost;state->Size=sizeof(*state);state->Abi=QCAM_ABI;bytes=sizeof(*state);}goto done;
+    }
+    if(code==QCAM_ISP_ANDROID_DMA_FAULT_QUERY) {
+        QCAM_ISP_ANDROID_DMA_FAULT_STATE *state;
+        if(input||output!=sizeof(*state)){status=STATUS_INVALID_PARAMETER;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,sizeof(*state),(PVOID *)&state,NULL);
+        if(NT_SUCCESS(status)){*state=c->AndroidDmaFault;state->Size=sizeof(*state);state->Abi=QCAM_ABI;bytes=sizeof(*state);}goto done;
+    }
     if(code==QCAM_DIAGNOSTICS) {
         QCAM_DIAG *diag;status=WdfRequestRetrieveOutputBuffer(request,sizeof(*diag),(PVOID *)&diag,NULL);
         if(NT_SUCCESS(status)){CamDiagnostics(c,diag);bytes=sizeof(*diag);}goto done;
@@ -855,8 +889,9 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         }
         goto done;
     }
-    if(code==QCAM_ISP_FD_CAPTURE_PIANO_PAIR||code==QCAM_ISP_FD_CAPTURE_PIANO_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_PADDED||code==QCAM_ISP_FD_CAPTURE_PIANO||code==QCAM_ISP_FD_CAPTURE_NATIVE_VIRTUAL||code==QCAM_ISP_FD_CAPTURE_NATIVE_CONTEXT||code==QCAM_ISP_FD_CAPTURE_NATIVE_NOC||code==QCAM_ISP_FD_CAPTURE_NATIVE_NO_PREFETCH||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI_Y_BYPASS||code==QCAM_ISP_FD_CAPTURE_GAIN16||code==QCAM_ISP_FD_CAPTURE_DEMOSAIC_BYPASS||code==QCAM_ISP_FD_CAPTURE_NATIVE_DISCARD||code==QCAM_ISP_FD_CAPTURE_NATIVE_SETTLED||code==QCAM_ISP_FD_CAPTURE_NATIVE_BLACKLEVEL||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER32||code==QCAM_ISP_FD_LUT_PROBE||code==QCAM_ISP_FD_PROBE||code==QCAM_ISP_FD_CAPTURE||code==QCAM_ISP_FD_CAPTURE_HALF||code==QCAM_ISP_FD_CAPTURE_EXACT||code==QCAM_ISP_FD_CAPTURE_BYTE||code==QCAM_ISP_FD_CAPTURE_UNCACHED||code==QCAM_ISP_FD_CAPTURE_LOW||code==QCAM_ISP_FD_CAPTURE_OFFSET||code==QCAM_ISP_FD_CAPTURE_CONSTANT||code==QCAM_ISP_FD_CAPTURE_CHROMA||code==QCAM_ISP_FD_CAPTURE_CST_BIAS||code==QCAM_ISP_FD_CAPTURE_COMPAND||code==QCAM_ISP_FD_CAPTURE_GAMMA||code==QCAM_ISP_FD_CAPTURE_CC_BYPASS||code==QCAM_ISP_FD_CAPTURE_BLS_BYPASS||code==QCAM_ISP_FD_CAPTURE_WB_BYPASS||code==QCAM_ISP_FD_CAPTURE_LUMA_BIAS||code==QCAM_ISP_FD_CAPTURE_BDS2||code==QCAM_ISP_FD_CAPTURE_GTM||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2||code==QCAM_ISP_FD_CAPTURE_CB_LUMA||code==QCAM_ISP_FD_CAPTURE_INVERSE_LUMA||code==QCAM_ISP_FD_CAPTURE_NATIVE_LUMA_BIAS||code==QCAM_ISP_FD_CAPTURE_POSITIVE_GREEN||code==QCAM_ISP_FD_CAPTURE_NEGATIVE_GREEN||code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN||code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN_BDS2||code==QCAM_ISP_FD_CAPTURE_LUMA_CLAMP||code==QCAM_ISP_FD_CAPTURE_ZERO_CLAMP||code==QCAM_ISP_FD_CAPTURE_CST_BYPASS||code==QCAM_ISP_FD_CAPTURE_COHERENT||code==QCAM_ISP_FD_CAPTURE_CST_16BIT||code==QCAM_ISP_FD_CAPTURE_CST_14BIT||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER||code==QCAM_ISP_FD_CAPTURE_NATIVE_DMI64||code==QCAM_ISP_FD_CAPTURE_OFFSET128) {
+    if(code==QCAM_ISP_FD_CAPTURE_ANDROID_DMA||code==QCAM_ISP_FD_CAPTURE_PIANO_PAIR||code==QCAM_ISP_FD_CAPTURE_PIANO_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI||code==QCAM_ISP_FD_CAPTURE_PIANO_AXI_LIMITED||code==QCAM_ISP_FD_CAPTURE_PIANO_PADDED||code==QCAM_ISP_FD_CAPTURE_PIANO||code==QCAM_ISP_FD_CAPTURE_NATIVE_VIRTUAL||code==QCAM_ISP_FD_CAPTURE_NATIVE_CONTEXT||code==QCAM_ISP_FD_CAPTURE_NATIVE_NOC||code==QCAM_ISP_FD_CAPTURE_NATIVE_NO_PREFETCH||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI||code==QCAM_ISP_FD_CAPTURE_NATIVE_ROI_Y_BYPASS||code==QCAM_ISP_FD_CAPTURE_GAIN16||code==QCAM_ISP_FD_CAPTURE_DEMOSAIC_BYPASS||code==QCAM_ISP_FD_CAPTURE_NATIVE_DISCARD||code==QCAM_ISP_FD_CAPTURE_NATIVE_SETTLED||code==QCAM_ISP_FD_CAPTURE_NATIVE_BLACKLEVEL||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER32||code==QCAM_ISP_FD_LUT_PROBE||code==QCAM_ISP_FD_PROBE||code==QCAM_ISP_FD_CAPTURE||code==QCAM_ISP_FD_CAPTURE_HALF||code==QCAM_ISP_FD_CAPTURE_EXACT||code==QCAM_ISP_FD_CAPTURE_BYTE||code==QCAM_ISP_FD_CAPTURE_UNCACHED||code==QCAM_ISP_FD_CAPTURE_LOW||code==QCAM_ISP_FD_CAPTURE_OFFSET||code==QCAM_ISP_FD_CAPTURE_CONSTANT||code==QCAM_ISP_FD_CAPTURE_CHROMA||code==QCAM_ISP_FD_CAPTURE_CST_BIAS||code==QCAM_ISP_FD_CAPTURE_COMPAND||code==QCAM_ISP_FD_CAPTURE_GAMMA||code==QCAM_ISP_FD_CAPTURE_CC_BYPASS||code==QCAM_ISP_FD_CAPTURE_BLS_BYPASS||code==QCAM_ISP_FD_CAPTURE_WB_BYPASS||code==QCAM_ISP_FD_CAPTURE_LUMA_BIAS||code==QCAM_ISP_FD_CAPTURE_BDS2||code==QCAM_ISP_FD_CAPTURE_GTM||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA||code==QCAM_ISP_FD_CAPTURE_GTM_GAMMA_BDS2||code==QCAM_ISP_FD_CAPTURE_CB_LUMA||code==QCAM_ISP_FD_CAPTURE_INVERSE_LUMA||code==QCAM_ISP_FD_CAPTURE_NATIVE_LUMA_BIAS||code==QCAM_ISP_FD_CAPTURE_POSITIVE_GREEN||code==QCAM_ISP_FD_CAPTURE_NEGATIVE_GREEN||code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN||code==QCAM_ISP_FD_CAPTURE_PRECISION_CHAIN_BDS2||code==QCAM_ISP_FD_CAPTURE_LUMA_CLAMP||code==QCAM_ISP_FD_CAPTURE_ZERO_CLAMP||code==QCAM_ISP_FD_CAPTURE_CST_BYPASS||code==QCAM_ISP_FD_CAPTURE_COHERENT||code==QCAM_ISP_FD_CAPTURE_CST_16BIT||code==QCAM_ISP_FD_CAPTURE_CST_14BIT||code==QCAM_ISP_FD_CAPTURE_COMMON_BUFFER||code==QCAM_ISP_FD_CAPTURE_NATIVE_DMI64||code==QCAM_ISP_FD_CAPTURE_OFFSET128) {
         QCAM_ISP_FD_STATE *state;
+        if(code==QCAM_ISP_FD_CAPTURE_ANDROID_DMA&&(c->Sensor||c->StreamFile||c->IspStreamFile||c->IspAssist||c->IspRoute.domain)){status=STATUS_DEVICE_BUSY;goto done;}
         BOOLEAN lutProbe=code==QCAM_ISP_FD_LUT_PROBE;
         BOOLEAN pair=code==QCAM_ISP_FD_CAPTURE_PIANO_PAIR;
         BOOLEAN capture=code!=QCAM_ISP_FD_PROBE&&!lutProbe;
@@ -864,7 +899,7 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         if(input){status=STATUS_INVALID_PARAMETER;goto done;}
         status=WdfRequestRetrieveOutputBuffer(request,capacity,(PVOID *)&state,NULL);if(!NT_SUCCESS(status))goto done;
         RtlZeroMemory(state,sizeof(*state));state->Size=sizeof(*state);state->Abi=QCAM_ABI;
-        if(c->IspStreamFile&&!c->ReceiverVerified) {
+        if(code!=QCAM_ISP_FD_CAPTURE_ANDROID_DMA&&c->IspStreamFile&&!c->ReceiverVerified) {
             status=IspPreviewReceiver(c);
             if(!NT_SUCCESS(status))goto done;
         }
@@ -941,6 +976,24 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
         if(NT_SUCCESS(status))status=stopped;
         if(NT_SUCCESS(status))bytes=sizeof(*state);
         c->Diag.Status=status;goto done;
+    }
+    if(code==QCAM_JPEG_DMA_CONTROL) {
+        QCAM_JPEG_DMA_CONTROL_STATE *state;
+        if(c->Powered||c->BusOn||c->StreamFile||c->IspStreamFile||c->DmaActive||c->RxActive||c->IspFdOwned||
+           c->CdmPending||c->ScmPending||c->CrmPending||c->TbuPending||c->JpegPending||c->JpegOwned||
+           c->FrameContextOwned||c->FrameRouteOwned||c->FrameDomain||c->IspRoute.domain||c->Faulted){status=STATUS_DEVICE_BUSY;goto done;}
+        if(input||output!=sizeof(*state)){status=STATUS_INVALID_PARAMETER;goto done;}
+        status=WdfRequestRetrieveOutputBuffer(request,sizeof(*state),(PVOID *)&state,NULL);
+        if(!NT_SUCCESS(status))goto done;
+        RtlZeroMemory(state,sizeof(*state));state->Size=sizeof(*state);state->Abi=QCAM_ABI;
+        status=CamJpegDmaControl(c,state);QCAM_DIAG diag=c->Diag;
+        state->StopStatus=(ULONG)CamCaptureStop(c);
+        state->PowerStatus=NT_SUCCESS((NTSTATUS)state->StopStatus)?(ULONG)CamPowerOff(c):(ULONG)STATUS_DEVICE_BUSY;
+        if(NT_SUCCESS(status))status=(NTSTATUS)state->StopStatus;
+        if(NT_SUCCESS(status))status=(NTSTATUS)state->PowerStatus;
+        c->JpegPack.StopStatus=state->StopStatus;c->JpegPack.PowerStatus=state->PowerStatus;c->JpegPack.Status=(ULONG)status;
+        state->Status=(ULONG)status;state->Jpeg=c->JpegPack;
+        c->Diag=diag;c->Diag.Status=status;bytes=sizeof(*state);status=STATUS_SUCCESS;goto done;
     }
     if(code==QCAM_JPEG_DMA_PACK||code==QCAM_JPEG_DMA_PAIR_PACK) {
         QCAM_JPEG_DMA_PACK_STATE *state;

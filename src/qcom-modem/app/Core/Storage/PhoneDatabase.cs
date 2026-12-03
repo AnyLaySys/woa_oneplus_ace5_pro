@@ -455,6 +455,56 @@ public sealed partial class PhoneDatabase : IDisposable
         }
         return list;
     }
+    public ContactEntry? GetContact(long id)
+    {
+        if (id <= 0) return null;
+        lock (_lock)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT id, name, phone_number, preferred_slot, notes FROM contacts WHERE id = $id;";
+            cmd.Parameters.AddWithValue("$id", id);
+            return ReadContact(cmd);
+        }
+    }
+    public ContactEntry? GetContactByNumber(string number)
+    {
+        var norm = NormalizePeer(number);
+        lock (_lock)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT c.id, c.name, c.phone_number, c.preferred_slot, c.notes
+                FROM contact_phone_numbers n JOIN contacts c ON c.id = n.contact_id
+                WHERE n.norm_number = $norm ORDER BY c.id LIMIT 1;
+                """;
+            cmd.Parameters.AddWithValue("$norm", norm);
+            return ReadContact(cmd);
+        }
+    }
+    private ContactEntry? ReadContact(SqliteCommand cmd)
+    {
+        ContactEntry? contact;
+        using (var r = cmd.ExecuteReader())
+        {
+            if (!r.Read()) return null;
+            contact = new ContactEntry
+            {
+                Id = r.GetInt64(0),
+                Name = r.GetString(1),
+                PhoneNumber = r.GetString(2),
+                PreferredSlot = r.GetInt32(3),
+                Notes = r.GetString(4),
+            };
+        }
+        using var extra = _conn.CreateCommand();
+        extra.CommandText = "SELECT phone_number FROM contact_numbers WHERE contact_id = $id ORDER BY id;";
+        extra.Parameters.AddWithValue("$id", contact.Id);
+        var phones = new List<string>();
+        using var er = extra.ExecuteReader();
+        while (er.Read()) phones.Add(er.GetString(0));
+        contact.AdditionalNumbers = phones;
+        return contact;
+    }
     public string ResolveDisplayName(string number) => GetContactName(number) ?? number;
     public string? GetContactName(string number)
     {

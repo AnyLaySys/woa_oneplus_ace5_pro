@@ -10,7 +10,7 @@
 #define QS_UNSUPPORTED 6
 
 typedef struct {
-    uint32_t token,tag,asid,count,slots[4],smrs[4],before[4],controls[4],saved[12],sctlr;
+    uint32_t token,tag,asid,count,slots[4],smrs[4],before[4],controls[4],saved[12],sctlr,policy;
     int owned,failed;
 } QS_DOMAIN;
 typedef struct {

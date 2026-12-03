@@ -1,26 +1,67 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="message" x1="118" y1="36" x2="218" y2="146" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#B5F5F0"/>
-      <stop offset=".45" stop-color="#50DCD8"/>
-      <stop offset="1" stop-color="#13AFBF"/>
+    <linearGradient id="tileBg" x1="24" y1="52" x2="204" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#48C6FF"/>
+      <stop offset=".48" stop-color="#1484E8"/>
+      <stop offset="1" stop-color="#084CAE"/>
     </linearGradient>
-    <linearGradient id="phone" x1="58" y1="72" x2="195" y2="220" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#42B9FF"/>
-      <stop offset=".45" stop-color="#1385ED"/>
-      <stop offset="1" stop-color="#1455C2"/>
+    <radialGradient id="tileGlow" cx="56" cy="76" r="148" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".24"/>
+      <stop offset=".55" stop-color="#FFFFFF" stop-opacity=".03"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tileRim" x1="36" y1="52" x2="192" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".5"/>
+      <stop offset=".45" stop-color="#FFFFFF" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#042962" stop-opacity=".22"/>
     </linearGradient>
-    <linearGradient id="edge" x1="54" y1="74" x2="185" y2="213" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#C4EAFF" stop-opacity=".8"/>
-      <stop offset="1" stop-color="#70ACFF" stop-opacity=".1"/>
+    <linearGradient id="handsetFill" x1="-46" y1="-26" x2="44" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset=".68" stop-color="#F1F8FF"/>
+      <stop offset="1" stop-color="#D2EBFF"/>
     </linearGradient>
+    <linearGradient id="bubbleBg" x1="126" y1="20" x2="234" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6AF0EC"/>
+      <stop offset=".48" stop-color="#1EC6D4"/>
+      <stop offset="1" stop-color="#078CB6"/>
+    </linearGradient>
+    <radialGradient id="bubbleGlow" cx="148" cy="34" r="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".18"/>
+      <stop offset=".6" stop-color="#FFFFFF" stop-opacity=".02"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bubbleRim" x1="130" y1="20" x2="228" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".62"/>
+      <stop offset=".5" stop-color="#FFFFFF" stop-opacity=".15"/>
+      <stop offset="1" stop-color="#045972" stop-opacity=".2"/>
+    </linearGradient>
+    <filter id="tileShadow" x="-12%" y="-10%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#062B66" flood-opacity=".24"/>
+    </filter>
+    <filter id="handsetShadow" x="-24%" y="-24%" width="148%" height="156%">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#053278" flood-opacity=".3"/>
+    </filter>
+    <filter id="bubbleShadow" x="-18%" y="-14%" width="136%" height="142%">
+      <feDropShadow dx="-2" dy="6" stdDeviation="6" flood-color="#05306B" flood-opacity=".28"/>
+    </filter>
   </defs>
-  <path d="M132 40h72a28 28 0 0 1 28 28v48a28 28 0 0 1-28 28h-36l-25 19a6 6 0 0 1-10-5v-14h-1a28 28 0 0 1-28-28V68a28 28 0 0 1 28-28Z" fill="#0B758E" opacity=".12" transform="translate(0 4)"/>
-  <path d="M132 36h72a28 28 0 0 1 28 28v48a28 28 0 0 1-28 28h-36l-25 19a6 6 0 0 1-10-5v-14h-1a28 28 0 0 1-28-28V64a28 28 0 0 1 28-28Z" fill="url(#message)"/>
-  <path d="M132 37h72a27 27 0 0 1 27 27" fill="none" stroke="white" stroke-opacity=".65" stroke-width="2"/>
-  <rect x="133" y="65" width="70" height="8" rx="4" fill="white" opacity=".88"/>
-  <rect x="133" y="85" width="50" height="8" rx="4" fill="white" opacity=".7"/>
-  <path id="handset" d="M68.96 146.32a120.5 120.5 0 0 0 52.72 52.72l17.6-17.6a8 8 0 0 1 8.16-1.92c9 2.96 18.6 4.56 28.56 4.56a8 8 0 0 1 8 8V220a8 8 0 0 1-8 8C92.08 228 24 159.92 24 76a8 8 0 0 1 8-8h28a8 8 0 0 1 8 8c0 9.96 1.6 19.56 4.56 28.56a8 8 0 0 1-1.92 8.16Z" fill="#123B82" opacity=".18" transform="translate(0 4)"/>
-  <use href="#handset" fill="none" opacity="0"/>
-  <path d="M68.96 142.32a120.5 120.5 0 0 0 52.72 52.72l17.6-17.6a8 8 0 0 1 8.16-1.92c9 2.96 18.6 4.56 28.56 4.56a8 8 0 0 1 8 8V216a8 8 0 0 1-8 8C92.08 224 24 155.92 24 72a8 8 0 0 1 8-8h28a8 8 0 0 1 8 8c0 9.96 1.6 19.56 4.56 28.56a8 8 0 0 1-1.92 8.16Z" fill="url(#phone)" stroke="url(#edge)" stroke-width="2"/>
+
+  <g filter="url(#tileShadow)">
+    <rect x="20" y="52" width="184" height="184" rx="46" fill="url(#tileBg)"/>
+    <rect x="20" y="52" width="184" height="184" rx="46" fill="url(#tileGlow)"/>
+    <rect x="21" y="53" width="182" height="182" rx="45" fill="none" stroke="url(#tileRim)" stroke-width="2"/>
+  </g>
+
+  <g transform="translate(101 153) rotate(45)" filter="url(#handsetShadow)">
+    <path d="M-56 -8 C-56 -19 -48 -26 -36 -26 L-29 -26 C-22 -26 -18 -21 -17 -13 C-16 -5 -12 -1 0 -1 C12 -1 16 -5 17 -13 C18 -21 22 -26 29 -26 L36 -26 C48 -26 56 -19 56 -8 C56 12 36 27 0 27 C-36 27 -56 12 -56 -8 Z" fill="url(#handsetFill)"/>
+  </g>
+
+  <g filter="url(#bubbleShadow)">
+    <path d="M150 20 H208 A28 28 0 0 1 236 48 V80 A28 28 0 0 1 208 108 H158 L134 123 C128.5 126.4 122 122.4 122 116 V48 A28 28 0 0 1 150 20 Z" fill="url(#bubbleBg)"/>
+    <path d="M150 20 H208 A28 28 0 0 1 236 48 V80 A28 28 0 0 1 208 108 H158 L134 123 C128.5 126.4 122 122.4 122 116 V48 A28 28 0 0 1 150 20 Z" fill="url(#bubbleGlow)"/>
+    <path d="M150 21 H208 A27 27 0 0 1 235 48 V80 A27 27 0 0 1 208 107 H157.7 L133.5 122.1 C128.7 125.1 123 121.6 123 116 V48 A27 27 0 0 1 150 21 Z" fill="none" stroke="url(#bubbleRim)" stroke-width="2"/>
+  </g>
+
+  <rect x="148" y="48" width="62" height="10" rx="5" fill="#FFFFFF" opacity=".96"/>
+  <rect x="148" y="69" width="40" height="10" rx="5" fill="#FFFFFF" opacity=".82"/>
 </svg>

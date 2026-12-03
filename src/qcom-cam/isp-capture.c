@@ -5,6 +5,7 @@
 #include "smmu-route-check.h"
 #include "isp-context-read.h"
 #include "smmu-fault.h"
+#include "isp-dma-fault.h"
 #include "frame-map-table.h"
 #include "isp-stop.h"
 #include "isp-lut-read.h"
@@ -16,6 +17,20 @@
 #include "isp-pair.h"
 #include "isp-route-probe.h"
 #include "../platform/lock.h"
+
+static NTSTATUS FdAndroidBus(CAM *c) {
+    if(!c->IspFdNativeDma)return STATUS_SUCCESS;
+    if(!c->Powered||!c->BusOn||!c->CrmOwned||!c->StaticQosReady||c->DmaActive||c->RxActive||
+       c->IspFdOwned||c->CdmPending||c->ScmPending||c->TbuPending||c->CrmPending)return STATUS_DEVICE_BUSY;
+    if(!(CamRead(c->Base[CamCpas],0xf0)&1)||!CamDmaResourcesIdle(c->Base[CamCsid],c->Base[CamTfe]))return STATUS_DEVICE_NOT_READY;
+    NTSTATUS status=CamScmAndroidQos(c,FALSE);
+    if(NT_SUCCESS(status)) {
+        PUCHAR base=c->Base[CamTfe];ULONG value=CamRead(base,0x858)|0x1036u;
+        status=CamSave(c,base,0x858,value);
+        if(NT_SUCCESS(status)&&CamRead(base,0x858)!=value)status=STATUS_IO_DEVICE_ERROR;
+    }
+    return status;
+}
 
 static NTSTATUS FdContextRead(CAM *c,ULONG phase) {
     QCAM_ISP_FD_STATE *state=c->IspFd;
@@ -43,7 +58,14 @@ static NTSTATUS FdContextRead(CAM *c,ULONG phase) {
     sample[15]=CamRead(c->Base[CamNoc],0x10);
     if(c->IspAssist&&NT_SUCCESS(status)&&(CamSmmuFault(sample[5]|sample[10])||sample[12]))status=STATUS_DATA_ERROR;
     if(NT_SUCCESS(status)&&phase&&(state->ContextSampleMask&1)) {
-        for(ULONG i=0;i<5;i++)if(sample[i]!=state->ContextSample[0][i])status=STATUS_DEVICE_BUSY;
+        for(ULONG i=0;i<5;i++) {
+            ULONG expected=state->ContextSample[0][i];
+            if(c->IspFdNativeDma&&i==4) {
+                if(expected!=0x0a5f00e7u)status=STATUS_DEVICE_BUSY;
+                expected=0x0a5f0067u;
+            }
+            if(sample[i]!=expected)status=STATUS_DEVICE_BUSY;
+        }
         if(sample[11]!=state->ContextSample[0][11])status=STATUS_DEVICE_BUSY;
     }
     NTSTATUS released=PlatformLockRelease(&guard);
@@ -156,7 +178,8 @@ NTSTATUS CamIspFdConfigure(CAM *c,QCAM_ISP_FD_STATE *output) {
        !(c->IspFdLumaProfile==47&&!c->IspFdSettled&&(bufferOffset==QCAM_FRAME_BYTES*3+256||bufferOffset==QCAM_ISP_HYBRID_OFFSET)))return STATUS_INVALID_PARAMETER;
     ULONGLONG address=c->FrameAddress.QuadPart+bufferOffset;
     ULONG capacity=c->IspAssist?c->IspSlotBytes-4096:bufferOffset>256?QCAM_FRAME_BYTES:QCAM_FRAME_BYTES-bufferOffset;
-    BOOLEAN built=c->IspAssist?
+    BOOLEAN built=c->IspFdNativeDma?
+        CamIspFdBuildAndroidDma(c->IspFd,c->Info.Width,c->Info.Height,address,capacity):c->IspAssist?
         CamIspFdBuildAssist(c->IspFd,c->Info.Width,c->Info.Height,c->IspWidth,c->IspHeight,address,capacity):c->IspFdPrecisionChain?
         CamIspFdBuildMode(c->IspFd,c->Info.Width,c->Info.Height,address,capacity,c->IspFdBds2?23:22):c->IspFdLumaProfile?
         CamIspFdBuildMode(c->IspFd,c->Info.Width,c->Info.Height,address,capacity,c->IspFdLumaProfile):c->IspFdCbLuma?
@@ -210,9 +233,12 @@ NTSTATUS CamIspFdConfigure(CAM *c,QCAM_ISP_FD_STATE *output) {
         ULONG memoryIndex=(c->IspFd->MappingLeafFlags>>2)&7;
         if(memoryIndex>1)return STATUS_DEVICE_CONFIGURATION_ERROR;
         c->IspFd->DeviceMemoryAttribute=(c->IspFd->MappingMair>>(memoryIndex*8))&255;
-        if(c->IspFdCoherent&&!CamFrameMapCoherentReady(c->IspFd->MappingLeafFlags,c->IspFd->MappingMair,c->IspFd->CpuMemoryAttribute))return STATUS_DEVICE_NOT_READY;
+        if(c->IspFdCoherent&&!(c->IspFdNativeDma?
+           CamFrameMapNativeReady(c->IspFd->MappingLeafFlags,c->IspFd->MappingMair,c->IspFd->CpuMemoryAttribute):
+           CamFrameMapCoherentReady(c->IspFd->MappingLeafFlags,c->IspFd->MappingMair,c->IspFd->CpuMemoryAttribute)))return STATUS_DEVICE_NOT_READY;
     }
     NTSTATUS status=CamIspPixelClocksOn(c);
+    if(NT_SUCCESS(status))status=FdAndroidBus(c);
     if(!NT_SUCCESS(status)) {
         c->IspFd->Status=(ULONG)status;
         if(output)RtlCopyMemory(output,c->IspFd,sizeof(*output));
@@ -260,6 +286,12 @@ NTSTATUS CamIspFdStart(CAM *c) {
     if((c->IspFdGamma&&(state->GammaReadCount!=192||state->GammaReadMismatch))||
        (c->IspFdGtm&&(state->GtmReadCount!=512||state->GtmReadMismatch))||
        ((c->IspFdGamma||c->IspFdGtm)&&(state->LutReadStatus||state->LutReadRestoreStatus)))return STATUS_DEVICE_NOT_READY;
+    if(c->IspFdNativeDma) {
+        if(!c->FrameContextOwned||!c->FrameDomain)return STATUS_DEVICE_NOT_READY;
+        NTSTATUS status=QcomSmmuDomain('FMAC',c->FrameDomain,QCOM_SMMU_CONTROL,0);
+        if(NT_SUCCESS(status))status=CamAndroidDmaSnapshot(c,1);
+        if(!NT_SUCCESS(status))return status;
+    }
     PUCHAR s=c->Base[CamCsid],t=c->Base[CamTfe];
     /* Native source errors and FD composite completion are separate from
        RDI completion. Keep interrupts masked; bounded WaitFrame polls them. */
@@ -297,6 +329,7 @@ NTSTATUS CamIspFdStart(CAM *c) {
 
 static VOID FdSnapshot(CAM *c) {
     QCAM_ISP_FD_STATE *state=c->IspFd;PUCHAR s=c->Base[CamCsid],t=c->Base[CamTfe];
+    if(c->IspFdNativeDma&&(state->Stage&8)&&!(c->AndroidDma.Mask&4))CamAndroidDmaSnapshot(c,2);
     /* Original Apollo980 PDPC/ABF/LSC/FCG module emitters provide these
        read-only control/context addresses. No access to their DMI ports. */
     static const ULONG nativeModules[]={0xd458,0xd45c,0xd460,0xd858,0xd85c,0xd860,
@@ -341,6 +374,8 @@ static VOID FdPollNoc(CAM *c,ULONG location) {
     QCAM_ISP_FD_STATE *state=c->IspFd;
     if(!state->NocLoggerOwned||state->NocFirstFaultLocation)return;
     if(CamRead(c->Base[CamNoc],0x10)) {
+        if(c->IspFdNativeDma&&c->FrameMapped&&c->FrameContextOwned&&c->FrameDomain&&c->IspFdOwned&&c->DmaActive&&c->Powered&&c->BusOn)
+            CamDmaFaultRead(c->Base[CamSmmu],c->Base[CamNoc],&c->AndroidDmaFault,c->FrameMapBank,c->Trace.SmmuState[3],state->NocPollCount,location,state->DiscardSofCount);
         state->NocFirstFaultPoll=state->NocPollCount;
         state->NocFirstFaultLocation=location;
         state->NocFirstFaultDiscard=state->DiscardSofCount;
@@ -481,6 +516,53 @@ BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status) {
     *status=STATUS_SUCCESS;return TRUE;
 }
 
+static NTSTATUS FdTranslateStopped(CAM *c) {
+    QCAM_ISP_ANDROID_DMA_POST_STATE *post=&c->AndroidDmaPost;
+    QCAM_ISP_FD_STATE *state=c->IspFd;
+    if(!c->IspFdNativeDma||!state||!(state->Stage&8)||!c->FrameMapped||!c->FrameContextOwned||
+       !c->FrameDomain||c->FrameMapBank>=16||c->Trace.SmmuState[3]>=128||!c->Powered||!c->BusOn||c->CdmPending||c->ScmPending||
+       c->TbuPending||!CamDmaResourcesIdle(c->Base[CamCsid],c->Base[CamTfe])||
+       CamRead64(c->Base[CamHfTbu],0xc10)||CamRead64(c->Base[CamHfTbu],0xc20)||
+       CamRead64(c->Base[CamSfTbu],0xc10)||CamRead64(c->Base[CamSfTbu],0xc20)) {
+        post->Status=(ULONG)STATUS_DEVICE_NOT_READY;return STATUS_DEVICE_NOT_READY;
+    }
+    PLATFORM_LOCK_GUARD guard={0};NTSTATUS status=PlatformLockAcquire(&guard,TRUE);
+    post->Status=(ULONG)status;if(status!=STATUS_SUCCESS)return status;
+    PUCHAR mmu=c->Base[CamSmmu],noc=c->Base[CamNoc];
+    ULONG slot=c->Trace.SmmuState[3],control=c->FrameMapBank|0x300u,context=0x80000+c->FrameMapBank*4096;
+    post->RouteSlot=slot;post->RouteControl=CamRead(mmu,0xc00+slot*4);
+    const ULONG faultOffsets[]={0x58,0x60,0x64,0x68,0x6c};
+    for(ULONG i=0;i<5;i++)post->FaultBefore[i]=CamRead(mmu,context+faultOffsets[i]);
+    post->NocBefore[0]=CamRead(noc,0x10);
+    for(ULONG i=1;i<9;i++)post->NocBefore[i]=CamRead(noc,0x1c+i*4);
+    if(!CamSmmuExactRoute(mmu,0x1c00,slot,control))status=STATUS_DEVICE_BUSY;
+    else if(!state->Stride||state->Height>MAXULONG/state->Stride||
+            state->ImageBytes>QCAM_ISP_FD_BYTES||state->BufferOffset>QCAM_FRAME_BYTES-state->ImageBytes)
+        status=STATUS_INVALID_PARAMETER;
+    else {
+        ULONG luma=state->Stride*state->Height;
+        if(luma<512||luma>state->ImageBytes||state->ImageBytes-luma<512)status=STATUS_INVALID_PARAMETER;
+        else {
+            const ULONG offsets[]={0,256,luma-512,luma-256,luma,luma+256,state->ImageBytes-512,state->ImageBytes-256};
+            for(ULONG i=0;i<8;i++) {
+                post->Iova[i]=c->FrameAddress.QuadPart+state->BufferOffset+offsets[i];
+                post->Physical[i]=MmGetPhysicalAddress((PUCHAR)c->Frame+state->BufferOffset+offsets[i]).QuadPart;
+                c->TbuPending=TRUE;
+                status=CamTbuTranslateExpected(c->Base[CamHfTbu],0x1c00,post->Iova[i],post->Physical[i],0x409,post->Translation[i]);
+                if(status!=STATUS_DEVICE_BUSY)c->TbuPending=FALSE;
+                post->SampleStatus[i]=(ULONG)status;post->Mask|=1u<<i;
+                if(!NT_SUCCESS(status))break;
+                if(!CamSmmuExactRoute(mmu,0x1c00,slot,control)){status=STATUS_DEVICE_BUSY;break;}
+            }
+        }
+    }
+    for(ULONG i=0;i<5;i++)post->FaultAfter[i]=CamRead(mmu,context+faultOffsets[i]);
+    post->NocAfter[0]=CamRead(noc,0x10);
+    for(ULONG i=1;i<9;i++)post->NocAfter[i]=CamRead(noc,0x1c+i*4);
+    NTSTATUS released=PlatformLockRelease(&guard);if(NT_SUCCESS(status))status=released;
+    post->Status=(ULONG)status;return status;
+}
+
 static NTSTATUS FdStop(CAM *c) {
     QCAM_ISP_FD_STATE *state=c->IspFd;
     if(!state||!c->IspFdOwned)return STATUS_DEVICE_NOT_READY;
@@ -503,6 +585,11 @@ static NTSTATUS FdStop(CAM *c) {
     if(!NT_SUCCESS(status)){c->Faulted=TRUE;return status;}
     NTSTATUS contextStatus=FdContextRead(c,7);
     if(state->NocLoggerOwned){FdSnapshot(c);FdPollNoc(c,3);}
+    if(c->IspFdNativeDma&&(state->Stage&8)&&!c->AndroidDmaPost.Mask) {
+        NTSTATUS translated=FdTranslateStopped(c);
+        if(c->TbuPending)return STATUS_DEVICE_BUSY;
+        if(NT_SUCCESS(contextStatus))contextStatus=translated;
+    }
     status=CamIspNocFinish(c->Base[CamNoc],state);
     if(!NT_SUCCESS(status)){c->Faulted=TRUE;return status;}
     CamFdRouteProbeRead(state,c->Base[CamNoc],c->Base[CamHfTbu],c->Base[CamSfTbu],t,3,c->IspFdOwned,c->Powered,c->BusOn);

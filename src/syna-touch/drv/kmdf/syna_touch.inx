@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=HIDClass
 ClassGuid={745A17A0-74D3-11D0-B6FE-00A0C90F57DA}
 Provider=%ProviderString%
-DriverVer=12/02/2026,26.12.2.108
+DriverVer=12/02/2026,26.12.2.114
 CatalogFile=syna_touch.cat
 PnpLockdown=1
 

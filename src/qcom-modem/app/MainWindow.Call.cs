@@ -3,7 +3,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Modem.Core.Models;
-using Modem.Core.Storage;
 namespace Modem.App;
 public sealed partial class MainWindow
 {
@@ -50,9 +49,7 @@ public sealed partial class MainWindow
         if (_callPeerIdentity != (num, name))
         {
             _callPeerIdentity = (num, name);
-            string normalized = PhoneDatabase.NormalizePeer(num);
-            long contactId = _ctrl.Db.GetContacts().FirstOrDefault(contact =>
-                contact.PhoneNumbers.Any(number => PhoneDatabase.NormalizePeer(number) == normalized))?.Id ?? 0;
+            long contactId = _ctrl.Db.GetContactByNumber(num)?.Id ?? 0;
             CallPeerAvatar.Content = CreatePeerAvatar(num, name, contactId, 64);
         }
         SetCallScreenVisible(true);

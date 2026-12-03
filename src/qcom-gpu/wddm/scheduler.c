@@ -213,9 +213,10 @@ NTSTATUS APIENTRY A830Patch(HANDLE adapter,const DXGKARG_PATCH *p) {
 }
 BOOLEAN A830InterruptComplete(PVOID context) {
     A830_ADAPTER *a=context;
-    if(!a->Hardware.Online || !a->Hardware.Memory.Cpu || a->Stopping || a->Failed)return TRUE;
+    if(!a->Hardware.Online || !a->Hardware.Memory.Cpu || a->Stopping || a->Failed)return FALSE;
     ULONGLONG completed=*(volatile ULONGLONG *)a->Hardware.Memory.Cpu;
     KeMemoryBarrier();
+    BOOLEAN signaled=FALSE;
     while(a->IrqRead!=a->IrqWrite) {
         KeMemoryBarrier();ULONG slot=a->IrqRead%RTL_NUMBER_OF(a->IrqRecords);
         if(a->IrqRecords[slot].HardwareFence>completed)break;
@@ -232,14 +233,17 @@ BOOLEAN A830InterruptComplete(PVOID context) {
         a->Dxgk.DxgkCbNotifyInterrupt(a->Dxgk.DeviceHandle,&notification);
 
         InterlockedIncrement((volatile LONG *)&a->IrqRead);
+        signaled=TRUE;
+    }
+    if(signaled) {
         InterlockedExchange(&a->SchedulerDpcPending,1);
         a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
     }
-    return TRUE;
+    return signaled;
 }
 /* Caller holds QueueLock. Ring records are single-producer, ISR consumes only
    fully published records and never takes a PASSIVE/DISPATCH spin lock. */
-static NTSTATUS IssueJob(A830_ADAPTER *a,A830_JOB *job) {
+static NTSTATUS IssueJob(A830_ADAPTER *a,A830_JOB *job,PBOOLEAN wake) {
     if(a->IrqWrite-a->IrqRead>=RTL_NUMBER_OF(a->IrqRecords))return STATUS_DEVICE_BUSY;
     NTSTATUS status;
     if(job->Dma.Operation==7) {
@@ -251,11 +255,12 @@ static NTSTATUS IssueJob(A830_ADAPTER *a,A830_JOB *job) {
     ULONG slot=a->IrqWrite%RTL_NUMBER_OF(a->IrqRecords);
     a->IrqRecords[slot].HardwareFence=job->HardwareFence;a->IrqRecords[slot].Fence=job->Fence;a->IrqRecords[slot].Node=job->Node;
     a->IrqRecords[slot].Context=job->Dma.Context;a->IrqRecords[slot].Sequence=job->Dma.Sequence;
-    KeMemoryBarrier();a->IrqWrite++;
-
-    /* Catch a very fast completion whose interrupt preceded publication. */
-    BOOLEAN result=FALSE;
-    a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,A830InterruptComplete,a,0,&result);
+    KeMemoryBarrier();InterlockedIncrement((volatile LONG *)&a->IrqWrite);
+    if(a->Hardware.Memory.Cpu && *(volatile ULONGLONG *)a->Hardware.Memory.Cpu>=job->HardwareFence) {
+        BOOLEAN result=FALSE;
+        a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,A830InterruptComplete,a,0,&result);
+        if(wake)*wake=TRUE;
+    }
     return STATUS_SUCCESS;
 }
 NTSTATUS APIENTRY A830Submit(HANDLE adapter,const DXGKARG_SUBMITCOMMAND *p) {
@@ -297,13 +302,14 @@ NTSTATUS APIENTRY A830Submit(HANDLE adapter,const DXGKARG_SUBMITCOMMAND *p) {
     if(job->Dma.Completion && !job->Dma.Context)ObReferenceObject(job->Dma.Completion);
     if(!HardwareJob(&job->Dma))InterlockedIncrement(&a->CpuBarriers);
     KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);
-    NTSTATUS issued=STATUS_DEVICE_BUSY;
+    NTSTATUS issued=STATUS_DEVICE_BUSY;BOOLEAN wake=FALSE;
     if(!a->Stopping && !a->Failed && (job->Dma.Prepared || job->Dma.Operation==7) && !a->CpuBarriers && !a->WorkerBusy && IsListEmpty(&a->Pending))
-        issued=IssueJob(a,job);
+        issued=IssueJob(a,job,&wake);
     if(NT_SUCCESS(issued))InsertTailList(&a->Inflight,&job->Entry);
-    else InsertTailList(&a->Pending,&job->Entry);
+    else {InsertTailList(&a->Pending,&job->Entry);wake=TRUE;}
     KeReleaseSpinLock(&a->QueueLock,old);
-    KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);return STATUS_SUCCESS;
+    if(wake)KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);
+    return STATUS_SUCCESS;
 }
 NTSTATUS APIENTRY A830SubmitVirtual(HANDLE adapter,const DXGKARG_SUBMITCOMMANDVIRTUAL *p) {
     A830_ADAPTER *a=adapter;A830_CONTEXT *c=p->hContext;NTSTATUS status=STATUS_INVALID_PARAMETER;
@@ -388,12 +394,20 @@ static BOOLEAN TakePreemption(A830_ADAPTER *a,PULONG node,PULONG fence) {
 }
 VOID A830Retire(A830_ADAPTER *a) {
     if(a->Failed && !a->Stopping)return;
-    if(!a->Stopping && a->IrqRead!=a->IrqWrite) {
-        BOOLEAN result=FALSE;
-        NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,A830InterruptComplete,a,0,&result);
-        if(!NT_SUCCESS(status)){InterlockedExchange(&a->Failed,status);return;}
-    }
     ULONGLONG completed=a->Hardware.Memory.Cpu?*(volatile ULONGLONG *)a->Hardware.Memory.Cpu:0;
+    KeMemoryBarrier();
+    if(!a->Stopping) {
+        ULONG read=a->IrqRead,write=a->IrqWrite;
+        if(read!=write) {
+            KeMemoryBarrier();
+            if(a->IrqRecords[read%RTL_NUMBER_OF(a->IrqRecords)].HardwareFence<=completed) {
+                BOOLEAN result=FALSE;
+                NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,A830InterruptComplete,a,0,&result);
+                if(!NT_SUCCESS(status)){InterlockedExchange(&a->Failed,status);return;}
+                completed=a->Hardware.Memory.Cpu?*(volatile ULONGLONG *)a->Hardware.Memory.Cpu:0;
+            }
+        }
+    }
     for(;;) {
         PLIST_ENTRY entry=ExInterlockedRemoveHeadList(&a->Inflight,&a->QueueLock);if(!entry)break;
         A830_JOB *job=CONTAINING_RECORD(entry,A830_JOB,Entry);
@@ -513,7 +527,7 @@ VOID A830Worker(PVOID context) {
             NTSTATUS status;
             if(HardwareJob(&job->Dma)) {
                 KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);
-                status=IssueJob(a,job);
+                status=IssueJob(a,job,NULL);
                 KeReleaseSpinLock(&a->QueueLock,old);
                 if(status==STATUS_DEVICE_BUSY){ExInterlockedInsertHeadList(&a->Pending,entry,&a->QueueLock);break;}
                 if(NT_SUCCESS(status)){ExInterlockedInsertTailList(&a->Inflight,entry,&a->QueueLock);continue;}

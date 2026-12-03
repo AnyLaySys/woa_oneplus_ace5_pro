@@ -79,8 +79,6 @@ NTSTATUS GpuSubmitRootBatch(GPU *g,const GPU_IB *entries,ULONG count,ULONGLONG r
         (ULONGLONG)entries[i].Words*4>0x8000000000ULL-entries[i].Address)return STATUS_INVALID_PARAMETER;
     KIRQL old;KeAcquireSpinLock(&g->RingLock,&old);
     if(!g->Online || !g->Ring.Mdl || !g->Ring.Cpu || !g->Memory.Mdl || !g->Memory.Cpu){KeReleaseSpinLock(&g->RingLock,old);return STATUS_DEVICE_NOT_READY;}
-    ULONG read=Gr(g,REG_A6XX_CP_RB_RPTR)&8191;
-    ULONG space=(read-g->WriteIndex-1)&8191;
     ULONGLONG defaultRoot=g->Vm[0].Tables.Physical;if(!root)root=defaultRoot;
     if(!root || (root&4095) || (root>>44)){KeReleaseSpinLock(&g->RingLock,old);return STATUS_INVALID_PARAMETER;}
     BOOLEAN changed=root!=(g->LastRoot?g->LastRoot:defaultRoot);
@@ -91,11 +89,24 @@ NTSTATUS GpuSubmitRootBatch(GPU *g,const GPU_IB *entries,ULONG count,ULONGLONG r
     if((changed || switched) && !n){KeReleaseSpinLock(&g->RingLock,old);return STATUS_INVALID_PARAMETER;}
     ULONG restore=root!=defaultRoot?GpuBuildPageTablePreamble(restoreWords,RTL_NUMBER_OF(restoreWords),g->Memory.Address,(ULONG)g->Submitted+1,defaultRoot):0;
     if(root!=defaultRoot && !restore){KeReleaseSpinLock(&g->RingLock,old);return STATUS_INVALID_PARAMETER;}
-    if(space<4*count+48*(restore?2:1)+n+restore || g->Submitted>=MAXULONG-(restore?2:1)){KeReleaseSpinLock(&g->RingLock,old);return STATUS_DEVICE_BUSY;}
-    Emit(g,Packet(CP_THREAD_CONTROL,1));Emit(g,0x80000001);
-    for(ULONG i=0;i<n;i++)Emit(g,contextWords[i]);
+    ULONG needed=4*count+48*(restore?2:1)+n+restore;
+    ULONG hw=(*(volatile ULONG *)(g->Memory.Cpu+64))&8191;
+    ULONG advance=(hw-g->ReadIndex)&8191;
+    if(advance<=g->WriteIndex-g->ReadIndex)g->ReadIndex+=advance;
+    ULONG space=8191-(g->WriteIndex-g->ReadIndex);
+    if(space<needed) {
+        hw=Gr(g,REG_A6XX_CP_RB_RPTR)&8191;
+        advance=(hw-g->ReadIndex)&8191;
+        if(advance<=g->WriteIndex-g->ReadIndex)g->ReadIndex+=advance;
+        space=8191-(g->WriteIndex-g->ReadIndex);
+    }
+    if(space<needed || g->Submitted>=MAXULONG-(restore?2:1)){KeReleaseSpinLock(&g->RingLock,old);return STATUS_DEVICE_BUSY;}
+    if(n) {
+        Emit(g,Packet(CP_THREAD_CONTROL,1));Emit(g,0x80000001);
+        for(ULONG i=0;i<n;i++)Emit(g,contextWords[i]);
+        Emit(g,Packet(CP_THREAD_CONTROL,1));Emit(g,3);
+    }
     if(switched || changed){g->LastContextCookie=cookie;g->LastContextValid=TRUE;}g->LastRoot=root;
-    Emit(g,Packet(CP_THREAD_CONTROL,1));Emit(g,3);
     Emit(g,Packet(CP_SET_MARKER,1));Emit(g,0x101);
     for(ULONG i=0;i<count;i++) {
         const GPU_IB *s=entries+i;
@@ -171,7 +182,7 @@ static NTSTATUS Core(GPU *g) {
     Gw64(g,REG_A8XX_CP_AQE_INSTR_BASE_0,g->Aqe.Address);
     Gw64(g,REG_A6XX_CP_RB_BASE,g->Ring.Address);Gw(g,REG_A6XX_CP_RB_CNTL,0x20C);
     Gw64(g,REG_A6XX_CP_RB_RPTR_ADDR,g->Memory.Address+64);Gw64(g,REG_A8XX_CP_RB_RPTR_ADDR_BV,g->Memory.Address+68);
-    g->WriteIndex=0;Gw(g,REG_A8XX_CP_SQE_CNTL,1);
+    g->WriteIndex=g->ReadIndex=0;Gw(g,REG_A8XX_CP_SQE_CNTL,1);
     Emit(g,Packet(CP_THREAD_CONTROL,1));Emit(g,1u<<27);
     Emit(g,Packet(CP_ME_INIT,7));Emit(g,0x14B);Emit(g,3);Emit(g,0x20000000);Emit(g,2);
     Emit(g,(ULONG)g->Memory.Address+256);Emit(g,(ULONG)(g->Memory.Address>>32));Emit(g,0x80000000);

@@ -9,75 +9,59 @@ namespace Modem.App;
 public sealed partial class MainWindow
 {
     private ListView? _batchList;
-    private readonly Dictionary<object, CheckBox> _recordChecks = new();
+    private IReadOnlyList<RecordItem> _batchItems = [];
     private readonly HashSet<object> _selectedRecordKeys = new();
-    private bool _updatingChecks;
     private MenuFlyout? _rowMenu;
     private static object RecordEntry(object item) => item switch
     {
-        CallHistoryItem history => history.Call,
-        ConversationItem conversation => conversation.Conversation,
+        RecordItem record => record.Entry,
         FrameworkElement { Tag: { } record } => record,
         _ => item,
     };
-    private static object RecordKey(object item) => RecordEntry(item) switch
+    private static object RecordKey(object item) => item is RecordItem record ? record.Key : RecordEntry(item) switch
     {
         CallLogEntry call => PhoneDatabase.NormalizePhoneNumber(call.Number) is { Length: > 0 } number ? number : call.Id,
         ContactEntry contact => contact.Id,
         ConversationSummary conversation => PhoneDatabase.NormalizePeer(conversation.PeerNumber),
         var entry => entry,
     };
-    private void PrepareRecordRefresh(ListView list)
-    {
-        if (_batchList == list) _recordChecks.Clear();
-    }
-    private void ReplaceRecordItems(ListView list, IEnumerable<object> items)
+    private bool IsRecordSelected(ListView list, object entry) =>
+        _batchList == list && _selectedRecordKeys.Contains(RecordKey(entry));
+    private void ReplaceRecordItems(ListView list, IReadOnlyList<RecordItem> items)
     {
         list.ItemsSource = items;
         if (_batchList != list) return;
-        _selectedRecordKeys.IntersectWith(_recordChecks.Keys);
+        _batchItems = items;
+        _selectedRecordKeys.IntersectWith(items.Select(item => item.Key));
         UpdateBatchActions();
     }
-    private FrameworkElement CreateRecordCheck(object entry, string label)
+    private void OnRecordCheckClick(object sender, RoutedEventArgs e)
     {
-        object key = RecordKey(entry);
-        var check = new CheckBox
-        {
-            Width = 24,
-            MinWidth = 0,
-            MinHeight = 44,
-            Padding = new Thickness(0),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            IsChecked = _selectedRecordKeys.Contains(key),
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(check, "选择 " + label);
-        check.Checked += (_, _) => SetRecordChecked(key, true);
-        check.Unchecked += (_, _) => SetRecordChecked(key, false);
-        _recordChecks.Add(key, check);
-        return new Grid { Width = 44, Children = { check } };
+        if (sender is CheckBox { Tag: RecordItem item } check)
+            SetRecordSelected(item, check.IsChecked == true);
     }
-    private void SetRecordChecked(object key, bool selected)
+    private void SetRecordSelected(RecordItem item, bool selected)
     {
-        if (selected) _selectedRecordKeys.Add(key);
-        else _selectedRecordKeys.Remove(key);
-        if (!_updatingChecks) UpdateBatchActions();
+        item.IsSelected = selected;
+        if (selected) _selectedRecordKeys.Add(item.Key);
+        else _selectedRecordKeys.Remove(item.Key);
+        UpdateBatchActions();
     }
     private bool ToggleRecordSelection(ListView list, object item)
     {
         if (_batchList != list) return false;
-        if (_recordChecks.TryGetValue(RecordKey(item), out var check))
-            check.IsChecked = check.IsChecked != true;
+        if (item is RecordItem record) SetRecordSelected(record, !record.IsSelected);
         return true;
     }
     private void OnBeginCallBatchClick(object sender, RoutedEventArgs e) => BeginBatch(CallLogsList);
     private void OnBeginContactBatchClick(object sender, RoutedEventArgs e) => BeginBatch(ContactsList);
     private void OnEndBatchClick(object sender, RoutedEventArgs e) => EndBatch();
-    private void BeginBatch(ListView list)
+    private void BeginBatch(ListView list, object? initialKey = null)
     {
         if (_batchList == list) return;
         EndBatch();
         _batchList = list;
+        if (initialKey is not null) _selectedRecordKeys.Add(initialKey);
         if (list == ContactsList) list.IsItemClickEnabled = true;
         RefreshBatchList(list);
         AnimatePanelVisibility(BatchPanel, true, PageViewport.ActualWidth);
@@ -86,7 +70,7 @@ public sealed partial class MainWindow
     {
         if (_batchList is not { } list) return;
         _batchList = null;
-        _recordChecks.Clear();
+        _batchItems = [];
         _selectedRecordKeys.Clear();
         RefreshBatchList(list);
         AnimatePanelVisibility(BatchPanel, false, PageViewport.ActualWidth);
@@ -103,21 +87,24 @@ public sealed partial class MainWindow
         int selected = _selectedRecordKeys.Count;
         BatchCount.Text = $"已选 {selected} 项";
         BatchActionsButton.IsEnabled = selected > 0;
-        BatchSelectAllButton.IsEnabled = _recordChecks.Count > 0;
-        BatchSelectAllButton.Content = selected > 0 && selected == _recordChecks.Count ? "取消全选" : "全选";
+        BatchSelectAllButton.IsEnabled = _batchItems.Count > 0;
+        BatchSelectAllButton.Content = selected > 0 && selected == _batchItems.Count ? "取消全选" : "全选";
     }
     private void OnBatchSelectAllClick(object sender, RoutedEventArgs e)
     {
-        bool select = _selectedRecordKeys.Count != _recordChecks.Count;
-        _updatingChecks = true;
-        foreach (var check in _recordChecks.Values) check.IsChecked = select;
-        _updatingChecks = false;
+        bool select = _selectedRecordKeys.Count != _batchItems.Count;
+        _selectedRecordKeys.Clear();
+        foreach (var item in _batchItems)
+        {
+            item.IsSelected = select;
+            if (select) _selectedRecordKeys.Add(item.Key);
+        }
         UpdateBatchActions();
     }
     private void OnBatchActionsClick(object sender, RoutedEventArgs e)
     {
         if (_batchList is not { } list) return;
-        var entries = list.Items.Where(item => _selectedRecordKeys.Contains(RecordKey(item))).Select(RecordEntry).ToArray();
+        var entries = _batchItems.Where(item => _selectedRecordKeys.Contains(item.Key)).Select(item => item.Entry).ToArray();
         if (entries.Length == 0) return;
         var menu = new MenuFlyout();
         if (list == ConversationListView && !_blockedSms) AddPinActions(menu, entries.Cast<ConversationSummary>().ToArray(), list);

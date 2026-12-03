@@ -1,13 +1,40 @@
+using System.ComponentModel;
+using System.Globalization;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Media;
 using Modem.Core.Models;
+using Modem.Core.Storage;
 namespace Modem.App;
-internal sealed class CallHistoryItem(CallLogEntry call, bool selecting, Func<string, string> resolveRegion, FrameworkElement? marker = null, string query = "")
+internal abstract class RecordItem(object entry, object key, bool selecting, bool selected, AvatarSpec avatar, string peerNumber, long contactId, string displayLabel) : INotifyPropertyChanged
+{
+    private bool _selected = selected;
+    protected bool Selecting { get; } = selecting;
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public object Entry { get; } = entry;
+    public object Key { get; } = key;
+    public AvatarSpec Avatar { get; } = avatar;
+    public string PeerNumber { get; } = peerNumber;
+    public long ContactId { get; } = contactId;
+    public bool IsSelected
+    {
+        get => _selected;
+        set
+        {
+            if (_selected == value) return;
+            _selected = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
+        }
+    }
+    public Visibility CheckVisibility => Selecting ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility AvatarVisibility => Selecting ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility ActionsVisibility => Selecting ? Visibility.Collapsed : Visibility.Visible;
+    public string CheckLabel => "选择 " + displayLabel;
+    public string AvatarLabel => "更换头像 " + displayLabel;
+}
+internal sealed class CallHistoryItem(CallLogEntry call, bool selecting, bool selected, Func<string, string> resolveRegion, AvatarSpec avatar = default, string query = "")
+    : RecordItem(call, PhoneDatabase.NormalizePhoneNumber(call.Number) is { Length: > 0 } number ? number : call.Id, selecting, selected, avatar, call.Number, call.ContactId, call.DisplayName)
 {
     private string? _detailLabel;
     public CallLogEntry Call { get; } = call;
-    public FrameworkElement? Marker { get; } = marker;
-    public Visibility ActionsVisibility => selecting ? Visibility.Collapsed : Visibility.Visible;
     public string DisplayName => Call.DisplayName;
     public string Number => Call.Number;
     public string NumberLabel => string.IsNullOrWhiteSpace(Number) ? "未知号码" : Number;
@@ -45,16 +72,37 @@ internal sealed class CallHistoryItem(CallLogEntry call, bool selecting, Func<st
         }
     }
 }
-internal sealed class ConversationItem(ConversationSummary conversation, FrameworkElement marker, bool recipient = false, string query = "")
+internal sealed class ConversationItem(ConversationSummary conversation, bool selecting, bool selected, AvatarSpec avatar, bool recipient = false, string query = "")
+    : RecordItem(conversation, PhoneDatabase.NormalizePeer(conversation.PeerNumber), selecting, selected, avatar, conversation.PeerNumber, conversation.ContactId, conversation.DisplayName)
 {
     public ConversationSummary Conversation { get; } = conversation;
-    public FrameworkElement Marker { get; } = marker;
     public string DisplayName => Conversation.DisplayName;
     public string Query { get; } = query;
     public string Preview => SearchHighlight.Preview(Conversation.LastBody, Query);
     public string TimeLabel => recipient ? "" : RecordTime.Format(Conversation.LastTime);
     public string SimLabel => recipient ? Conversation.LastCarrier : $"SIM {Conversation.LastSlotId + 1}";
     public Visibility PinVisibility => Conversation.IsPinned ? Visibility.Visible : Visibility.Collapsed;
+    public bool CanPickAvatar => !Selecting && !recipient;
+    public Visibility UnreadVisibility => !Selecting && !recipient && Conversation.UnreadCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public string UnreadText => Conversation.UnreadCount > 99 ? "99+" : Conversation.UnreadCount.ToString(CultureInfo.CurrentCulture);
+    public string UnreadHelpText => !recipient && Conversation.UnreadCount > 0 ? $"{Conversation.UnreadCount} 条未读信息" : "";
+}
+internal sealed class ContactItem(ContactEntry contact, bool selecting, bool selected, AvatarSpec avatar, string query = "")
+    : RecordItem(contact, contact.Id, selecting, selected, avatar, contact.PhoneNumber, contact.Id, contact.Name)
+{
+    public ContactEntry Contact { get; } = contact;
+    public string Name => Contact.Name;
+    public string Query { get; } = query;
+    public string DetailLabel => string.Join(" · ", Contact.PhoneNumbers) + Contact.PreferredSlot switch { 0 => " · 默认 SIM1", 1 => " · 默认 SIM2", _ => "" };
+}
+internal sealed class BlockedPeerItem(string peer, string name, AvatarSpec avatar, string query)
+{
+    public string Peer { get; } = peer;
+    public string DisplayName { get; } = name;
+    public AvatarSpec Avatar { get; } = avatar;
+    public string Query { get; } = query;
+    public string DetailLabel => PhoneDatabase.IsBlockedPrefix(Peer) ? "拦截以 " + Peer[..^1] + " 开头的号码" : DisplayName == Peer ? "" : Peer;
+    public Visibility DetailVisibility => DetailLabel.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 }
 internal static class RecordTime
 {

@@ -111,40 +111,25 @@ public sealed partial class MainWindow
             BlacklistList.ItemsSource = GetRecipientOptions(_blacklistSource, filter)
                 .Where(option => !_ctrl.Db.IsPeerBlocked(option.PeerNumber) && !_pendingBlockedPeers.Any(peer =>
                     PhoneDatabase.NormalizePeer(peer) == PhoneDatabase.NormalizePeer(option.PeerNumber)))
-                .Select(option => new ConversationItem(option, CreatePeerAvatar(option.PeerNumber, option.DisplayName, option.ContactId), recipient: true, query: filter)).ToArray();
+                .Select(option => new ConversationItem(option, false, false,
+                    PeerAvatar.Create(option.PeerNumber, option.DisplayName, option.ContactId), recipient: true, query: filter)).ToArray();
         }
         else
         {
-            BlacklistList.ItemTemplate = null;
-            BlacklistList.ItemsSource = _ctrl.Db.GetBlockedPeers().Where(peer => peer.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-                (_ctrl.Db.GetContactName(peer)?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false))
-                .Select(CreateBlockedPeerRow).ToArray();
+            BlacklistList.ItemTemplate = (DataTemplate)RootGrid.Resources["BlockedPeerRowTemplate"];
+            BlacklistList.ItemsSource = _ctrl.Db.GetBlockedPeers()
+                .Select(peer => (Peer: peer, Name: _ctrl.Db.GetContactName(peer) ?? peer))
+                .Where(item => item.Peer.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                    item.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                .Select(item => new BlockedPeerItem(item.Peer, item.Name, PeerAvatar.Create(item.Peer, item.Name, 0), filter)).ToArray();
         }
         BlacklistEmpty.Text = filter.Length > 0 ? "没有匹配的号码或发件人" : _addingBlockedPeers ? "暂无可添加的号码" : "黑名单为空";
         BlacklistEmpty.Visibility = BlacklistList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
-    private FrameworkElement CreateBlockedPeerRow(string peer)
+    private void OnRemoveBlockedPeerClick(object sender, RoutedEventArgs e)
     {
-        string name = _ctrl.Db.GetContactName(peer) ?? peer;
-        var grid = new Grid { ColumnSpacing = 10 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(CreatePeerAvatar(peer, name, 0));
-        var identity = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        identity.Children.Add(new TextBlock { Text = name, Style = (Style)RootGrid.Resources["RecordTitleStyle"] });
-        if (name != peer || PhoneDatabase.IsBlockedPrefix(peer)) identity.Children.Add(new TextBlock
-        {
-            Text = PhoneDatabase.IsBlockedPrefix(peer) ? "拦截以 " + peer[..^1] + " 开头的号码" : peer,
-            Style = (Style)RootGrid.Resources["RecordDetailStyle"]
-        });
-        HighlightText(identity, BlacklistSearchBox.Text);
-        Grid.SetColumn(identity, 1);
-        grid.Children.Add(identity);
-        var remove = CreateRecordIconButton(Symbol.Remove, "移出黑名单");
-        remove.Click += (_, _) => { _ctrl.Db.SetPeersBlocked([peer], false); RenderBlacklist(); };
-        Grid.SetColumn(remove, 2);
-        grid.Children.Add(remove);
-        return new Border { Child = grid, Style = (Style)RootGrid.Resources["RecordCardStyle"] };
+        if (sender is not Button { Tag: string peer }) return;
+        _ctrl.Db.SetPeersBlocked([peer], false);
+        RenderBlacklist();
     }
 }

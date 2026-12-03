@@ -53,6 +53,13 @@ typedef struct {
     BOOLEAN IspFdBlsBypass;
     BOOLEAN IspFdWbBypass;
     BOOLEAN IspFdCoherent;
+    BOOLEAN IspFdNativeDma,FrameTablesNative;
+    QCAM_ISP_ANDROID_DMA_STATE AndroidDma;
+    QCAM_ISP_ANDROID_DMA_POST_STATE AndroidDmaPost;
+    QCAM_ISP_ANDROID_DMA_FAULT_STATE AndroidDmaFault;
+    PUCHAR AndroidQosPayload;
+    ULONG AndroidQosOriginal[5];
+    BOOLEAN AndroidQosOwned;
     BOOLEAN IspFdCommonBuffer;
     BOOLEAN IspFdCommonBuffer32;
     BOOLEAN IspFdSettled;
@@ -203,6 +210,8 @@ NTSTATUS CamIspFdConfigure(CAM *c,QCAM_ISP_FD_STATE *state);
 NTSTATUS CamIspPixelClocksOn(CAM *c);
 NTSTATUS CamJpegClocksOn(CAM *c,QCAM_JPEG_DMA_STATE *state);
 NTSTATUS CamIspFdStart(CAM *c);
+NTSTATUS CamAndroidDmaSnapshot(CAM *c,ULONG phase);
+NTSTATUS CamScmAndroidQos(CAM *c,BOOLEAN restore);
 BOOLEAN CamIspFdPoll(CAM *c,NTSTATUS *status);
 VOID CamIspFdFaultSnapshot(CAM *c);
 NTSTATUS CamIspFdStop(CAM *c);
@@ -266,6 +275,7 @@ static __forceinline ULONG CamCciMaster(CAM *c) {return c->Sensor?0:1;}
 
 NTSTATUS CamJpegDmaPack(CAM *c,BOOLEAN pair);
 NTSTATUS CamJpegDmaStop(CAM *c);
+NTSTATUS CamJpegDmaControl(CAM *c,QCAM_JPEG_DMA_CONTROL_STATE *state);
 
 NTSTATUS CamIspRouteStart(CAM *c);
 NTSTATUS CamIspRouteStop(CAM *c);

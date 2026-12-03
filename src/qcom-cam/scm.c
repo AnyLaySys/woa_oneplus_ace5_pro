@@ -1,5 +1,6 @@
 #include "cam.h"
 #include "scm-ready.h"
+#include "dma-idle.h"
 
 VOID CamScmSlow(ULONGLONG *registers);
 VOID CamScmOnce(ULONGLONG *registers);
@@ -63,6 +64,50 @@ NTSTATUS CamScmProbe(CAM *c) {
     else if(registers[0]||registers[1]!=1)status=STATUS_NOT_SUPPORTED;
     else status=STATUS_SUCCESS;
     c->ScmAvailable=NT_SUCCESS(status);c->Diag.Status=status;return status;
+}
+
+NTSTATUS CamScmAndroidQos(CAM *c,BOOLEAN restore) {
+    const ULONG offsets[]={0x4830,0x4834,0x4a30,0x4a34,0x5230};
+    const ULONG values[]={0x66555554,0x66666666,0x44444444,0x66666644,0x55555544};
+    if(restore&&!c->AndroidQosOwned)return STATUS_SUCCESS;
+    if(!c->Powered||!c->BusOn||!c->CrmOwned||!c->StaticQosReady)return STATUS_DEVICE_NOT_READY;
+    if(c->ScmPending||c->CdmPending||c->TbuPending||c->CrmPending||
+       !CamDmaResourcesIdle(c->Base[CamCsid],c->Base[CamTfe])||
+       (!restore&&(!c->IspFdNativeDma||c->AndroidQosOwned||c->DmaActive||c->RxActive||c->IspFdOwned)))return STATUS_DEVICE_BUSY;
+    if(!restore) {
+        PHYSICAL_ADDRESS low={0},high,boundary={0};high.QuadPart=0xfffffffffULL;
+        c->AndroidQosPayload=MmAllocateContiguousMemorySpecifyCache(4096,low,high,boundary,MmNonCached);
+        if(!c->AndroidQosPayload)return STATUS_INSUFFICIENT_RESOURCES;
+        for(ULONG i=0;i<RTL_NUMBER_OF(offsets);i++)c->AndroidQosOriginal[i]=CamRead(c->Base[CamNoc],offsets[i]);
+        c->AndroidQosOwned=TRUE;
+    }
+    if(!c->AndroidQosPayload)return STATUS_DEVICE_NOT_READY;
+    PULONG words=(PULONG)c->AndroidQosPayload;
+    for(ULONG i=0;i<RTL_NUMBER_OF(offsets);i++) {
+        words[i*2]=0x10000000u|offsets[i];words[i*2+1]=restore?c->AndroidQosOriginal[i]:values[i];
+    }
+    KeMemoryBarrier();
+    PHYSICAL_ADDRESS physical=MmGetPhysicalAddress(c->AndroidQosPayload);
+    ULONGLONG registers[8]={0x4200180a,0x83,1,(ULONGLONG)physical.QuadPart,sizeof(offsets)*2};
+    c->Diag.Step=233;c->Diag.Region=CamNoc;c->Diag.Address=(ULONG)registers[0];
+    c->Diag.Offset=0;c->Diag.Count=RTL_NUMBER_OF(offsets);c->Diag.Phase=restore?2u:1u;
+    RtlCopyMemory(c->Diag.Resource,"and-qos",8);
+    RtlCopyMemory(c->Trace.ScmSmartPayload,words,sizeof(offsets)*2);
+    c->Trace.ScmSmartAddress=physical.QuadPart;c->Trace.ScmPayloadBytes=sizeof(offsets)*2;
+    RtlCopyMemory(c->ScmResumeArgs,registers,sizeof(registers));c->ScmResumeValid=TRUE;c->ScmPending=TRUE;
+    CamScmSlow(registers);NTSTATUS status=Complete(c,registers,c->ScmFastWaitq);
+    c->ScmResumeValid=c->ScmPending;c->Diag.Observed=(ULONG)registers[0];
+    if(NT_SUCCESS(status))for(ULONG i=0;i<RTL_NUMBER_OF(offsets);i++) {
+        ULONG expected=restore?c->AndroidQosOriginal[i]:values[i],observed=CamRead(c->Base[CamNoc],offsets[i]);
+        if(observed!=expected) {
+            c->Diag.Offset=offsets[i];c->Diag.Expected=expected;c->Diag.Observed=observed;c->Diag.Count=i;
+            status=STATUS_IO_DEVICE_ERROR;break;
+        }
+    }
+    if(NT_SUCCESS(status)&&restore) {
+        MmFreeContiguousMemory(c->AndroidQosPayload);c->AndroidQosPayload=NULL;c->AndroidQosOwned=FALSE;
+    }
+    c->Diag.Status=status;return status;
 }
 
 NTSTATUS CamScmWaitqProbe(CAM *c) {

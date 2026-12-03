@@ -132,6 +132,34 @@ static BOOLEAN CamIspFdBuildMode(QCAM_ISP_FD_STATE *state,ULONG width,ULONG heig
     return state->Count==QCAM_ISP_FD_PROFILE_REG_COUNT(profile);
 }
 
+static inline BOOLEAN CamIspFdBuildAndroidDma(QCAM_ISP_FD_STATE *state,ULONG width,ULONG height,ULONGLONG address,ULONG capacity) {
+    static const CAM_ISP_PIXEL_REG geometry[]={
+        {0x6f60,0x1},{0x6f64,0x600},{0x6f68,0xfff0bff},{0x6f6c,0xc0cccccd},
+        {0x6f70,0x0},{0x6f74,0xc0cccccd},{0x6f78,0x0},{0x6f7c,0x0},
+        {0x6f80,0x0},{0x6f84,0x0},{0x7160,0x1},{0x7164,0x600},
+        {0x7168,0xfff0bff},{0x716c,0xc199999a},{0x7170,0x0},{0x7174,0xc199999a},
+        {0x7178,0x0},{0x717c,0x0},{0x7180,0x0},{0x7184,0x0},
+        {0x7360,0xe01},{0x7368,0x1df},{0x736c,0x27f},{0x7370,0x0},
+        {0x7374,0x10},{0x7378,0x0},{0x737c,0x0},{0x7380,0x0},
+        {0x7384,0x0},{0x7388,0xff},{0x738c,0x0},{0x7390,0x0},
+        {0x7394,0x0},{0x7560,0x3e01},{0x7568,0xef},{0x756c,0x13f},
+        {0x7570,0x0},{0x7574,0x10},{0x7578,0x0},{0x757c,0x10},
+        {0x7580,0x0},{0x7584,0x0},{0x7588,0xff},{0x758c,0xff},
+        {0x7590,0x0},{0x7594,0x0},
+    };
+    CAM_ISP_FD_PLAN bus;
+    if(width!=4096||height!=3072||!CamIspFdBuildMode(state,width,height,address,capacity,42)||
+       !CamIspFdPlan(&bus,640,480,address,capacity))return FALSE;
+    ULONG replaced=0;
+    for(ULONG i=0;i<state->Count;i++)if(state->Region[i]==CamTfe) {
+        ULONG offset=state->Offset[i];
+        for(ULONG j=0;j<RTL_NUMBER_OF(geometry);j++)if(offset==geometry[j].Offset){state->Expected[i]=geometry[j].Value;replaced++;}
+        for(ULONG j=0;j<38;j++)if(offset==bus.Registers[j].Offset&&(offset&255)!=4)state->Expected[i]=bus.Registers[j].Value;
+    }
+    state->Width=640;state->Height=480;state->Stride=bus.Output.Stride;state->ImageBytes=bus.Output.Bytes;
+    return replaced==RTL_NUMBER_OF(geometry);
+}
+
 static inline BOOLEAN CamIspFdValidPlan(const QCAM_ISP_FD_STATE *state) {
     return state&&state->Profile<=47&&state->Count==QCAM_ISP_FD_PROFILE_REG_COUNT(state->Profile);
 }

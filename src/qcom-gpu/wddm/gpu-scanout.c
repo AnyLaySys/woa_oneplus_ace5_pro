@@ -226,6 +226,7 @@ ULONGLONG QcomGpuScanoutDeadline(PVOID context) {
 BOOLEAN QcomGpuScanoutPump(PVOID context) {
     A830_ADAPTER *a=context;GPU_SCANOUT *s=a->GpuScanout;if(!s)return FALSE;
     A830BrightnessUpdate(a);
+    if(!s->Pending && !s->Active.Valid && !InterlockedCompareExchange(&s->Barrier,0,0))return FALSE;
     if(s->Pending) {
         NTSTATUS retired=QcomGpuScanoutRetire(a);
         if(retired==STATUS_PENDING)return TRUE;

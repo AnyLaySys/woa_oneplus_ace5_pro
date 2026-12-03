@@ -22,10 +22,8 @@ static VOID GuardControl(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t 
             if(old!=(LONG)*value) {
                 LONG previous=InterlockedExchangeAdd(&d->Suppressed,(LONG)*value-old);
                 if(!previous && *value) {
-                    if(d->PollTimer)WdfTimerStop(d->PollTimer,TRUE);
-                    ResetInput(d);
-                    if(d->PollTimer && d->Ready && !InterlockedCompareExchange(&d->Stopping,0,0))
-                        WdfTimerStart(d->PollTimer,WDF_REL_TIMEOUT_IN_MS(8));
+                    WdfWaitLockAcquire(d->InputLock,NULL);ResetInput(d);ArmDeadline(d);
+                    WdfWaitLockRelease(d->InputLock);
                 }
             }
         }

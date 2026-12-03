@@ -79,9 +79,7 @@ public sealed partial class MainWindow
             ShowRecordMenu(press.Row, press.Row.Tag);
             return;
         }
-        object key = RecordKey(press.Row.Tag);
-        BeginBatch(ConversationListView);
-        if (_recordChecks.TryGetValue(key, out var check)) check.IsChecked = true;
+        BeginBatch(ConversationListView, RecordKey(press.Row.Tag));
     }
     private void OnSmsWindowActivated(object sender, WindowActivatedEventArgs e)
     {
@@ -107,14 +105,13 @@ public sealed partial class MainWindow
     }
     private void RefreshConversationsUi()
     {
-        UpdateTabBadge(MessagesBadge, _ctrl.Db.GetUnreadCount());
+        UpdateTabBadge(MessagesBadge, MessagesBadgeText, _ctrl.Db.GetUnreadCount());
         if (_composingSms) { RenderSmsRecipientOptions(); return; }
         string filter = SmsSearchBox.Text;
         var list = _ctrl.Db.GetConversations(filter, _blockedSms);
-        PrepareRecordRefresh(ConversationListView);
-        var items = list.Select(conversation => new ConversationItem(conversation,
-            CreateRecordMarker(ConversationListView, conversation, conversation.PeerNumber,
-                conversation.DisplayName, conversation.ContactId, conversation.UnreadCount), query: filter)).ToArray();
+        bool selecting = _batchList == ConversationListView;
+        var items = list.Select(conversation => new ConversationItem(conversation, selecting, IsRecordSelected(ConversationListView, conversation),
+            PeerAvatar.Create(conversation.PeerNumber, conversation.DisplayName, conversation.ContactId), query: filter)).ToArray();
         ReplaceRecordItems(ConversationListView, items);
         ConversationsEmpty.Text = string.IsNullOrWhiteSpace(filter) ? (_blockedSms ? "暂无拦截信息" : "暂无信息") : "没有匹配的信息";
         ConversationsEmpty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;

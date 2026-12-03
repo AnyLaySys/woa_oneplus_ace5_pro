@@ -1,8 +1,13 @@
 #include "vhidmini.h"
 
 static NTSTATUS S3910BringUp(PDEVICE_CONTEXT d);
-static NTSTATUS Transfer(PDEVICE_CONTEXT d,const VOID *input,VOID *output,ULONG bytes);
-static EVT_WDF_TIMER InitializeTimer,PollTimer;
+static EVT_WDF_TIMER InitializeTimer,DeadlineTimer;
+static EVT_WDF_WORKITEM InputWork;
+static EVT_WDF_IO_QUEUE_STATE ReportsReady;
+static EVT_WDF_INTERRUPT_ISR TouchInterrupt;
+static EVT_WDF_INTERRUPT_ENABLE EnableInterrupt;
+static EVT_WDF_INTERRUPT_DISABLE DisableInterrupt;
+static VOID ArmDeadline(PDEVICE_CONTEXT d);
 static NTSTATUS CreateTouchGuard(WDFDEVICE device);
 static EVT_WDF_OBJECT_CONTEXT_CLEANUP TouchGuardCleanup;
 static VOID ResetInput(PDEVICE_CONTEXT d);
@@ -24,6 +29,7 @@ static const UCHAR ReportDescriptor[]={
     0x19,0x00,0x29,0x65,0x25,0x65,0x75,0x08,0x95,0x01,0x81,0x00,0xc0,
 };
 #undef S3910_POINT
+static const ULONG MappedSizes[]={0x4000,0x4000,0x4000,0x60000,0x10000,0x20000,0x2000,0x2000};
 static const HID_DESCRIPTOR HidDescriptor={9,0x21,0x0100,0,1,{0x22,sizeof(ReportDescriptor)}};
 static const HID_DEVICE_ATTRIBUTES Attributes={sizeof(HID_DEVICE_ATTRIBUTES),0xDEED,0xFEED,0x0101};
 
@@ -47,6 +53,12 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER driver,PWDFDEVICE_INIT init) {
     NTSTATUS status=WdfDeviceCreate(&init,&attributes,&device);
     if(!NT_SUCCESS(status))return status;
     PDEVICE_CONTEXT d=GetDeviceContext(device);d->Device=device;
+    WDF_OBJECT_ATTRIBUTES_INIT(&attributes);attributes.ParentObject=device;
+    status=WdfWaitLockCreate(&attributes,&d->InputLock);
+    if(!NT_SUCCESS(status))return status;
+    WDF_WORKITEM_CONFIG work;WDF_WORKITEM_CONFIG_INIT(&work,InputWork);work.AutomaticSerialization=FALSE;
+    status=WdfWorkItemCreate(&work,&attributes,&d->InputWork);
+    if(!NT_SUCCESS(status))return status;
     WDF_IO_QUEUE_CONFIG queue;
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queue,WdfIoQueueDispatchParallel);
     queue.EvtIoInternalDeviceControl=EvtIoDeviceControl;
@@ -54,32 +66,66 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER driver,PWDFDEVICE_INIT init) {
     if(!NT_SUCCESS(status))return status;
     WDF_IO_QUEUE_CONFIG_INIT(&queue,WdfIoQueueDispatchManual);
     status=WdfIoQueueCreate(device,&queue,WDF_NO_OBJECT_ATTRIBUTES,&d->Reports);
+    if(NT_SUCCESS(status))status=WdfIoQueueReadyNotify(d->Reports,ReportsReady,d);
     if(NT_SUCCESS(status))status=WdfIoTargetCreate(device,WDF_NO_OBJECT_ATTRIBUTES,&d->Control);
     return NT_SUCCESS(status)?CreateTouchGuard(device):status;
 }
 NTSTATUS OnPrepareHardware(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST resources) {
-    UNREFERENCED_PARAMETER(raw);
-    static const ULONG bases[]={0x00A90000,0x00A14000,0x0F130000,0x00100000,0x16520000,0x81C60000,0x0F1A1000};
-    static const ULONG sizes[]={0x4000,0x4000,0x4000,0x60000,0x10000,0x20000,0x2000};
+    static const ULONG bases[]={0x00A90000,0x00A14000,0x0F130000,0x00100000,0x16520000,0x81C60000,0x0F1A1000,0x0B220000};
     PDEVICE_CONTEXT d=GetDeviceContext(device);d->MappedCount=0;
+    WDF_INTERRUPT_CONFIG irq;WDF_INTERRUPT_CONFIG_INIT(&irq,TouchInterrupt,NULL);
+    irq.PassiveHandling=TRUE;irq.AutomaticSerialization=FALSE;
+    irq.EvtInterruptEnable=EnableInterrupt;irq.EvtInterruptDisable=DisableInterrupt;
     for(ULONG i=0;i<WdfCmResourceListGetCount(resources);i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR r=WdfCmResourceListGetDescriptor(resources,i);
+        if(r->Type==CmResourceTypeInterrupt) {
+            if(irq.InterruptTranslated)return STATUS_DEVICE_CONFIGURATION_ERROR;
+            irq.InterruptTranslated=r;irq.InterruptRaw=WdfCmResourceListGetDescriptor(raw,i);
+        }
         if(r->Type!=CmResourceTypeMemory)continue;
         ULONG n=d->MappedCount;
         if(n>=2 || r->u.Memory.Start.QuadPart!=bases[n] ||
-            (r->u.Memory.Length!=sizes[n] && !(n==1 && r->u.Memory.Length==0x10000)))return STATUS_DEVICE_CONFIGURATION_ERROR;
-        d->MappedBase[n]=MmMapIoSpaceEx(r->u.Memory.Start,sizes[n],PAGE_READWRITE|PAGE_NOCACHE);
+            (r->u.Memory.Length!=MappedSizes[n] && !(n==1 && r->u.Memory.Length==0x10000)))return STATUS_DEVICE_CONFIGURATION_ERROR;
+        d->MappedBase[n]=MmMapIoSpaceEx(r->u.Memory.Start,MappedSizes[n],PAGE_READWRITE|PAGE_NOCACHE);
         if(!d->MappedBase[n])return STATUS_INSUFFICIENT_RESOURCES;
-        d->MappedSize[n]=sizes[n];d->MappedCount++;
+        d->MappedCount++;
     }
-    if(d->MappedCount!=2)return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if(d->MappedCount!=2 || !irq.InterruptTranslated)return STATUS_DEVICE_CONFIGURATION_ERROR;
     for(ULONG n=2;n<RTL_NUMBER_OF(bases);n++) {
         PHYSICAL_ADDRESS address;address.QuadPart=bases[n];
-        d->MappedBase[n]=MmMapIoSpaceEx(address,sizes[n],(n==5?PAGE_READONLY:PAGE_READWRITE)|PAGE_NOCACHE);
+        d->MappedBase[n]=MmMapIoSpaceEx(address,MappedSizes[n],(n==5?PAGE_READONLY:PAGE_READWRITE)|PAGE_NOCACHE);
         if(!d->MappedBase[n])return STATUS_INSUFFICIENT_RESOURCES;
-        d->MappedSize[n]=sizes[n];d->MappedCount++;
+        d->MappedCount++;
     }
-    return STATUS_SUCCESS;
+    WDFINTERRUPT interrupt;
+    return WdfInterruptCreate(device,&irq,WDF_NO_OBJECT_ATTRIBUTES,&interrupt);
+}
+static VOID SetInterrupt(PDEVICE_CONTEXT d,BOOLEAN enabled) {
+    if(d->MappedCount<8)return;
+    PULONG gpio=(PULONG)((PUCHAR)d->MappedBase[6]+0x1008);
+    PUCHAR pdc=d->MappedBase[7];PULONG config=(PULONG)(pdc+0x2c4);
+    ULONG value=READ_REGISTER_ULONG(config)&~15u;
+    if((READ_REGISTER_ULONG((PULONG)(pdc+0x1000))&0xffffff00)>=0x30200) {
+        WRITE_REGISTER_ULONG(config,value|(enabled?8u:0));
+    } else {
+        WRITE_REGISTER_ULONG(config,value);
+        PULONG bank=(PULONG)(pdc+0x1c);
+        value=READ_REGISTER_ULONG(bank)&~(1u<<13);
+        WRITE_REGISTER_ULONG(bank,value|(enabled?1u<<13:0));
+    }
+    value=READ_REGISTER_ULONG(gpio)&~(1u<<7);
+    WRITE_REGISTER_ULONG(gpio,value|(enabled?1u<<7:0));
+}
+static NTSTATUS EnableInterrupt(WDFINTERRUPT interrupt,WDFDEVICE device) {
+    UNREFERENCED_PARAMETER(interrupt);PDEVICE_CONTEXT d=GetDeviceContext(device);
+    WdfWaitLockAcquire(d->InputLock,NULL);d->InterruptEnabled=TRUE;
+    SetInterrupt(d,d->Ready && !InterlockedCompareExchange(&d->Stopping,0,0));
+    WdfWaitLockRelease(d->InputLock);return STATUS_SUCCESS;
+}
+static NTSTATUS DisableInterrupt(WDFINTERRUPT interrupt,WDFDEVICE device) {
+    UNREFERENCED_PARAMETER(interrupt);PDEVICE_CONTEXT d=GetDeviceContext(device);
+    WdfWaitLockAcquire(d->InputLock,NULL);d->InterruptEnabled=FALSE;SetInterrupt(d,FALSE);
+    WdfWaitLockRelease(d->InputLock);return STATUS_SUCCESS;
 }
 static NTSTATUS ReleaseSpi(PDEVICE_CONTEXT d) {
     if(d->Spi) {
@@ -92,25 +138,26 @@ static NTSTATUS ReleaseSpi(PDEVICE_CONTEXT d) {
 static NTSTATUS Stop(PDEVICE_CONTEXT d) {
     InterlockedExchange(&d->Stopping,1);
     if(d->InitTimer)WdfTimerStop(d->InitTimer,TRUE);
-    if(d->PollTimer)WdfTimerStop(d->PollTimer,TRUE);
-    ResetInput(d);
-    d->Ready=FALSE;return ReleaseSpi(d);
+    if(d->DeadlineTimer)WdfTimerStop(d->DeadlineTimer,TRUE);
+    WdfWaitLockAcquire(d->InputLock,NULL);SetInterrupt(d,FALSE);ResetInput(d);
+    d->Ready=FALSE;NTSTATUS status=ReleaseSpi(d);WdfWaitLockRelease(d->InputLock);
+    WdfWorkItemFlush(d->InputWork);return status;
 }
 NTSTATUS OnReleaseHardware(WDFDEVICE device,WDFCMRESLIST resources) {
     UNREFERENCED_PARAMETER(resources);
     PDEVICE_CONTEXT d=GetDeviceContext(device);
     NTSTATUS status=Stop(d);if(!NT_SUCCESS(status))return status;
     for(ULONG i=0;i<d->MappedCount;i++) {
-        MmUnmapIoSpace(d->MappedBase[i],d->MappedSize[i]);d->MappedBase[i]=NULL;
+        MmUnmapIoSpace(d->MappedBase[i],MappedSizes[i]);d->MappedBase[i]=NULL;
     }
     d->MappedCount=0;return STATUS_SUCCESS;
 }
 NTSTATUS OnD0Exit(WDFDEVICE device,WDF_POWER_DEVICE_STATE state) {
     UNREFERENCED_PARAMETER(state);return Stop(GetDeviceContext(device));
 }
-static NTSTATUS CreateTimer(PDEVICE_CONTEXT d,PFN_WDF_TIMER callback,BOOLEAN serialized,WDFTIMER *timer) {
-    WDF_TIMER_CONFIG config;WDF_TIMER_CONFIG_INIT(&config,callback);config.AutomaticSerialization=serialized;
-    config.UseHighResolutionTimer=callback==PollTimer;
+static NTSTATUS CreateTimer(PDEVICE_CONTEXT d,PFN_WDF_TIMER callback,WDFTIMER *timer) {
+    WDF_TIMER_CONFIG config;WDF_TIMER_CONFIG_INIT(&config,callback);config.AutomaticSerialization=FALSE;
+    config.UseHighResolutionTimer=callback==DeadlineTimer;
     WDF_OBJECT_ATTRIBUTES attributes;WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
     attributes.ParentObject=d->Device;attributes.ExecutionLevel=WdfExecutionLevelPassive;
     return WdfTimerCreate(&config,&attributes,timer);
@@ -119,7 +166,8 @@ NTSTATUS OnD0Entry(WDFDEVICE device,WDF_POWER_DEVICE_STATE state) {
     UNREFERENCED_PARAMETER(state);PDEVICE_CONTEXT d=GetDeviceContext(device);
     d->Ready=FALSE;InterlockedExchange(&d->Stopping,0);
     if(!d->InitTimer) {
-        NTSTATUS status=CreateTimer(d,InitializeTimer,TRUE,&d->InitTimer);
+        NTSTATUS status=CreateTimer(d,InitializeTimer,&d->InitTimer);
+        if(NT_SUCCESS(status))status=CreateTimer(d,DeadlineTimer,&d->DeadlineTimer);
         if(!NT_SUCCESS(status))return status;
     }
     WdfTimerStart(d->InitTimer,WDF_REL_TIMEOUT_IN_MS(500));return STATUS_SUCCESS;
@@ -162,7 +210,7 @@ static VOID FlushTouch(PDEVICE_CONTEXT d,UCHAR action) {
 }
 static VOID FlushKeys(PDEVICE_CONTEXT d) {
     if(!d->Keys || (d->Keys==1 && KeQueryInterruptTime()<d->KeyDue))return;
-    static const UCHAR keys[][2]={{3,0},{8,0x10},{8,0x2b},{9,0x50},{9,0x4f}};
+    static const UCHAR keys[][2]={{3,0},{8,0x07},{8,0x2b},{9,0x50},{9,0x4f}};
     UCHAR report[3]={d->Action==1?S3910_BUTTON_ID:S3910_KEYBOARD_ID,0,0};
     if(d->Keys==2)RtlCopyMemory(report+1,keys[d->Action-1],sizeof(keys[0]));
     if(SendReport(d,report,d->Action==1?2:3)){d->Keys--;d->KeyDue=KeQueryInterruptTime()+600000;}
@@ -217,14 +265,20 @@ VOID EvtIoDeviceControl(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t i
 }
 static VOID InitializeTimer(WDFTIMER timer) {
     PDEVICE_CONTEXT d=GetDeviceContext(WdfTimerGetParentObject(timer));
-    if(InterlockedCompareExchange(&d->Stopping,0,0) || d->Ready)return;
-    if(d->PollTimer)WdfTimerStop(d->PollTimer,TRUE);
-    NTSTATUS status=ReleaseSpi(d);
-    if(NT_SUCCESS(status)&&!d->Rpmh.Faulted)status=S3910BringUp(d);
-    if(!NT_SUCCESS(status) && !d->Rpmh.Faulted &&
-        (d->Spi || status==STATUS_INSUFFICIENT_RESOURCES || status==STATUS_IO_TIMEOUT ||
-         status==STATUS_DEVICE_BUSY || status==STATUS_IO_DEVICE_ERROR || status==STATUS_DEVICE_NOT_READY) &&
-        !InterlockedCompareExchange(&d->Stopping,0,0))WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(1000));
+    WdfWaitLockAcquire(d->InputLock,NULL);
+    if(!InterlockedCompareExchange(&d->Stopping,0,0) && !d->Ready) {
+        NTSTATUS status=ReleaseSpi(d);
+        if(NT_SUCCESS(status)&&!d->Rpmh.Faulted)status=S3910BringUp(d);
+        if(NT_SUCCESS(status) && d->Ready) {
+            SetInterrupt(d,d->InterruptEnabled && !InterlockedCompareExchange(&d->Stopping,0,0));
+            WdfWorkItemEnqueue(d->InputWork);
+        }
+        else if(!d->Rpmh.Faulted &&
+            (d->Spi || status==STATUS_INSUFFICIENT_RESOURCES || status==STATUS_IO_TIMEOUT ||
+             status==STATUS_DEVICE_BUSY || status==STATUS_IO_DEVICE_ERROR || status==STATUS_DEVICE_NOT_READY) &&
+            !InterlockedCompareExchange(&d->Stopping,0,0))WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(1000));
+    }
+    WdfWaitLockRelease(d->InputLock);
 }
 static NTSTATUS SendControl(PDEVICE_CONTEXT d,PCWSTR path,ULONG code,ULONG *value,BOOLEAN output) {
     UNICODE_STRING name;RtlInitUnicodeString(&name,path);WDF_IO_TARGET_OPEN_PARAMS p;
@@ -242,19 +296,45 @@ static VOID ReadRotation(PDEVICE_CONTEXT d) {
     if(NT_SUCCESS(SendControl(d,L"\\Device\\QcomGpu",GPU_IOCTL_DISPLAY_ROTATION,&rotation,TRUE)) && rotation>=1 && rotation<=4)
         d->Rotation=(UCHAR)(rotation-1);
 }
-static VOID PollTimer(WDFTIMER timer) {
-    PDEVICE_CONTEXT d=GetDeviceContext(WdfTimerGetParentObject(timer));
-    if(!d->Ready || InterlockedCompareExchange(&d->Stopping,0,0))return;
-    FlushKeys(d);FlushTouch(d,0);
+static VOID ArmDeadline(PDEVICE_CONTEXT d) {
+    if(!d->DeadlineTimer || !d->Ready || InterlockedCompareExchange(&d->Stopping,0,0))return;
+    ULONGLONG now=KeQueryInterruptTime(),due=MAXULONGLONG;
+    if(d->Keys==1 && d->KeyDue>now)due=d->KeyDue;
+    TAP *tap=&d->Tap;
+    if(tap->Edge && tap->Up)due=min(due,tap->Moved+TAP_OVERVIEW_DELAY);
+    for(UCHAR i=0;i<16;i++) {
+        TAP_POINT *p=&tap->Points[i];
+        if(tap->Edge==(1u<<i) && !tap->Up &&
+            TapDistance(tap->AnchorX,p->X)<=512 && TapDistance(tap->AnchorY,p->Y)<=512)
+            due=min(due,p->Started+1800000);
+        if(tap->Pending&(1u<<i))due=min(due,p->Started+4950001);
+    }
+    if(due==MAXULONGLONG)WdfTimerStop(d->DeadlineTimer,FALSE);
+    else WdfTimerStart(d->DeadlineTimer,-(LONGLONG)(due>now?due-now:1));
+}
+static VOID ProcessInput(PDEVICE_CONTEXT d,ULONG pressed) {
+    ULONG consumed=d->Tap.Consumed,held=TapHold(&d->Tap,KeQueryInterruptTime());
+    if(d->Tap.Consumed!=consumed)ReleaseTouch(d,d->Tap.Active);
+    UCHAR action=(UCHAR)((pressed|held)>>16);
+    FlushTouch(d,action);
+    if(action && !d->Keys){d->Action=action;d->Keys=2;FlushKeys(d);}
+    pressed&=0xffff;held&=0xffff;
+    for(; (pressed|held) && !InterlockedCompareExchange(&d->Stopping,0,0);pressed>>=1,held>>=1) {
+        if(pressed&1)Pulse(d,800);
+        if(held&1)Pulse(d,1200);
+    }
+    ArmDeadline(d);
+}
+static ULONG ReadInput(PDEVICE_CONTEXT d) {
     ULONG pressed=0;
-    NTSTATUS transfer=Transfer(d,NULL,d->Reply,S3910_TOUCH_BYTES);
+    NTSTATUS transfer=HspXfer(d->Spi,NULL,d->Reply,S3910_TOUCH_BYTES);
     if(NT_SUCCESS(transfer) && InterlockedCompareExchange(&d->Suppressed,0,0)) {
         RtlZeroMemory(&d->Tap,sizeof(d->Tap));
     } else if(NT_SUCCESS(transfer) && d->Reply[1]==0x11) {
         UCHAR count=d->Reply[2];
         if(count>=0x1f && (count-0x1f)%12==0) {
             count=(count-0x1f)/12;
-            if(count<=S3910_CONTACTS && (!count || (d->PanelMaxX && d->PanelMaxY))) {
+            if(count<=S3910_CONTACTS) {
                 TOUCH_REPORT report={0};report.Id=S3910_REPORT_ID;report.Count=count;
                 for(ULONG i=0;i<count;i++) {
                     const UCHAR *point=d->Reply+35+12*i;
@@ -278,25 +358,36 @@ static VOID PollTimer(WDFTIMER timer) {
             }
         }
     } else if(!NT_SUCCESS(transfer)) {
-        ResetInput(d);d->Ready=FALSE;
+        SetInterrupt(d,FALSE);ResetInput(d);d->Ready=FALSE;
         if(!InterlockedCompareExchange(&d->Stopping,0,0))WdfTimerStart(d->InitTimer,WDF_REL_TIMEOUT_IN_MS(1000));
-        return;
+        return 0;
     }
-    ULONG consumed=d->Tap.Consumed,held=TapHold(&d->Tap,KeQueryInterruptTime());
-    if(d->Tap.Consumed!=consumed)ReleaseTouch(d,d->Tap.Active);
-    UCHAR action=(UCHAR)((pressed|held)>>16);
-    FlushTouch(d,action);
-    if(action && !d->Keys){d->Action=action;d->Keys=2;FlushKeys(d);}
-    pressed&=0xffff;held&=0xffff;
-    for(; (pressed|held) && !InterlockedCompareExchange(&d->Stopping,0,0);pressed>>=1,held>>=1) {
-        if(pressed&1)Pulse(d,800);
-        if(held&1)Pulse(d,1200);
-    }
-    if(d->Ready && !InterlockedCompareExchange(&d->Stopping,0,0))WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(8));
+    return pressed;
 }
-static NTSTATUS Transfer(PDEVICE_CONTEXT d,const VOID *input,VOID *output,ULONG bytes) {
-    if(!d->Spi || !d->Ready)return STATUS_DEVICE_NOT_READY;
-    return HspXfer(d->Spi,input,output,bytes);
+static BOOLEAN TouchInterrupt(WDFINTERRUPT interrupt,ULONG message) {
+    UNREFERENCED_PARAMETER(message);PDEVICE_CONTEXT d=GetDeviceContext(WdfInterruptGetDevice(interrupt));
+    WdfWaitLockAcquire(d->InputLock,NULL);
+    if(d->Ready && !InterlockedCompareExchange(&d->Stopping,0,0)) {
+        FlushKeys(d);FlushTouch(d,0);ULONG pressed=ReadInput(d);
+        if(d->Ready)ProcessInput(d,pressed);
+    } else SetInterrupt(d,FALSE);
+    WdfWaitLockRelease(d->InputLock);return TRUE;
+}
+static VOID InputWork(WDFWORKITEM work) {
+    PDEVICE_CONTEXT d=GetDeviceContext(WdfWorkItemGetParentObject(work));
+    WdfWaitLockAcquire(d->InputLock,NULL);
+    if(d->Ready && !InterlockedCompareExchange(&d->Stopping,0,0)) {
+        FlushKeys(d);FlushTouch(d,0);ProcessInput(d,0);
+    }
+    WdfWaitLockRelease(d->InputLock);
+}
+static VOID ReportsReady(WDFQUEUE queue,WDFCONTEXT context) {
+    UNREFERENCED_PARAMETER(queue);PDEVICE_CONTEXT d=context;
+    if(!InterlockedCompareExchange(&d->Stopping,0,0))WdfWorkItemEnqueue(d->InputWork);
+}
+static VOID DeadlineTimer(WDFTIMER timer) {
+    PDEVICE_CONTEXT d=GetDeviceContext(WdfTimerGetParentObject(timer));
+    if(!InterlockedCompareExchange(&d->Stopping,0,0))WdfWorkItemEnqueue(d->InputWork);
 }
 static VOID Delay(LONGLONG milliseconds) {
     LARGE_INTEGER interval;interval.QuadPart=-milliseconds*10000;
@@ -304,7 +395,7 @@ static VOID Delay(LONGLONG milliseconds) {
 }
 static NTSTATUS Receive(PDEVICE_CONTEXT d,UCHAR event,ULONG bytes) {
     for(ULONG i=0;i<30;i++) {
-        NTSTATUS status=Transfer(d,NULL,d->Reply,bytes);
+        NTSTATUS status=HspXfer(d->Spi,NULL,d->Reply,bytes);
         if(!NT_SUCCESS(status))return status;
         if(d->Reply[0]==0xa5 && d->Reply[1]==event)return STATUS_SUCCESS;
         Delay(10);
@@ -326,19 +417,16 @@ static NTSTATUS S3910BringUp(PDEVICE_CONTEXT d) {
     status=HspResetAndConfigurePins(d->MappedBase[2],d->MappedBase[6]);if(!NT_SUCCESS(status))goto fail;
     status=HspConfigureSmmu(spi);if(!NT_SUCCESS(status))goto fail;
     status=HspStartDma(spi);if(!NT_SUCCESS(status))goto fail;
-    d->Ready=TRUE;
-    status=Transfer(d,reset,NULL,sizeof(reset));if(!NT_SUCCESS(status))goto fail;Delay(20);
-    status=Transfer(d,ack,NULL,sizeof(ack));if(!NT_SUCCESS(status))goto fail;Delay(10);
+    status=HspXfer(d->Spi,reset,NULL,sizeof(reset));if(!NT_SUCCESS(status))goto fail;Delay(20);
+    status=HspXfer(d->Spi,ack,NULL,sizeof(ack));if(!NT_SUCCESS(status))goto fail;Delay(10);
     status=Receive(d,0x10,50);if(!NT_SUCCESS(status))goto fail;
-    status=Transfer(d,application,NULL,sizeof(application));if(!NT_SUCCESS(status))goto fail;Delay(10);
+    status=HspXfer(d->Spi,application,NULL,sizeof(application));if(!NT_SUCCESS(status))goto fail;Delay(10);
     status=Receive(d,1,60);if(!NT_SUCCESS(status))goto fail;
     ULONG length=d->Reply[2]|((ULONG)d->Reply[3]<<8);
     if(length<46 || length+3>60){status=STATUS_DEVICE_PROTOCOL_ERROR;goto fail;}
     ULONG x=d->Reply[36]|((ULONG)d->Reply[37]<<8),y=d->Reply[38]|((ULONG)d->Reply[39]<<8);
     if(!x || !y || x>32767 || y>32767){status=STATUS_DEVICE_PROTOCOL_ERROR;goto fail;}
-    d->PanelMaxX=x;d->PanelMaxY=y;
-    if(!d->PollTimer){status=CreateTimer(d,PollTimer,FALSE,&d->PollTimer);if(!NT_SUCCESS(status))goto fail;}
-    WdfTimerStart(d->PollTimer,WDF_REL_TIMEOUT_IN_MS(100));return STATUS_SUCCESS;
+    d->PanelMaxX=x;d->PanelMaxY=y;d->Ready=TRUE;return STATUS_SUCCESS;
 fail:
     d->Ready=FALSE;
     ReleaseSpi(d);

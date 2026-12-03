@@ -516,7 +516,7 @@ public sealed partial class MainWindow : Window
             if (Math.Abs(position.X - touch.Origin.X) < 12 && Math.Abs(position.Y - touch.Origin.Y) < 12)
             {
                 var list = touch.Area == CallTouchArea.History ? CallLogsList : ContactsList;
-                object item = row.DataContext is CallHistoryItem history ? history : row;
+                object item = row.DataContext is RecordItem record ? record : row;
                 e.Handled = true;
                 OnCallTouchEnded(sender, e);
                 await ActivateCallRecordAsync(list, item);
@@ -839,20 +839,19 @@ public sealed partial class MainWindow : Window
     }
     private void RefreshCallLogsUi()
     {
-        UpdateTabBadge(CallsBadge, _ctrl.Db.GetUnreadCount(calls: true));
+        UpdateTabBadge(CallsBadge, CallsBadgeText, _ctrl.Db.GetUnreadCount(calls: true));
         _dialHistory = null;
         _searchableCallHistory = null;
         RenderCallLogs();
         RefreshPeerDetails();
     }
-    private static void UpdateTabBadge(InfoBadge badge, int count)
+    private static void UpdateTabBadge(UIElement badge, TextBlock label, int count)
     {
-        badge.Value = count;
+        label.Text = count > 99 ? "99+" : count.ToString();
         badge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
     private void RenderCallLogs()
     {
-        PrepareRecordRefresh(CallLogsList);
         string search = CallSearchBox.Text.Trim();
         string dial = DialNumberBox.Text.Trim();
         var logs = _blockedCalls
@@ -863,8 +862,9 @@ public sealed partial class MainWindow : Window
                     ? (_dialHistory ??= new DialHistorySearch(_ctrl.Db.GetCallLogs(limit: -1, dialedOnly: true), PinyinInitial)).Find(dial)
                     : _ctrl.Db.GetCallLogs(groupByNumber: true);
         bool selecting = _batchList == CallLogsList;
-        var items = logs.Take(150).Select(call => new CallHistoryItem(call, selecting, GetCallRegion,
-            CreateRecordMarker(CallLogsList, call, call.Number, call.DisplayName, call.ContactId), search.Length > 0 ? search : _blockedCalls ? "" : dial)).ToArray();
+        string query = search.Length > 0 ? search : _blockedCalls ? "" : dial;
+        var items = logs.Take(150).Select(call => new CallHistoryItem(call, selecting, IsRecordSelected(CallLogsList, call),
+            GetCallRegion, PeerAvatar.Create(call.Number, call.DisplayName, call.ContactId), query)).ToArray();
         ReplaceRecordItems(CallLogsList, items);
         CallLogsEmpty.Text = search.Length > 0 ? "没有匹配的通话记录"
             : _blockedCalls ? "暂无拦截来电" : dial.Length > 0 ? "没有匹配的已拨号码" : "暂无通话记录";

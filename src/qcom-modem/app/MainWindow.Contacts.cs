@@ -1,7 +1,5 @@
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Modem.Core.Models;
 using Modem.Core.Storage;
 namespace Modem.App;
@@ -15,6 +13,7 @@ public sealed partial class MainWindow
     }
     private void RefreshContactNames()
     {
+        PeerAvatar.Invalidate();
         RefreshContactsUi();
         RefreshCallLogsUi();
         RefreshConversationsUi();
@@ -23,55 +22,25 @@ public sealed partial class MainWindow
     }
     private void RefreshContactsUi()
     {
-        PrepareRecordRefresh(ContactsList);
-        var contacts = _ctrl.Db.GetContacts(ContactSearchBox.Text);
-        ContactsEmpty.Text = string.IsNullOrWhiteSpace(ContactSearchBox.Text) ? "暂无联系人" : "没有匹配的联系人";
+        bool selecting = _batchList == ContactsList;
+        string query = ContactSearchBox.Text;
+        var contacts = _ctrl.Db.GetContacts(query);
+        ContactsEmpty.Text = string.IsNullOrWhiteSpace(query) ? "暂无联系人" : "没有匹配的联系人";
         ContactsEmpty.Visibility = contacts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        ReplaceRecordItems(ContactsList, contacts.Select(CreateContactRow).ToArray());
+        ReplaceRecordItems(ContactsList, contacts.Select(contact => new ContactItem(contact, selecting,
+            IsRecordSelected(ContactsList, contact), PeerAvatar.Create(contact.PhoneNumber, contact.Name, contact.Id), query)).ToArray());
     }
-    private Border CreateContactRow(ContactEntry contact)
+    private void OnContactCallClick(object sender, RoutedEventArgs e)
     {
-        var card = new Border
-        {
-            Tag = contact,
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 10, 12, 10),
-            Style = (Style)Application.Current.Resources["ContactSurfaceStyle"],
-        };
-        card.ContextRequested += OnRecordContextRequested;
-        var grid = new Grid { ColumnSpacing = 8 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(CreateRecordMarker(ContactsList, contact, contact.PhoneNumber, contact.Name, contact.Id));
-        string pref = contact.PreferredSlot switch { 0 => " · 默认 SIM1", 1 => " · 默认 SIM2", _ => "" };
-        var left = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        left.Children.Add(new TextBlock { Text = contact.Name, FontSize = 15, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-        left.Children.Add(new TextBlock
-        {
-            Text = string.Join(" · ", contact.PhoneNumbers) + pref,
-            FontSize = 12,
-            Opacity = 0.72,
-            TextWrapping = TextWrapping.Wrap,
-        });
-        Grid.SetColumn(left, 1);
-        grid.Children.Add(left);
-        if (_batchList != ContactsList)
-        {
-            int slot = contact.PreferredSlot >= 0 ? contact.PreferredSlot : _ctrl.GetDefaultSlot();
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-            var call = CreateRecordIconButton(Symbol.Phone, "拨号");
-            call.Click += (_, _) => UseContactNumber(call, contact, async number => await DialWithSlotAsync(slot, number));
-            var message = CreateRecordIconButton(Symbol.Message, "发信息");
-            message.Click += (_, _) => UseContactNumber(message, contact, number => OpenSmsWithPeer(number, slot));
-            actions.Children.Add(call);
-            actions.Children.Add(message);
-            Grid.SetColumn(actions, 2);
-            grid.Children.Add(actions);
-        }
-        HighlightText(grid, ContactSearchBox.Text);
-        card.Child = grid;
-        return card;
+        if (sender is not Button { Tag: ContactEntry contact } button) return;
+        int slot = contact.PreferredSlot >= 0 ? contact.PreferredSlot : _ctrl.GetDefaultSlot();
+        UseContactNumber(button, contact, async number => await DialWithSlotAsync(slot, number));
+    }
+    private void OnContactSmsClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: ContactEntry contact } button) return;
+        int slot = contact.PreferredSlot >= 0 ? contact.PreferredSlot : _ctrl.GetDefaultSlot();
+        UseContactNumber(button, contact, number => OpenSmsWithPeer(number, slot));
     }
     private static void UseContactNumber(Button button, ContactEntry contact, Action<string> action)
     {

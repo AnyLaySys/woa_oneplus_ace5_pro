@@ -98,26 +98,65 @@ NTSTATUS CamIspInputCheck(CAM *c,QCAM_ISP_INPUT_STATE *state) {
     return status;
 }
 
+NTSTATUS CamAndroidDmaSnapshot(CAM *c,ULONG phase) {
+    if(!c->IspFdNativeDma||phase>=3||!c->FrameMapped||!c->FrameContextOwned||!c->FrameDomain||
+       c->FrameMapBank>=16||!c->FrameTables||!c->FrameTablesNative)return STATUS_DEVICE_NOT_READY;
+    PLATFORM_LOCK_GUARD guard={0};NTSTATUS status=PlatformLockAcquire(&guard,TRUE);
+    if(status!=STATUS_SUCCESS)return status;
+    PUCHAR base=c->Base[CamSmmu];ULONG bank=c->FrameMapBank,slot=c->Trace.SmmuState[3],context=0x80000+bank*4096;
+    QCAM_ISP_ANDROID_DMA_STATE *state=&c->AndroidDma;
+    const ULONG offsets[]={0,4,0x10,0x20,0x24,0x28,0x2c,0x30,0x34,0x38,0x3c,0x58,0x60,0x64,0x68,0x6c};
+    if(!CamSmmuExactRoute(base,0x1c00,slot,bank|0x300u))status=STATUS_DEVICE_BUSY;
+    else {
+        state->Route[phase][0]=slot;state->Route[phase][1]=CamRead(base,0x800+slot*4);
+        state->Route[phase][2]=CamRead(base,0xc00+slot*4);state->Route[phase][3]=bank;
+        state->Route[phase][4]=CamRead(base,0x1000+bank*4);state->Route[phase][5]=CamRead(base,0x1800+bank*4);
+        for(ULONG i=0;i<RTL_NUMBER_OF(offsets);i++)state->Context[phase][i]=CamRead(base,context+offsets[i]);
+        state->Iova=CAM_FRAME_MAP_NATIVE_IOVA+4096;state->Physical=MmGetPhysicalAddress(c->Frame).QuadPart;
+        state->TablePhysical=c->FrameTableAddress.QuadPart;state->RootDescriptor=((PULONGLONG)c->FrameTables)[63];
+        state->LeafFlags=(ULONG)((PULONGLONG)c->FrameTables)[1025]&4095;state->TableCpuAttribute=(ULONG)(CamCpuTranslate(c->FrameTables)>>56);
+        if(state->Context[phase][0]!=(phase?0x0a5f0067u:0x0a5f00e7u)||state->Context[phase][1]!=1||
+           state->Context[phase][2]!=0x38071||state->Context[phase][7]!=0x80351c||
+           state->Context[phase][9]!=0xf404ff44u||state->Context[phase][10]!=MAXULONG||
+           state->Context[phase][3]!=(ULONG)state->TablePhysical||(state->Context[phase][4]&65535)!=(state->TablePhysical>>32)||
+           state->Context[phase][5]||(state->Context[phase][6]&65535)||
+           !(state->Context[phase][4]>>16)||(state->Context[phase][4]>>16)!=(state->Context[phase][6]>>16)||
+           state->Route[phase][4]!=0x1f300||state->Route[phase][5]!=1||
+           state->LeafFlags!=0xf47||state->TableCpuAttribute!=255||state->RootDescriptor!=((state->TablePhysical+4096)|3))status=STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    NTSTATUS released=PlatformLockRelease(&guard);if(NT_SUCCESS(status))status=released;
+    state->Status[phase]=(ULONG)status;state->Mask|=1u<<phase;return status;
+}
+
 static NTSTATUS FrameMap(CAM *c) {
     if(c->FrameMapped||c->FrameContextOwned||c->FrameRouteOwned||c->DmaActive||c->RxActive||c->ScmPending||c->CdmPending||c->TbuPending)
         return STATUS_DEVICE_BUSY;
+    BOOLEAN native=c->PipelineLimit==14&&c->IspFdNativeDma;
+    if(native&&(c->Sensor||c->FrameUncached||!c->FrameContiguous||c->FrameBuffer))return STATUS_DEVICE_CONFIGURATION_ERROR;
+    ULONGLONG iova=native?CAM_FRAME_MAP_NATIVE_IOVA:CAM_FRAME_MAP_IOVA;
+    if(c->FrameTables&&c->FrameTablesNative!=native){MmFreeContiguousMemory(c->FrameTables);c->FrameTables=NULL;}
     if(!c->FrameTables) {
         PHYSICAL_ADDRESS lowest={0},highest,boundary={0};highest.QuadPart=MAXULONG;
-        c->FrameTables=MmAllocateContiguousMemorySpecifyCache(CAM_FRAME_MAP_TABLE_BYTES,lowest,highest,boundary,MmNonCached);
+        c->FrameTables=MmAllocateContiguousMemorySpecifyCache(CAM_FRAME_MAP_TABLE_BYTES,lowest,highest,boundary,native?MmCached:MmNonCached);
         if(!c->FrameTables)return STATUS_INSUFFICIENT_RESOURCES;
         c->FrameTableAddress=MmGetPhysicalAddress(c->FrameTables);
+        c->FrameTablesNative=native;
     }
-    if(!CamFrameMapTablePolicy(c->FrameTables,c->FrameTableAddress.QuadPart,
-       MmGetPhysicalAddress(c->FrameAllocation).QuadPart,QCAM_ARENA_BYTES,c->PipelineLimit==14&&c->IspFdCoherent))return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if(!CamFrameMapTableAddressPolicy(c->FrameTables,c->FrameTableAddress.QuadPart,
+       MmGetPhysicalAddress(c->FrameAllocation).QuadPart,QCAM_ARENA_BYTES,c->PipelineLimit==14&&c->IspFdCoherent,native))return STATUS_DEVICE_CONFIGURATION_ERROR;
     const QCOM_SMMU_STREAM streams[]={{0x1c00,0}};QCOM_SMMU_REPLY reply;
-    NTSTATUS status=QcomSmmuCreate('FMAC',c->FrameTableAddress.QuadPart,1,streams,&reply);
+    KeMemoryBarrier();
+    NTSTATUS status=QcomSmmuCreatePolicy('FMAC',c->FrameTableAddress.QuadPart,1,streams,native?QCOM_SMMU_CAMERA_NATIVE:0,&reply);
     c->FrameDomain=reply.domain;c->FrameContextOwned=reply.domain!=0;
     if(!NT_SUCCESS(status))return status;
+    if(!reply.domain||reply.count!=1||reply.bank>=16||reply.slots[0]>=128||
+       reply.control!=(reply.bank|(native?0x300u:0)))return STATUS_DEVICE_PROTOCOL_ERROR;
     c->FrameMapBank=reply.bank;c->FrameMapped=c->FrameRouteOwned=TRUE;
+    c->Trace.SmmuState[3]=reply.slots[0];c->Trace.SmmuState[7]=reply.control;
     PUCHAR base=c->Base[CamSmmu];ULONG bank=reply.bank,context=0x80000+bank*4096;
     for(ULONG attempt=0;attempt<3;attempt++) {
         c->TbuPending=TRUE;
-        status=CamTbuTranslateExpected(c->Base[CamHfTbu],0x1c00,CAM_FRAME_MAP_IOVA+4096,
+        status=CamTbuTranslateExpected(c->Base[CamHfTbu],0x1c00,iova+4096,
             MmGetPhysicalAddress(c->Frame).QuadPart,0x409,c->Trace.FrameTranslation[0]);
         if(status!=STATUS_DEVICE_BUSY)c->TbuPending=FALSE;
         if(CamSmmuFault(CamRead(base,context+0x58))) {
@@ -132,10 +171,11 @@ static NTSTATUS FrameMap(CAM *c) {
     if(c->TbuPending)return STATUS_DEVICE_BUSY;
     if(!NT_SUCCESS(status))return status;
     if((c->Trace.FrameMapPar&1)||(c->Trace.FrameMapPar>>12)!=(ULONGLONG)MmGetPhysicalAddress(c->Frame).QuadPart)return STATUS_DATA_ERROR;
-    c->FrameAddress.QuadPart=CAM_FRAME_MAP_IOVA+4096;c->Trace.FrameAddress=c->FrameAddress.QuadPart;
+    c->FrameAddress.QuadPart=iova+4096;c->Trace.FrameAddress=c->FrameAddress.QuadPart;
     c->Trace.FrameMapBank=bank;c->Trace.FrameTableAddress=c->FrameTableAddress.QuadPart;
-    c->Trace.SmmuState[3]=reply.slots[0];c->Trace.SmmuState[7]=bank;
+    c->Trace.SmmuState[3]=reply.slots[0];c->Trace.SmmuState[7]=reply.control;
     c->Trace.SmmuState[5]=CamRead(base,0x1000+bank*4);c->Trace.SmmuState[6]=CamRead(base,context);
+    if(native)status=CamAndroidDmaSnapshot(c,0);
     c->Diag.Status=status;return status;
 }
 
@@ -244,10 +284,6 @@ static NTSTATUS Allocate(CAM *c) {
 }
 
 static NTSTATUS Map(CAM *c) {
-    const QCOM_SMMU_STREAM streams[]={{0x1c00,0}};QCOM_SMMU_REPLY reply;
-    NTSTATUS mapped=CamSmmuRoute(c,'EMAC',1,streams,&reply);
-    if(!NT_SUCCESS(mapped))return mapped;
-    c->IdentityBank=reply.bank;
     PUCHAR b=c->Base[CamSmmu];ULONG id0=CamRead(b,0x20),id1=CamRead(b,0x24),id2=CamRead(b,0x28);
     c->Trace.Smmu[0]=id0;c->Trace.Smmu[1]=id1;c->Trace.Smmu[2]=id2;
     for(ULONG i=0;i<4;i++)c->Trace.SmmuGlobalBefore[i]=CamRead(b,i?0x4c+i*4:0x48);
@@ -264,6 +300,20 @@ static NTSTATUS Map(CAM *c) {
         return STATUS_DEVICE_NOT_READY;
     }
     if(!(id0&(1u<<27))||(id0&0x100)||!slots)return STATUS_NOT_SUPPORTED;
+    if(c->IspFdNativeDma&&(c->PipelineLimit==3||c->PipelineLimit==14)) {
+        c->AndroidDmaPost.GlobalScr0=c->Trace.SmmuState[0];
+        for(ULONG i=0;i<slots;i++)if(CamRead(b,0x800+4*i)==0x80001c00u) {
+            c->AndroidDmaPost.BeforeRoute[0]=i;c->AndroidDmaPost.BeforeRoute[1]=0x80001c00u;
+            c->AndroidDmaPost.BeforeRoute[2]=CamRead(b,0xc00+4*i);
+        }
+        if(c->PipelineLimit==3)return STATUS_SUCCESS;
+        if(c->IspRoute.domain||c->FrameBuffer||c->Sensor)return STATUS_DEVICE_BUSY;
+        return FrameMap(c);
+    }
+    const QCOM_SMMU_STREAM streams[]={{0x1c00,0}};QCOM_SMMU_REPLY reply;
+    NTSTATUS mapped=CamSmmuRoute(c,'EMAC',1,streams,&reply);
+    if(!NT_SUCCESS(mapped))return mapped;
+    c->IdentityBank=reply.bank;
     ULONG slot=MAXULONG,control=0;
     for(ULONG i=0;i<slots;i++) {
         ULONG smr=CamRead(b,0x800+4*i),s2cr=CamRead(b,0xc00+4*i);
@@ -296,7 +346,7 @@ static NTSTATUS Map(CAM *c) {
 VOID CamDmaFree(CAM *c) {
     if(c->JpegPending||c->JpegOwned)return;
     if(c->Trace.RawNoc.Owned)return;
-    if(c->DmaActive||c->RxActive||c->BusOn||c->ScmPending||c->CdmPending||c->TbuPending||c->FrameRouteOwned||c->FrameMapped||c->FrameContextOwned||c->IspFdOwned)return;
+    if(c->DmaActive||c->RxActive||c->BusOn||c->ScmPending||c->CdmPending||c->TbuPending||c->FrameRouteOwned||c->FrameMapped||c->FrameContextOwned||c->IspFdOwned||c->AndroidQosOwned||c->AndroidQosPayload)return;
     if(c->IspFd){ExFreePoolWithTag(c->IspFd,'fIcQ');c->IspFd=NULL;}
     for(ULONG i=0;i<RTL_NUMBER_OF(c->PdafMdl);i++)if(c->PdafMdl[i]){IoFreeMdl(c->PdafMdl[i]);c->PdafMdl[i]=NULL;}
     if(c->PdafAllocation){MmFreeContiguousMemory(c->PdafAllocation);c->PdafAllocation=NULL;}

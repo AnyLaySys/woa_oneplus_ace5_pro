@@ -44,9 +44,10 @@
             <Style x:Key="ContactSurfaceStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource LayerFillColorDefaultBrush}" />
             </Style>
-            <Style x:Key="AvatarBadgeStyle" TargetType="Border">
-                <Setter Property="Background" Value="{StaticResource CallEndBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            <Style x:Key="AvatarBadgeStyle" TargetType="Ellipse">
+                <Setter Property="Fill" Value="{StaticResource CallEndBrush}" />
+                <Setter Property="Stroke" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="StrokeThickness" Value="1" />
             </Style>
         </ResourceDictionary>
     </Application.Resources>

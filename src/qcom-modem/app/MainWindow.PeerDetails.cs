@@ -51,9 +51,9 @@ public sealed partial class MainWindow
         try
         {
             string normalized = PhoneDatabase.NormalizePhoneNumber(number);
-            var contact = _ctrl.Db.GetContacts().FirstOrDefault(contact => _peerDetailsContactId > 0
-                ? contact.Id == _peerDetailsContactId
-                : contact.PhoneNumbers.Any(phone => PhoneDatabase.NormalizePhoneNumber(phone) == normalized));
+            var contact = _peerDetailsContactId > 0
+                ? _ctrl.Db.GetContact(_peerDetailsContactId)
+                : _ctrl.Db.GetContactByNumber(number);
             _peerDetailsContactId = contact?.Id ?? 0;
             string name = contact?.Name ?? number;
             PeerDetailsName.Text = string.IsNullOrWhiteSpace(name) ? "未知号码" : name;
@@ -83,7 +83,7 @@ public sealed partial class MainWindow
         PeerDetailsRegion.Text = GetCallRegion(number);
         var history = _ctrl.Db.GetCallLogs(limit: -1, number: number, blocked: _peerDetailsBlocked);
         var recordings = CallRecordingCatalog.Match(history, _ctrl.Db.GetCallRecordings(number), CallRecordingService.DirectoryPath);
-        PeerCallList.ItemsSource = history.Select(call => new CallHistoryItem(call, false, GetCallRegion)
+        PeerCallList.ItemsSource = history.Select(call => new CallHistoryItem(call, false, false, GetCallRegion)
         {
             Recordings = recordings.TryGetValue(call.Id, out var files) ? files : []
         }).ToArray();
@@ -120,12 +120,12 @@ public sealed partial class MainWindow
     private void OnEditPeerContactClick(object sender, RoutedEventArgs e)
     {
         if (_peerDetailsNumber is { } number)
-            EditContact(_ctrl.Db.GetContacts().FirstOrDefault(contact => contact.Id == _peerDetailsContactId), number);
+            EditContact(_ctrl.Db.GetContact(_peerDetailsContactId), number);
     }
     private async void OnPeerDialClick(object sender, RoutedEventArgs e)
     {
         if (_peerDetailsNumber is not { } number) return;
-        var contact = _ctrl.Db.GetContacts().FirstOrDefault(contact => contact.Id == _peerDetailsContactId);
+        var contact = _ctrl.Db.GetContact(_peerDetailsContactId);
         int slot = contact is { PreferredSlot: >= 0 } ? contact.PreferredSlot : _ctrl.GetDefaultSlot();
         ClosePeerDetails();
         SelectTopTab(CallsTab);
@@ -135,7 +135,7 @@ public sealed partial class MainWindow
     private void OnPeerSmsClick(object sender, RoutedEventArgs e)
     {
         if (_peerDetailsNumber is not { } number) return;
-        var contact = _ctrl.Db.GetContacts().FirstOrDefault(contact => contact.Id == _peerDetailsContactId);
+        var contact = _ctrl.Db.GetContact(_peerDetailsContactId);
         OpenSmsWithPeer(number, contact is { PreferredSlot: >= 0 } ? contact.PreferredSlot : _ctrl.GetDefaultSlot());
     }
     private async void OnPlayPeerRecordingClick(object sender, RoutedEventArgs e)

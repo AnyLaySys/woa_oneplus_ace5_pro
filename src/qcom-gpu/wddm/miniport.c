@@ -139,9 +139,11 @@ static NTSTATUS Remove(PVOID context){
     ExFreePoolWithTag(a,GPU_TAG);return STATUS_SUCCESS;
 }
 static BOOLEAN Interrupt(PVOID context,ULONG message) {
-    UNREFERENCED_PARAMETER(message);A830_ADAPTER *a=context;BOOLEAN handled=FALSE;
-
-    for(ULONG i=0;i<4+RTL_NUMBER_OF(a->Hardware.Vm);i++)if(GpuInterrupt(&a->Hardware,i))handled=TRUE;
+    UNREFERENCED_PARAMETER(message);A830_ADAPTER *a=context;
+    BOOLEAN handled=GpuInterrupt(&a->Hardware,0);
+    if(!handled) {
+        for(ULONG i=1;i<4+RTL_NUMBER_OF(a->Hardware.Vm);i++)if(GpuInterrupt(&a->Hardware,i))handled=TRUE;
+    }
     if(handled && a->Hardware.Fault && !InterlockedCompareExchange(&a->Failed,(LONG)a->Hardware.Fault,0)) {
         KeMemoryBarrier();
         if(a->IrqRead!=a->IrqWrite) {
@@ -149,8 +151,8 @@ static BOOLEAN Interrupt(PVOID context,ULONG message) {
             InterlockedExchange64(&a->FaultFence,((LONG64)a->IrqRecords[slot].Node<<32)|a->IrqRecords[slot].Fence);
         }
     }
-    if(handled)A830InterruptComplete(a);
-    if(handled)a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);return handled;
+    if(handled && !A830InterruptComplete(a))a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
+    return handled;
 }
 static VOID Dpc(PVOID context) {
     A830_ADAPTER *a=context;GpuDpc(&a->Hardware);

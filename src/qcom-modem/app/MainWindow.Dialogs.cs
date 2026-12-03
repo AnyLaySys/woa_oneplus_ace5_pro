@@ -19,6 +19,7 @@ public sealed partial class MainWindow
         dialog.RequestedTheme = RootGrid.RequestedTheme;
         FrameworkElement? surface = null;
         UIElement[] roots = [];
+        PointerEventHandler dismiss = DismissOutside;
         void DismissOutside(object sender, PointerRoutedEventArgs e)
         {
             if (surface is null || !e.GetCurrentPoint(surface).Properties.IsLeftButtonPressed) return;
@@ -33,7 +34,7 @@ public sealed partial class MainWindow
             roots = VisualTreeHelper.GetOpenPopupsForXamlRoot(dialog.XamlRoot).Select(popup => popup.Child)
                 .OfType<Microsoft.UI.Xaml.Shapes.Rectangle>().Cast<UIElement>().Append(dialog).ToArray();
             foreach (var root in roots)
-                root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(DismissOutside), true);
+                root.AddHandler(UIElement.PointerPressedEvent, dismiss, true);
         }
         dialog.Opened += Opened;
         try { return await dialog.ShowAsync(); }
@@ -41,7 +42,7 @@ public sealed partial class MainWindow
         {
             dialog.Opened -= Opened;
             foreach (var root in roots)
-                root.RemoveHandler(UIElement.PointerPressedEvent, new PointerEventHandler(DismissOutside));
+                root.RemoveHandler(UIElement.PointerPressedEvent, dismiss);
         }
     }
 }

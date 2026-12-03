@@ -113,6 +113,25 @@
                     <Setter Property="CornerRadius" Value="24" />
                     <Setter Property="Foreground" Value="White" />
                 </Style>
+                <Style x:Key="AvatarButtonStyle" TargetType="Button">
+                    <Setter Property="Width" Value="44" />
+                    <Setter Property="Height" Value="44" />
+                    <Setter Property="CornerRadius" Value="22" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="BorderThickness" Value="0" />
+                    <Setter Property="Background" Value="Transparent" />
+                    <Setter Property="HorizontalContentAlignment" Value="Center" />
+                    <Setter Property="VerticalContentAlignment" Value="Center" />
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
+                <Style x:Key="RecordCheckStyle" TargetType="CheckBox">
+                    <Setter Property="Width" Value="24" />
+                    <Setter Property="MinWidth" Value="0" />
+                    <Setter Property="MinHeight" Value="44" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="HorizontalAlignment" Value="Center" />
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
                 <DataTemplate x:Key="ConversationRowTemplate" x:DataType="local:ConversationItem">
                     <Border Style="{StaticResource RecordCardStyle}" Tag="{x:Bind Conversation}"
                             IsHoldingEnabled="False" ContextRequested="OnRecordContextRequested">
@@ -121,7 +140,25 @@
                                 <ColumnDefinition Width="44" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <ContentPresenter Content="{x:Bind Marker}" VerticalAlignment="Center" />
+                            <Grid Width="44" Height="44" VerticalAlignment="Center">
+                                <CheckBox Visibility="{x:Bind CheckVisibility}" IsChecked="{x:Bind IsSelected, Mode=OneWay}"
+                                          Tag="{x:Bind}" Click="OnRecordCheckClick" Style="{StaticResource RecordCheckStyle}"
+                                          AutomationProperties.Name="{x:Bind CheckLabel}" />
+                                <Button Visibility="{x:Bind AvatarVisibility}" Tag="{x:Bind}" Click="OnRecordAvatarClick"
+                                        Style="{StaticResource AvatarButtonStyle}" IsHitTestVisible="{x:Bind CanPickAvatar}"
+                                        IsTabStop="{x:Bind CanPickAvatar}" AutomationProperties.Name="{x:Bind AvatarLabel}"
+                                        AutomationProperties.HelpText="{x:Bind UnreadHelpText}" ToolTipService.ToolTip="更换头像">
+                                    <Border Width="40" Height="40" CornerRadius="20" local:PeerAvatar.Spec="{x:Bind Avatar}" />
+                                </Button>
+                                <Grid Visibility="{x:Bind UnreadVisibility}" Width="20" Height="20"
+                                      HorizontalAlignment="Right" VerticalAlignment="Top" IsHitTestVisible="False">
+                                    <Ellipse Style="{StaticResource AvatarBadgeStyle}" />
+                                    <Viewbox StretchDirection="DownOnly" Margin="2.5,0" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind UnreadText}" FontSize="10" FontWeight="Bold" Foreground="White"
+                                                   TextAlignment="Center" TextLineBounds="Tight" IsTextScaleFactorEnabled="False" />
+                                    </Viewbox>
+                                </Grid>
+                            </Grid>
                             <Grid Grid.Column="1" RowSpacing="2" ColumnSpacing="8" VerticalAlignment="Center">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -143,6 +180,30 @@
                                               AutomationProperties.Name="已置顶" />
                                 </StackPanel>
                             </Grid>
+                        </Grid>
+                    </Border>
+                </DataTemplate>
+                <DataTemplate x:Key="BlockedPeerRowTemplate" x:DataType="local:BlockedPeerItem">
+                    <Border Style="{StaticResource RecordCardStyle}">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Border Width="40" Height="40" CornerRadius="20" VerticalAlignment="Center"
+                                    local:PeerAvatar.Spec="{x:Bind Avatar}" />
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="{x:Bind DisplayName}" local:SearchHighlight.Query="{x:Bind Query}"
+                                           Style="{StaticResource RecordTitleStyle}" />
+                                <TextBlock Text="{x:Bind DetailLabel}" local:SearchHighlight.Query="{x:Bind Query}"
+                                           Style="{StaticResource RecordDetailStyle}" Visibility="{x:Bind DetailVisibility}" />
+                            </StackPanel>
+                            <Button Grid.Column="2" Tag="{x:Bind Peer}" Click="OnRemoveBlockedPeerClick"
+                                    Style="{StaticResource RecordActionButtonStyle}" ToolTipService.ToolTip="移出黑名单"
+                                    AutomationProperties.Name="移出黑名单">
+                                <SymbolIcon Symbol="Remove" />
+                            </Button>
                         </Grid>
                     </Border>
                 </DataTemplate>
@@ -205,20 +266,18 @@
                         <Setter Property="MinHeight" Value="44" />
                         <Setter Property="CornerRadius" Value="8" />
                     </Style>
-                    <Style x:Key="TabBadgeStyle" TargetType="InfoBadge">
-                        <Setter Property="Height" Value="18" />
-                        <Setter Property="MinWidth" Value="18" />
+                    <Style x:Key="TabBadgeStyle" TargetType="Grid">
+                        <Setter Property="Width" Value="20" />
+                        <Setter Property="Height" Value="20" />
                         <Setter Property="VerticalAlignment" Value="Center" />
-                        <Setter Property="Template">
-                            <Setter.Value>
-                                <ControlTemplate TargetType="InfoBadge">
-                                    <Border Background="{StaticResource CallEndBrush}" CornerRadius="9" Padding="4,0">
-                                        <TextBlock Text="{Binding Value, RelativeSource={RelativeSource TemplatedParent}}" FontSize="11" FontWeight="SemiBold" Foreground="White"
-                                                   TextAlignment="Center" TextLineBounds="Tight" IsTextScaleFactorEnabled="False" VerticalAlignment="Center" />
-                                    </Border>
-                                </ControlTemplate>
-                            </Setter.Value>
-                        </Setter>
+                    </Style>
+                    <Style x:Key="TabBadgeTextStyle" TargetType="TextBlock">
+                        <Setter Property="FontSize" Value="11" />
+                        <Setter Property="FontWeight" Value="SemiBold" />
+                        <Setter Property="Foreground" Value="White" />
+                        <Setter Property="TextAlignment" Value="Center" />
+                        <Setter Property="TextLineBounds" Value="Tight" />
+                        <Setter Property="IsTextScaleFactorEnabled" Value="False" />
                     </Style>
                 </Grid.Resources>
                 <Grid.ColumnDefinitions>
@@ -231,7 +290,12 @@
                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                         <SymbolIcon Symbol="Phone" />
                         <TextBlock Text="通话" VerticalAlignment="Center" />
-                        <InfoBadge x:Name="CallsBadge" Style="{StaticResource TabBadgeStyle}" Visibility="Collapsed" AutomationProperties.Name="未接来电" />
+                        <Grid x:Name="CallsBadge" Style="{StaticResource TabBadgeStyle}" Visibility="Collapsed" AutomationProperties.Name="未接来电">
+                            <Ellipse Fill="{StaticResource CallEndBrush}" />
+                            <Viewbox StretchDirection="DownOnly" Margin="2,0" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <TextBlock x:Name="CallsBadgeText" Style="{StaticResource TabBadgeTextStyle}" />
+                            </Viewbox>
+                        </Grid>
                     </StackPanel>
                 </ToggleButton>
                 <ToggleButton x:Name="MessagesTab" Grid.Column="1" Style="{StaticResource TopTabStyle}" Click="OnTopTabClick"
@@ -239,7 +303,12 @@
                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                         <SymbolIcon Symbol="Message" />
                         <TextBlock Text="信息" VerticalAlignment="Center" />
-                        <InfoBadge x:Name="MessagesBadge" Style="{StaticResource TabBadgeStyle}" Visibility="Collapsed" AutomationProperties.Name="未读信息" />
+                        <Grid x:Name="MessagesBadge" Style="{StaticResource TabBadgeStyle}" Visibility="Collapsed" AutomationProperties.Name="未读信息">
+                            <Ellipse Fill="{StaticResource CallEndBrush}" />
+                            <Viewbox StretchDirection="DownOnly" Margin="2,0" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <TextBlock x:Name="MessagesBadgeText" Style="{StaticResource TabBadgeTextStyle}" />
+                            </Viewbox>
+                        </Grid>
                     </StackPanel>
                 </ToggleButton>
                 <ToggleButton x:Name="SettingsTab" Grid.Column="2" Style="{StaticResource TopTabStyle}" Click="OnTopTabClick"
@@ -326,13 +395,22 @@
                                                         <ColumnDefinition Width="44" />
                                                         <ColumnDefinition Width="*" />
                                                     </Grid.ColumnDefinitions>
-                                                    <ContentPresenter Content="{x:Bind Marker}" VerticalAlignment="Center" />
+                                                    <Grid Width="44" Height="44" VerticalAlignment="Center">
+                                                        <CheckBox Visibility="{x:Bind CheckVisibility}" IsChecked="{x:Bind IsSelected, Mode=OneWay}"
+                                                                  Tag="{x:Bind}" Click="OnRecordCheckClick" Style="{StaticResource RecordCheckStyle}"
+                                                                  AutomationProperties.Name="{x:Bind CheckLabel}" />
+                                                        <Button Visibility="{x:Bind AvatarVisibility}" Tag="{x:Bind}" Click="OnRecordAvatarClick"
+                                                                Style="{StaticResource AvatarButtonStyle}" AutomationProperties.Name="{x:Bind AvatarLabel}"
+                                                                ToolTipService.ToolTip="更换头像">
+                                                            <Border Width="40" Height="40" CornerRadius="20" local:PeerAvatar.Spec="{x:Bind Avatar}" />
+                                                        </Button>
+                                                    </Grid>
                                                     <Grid Grid.Column="1" ColumnSpacing="8">
                                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                                         <StackPanel Spacing="0" VerticalAlignment="Center">
                                                             <Grid ColumnSpacing="8">
                                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="16" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                                <FontIcon Glyph="&#xE74A;" FontSize="14" Width="16" Height="16"
+                                                                <FontIcon Glyph="&#xE72A;" FontSize="14" Width="16" Height="16"
                                                                     HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"
                                                                     Style="{x:Bind DirectionStyle}" AutomationProperties.Name="{x:Bind DirectionLabel}">
                                                                     <FontIcon.RenderTransform><RotateTransform Angle="{x:Bind DirectionAngle}" /></FontIcon.RenderTransform>
@@ -810,7 +888,49 @@
                             </Grid>
                             <ListView x:Name="ContactsList" Grid.Row="1" Padding="8" SelectionMode="None" IsSwipeEnabled="False" IsItemClickEnabled="True"
                                       ScrollViewer.VerticalScrollMode="Disabled" ManipulationMode="None" ItemContainerStyle="{StaticResource RecordListItemStyle}"
-                                      ItemClick="OnContactItemClick" AutomationProperties.Name="联系人" />
+                                      ItemClick="OnContactItemClick" AutomationProperties.Name="联系人">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="local:ContactItem">
+                                        <Border Tag="{x:Bind Contact}" CornerRadius="10" Padding="12,10"
+                                                Style="{StaticResource ContactSurfaceStyle}" ContextRequested="OnRecordContextRequested">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="44" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Grid Width="44" Height="44" VerticalAlignment="Center">
+                                                    <CheckBox Visibility="{x:Bind CheckVisibility}" IsChecked="{x:Bind IsSelected, Mode=OneWay}"
+                                                              Tag="{x:Bind}" Click="OnRecordCheckClick" Style="{StaticResource RecordCheckStyle}"
+                                                              AutomationProperties.Name="{x:Bind CheckLabel}" />
+                                                    <Button Visibility="{x:Bind AvatarVisibility}" Tag="{x:Bind}" Click="OnRecordAvatarClick"
+                                                            Style="{StaticResource AvatarButtonStyle}" AutomationProperties.Name="{x:Bind AvatarLabel}"
+                                                            ToolTipService.ToolTip="更换头像">
+                                                        <Border Width="40" Height="40" CornerRadius="20" local:PeerAvatar.Spec="{x:Bind Avatar}" />
+                                                    </Button>
+                                                </Grid>
+                                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                    <TextBlock Text="{x:Bind Name}" local:SearchHighlight.Query="{x:Bind Query}" FontSize="15"
+                                                               FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{x:Bind DetailLabel}" local:SearchHighlight.Query="{x:Bind Query}" FontSize="12"
+                                                               Opacity="0.72" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                                            Visibility="{x:Bind ActionsVisibility}">
+                                                    <Button Tag="{x:Bind Contact}" Click="OnContactCallClick" Style="{StaticResource RecordActionButtonStyle}"
+                                                            ToolTipService.ToolTip="拨号" AutomationProperties.Name="拨号">
+                                                        <SymbolIcon Symbol="Phone" />
+                                                    </Button>
+                                                    <Button Tag="{x:Bind Contact}" Click="OnContactSmsClick" Style="{StaticResource RecordActionButtonStyle}"
+                                                            ToolTipService.ToolTip="发信息" AutomationProperties.Name="发信息">
+                                                        <SymbolIcon Symbol="Message" />
+                                                    </Button>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
                             <TextBlock x:Name="ContactsEmpty" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </Grid>
                     </Border>

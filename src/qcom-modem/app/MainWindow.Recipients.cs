@@ -36,13 +36,6 @@ public sealed partial class MainWindow
                 (PhoneDatabase.IsPhoneNumber(option.PeerNumber) && PhoneDatabase.NormalizePhoneNumber(option.PeerNumber)
                     .Contains(normalizedFilter, StringComparison.OrdinalIgnoreCase)));
     }
-    private Button CreateRecordIconButton(Symbol symbol, string label)
-    {
-        var button = new Button { Content = new SymbolIcon(symbol), Style = (Style)RootGrid.Resources["RecordActionButtonStyle"] };
-        AutomationProperties.SetName(button, label);
-        ToolTipService.SetToolTip(button, label);
-        return button;
-    }
     private static Button CreatePeerChip(string number, string label, string action, Action remove)
     {
         var chip = new Button
