@@ -1,11 +1,8 @@
 #define SEE_CID 6u
-typedef struct {
-    QCOM_ROTATION Value;
-    volatile LONG Sequence;
-} SEE_SAMPLE;
+typedef QCOM_ROTATION SEE_SAMPLE;
 typedef struct {
     ULONGLONG Suid[2];
-    UCHAR Stage, Rate, Alternate;
+    UCHAR Stage, Rate;
 } SEE_SENSOR;
 typedef struct {
     const UCHAR *At, *End;
@@ -16,14 +13,16 @@ typedef struct {
     VOID (*Event)(ULONG, ULONG, SEE_PB);
 } SEE_TYPE;
 static SEE_SAMPLE Samples[QcomHall], Activity;
+static KSPIN_LOCK SeeLock;
 static volatile LONG64 Demands[QcomHall];
 static VOID SeePublish(SEE_SAMPLE *s, const LONG *values, ULONG accuracy, NTSTATUS status) {
-    InterlockedIncrement(&s->Sequence);
-    RtlCopyMemory(s->Value.Micro, values, sizeof(s->Value.Micro));
-    s->Value.Accuracy = accuracy;
-    s->Value.Status = status;
-    s->Value.Time = NT_SUCCESS(status) ? KeQueryInterruptTime() : 0;
-    InterlockedIncrement(&s->Sequence);
+    KIRQL level;
+    KeAcquireSpinLock(&SeeLock, &level);
+    RtlCopyMemory(s->Micro, values, sizeof(s->Micro));
+    s->Accuracy = accuracy;
+    s->Status = status;
+    s->Time = NT_SUCCESS(status) ? KeQueryInterruptTime() : 0;
+    KeReleaseSpinLock(&SeeLock, level);
 }
 static VOID SeeValue(SEE_SAMPLE *s, LONG x, LONG y, LONG z, NTSTATUS status) {
     const LONG values[] = { x, y, z, 0 };
@@ -154,11 +153,14 @@ static const SEE_TYPE *const SensorTypes[] = { &LightSource, &SimpleOrientationS
     &ActivitySource };
 #define SEE_AR (RTL_NUMBER_OF(SensorTypes) - 1)
 static SEE_SENSOR Sensors[RTL_NUMBER_OF(SensorTypes)];
-static const CHAR *SeeName(ULONG i) { return i == 10 && Sensors[i].Alternate ? "amd" : SensorTypes[i]->Name; }
 static VOID SeeReset(NTSTATUS status) {
     RtlZeroMemory(Sensors, sizeof(Sensors));
     for (ULONG i = 0; i < RTL_NUMBER_OF(Samples); i++) SeeValue(&Samples[i], 0, 0, 0, status);
     SeeValue(&Activity, 0, 0, 0, status);
+}
+static VOID SeeFail(NTSTATUS status) {
+    SeeReset(status);
+    for (ULONG i = 0; i < RTL_NUMBER_OF(Sensors); i++) Sensors[i].Stage = 4;
 }
 static VOID SeeState(ULONG i, NTSTATUS status) {
     SeeValue(i == SEE_AR ? &Activity : &Samples[SensorTypes[i]->Sample], 0, 0, 0, status);
@@ -166,17 +168,17 @@ static VOID SeeState(ULONG i, NTSTATUS status) {
     if (i == 4) SeeValue(&Samples[QcomLinearAccel], 0, 0, 0, status);
 }
 static QCOM_ROTATION SeeRead(SEE_SAMPLE *s) {
-    LONG seq = InterlockedCompareExchange(&s->Sequence, 0, 0);
-    QCOM_ROTATION sample = s->Value;
-    if ((seq & 1) || seq != InterlockedCompareExchange(&s->Sequence, 0, 0))
-        sample.Status = STATUS_DEVICE_NOT_READY;
+    KIRQL level;
+    KeAcquireSpinLock(&SeeLock, &level);
+    QCOM_ROTATION sample = *s;
+    KeReleaseSpinLock(&SeeLock, level);
     return sample;
 }
 NTSTATUS QcomSensorQuery(ULONG sensor, QCOM_ROTATION *value) {
     if (sensor >= QcomHall) return STATUS_INVALID_PARAMETER;
     InterlockedExchange64(&Demands[sensor], (LONG64)KeQueryInterruptTime());
     *value = SeeRead(&Samples[sensor]);
-    if (sensor == QcomActivity && Sensors[SEE_AR].Stage == 3) {
+    if (sensor == QcomActivity) {
         QCOM_ROTATION sample = SeeRead(&Activity);
         if (NT_SUCCESS(sample.Status) && sample.Time) *value = sample;
     }
@@ -199,8 +201,8 @@ static VOID SeeEvent(const ULONGLONG *source, SEE_PB event) {
             if (!SeeField(&payload, &tag, &data, &value)) return;
             if (tag == 1 && data.At)
                 for (ULONG i = 0; i < RTL_NUMBER_OF(Sensors); i++) {
-                    SIZE_T n = strlen(SeeName(i));
-                    if ((SIZE_T)(data.End - data.At) == n && RtlCompareMemory(data.At, SeeName(i), n) == n)
+                    SIZE_T n = strlen(SensorTypes[i]->Name);
+                    if ((SIZE_T)(data.End - data.At) == n && RtlCompareMemory(data.At, SensorTypes[i]->Name, n) == n)
                         sensor = (LONG)i;
                 }
             else if (tag == 2 && data.At && !suid[0] && !suid[1])
@@ -213,13 +215,11 @@ static VOID SeeEvent(const ULONGLONG *source, SEE_PB event) {
         if (sensor < 0) return;
         SEE_SENSOR *s = &Sensors[sensor];
         if (!suid[0] && !suid[1]) {
-            if (sensor == 10 && !s->Alternate) {
-                s->Alternate = 1;
-                s->Stage = 0;
-                SeeState((ULONG)sensor, STATUS_DEVICE_NOT_READY);
-            } else SeeState((ULONG)sensor, STATUS_NO_SUCH_DEVICE);
+            s->Stage = 1;
+            SeeState((ULONG)sensor, STATUS_NO_SUCH_DEVICE);
             return;
         }
+        if (s->Stage == 4) return;
         if (s->Stage < 2 || RtlCompareMemory(s->Suid, suid, sizeof(suid)) != sizeof(suid)) {
             RtlCopyMemory(s->Suid, suid, sizeof(suid));
             s->Stage = 2;
@@ -306,16 +306,12 @@ static VOID SeeReceive(PSIA_LINK l, const UCHAR *packet, ULONG size) {
         s->ResumeNode = h[2];
         s->ResumePort = h[3];
     }
-    if (h[1] == 2) {
-        s->Due = 0;
-        return;
-    }
+    if (h[1] == 2) return;
     if (h[1] == 4 && size >= 20) {
         const ULONG UNALIGNED *v = (const ULONG UNALIGNED *)packet;
         if (v[1] == 400 && (v[2] & 255) == 1 && (s->Node != v[3] || s->Port != v[4])) {
             s->Node = v[3];
             s->Port = v[4];
-            s->Due = 0;
             SeeReset(STATUS_DEVICE_NOT_READY);
         }
         return;
@@ -337,7 +333,7 @@ static VOID SeeReceive(PSIA_LINK l, const UCHAR *packet, ULONG size) {
         if (response) {
             if ((type == 2 && count == 4 && *(USHORT UNALIGNED *)packet) ||
                 (type == 0x11 && count == 4 && *(ULONG UNALIGNED *)packet))
-                SeeReset(STATUS_DEVICE_PROTOCOL_ERROR);
+                SeeFail(STATUS_DEVICE_PROTOCOL_ERROR);
         } else if (type == 2 && count >= 2) {
             ULONG n = *(USHORT UNALIGNED *)packet;
             if (n > count - 2) return;
@@ -360,7 +356,6 @@ static VOID SeeReceive(PSIA_LINK l, const UCHAR *packet, ULONG size) {
         packet += count;
         bytes -= count;
     }
-    s->Due = 0;
     SeePoll(l);
 }
 static BOOLEAN SeeActive(ULONG i, ULONGLONG now) {
@@ -379,21 +374,20 @@ static VOID SeePoll(PSIA_LINK l) {
         const ULONG open[] = { GLINK_CMD_OPEN | (SEE_CID << 16), 7, 0x52435049, 0x00005254 };
         s->Opening = SiaGlinkSend(l, (const UCHAR *)open, sizeof(open));
     }
-    if (!s->Rcid || !s->Acked || !s->Count || KeQueryInterruptTime() < s->Due) return;
-    s->Due = KeQueryInterruptTime() + 20000000;
+    if (!s->Rcid || !s->Acked || !s->Count) return;
     if (!s->Port) {
         ULONG hello[] = { 2, 0, 0, 0, 0 };
-        SeePacket(l, 2, 0xffffffff, 0xfffffffe, (UCHAR *)hello, sizeof(hello));
+        if (!s->Hello) s->Hello = SeePacket(l, 2, 0xffffffff, 0xfffffffe, (UCHAR *)hello, sizeof(hello));
     } else
         for (ULONG i = 0; i < RTL_NUMBER_OF(Sensors); i++) {
             SEE_SENSOR *sensor = &Sensors[i];
             if (!sensor->Stage) {
                 static const ULONGLONG uid[] = { 0xababababababababULL, 0xababababababababULL };
                 UCHAR body[32];
-                UCHAR n = (UCHAR)strlen(SeeName(i));
+                UCHAR n = (UCHAR)strlen(SensorTypes[i]->Name);
                 body[0] = 10;
                 body[1] = n;
-                RtlCopyMemory(body + 2, SeeName(i), n);
+                RtlCopyMemory(body + 2, SensorTypes[i]->Name, n);
                 body[n + 2] = 16;
                 body[n + 3] = 1;
                 body[n + 4] = 24;
@@ -502,7 +496,8 @@ static BOOLEAN SeeHandle(PSIA_LINK l, USHORT cmd, USHORT p1, ULONG p2, ULONG tai
     if (cmd == GLINK_CMD_CLOSE) {
         SiaGlinkCmd(l, GLINK_CMD_CLOSE_ACK, p1, 0);
         RtlZeroMemory(s, sizeof(*s));
-        SeeReset(STATUS_DEVICE_NOT_CONNECTED);
+        s->Opening = TRUE;
+        SeeFail(STATUS_DEVICE_NOT_CONNECTED);
         return TRUE;
     }
     return FALSE;

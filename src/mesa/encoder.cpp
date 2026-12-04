@@ -87,8 +87,11 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
  ComPtr<ID3D11VideoProcessorEnumerator> enumerator_;
  ComPtr<ID3D11VideoProcessor> processor_;
  struct Surface {ComPtr<ID3D11Texture2D> texture;D3DKMT_HANDLE resource=0;ULONG imported=0;GPU_U64 address=0;};
+ struct SourceView {ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11VideoProcessorInputView> view;UINT index=~0u;};
  struct Frame {
-  Surface surface,direct;
+  Surface surface,direct[4];
+  SourceView sources[4];
+  ULONG nextDirect=0,nextSource=0;
   ComPtr<ID3D11VideoProcessorOutputView> target;
   ComPtr<IMFSample> sample;
   std::vector<ULONG_PTR> markers;
@@ -97,15 +100,13 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   ULONG bitrate=0;
   bool key=false;
  } frames_[2];
- ComPtr<ID3D11Texture2D> source_;
- ComPtr<ID3D11VideoProcessorInputView> sourceView_;
  HANDLE gpu_=INVALID_HANDLE_VALUE,deviceHandle_=nullptr,done_=nullptr;
  D3DKMT_HANDLE adapter_=0,kernelDevice_=0;
  GPU_VIDEO_CONFIG config_{};
- ULONG sourceIndex_=~0u,write_=0,read_=0,pending_=0;
+ ULONG write_=0,read_=0,pending_=0;
  DWORD queue_=0;
  ULONG bitrate_=3000000,gop_=60;
- bool streaming_=false,accept_=false,requested_=false,draining_=false,shutdown_=false,key_=true,discontinuity_=true;
+ bool streaming_=false,accept_=false,requested_=false,draining_=false,drainComplete_=false,shutdown_=false,key_=true,discontinuity_=true;
  HRESULT Event(MediaEventType type,HRESULT status=S_OK) {
   PROPVARIANT value{};if(type==METransformNeedInput){value.vt=VT_UI4;value.ulVal=0;requested_=true;}
   return events_->QueueEventParamVar(type,GUID_NULL,status,type==METransformNeedInput?&value:nullptr);
@@ -126,6 +127,12 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
  HRESULT Request() {
   return streaming_&&accept_&&!draining_&&!requested_&&pending_+encoded_.size()<2?Event(METransformNeedInput):S_OK;
  }
+ HRESULT CompleteDrain() {
+  // The client must receive every queued output before the drain can complete.
+  // Encoding completion alone does not mean ProcessOutput has delivered it.
+  if(!draining_||drainComplete_||pending_||!encoded_.empty())return S_OK;
+  HRESULT hr=Event(METransformDrainComplete);if(SUCCEEDED(hr))drainComplete_=true;return hr;
+ }
  void Unshare(Surface &surface) {
   if(surface.imported)Io(gpu_,GPU_IOCTL_SHARED_RELEASE,&surface.imported,sizeof(surface.imported));
   if(surface.resource){D3DKMT_DESTROYALLOCATION args{};args.hDevice=kernelDevice_;args.hResource=surface.resource;D3DKMTDestroyAllocation(&args);}
@@ -135,13 +142,13 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   streaming_=false;accept_=false;requested_=false;
   if(pending_){lock.unlock();WaitForSingleObject(done_,INFINITE);lock.lock();}
   HRESULT hr=gpu_==INVALID_HANDLE_VALUE?S_OK:Io(gpu_,GPU_IOCTL_VIDEO_CLOSE,nullptr,0);
-  for(auto &frame:frames_){Unshare(frame.direct);Unshare(frame.surface);frame.target.Reset();frame.sample.Reset();frame.markers.clear();if(frame.converted)CloseHandle(frame.converted);frame.converted=nullptr;}
+  for(auto &frame:frames_){for(auto &direct:frame.direct)Unshare(direct);for(auto &source:frame.sources)source={};frame.nextDirect=frame.nextSource=0;Unshare(frame.surface);frame.target.Reset();frame.sample.Reset();frame.markers.clear();if(frame.converted)CloseHandle(frame.converted);frame.converted=nullptr;}
   if(gpu_!=INVALID_HANDLE_VALUE){CloseHandle(gpu_);gpu_=INVALID_HANDLE_VALUE;}
   if(kernelDevice_){D3DKMT_DESTROYDEVICE args{};args.hDevice=kernelDevice_;D3DKMTDestroyDevice(&args);kernelDevice_=0;}
   if(adapter_){D3DKMT_CLOSEADAPTER args{};args.hAdapter=adapter_;D3DKMTCloseAdapter(&args);adapter_=0;}
-  sourceView_.Reset();source_.Reset();processor_.Reset();enumerator_.Reset();videoContext_.Reset();video_.Reset();dxgi_.Reset();context_.Reset();device_.Reset();
+  processor_.Reset();enumerator_.Reset();videoContext_.Reset();video_.Reset();dxgi_.Reset();context_.Reset();device_.Reset();
   if(deviceHandle_ && manager_){manager_->CloseDeviceHandle(deviceHandle_);deviceHandle_=nullptr;}
-  sourceIndex_=~0u;write_=read_=0;encoded_.clear();pool_.Reset();key_=true;draining_=false;discontinuity_=true;
+  write_=read_=0;encoded_.clear();pool_.Reset();key_=true;draining_=drainComplete_=false;discontinuity_=true;
   return hr;
  }
  HRESULT Adapter() {
@@ -221,31 +228,42 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   D3D11_TEXTURE2D_DESC desc{};source->GetDesc(&desc);
   if(desc.SampleDesc.Count!=1 || desc.MipLevels!=1 || subresource>=desc.ArraySize)return MF_E_UNSUPPORTED_D3D_TYPE;
   ComPtr<ID3D11Device> owner;source->GetDevice(&owner);if(owner.Get()!=device_.Get())return MF_E_UNSUPPORTED_D3D_TYPE;
-  bool same=desc.Format==DXGI_FORMAT_NV12 && desc.Width==config_.Width && desc.Height==config_.Height && desc.ArraySize==1;
+  bool same=desc.Format==DXGI_FORMAT_NV12 && desc.Width==config_.Width && desc.Height==config_.Height;
   frame.address=frame.surface.address;
-  if(same && (desc.MiscFlags&D3D11_RESOURCE_MISC_SHARED)) {
-   if(frame.direct.texture.Get()!=source.Get()) {
-    Unshare(frame.direct);try{hr=Share(frame.direct,source.Get());}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}
-    if(FAILED(hr))Unshare(frame.direct);
+  if(same && desc.ArraySize==1 && (desc.MiscFlags&D3D11_RESOURCE_MISC_SHARED)) {
+   Surface *direct=nullptr;
+   for(auto &entry:frame.direct)if(entry.texture.Get()==source.Get()){direct=&entry;break;}
+   if(!direct) {
+    // Only this idle input slot's cache is evicted. The other slot may still
+    // be using its imported texture in Iris or in a queued GPU conversion.
+    direct=&frame.direct[frame.nextDirect++%4];Unshare(*direct);
+    try{hr=Share(*direct,source.Get());}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}
+    if(FAILED(hr)){Unshare(*direct);direct->texture=source;}
    }
-   if(frame.direct.texture)frame.address=frame.direct.address;
+   if(direct->address)frame.address=direct->address;
   }
-  if(same){if(frame.address==frame.surface.address)context_->CopyResource(frame.surface.texture.Get(),source.Get());}
+  if(same){if(frame.address==frame.surface.address){
+   if(desc.ArraySize==1)context_->CopyResource(frame.surface.texture.Get(),source.Get());
+   else context_->CopySubresourceRegion(frame.surface.texture.Get(),0,0,0,0,source.Get(),subresource,nullptr);
+  }}
   else {
-   if(source_.Get()!=source.Get() || sourceIndex_!=subresource) {
+   SourceView *sourceView=nullptr;
+   for(auto &entry:frame.sources)if(entry.texture.Get()==source.Get() && entry.index==subresource){sourceView=&entry;break;}
+   if(!sourceView) {
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC view{};view.ViewDimension=D3D11_VPIV_DIMENSION_TEXTURE2D;view.Texture2D.ArraySlice=subresource;
-    sourceView_.Reset();hr=video_->CreateVideoProcessorInputView(source.Get(),enumerator_.Get(),&view,&sourceView_);if(FAILED(hr))return hr;source_=source;sourceIndex_=subresource;
+    ComPtr<ID3D11VideoProcessorInputView> created;hr=video_->CreateVideoProcessorInputView(source.Get(),enumerator_.Get(),&view,&created);if(FAILED(hr))return hr;
+    sourceView=&frame.sources[frame.nextSource++%4];sourceView->texture=source;sourceView->view=created;sourceView->index=subresource;
    }
    D3D11_VIDEO_PROCESSOR_COLOR_SPACE color{};color.YCbCr_Matrix=1;color.Nominal_Range=desc.Format==DXGI_FORMAT_NV12?D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235:D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
    videoContext_->VideoProcessorSetStreamColorSpace(processor_.Get(),0,&color);
-   D3D11_VIDEO_PROCESSOR_STREAM stream{};stream.Enable=TRUE;stream.pInputSurface=sourceView_.Get();
+   D3D11_VIDEO_PROCESSOR_STREAM stream{};stream.Enable=TRUE;stream.pInputSurface=sourceView->view.Get();
    hr=videoContext_->VideoProcessorBlt(processor_.Get(),frame.target.Get(),0,1,&stream);if(FAILED(hr))return hr;
   }
   ResetEvent(frame.converted);context_->Flush();hr=dxgi_->EnqueueSetEvent(frame.converted);if(FAILED(hr))return hr;
   frame.sample=sample;frame.bitrate=bitrate_;frame.key=key_;return S_OK;
  }
  HRESULT Encode(Frame &frame,IMFSample **result) {
-  if(WaitForSingleObject(frame.converted,1000)!=WAIT_OBJECT_0)return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+  if(WaitForSingleObject(frame.converted,1000)!=WAIT_OBJECT_0){return HRESULT_FROM_WIN32(ERROR_TIMEOUT);}
   HRESULT hr=device_->GetDeviceRemovedReason();if(FAILED(hr))return hr;
   LONGLONG time=0,duration=0;frame.sample->GetSampleTime(&time);frame.sample->GetSampleDuration(&duration);
   GPU_VIDEO_INPUT input{frame.address,time<0?0:(GPU_U64)(time/10),frame.key,frame.bitrate};
@@ -261,13 +279,16 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   hr=tracked->SetAllocator(pool_.Get(),output.storage.Get());if(FAILED(hr))return hr;
   *result=output.sample.Detach();return S_OK;
  }
- static bool Supported(const GUID &key) {return key==CODECAPI_AVEncCommonMeanBitRate || key==CODECAPI_AVEncCommonRateControlMode || key==CODECAPI_AVEncVideoForceKeyFrame || key==CODECAPI_AVEncMPVDefaultBPictureCount || key==CODECAPI_AVEncMPVGOPSize || key==CODECAPI_AVLowLatencyMode;}
+ // The streaming firmware path uses IP pictures without reordering. Advertising
+ // B-picture control makes Capture Engine request two B pictures and discard
+ // this MFT when that unsupported setting fails.
+ static bool Supported(const GUID &key) {return key==CODECAPI_AVEncCommonMeanBitRate || key==CODECAPI_AVEncCommonRateControlMode || key==CODECAPI_AVEncVideoForceKeyFrame || key==CODECAPI_AVEncMPVGOPSize || key==CODECAPI_AVLowLatencyMode;}
 public:
  Encoder(){Objects++;}
  ~Encoder(){std::unique_lock lock(mutex_);Stop(lock);if(queue_)MFUnlockWorkQueue(queue_);if(events_)events_->Shutdown();if(done_)CloseHandle(done_);Objects--;}
  HRESULT Initialize() {
   HRESULT hr=MFCreateAttributes(&attributes_,8);if(FAILED(hr))return hr;
-  attributes_->SetUINT32(MF_TRANSFORM_ASYNC,TRUE);attributes_->SetUINT32(MF_SA_D3D11_AWARE,TRUE);attributes_->SetUINT32(MFT_SUPPORT_DYNAMIC_FORMAT_CHANGE,TRUE);attributes_->SetString(MFT_ENUM_HARDWARE_URL_Attribute,L"ACPI\\HMRG0830");
+  attributes_->SetUINT32(MF_TRANSFORM_ASYNC,TRUE);attributes_->SetUINT32(MF_SA_D3D11_AWARE,TRUE);attributes_->SetUINT32(MFT_SUPPORT_DYNAMIC_FORMAT_CHANGE,TRUE);
   attributes_->SetUINT32(MF_VIDEO_MAX_MB_PER_SEC,GpuVideoLimits[7][1]);
   hr=MFCreateAttributes(&inputAttributes_,4);if(FAILED(hr))return hr;
   hr=MFCreateAttributes(&outputAttributes_,4);if(FAILED(hr))return hr;
@@ -326,12 +347,12 @@ public:
   if(message==MFT_MESSAGE_NOTIFY_END_OF_STREAM){accept_=false;requested_=false;return S_OK;}
   if(message==MFT_MESSAGE_COMMAND_FLUSH) {
    accept_=false;requested_=false;if(pending_){lock.unlock();WaitForSingleObject(done_,INFINITE);lock.lock();}
-   encoded_.clear();for(auto &frame:frames_)frame.markers.clear();draining_=false;key_=true;discontinuity_=true;
+   encoded_.clear();for(auto &frame:frames_)frame.markers.clear();draining_=drainComplete_=false;key_=true;discontinuity_=true;
    ComPtr<IMFMediaEvent> event;while(events_->GetEvent(MF_EVENT_FLAG_NO_WAIT,&event)==S_OK)event.Reset();return S_OK;
   }
-  if(message==MFT_MESSAGE_COMMAND_DRAIN){draining_=true;requested_=false;return pending_?S_OK:Event(METransformDrainComplete);}
+  if(message==MFT_MESSAGE_COMMAND_DRAIN){draining_=true;requested_=false;return CompleteDrain();}
   if(message==MFT_MESSAGE_COMMAND_MARKER){if(pending_){try{frames_[(write_-1)%2].markers.push_back(value);}catch(const std::bad_alloc &){return E_OUTOFMEMORY;}return S_OK;}return Marker(value);}
-  if(message==MFT_MESSAGE_NOTIFY_START_OF_STREAM){if(!streaming_){HRESULT hr=Start();if(FAILED(hr)){Stop(lock);return hr;}}accept_=true;draining_=false;key_=true;discontinuity_=true;return Request();}
+  if(message==MFT_MESSAGE_NOTIFY_START_OF_STREAM){if(!streaming_){HRESULT hr=Start();if(FAILED(hr)){Stop(lock);return hr;}}accept_=true;draining_=drainComplete_=false;key_=true;discontinuity_=true;return Request();}
   return S_OK;
  }
  STDMETHODIMP ProcessInput(DWORD id,IMFSample *sample,DWORD flags) override {
@@ -345,7 +366,7 @@ public:
  STDMETHODIMP ProcessOutput(DWORD flags,DWORD count,MFT_OUTPUT_DATA_BUFFER *buffers,DWORD *status) override {
   if(flags||count!=1)return E_INVALIDARG;if(!buffers||!status)return E_POINTER;if(buffers[0].dwStreamID)return MF_E_INVALIDSTREAMNUMBER;
   std::lock_guard lock(mutex_);HRESULT hr=Ready();if(FAILED(hr))return hr;if(encoded_.empty())return MF_E_TRANSFORM_NEED_MORE_INPUT;
-  if(buffers[0].pSample)return E_INVALIDARG;*status=0;buffers[0].dwStatus=0;buffers[0].pEvents=nullptr;buffers[0].pSample=encoded_.front().Detach();encoded_.pop_front();return Request();
+  if(buffers[0].pSample)return E_INVALIDARG;*status=0;buffers[0].dwStatus=0;buffers[0].pEvents=nullptr;buffers[0].pSample=encoded_.front().Detach();encoded_.pop_front();hr=CompleteDrain();return FAILED(hr)?hr:Request();
  }
  STDMETHODIMP GetParameters(DWORD *,DWORD *) override {return E_NOTIMPL;}
  STDMETHODIMP Invoke(IMFAsyncResult *) override {
@@ -360,7 +381,7 @@ public:
    }
    if(FAILED(hr))Event(MEError,hr);
    for(auto marker:frame->markers)Marker(marker);
-   if(draining_&&!pending_)Event(METransformDrainComplete);
+   CompleteDrain();
   }
   frame->markers.clear();if(!pending_)SetEvent(done_);return S_OK;
  }
@@ -376,12 +397,12 @@ public:
  STDMETHODIMP GetValue(const GUID *key,VARIANT *value) override {if(!key||!value)return E_POINTER;std::lock_guard lock(mutex_);HRESULT hr=GetDefaultValue(key,value);if(SUCCEEDED(hr)){if(*key==CODECAPI_AVEncCommonMeanBitRate)value->ulVal=bitrate_;else if(*key==CODECAPI_AVEncMPVGOPSize)value->ulVal=gop_;else if(*key==CODECAPI_AVEncVideoForceKeyFrame){value->vt=VT_BOOL;value->boolVal=key_?VARIANT_TRUE:VARIANT_FALSE;}}return hr;}
  STDMETHODIMP SetValue(const GUID *key,VARIANT *value) override {
   if(!key||!value)return E_POINTER;std::lock_guard lock(mutex_);if(shutdown_)return MF_E_SHUTDOWN;
+  if(!Supported(*key))return E_NOTIMPL;
   if(*key==CODECAPI_AVLowLatencyMode)return value->vt==VT_BOOL&&value->boolVal!=VARIANT_FALSE?S_OK:E_INVALIDARG;
   if(*key==CODECAPI_AVEncVideoForceKeyFrame){if(value->vt!=VT_BOOL&&value->vt!=VT_UI4)return E_INVALIDARG;key_=value->vt==VT_BOOL?value->boolVal!=VARIANT_FALSE:value->ulVal!=0;return S_OK;}
   if(value->vt!=VT_UI4)return E_INVALIDARG;
   if(*key==CODECAPI_AVEncCommonMeanBitRate){if(value->ulVal<64000||value->ulVal>BitrateLimit())return E_INVALIDARG;bitrate_=value->ulVal;return S_OK;}
   if(*key==CODECAPI_AVEncCommonRateControlMode)return value->ulVal==eAVEncCommonRateControlMode_CBR?S_OK:E_INVALIDARG;
-  if(*key==CODECAPI_AVEncMPVDefaultBPictureCount)return value->ulVal?E_INVALIDARG:S_OK;
   if(*key==CODECAPI_AVEncMPVGOPSize){if(streaming_&&value->ulVal!=gop_)return MF_E_INVALIDREQUEST;gop_=value->ulVal;return S_OK;}
   return E_NOTIMPL;
  }

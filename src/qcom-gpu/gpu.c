@@ -77,6 +77,12 @@ NTSTATUS GpuSubmitRootBatch(GPU *g,const GPU_IB *entries,ULONG count,ULONGLONG r
     for(ULONG i=0;i<count;i++)if(!entries[i].Words || entries[i].Words>0xfffff ||
         (entries[i].Address&3) || !entries[i].Address || entries[i].Address>=0x8000000000ULL ||
         (ULONGLONG)entries[i].Words*4>0x8000000000ULL-entries[i].Address)return STATUS_INVALID_PARAMETER;
+    return GpuSubmitPreparedBatch(g,entries,count,root,cookie);
+}
+NTSTATUS GpuSubmitPreparedBatch(GPU *g,const GPU_IB *entries,ULONG count,ULONGLONG root,ULONGLONG cookie) {
+    /* Internal callers own validated, pinned IBs; public wrappers validate input. */
+    if(g->Fault)return (NTSTATUS)g->Fault;
+    if(!g->Online || !entries || !count || count>GPU_MAX_COMMANDS)return STATUS_INVALID_PARAMETER;
     KIRQL old;KeAcquireSpinLock(&g->RingLock,&old);
     if(!g->Online || !g->Ring.Mdl || !g->Ring.Cpu || !g->Memory.Mdl || !g->Memory.Cpu){KeReleaseSpinLock(&g->RingLock,old);return STATUS_DEVICE_NOT_READY;}
     ULONGLONG defaultRoot=g->Vm[0].Tables.Physical;if(!root)root=defaultRoot;
@@ -208,7 +214,8 @@ static NTSTATUS Core(GPU *g) {
 }
 static NTSTATUS StartLocked(GPU *g) {
     KIRQL contextIrql;KeAcquireSpinLock(&g->RingLock,&contextIrql);g->LastContextValid=FALSE;g->LastContextCookie=g->LastRoot=0;KeReleaseSpinLock(&g->RingLock,contextIrql);
-    g->Fault=0;g->Submitted=0;g->Sequence=0;g->GmuResetReleased=FALSE;
+    if(g->StatusBuffer.Cpu)InterlockedIncrement((volatile LONG *)&((GPU_STATUS *)g->StatusBuffer.Cpu)->Generation);
+    GpuSetFault(g,0);g->Submitted=0;g->Sequence=0;g->GmuResetReleased=FALSE;
     g->LastSubmitTime=g->PendingSince=g->RaisedAt=0;
     g->Stage=1;
     NTSTATUS status=GpuPower(g,TRUE);
@@ -217,7 +224,7 @@ static NTSTATUS StartLocked(GPU *g) {
     if(NT_SUCCESS(status)){g->Stage=3;status=GpuGmuStart(g);}
     if(NT_SUCCESS(status))status=Core(g);
     if(NT_SUCCESS(status)){KIRQL old;KeAcquireSpinLock(&g->RingLock,&old);g->Stage=7;g->Online=TRUE;KeReleaseSpinLock(&g->RingLock,old);}
-    else {g->Fault=(ULONG)status;GpuStop(g);}
+    else {GpuSetFault(g,(ULONG)status);GpuStop(g);}
     return status;
 }
 static VOID StopLocked(GPU *g) {

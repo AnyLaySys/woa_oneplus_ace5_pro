@@ -8,23 +8,39 @@ static __inline VOID A830FlushPageTable(PVOID table) {
     KeFlushIoBuffers(&mapping.Header,FALSE,TRUE);
 }
 
-static __inline NTSTATUS A830ResolveGpuAddress(A830_ADAPTER *a,ULONGLONG root,ULONGLONG address,PULONGLONG physical) {
-    if(address>>39)return STATUS_INVALID_ADDRESS;
-    for(ULONG level=2;;level--) {
-        if(!root || (root&4095) || root>>44)return STATUS_INVALID_ADDRESS;
-        ULONG index=(ULONG)((address>>(12+9*level))&511);ULONGLONG entry;
-        if(a->Memory.Segment.Cpu && root>=a->Memory.Segment.Physical && root-a->Memory.Segment.Physical<=A830_SEGMENT_BYTES-PAGE_SIZE) {
-            volatile ULONGLONG *table=(PVOID)(a->Memory.Segment.Cpu+(SIZE_T)(root-a->Memory.Segment.Physical));entry=table[index];
-        } else {
-            MM_COPY_ADDRESS source;source.PhysicalAddress.QuadPart=root+index*8;SIZE_T copied=0;
-            NTSTATUS status=MmCopyMemory(&entry,source,8,MM_COPY_MEMORY_PHYSICAL,&copied);
-            if(!NT_SUCCESS(status) || copied!=8)return STATUS_INVALID_ADDRESS;
-        }
-        KeMemoryBarrier();
-        if((entry&3)!=3)return STATUS_INVALID_ADDRESS;
-        root=entry&0xFFFFFFFF000ULL;
-        if(!level){*physical=root+(address&4095);return STATUS_SUCCESS;}
+/* Traversal state is local to one paging operation. The batch caller holds
+   PagingLock against descriptor updates; WDDM retains table storage. No
+   cached physical pointer survives the operation. */
+typedef struct { ULONGLONG Root,Prefix,Table;BOOLEAN Valid; } A830_GPUVA_WALK;
+static __inline NTSTATUS A830ReadGpuPte(A830_ADAPTER *a,ULONGLONG root,ULONG index,PULONGLONG entry) {
+    if(!root || (root&4095) || root>>44)return STATUS_INVALID_ADDRESS;
+    if(a->Memory.Segment.Cpu && root>=a->Memory.Segment.Physical && root-a->Memory.Segment.Physical<=A830_SEGMENT_BYTES-PAGE_SIZE) {
+        volatile ULONGLONG *table=(PVOID)(a->Memory.Segment.Cpu+(SIZE_T)(root-a->Memory.Segment.Physical));*entry=table[index];
+    } else {
+        MM_COPY_ADDRESS source;source.PhysicalAddress.QuadPart=root+index*8;SIZE_T copied=0;
+        NTSTATUS status=MmCopyMemory(entry,source,8,MM_COPY_MEMORY_PHYSICAL,&copied);
+        if(!NT_SUCCESS(status) || copied!=8)return STATUS_INVALID_ADDRESS;
     }
+    KeMemoryBarrier();return (*entry&3)==3?STATUS_SUCCESS:STATUS_INVALID_ADDRESS;
+}
+static __inline NTSTATUS A830ResolveGpuAddressWalk(A830_ADAPTER *a,ULONGLONG root,ULONGLONG address,PULONGLONG physical,A830_GPUVA_WALK *walk) {
+    if(address>>39)return STATUS_INVALID_ADDRESS;
+    ULONGLONG prefix=address>>21,entry;NTSTATUS status;
+    if(!walk->Valid || walk->Root!=root || walk->Prefix!=prefix) {
+        ULONGLONG table=root;
+        for(ULONG level=2;level;level--) {
+            status=A830ReadGpuPte(a,table,(ULONG)((address>>(12+9*level))&511),&entry);
+            if(!NT_SUCCESS(status)){walk->Valid=FALSE;return status;}
+            table=entry&0xFFFFFFFF000ULL;
+        }
+        walk->Root=root;walk->Prefix=prefix;walk->Table=table;walk->Valid=TRUE;
+    }
+    status=A830ReadGpuPte(a,walk->Table,(ULONG)((address>>12)&511),&entry);
+    if(NT_SUCCESS(status))*physical=(entry&0xFFFFFFFF000ULL)+(address&4095);
+    return status;
+}
+static __inline NTSTATUS A830ResolveGpuAddress(A830_ADAPTER *a,ULONGLONG root,ULONGLONG address,PULONGLONG physical) {
+    A830_GPUVA_WALK walk={0};return A830ResolveGpuAddressWalk(a,root,address,physical,&walk);
 }
 
 /* WDDM level 0 is the leaf; SMMU stage-1 uses 4K, 512-entry tables. */

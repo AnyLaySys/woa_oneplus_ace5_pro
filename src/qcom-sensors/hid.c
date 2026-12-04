@@ -86,7 +86,7 @@ typedef struct {
     WDFQUEUE Reads;
     WDFTIMER Timer;
     WDFIOTARGET Target;
-    BOOLEAN Open, On;
+    BOOLEAN On;
     SENSOR Sensors[RTL_NUMBER_OF(Configs)];
 } HUB;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(HUB, Context);
@@ -119,37 +119,21 @@ static VOID Poll(WDFTIMER timer) {
         SENSOR *s = &a->Sensors[i];
         if (!Polling(s, Configs[i].Kind) || now < s->Due) continue;
         s->Due = now + (ULONGLONG)min(max(s->Feature.Interval, s->Feature.MinimumInterval), 2000u) * 10000;
-        if (!a->Open) {
-            UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\Device\\QcomSensorData");
-            WDF_IO_TARGET_OPEN_PARAMS p;
-            WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&p, &name, GENERIC_READ);
-            p.ShareAccess = FILE_SHARE_READ | FILE_SHARE_WRITE;
-            a->Open = NT_SUCCESS(WdfIoTargetOpen(a->Target, &p));
-        }
         ULONG kind = Configs[i].Kind;
         QCOM_ROTATION sample = { 0 };
-        NTSTATUS ready = STATUS_DEVICE_NOT_READY;
-        ULONGLONG time = 0;
         LONG values[5] = { 0 };
-        if (a->Open) {
-            WDF_MEMORY_DESCRIPTOR input, output;
-            WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&input, &kind, sizeof(kind));
-            WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&output, &sample, sizeof(sample));
-            WDF_REQUEST_SEND_OPTIONS options;
-            WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_TIMEOUT);
-            WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&options, WDF_REL_TIMEOUT_IN_MS(100));
-            NTSTATUS status = WdfIoTargetSendIoctlSynchronously(
-                a->Target, NULL, QCOM_SENSOR_READ, &input, &output, &options, NULL);
-            if (!NT_SUCCESS(status)) {
-                WdfIoTargetClose(a->Target);
-                a->Open = FALSE;
-                ready = status;
-            } else {
-                ready = sample.Status;
-                time = sample.Time;
-                RtlCopyMemory(values, sample.Micro, sizeof(sample.Micro));
-            }
+        WDF_MEMORY_DESCRIPTOR input, output;
+        WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&input, &kind, sizeof(kind));
+        WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&output, &sample, sizeof(sample));
+        NTSTATUS transport = WdfIoTargetSendIoctlSynchronously(
+            a->Target, NULL, QCOM_SENSOR_READ, &input, &output, NULL, NULL);
+        if (!NT_SUCCESS(transport)) {
+            a->On = FALSE;
+            break;
         }
+        NTSTATUS ready = sample.Status;
+        ULONGLONG time = sample.Time;
+        RtlCopyMemory(values, sample.Micro, sizeof(sample.Micro));
         if (Quaternion(kind)) {
             for (ULONG j = 0; j < 4; j++) values[j] = sample.Micro[(j + 1) % 4];
             values[4] = (LONG)sample.Accuracy;
@@ -197,22 +181,29 @@ static VOID Poll(WDFTIMER timer) {
 static NTSTATUS Start(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous) {
     UNREFERENCED_PARAMETER(previous);
     HUB *a = Context(device);
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\Device\\QcomSensorData");
+    WDF_IO_TARGET_OPEN_PARAMS p;
+    WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&p, &name, GENERIC_READ);
+    p.ShareAccess = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    NTSTATUS status = WdfIoTargetOpen(a->Target, &p);
+    if (!NT_SUCCESS(status)) return status;
+    WdfObjectAcquireLock(device);
     a->On = TRUE;
     for (ULONG i = 0; i < RTL_NUMBER_OF(a->Sensors); i++) {
         a->Sensors[i].Due = a->Sensors[i].ReportDue = a->Sensors[i].Time = 0;
     }
     Schedule(a);
+    WdfObjectReleaseLock(device);
     return STATUS_SUCCESS;
 }
 static NTSTATUS Stop(WDFDEVICE device, WDF_POWER_DEVICE_STATE next) {
     UNREFERENCED_PARAMETER(next);
     HUB *a = Context(device);
+    WdfObjectAcquireLock(device);
     a->On = FALSE;
+    WdfObjectReleaseLock(device);
     WdfTimerStop(a->Timer, TRUE);
-    if (a->Open) {
-        WdfIoTargetClose(a->Target);
-        a->Open = FALSE;
-    }
+    WdfIoTargetClose(a->Target);
     return STATUS_SUCCESS;
 }
 static VOID Control(WDFQUEUE queue, WDFREQUEST request, size_t output, size_t input, ULONG code) {

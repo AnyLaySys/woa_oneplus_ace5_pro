@@ -1,239 +1,4 @@
-#include <ntifs.h>
 #include "battery.h"
-
-#define BAT_TLMM_OE             (1u << 9)
-#define BAT_TLMM_IN             (1u << 0)
-#define BAT_I2C_DELAY_US        10u
-#define BAT_STRETCH_TRIES       500u
-
-static VOID BatBusRecovery (_In_ PBAT_DEVICE Dev);
-
-static __inline ULONG BatRd (PUCHAR Base, ULONG Offset)
-{
-    return READ_REGISTER_ULONG ((volatile ULONG *)(Base + Offset));
-}
-
-static __inline VOID BatWr (PUCHAR Base, ULONG Offset, ULONG Value)
-{
-    WRITE_REGISTER_ULONG ((volatile ULONG *)(Base + Offset), Value);
-    KeMemoryBarrier ();
-}
-
-static __inline VOID BatDelay (VOID)
-{
-    KeStallExecutionProcessor (BAT_I2C_DELAY_US);
-}
-
-static __inline VOID BatPinIdle (_In_ PBAT_DEVICE Dev, _In_ ULONG Pin)
-{
-    BatWr (Dev->Tlmm, (Pin-BAT_GPIO_SDA) * BAT_TLMM_STRIDE, BAT_TLMM_FUNC_GPIO);
-}
-
-static __inline VOID BatPinLow (_In_ PBAT_DEVICE Dev, _In_ ULONG Pin)
-{
-    BatWr (Dev->Tlmm, (Pin-BAT_GPIO_SDA) * BAT_TLMM_STRIDE + 4, 0);
-    BatWr (Dev->Tlmm, (Pin-BAT_GPIO_SDA) * BAT_TLMM_STRIDE, BAT_TLMM_FUNC_GPIO | BAT_TLMM_OE);
-}
-
-static __inline ULONG BatPinGet (_In_ PBAT_DEVICE Dev, _In_ ULONG Pin)
-{
-    return BatRd (Dev->Tlmm, (Pin-BAT_GPIO_SDA) * BAT_TLMM_STRIDE + 4) & BAT_TLMM_IN;
-}
-
-static __inline VOID BatSclRelease (_In_ PBAT_DEVICE Dev)
-{
-    ULONG Loop;
-
-    BatPinIdle (Dev, BAT_GPIO_SCL);
-    for (Loop = 0; Loop < BAT_STRETCH_TRIES && BatPinGet (Dev, BAT_GPIO_SCL) == 0; Loop++) {
-        KeStallExecutionProcessor (10);
-    }
-}
-
-NTSTATUS
-BatI2cInit (
-    _In_ PBAT_DEVICE Dev
-    )
-{
-    ULONG SdaIdle;
-    ULONG SclIdle;
-
-    if (Dev->Tlmm == NULL) {
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
-    }
-
-    BatPinIdle (Dev, BAT_GPIO_SDA);
-    BatPinIdle (Dev, BAT_GPIO_SCL);
-    KeStallExecutionProcessor (2000);
-
-    BatBusRecovery (Dev);
-
-    BatPinIdle (Dev, BAT_GPIO_SDA);
-    BatPinIdle (Dev, BAT_GPIO_SCL);
-    BatDelay ();
-    SdaIdle = BatPinGet (Dev, BAT_GPIO_SDA) ? 1u : 0u;
-    SclIdle = BatPinGet (Dev, BAT_GPIO_SCL) ? 1u : 0u;
-
-    BatPinLow (Dev, BAT_GPIO_SDA);
-    BatPinLow (Dev, BAT_GPIO_SCL);
-    BatDelay ();
-
-    BatPinIdle (Dev, BAT_GPIO_SDA);
-    BatPinIdle (Dev, BAT_GPIO_SCL);
-    BatDelay ();
-
-    if (SdaIdle == 0 || SclIdle == 0) {
-        return STATUS_IO_DEVICE_ERROR;
-    }
-
-    return STATUS_SUCCESS;
-}
-
-static VOID
-BatI2cStart (
-    _In_ PBAT_DEVICE Dev
-    )
-{
-    BatPinIdle (Dev, BAT_GPIO_SDA);
-    BatSclRelease (Dev);
-    BatDelay ();
-    BatPinLow (Dev, BAT_GPIO_SDA);
-    BatDelay ();
-    BatPinLow (Dev, BAT_GPIO_SCL);
-    BatDelay ();
-}
-
-static VOID
-BatI2cStop (
-    _In_ PBAT_DEVICE Dev
-    )
-{
-    BatPinLow (Dev, BAT_GPIO_SDA);
-    BatDelay ();
-    BatSclRelease (Dev);
-    BatDelay ();
-    BatPinIdle (Dev, BAT_GPIO_SDA);
-    BatDelay ();
-}
-
-static VOID
-BatBusRecovery (
-    _In_ PBAT_DEVICE Dev
-    )
-{
-    ULONG Clocks;
-
-    BatPinIdle (Dev, BAT_GPIO_SDA);
-    for (Clocks = 0; Clocks < 9 && BatPinGet (Dev, BAT_GPIO_SDA) == 0; Clocks++) {
-        BatPinLow (Dev, BAT_GPIO_SCL);
-        BatDelay ();
-        BatPinIdle (Dev, BAT_GPIO_SCL);
-        BatDelay ();
-    }
-    if (Clocks != 0) {
-        BatI2cStop (Dev);
-
-    }
-}
-
-static VOID
-BatI2cSendBit (
-    _In_ PBAT_DEVICE Dev,
-    _In_ ULONG High
-    )
-{
-    if (High != 0) {
-        BatPinIdle (Dev, BAT_GPIO_SDA);
-    } else {
-        BatPinLow (Dev, BAT_GPIO_SDA);
-    }
-    BatDelay ();
-    BatSclRelease (Dev);
-    BatDelay ();
-    BatPinLow (Dev, BAT_GPIO_SCL);
-    BatDelay ();
-}
-
-static BOOLEAN
-BatI2cSendByte (
-    _In_ PBAT_DEVICE Dev,
-    _In_ UCHAR Byte
-    )
-{
-    ULONG Index;
-    BOOLEAN Nak;
-
-    for (Index = 0; Index < 8; Index++) {
-        BatI2cSendBit (Dev, (Byte >> (7 - Index)) & 1u);
-    }
-    BatPinIdle (Dev, BAT_GPIO_SDA);
-    BatDelay ();
-    BatSclRelease (Dev);
-    BatDelay ();
-    Nak = BatPinGet (Dev, BAT_GPIO_SDA) != 0;
-    BatPinLow (Dev, BAT_GPIO_SCL);
-    BatDelay ();
-    return Nak;
-}
-
-static UCHAR
-BatI2cRecvByte (
-    _In_ PBAT_DEVICE Dev,
-    _In_ BOOLEAN Ack
-    )
-{
-    ULONG Index;
-    UCHAR Value = 0;
-
-    BatPinIdle (Dev, BAT_GPIO_SDA);
-    BatDelay ();
-    for (Index = 0; Index < 8; Index++) {
-        BatSclRelease (Dev);
-        BatDelay ();
-        Value = (UCHAR)((Value << 1) | (BatPinGet (Dev, BAT_GPIO_SDA) != 0 ? 1u : 0u));
-        BatPinLow (Dev, BAT_GPIO_SCL);
-        BatDelay ();
-    }
-    BatI2cSendBit (Dev, !Ack);
-    BatPinIdle (Dev, BAT_GPIO_SDA);
-    return Value;
-}
-
-NTSTATUS
-BatI2cReadWord (
-    _In_ PBAT_DEVICE Dev,
-    _In_ UCHAR Address,
-    _In_ UCHAR Reg,
-    _Out_ PUSHORT Value
-    )
-{
-    UCHAR Low;
-    UCHAR High;
-
-    *Value = 0;
-    if (!Dev->I2cReady) {
-        return STATUS_DEVICE_NOT_READY;
-    }
-
-    BatBusRecovery (Dev);
-
-    BatI2cStart (Dev);
-    if (BatI2cSendByte (Dev, (UCHAR)(Address << 1)) || BatI2cSendByte (Dev, Reg)) {
-        BatI2cStop (Dev);
-        return STATUS_IO_DEVICE_ERROR;
-    }
-    BatI2cStart (Dev);
-    if (BatI2cSendByte (Dev, (UCHAR)((Address << 1) | 1u))) {
-        BatI2cStop (Dev);
-        return STATUS_IO_DEVICE_ERROR;
-    }
-    Low = BatI2cRecvByte (Dev, TRUE);
-    High = BatI2cRecvByte (Dev, FALSE);
-    BatI2cStop (Dev);
-
-    *Value = (USHORT)(Low | (High << 8));
-    return STATUS_SUCCESS;
-}
 
 static BOOLEAN
 BatGaugeRead (
@@ -242,27 +7,21 @@ BatGaugeRead (
     _Out_ PULONG Value
     )
 {
-    USHORT Raw = 0;
-
-    NTSTATUS Status = BatI2cReadWord (Dev, BAT_GAUGE_ADDRESS, Reg, &Raw);
-    *Value = NT_SUCCESS (Status) ? Raw : 0;
+    UCHAR Raw[2];
+    NTSTATUS Status = BatI2cTransfer(Dev,1,Reg,NULL,1,FALSE);
+    if(NT_SUCCESS(Status))Status=BatI2cTransfer(Dev,2,0,Raw,sizeof(Raw),TRUE);
+    *Value = NT_SUCCESS (Status) ? Raw[0]|((ULONG)Raw[1]<<8) : 0;
     return NT_SUCCESS (Status);
 }
 
-// Read-only DAStatus1 query, exactly native0x3e/0x0071. No unseal/dataflash/FET command.
 static BOOLEAN BatGaugeCells(PBAT_DEVICE Dev,BAT_SNAPSHOT *S)
 {
     UCHAR B[36];ULONG Sum=0;LARGE_INTEGER Wait;
-    BatBusRecovery(Dev);BatI2cStart(Dev);
-    BOOLEAN Ok=!BatI2cSendByte(Dev,BAT_GAUGE_ADDRESS<<1) && !BatI2cSendByte(Dev,0x3e) &&
-        !BatI2cSendByte(Dev,0x71) && !BatI2cSendByte(Dev,0);
-    BatI2cStop(Dev);if(!Ok)return FALSE;
+    if(!NT_SUCCESS(BatI2cTransfer(Dev,1,0x713e,NULL,3,TRUE)))return FALSE;
     Wait.QuadPart=-10000;KeDelayExecutionThread(KernelMode,FALSE,&Wait);
-    BatI2cStart(Dev);
-    Ok=!BatI2cSendByte(Dev,BAT_GAUGE_ADDRESS<<1) && !BatI2cSendByte(Dev,0x3e);
-    if(Ok){BatI2cStart(Dev);Ok=!BatI2cSendByte(Dev,(BAT_GAUGE_ADDRESS<<1)|1);}
-    if(Ok)for(ULONG I=0;I<sizeof(B);I++)B[I]=BatI2cRecvByte(Dev,I+1<sizeof(B));
-    BatI2cStop(Dev);if(!Ok || B[0]!=0x71 || B[1] || B[35]<8 || B[35]>36)return FALSE;
+    if(!NT_SUCCESS(BatI2cTransfer(Dev,1,0x3e,NULL,1,FALSE)) ||
+       !NT_SUCCESS(BatI2cTransfer(Dev,2,0,B,sizeof(B),TRUE)) ||
+       B[0]!=0x71 || B[1] || B[35]<8 || B[35]>36)return FALSE;
     for(ULONG I=0;I<(ULONG)B[35]-2;I++)Sum+=B[I];
     if(((Sum+B[34])&255)!=255)return FALSE;
     S->Cell1Mv=B[2]|((ULONG)B[3]<<8);S->Cell2Mv=B[4]|((ULONG)B[5]<<8);
@@ -278,36 +37,24 @@ BatGaugeSample (
     )
 {
     BAT_SNAPSHOT S;
-    NTSTATUS Status;
     KIRQL OldIrql;
     BOOLEAN Changed;
-    BOOLEAN Complete = TRUE;
-
-    if (!Dev->I2cReady) {
-        return FALSE;
-    }
 
     RtlZeroMemory (&S, sizeof (S));
-    if (!BatGaugeRead (Dev, BQ_REG_VOLT, &S.VoltageMv)) {
-
+    if (!Dev->I2cReady || !BatGaugeRead (Dev, BQ_REG_VOLT, &S.VoltageMv)) {
         goto Store;
     }
 
-    Complete &= BatGaugeRead (Dev, BQ_REG_TEMP, &S.TempDeciK);
-    Complete &= BatGaugeRead (Dev, BQ_REG_SOC, &S.Soc);
-    Complete &= BatGaugeRead (Dev, BQ_REG_REMAIN, &S.RemainingMah);
-    Complete &= BatGaugeRead (Dev, BQ_REG_FCC, &S.FullMah);
-    Complete &= BatGaugeRead (Dev, BQ_REG_CYCLES, &S.CycleCount);
-    Complete &= BatGaugeRead (Dev, BQ_REG_DESIGN, &S.DesignMah);
-    {
-        USHORT Current = 0;
-        Status = BatI2cReadWord (Dev, BAT_GAUGE_ADDRESS, BQ_REG_CURRENT, &Current);
-        S.CurrentMa = (LONG)(SHORT)Current;
-    }
+    ULONG Current;
+    if (!BatGaugeRead(Dev,BQ_REG_TEMP,&S.TempDeciK) || !BatGaugeRead(Dev,BQ_REG_SOC,&S.Soc) ||
+        !BatGaugeRead(Dev,BQ_REG_REMAIN,&S.RemainingMah) || !BatGaugeRead(Dev,BQ_REG_FCC,&S.FullMah) ||
+        !BatGaugeRead(Dev,BQ_REG_CYCLES,&S.CycleCount) || !BatGaugeRead(Dev,BQ_REG_DESIGN,&S.DesignMah) ||
+        !BatGaugeRead(Dev,BQ_REG_CURRENT,&Current))goto Store;
+    S.CurrentMa = (LONG)(SHORT)Current;
 
     S.CellValid = BatGaugeCells(Dev,&S);
 
-    S.Valid = Complete && NT_SUCCESS (Status) && S.TempDeciK >= 2332 && S.TempDeciK <= 3532 &&
+    S.Valid = Dev->I2cReady && S.TempDeciK >= 2332 && S.TempDeciK <= 3532 &&
               S.VoltageMv >= 5000 && S.VoltageMv <= 10000 && S.Soc <= 100 && S.FullMah != 0;
     if (S.Valid) S.SampleTimeMs = KeQueryInterruptTime () / 10000;
 
@@ -335,13 +82,14 @@ BatPollThread (
     LARGE_INTEGER Timeout;
 
     Timeout.QuadPart = -10000LL * BAT_POLL_MS;
-    do {
+    while (KeWaitForSingleObject (&Dev->StopEvent, Executive, KernelMode, FALSE, &Timeout) == STATUS_TIMEOUT) {
         if (BatGaugeSample (Dev)) {
             if (Dev->ClassData != NULL) {
                 (VOID)BatteryClassStatusNotify (Dev->ClassData);
             }
         }
-    } while (KeWaitForSingleObject (&Dev->StopEvent, Executive, KernelMode, FALSE, &Timeout) == STATUS_TIMEOUT);
+        if(!Dev->I2cReady)break;
+    }
     PsTerminateSystemThread (STATUS_SUCCESS);
 }
 
@@ -431,8 +179,8 @@ BatQueryInformation (
         Info->Chemistry[1] = 'I';
         Info->Chemistry[2] = 'O';
         Info->Chemistry[3] = 'N';
-        Info->DesignedCapacity = S.Valid ? (ULONG)((ULONGLONG)S.DesignMah * BAT_NOMINAL_MV / 1000) : BATTERY_UNKNOWN_CAPACITY;
-        Info->FullChargedCapacity = S.Valid ? (ULONG)((ULONGLONG)S.FullMah * BAT_NOMINAL_MV / 1000) : BATTERY_UNKNOWN_CAPACITY;
+        Info->DesignedCapacity = (ULONG)((ULONGLONG)S.DesignMah * BAT_NOMINAL_MV / 1000);
+        Info->FullChargedCapacity = (ULONG)((ULONGLONG)S.FullMah * BAT_NOMINAL_MV / 1000);
         Info->DefaultAlert1 = Info->DesignedCapacity / 10;
         Info->DefaultAlert2 = Info->DesignedCapacity / 20;
         Info->CycleCount = S.CycleCount;
@@ -446,7 +194,7 @@ BatQueryInformation (
         }
         Scale = (PBATTERY_REPORTING_SCALE)Buffer;
         Scale->Granularity = 1;
-        Scale->Capacity = S.Valid ? (ULONG)((ULONGLONG)S.FullMah * BAT_NOMINAL_MV / 1000) : BATTERY_UNKNOWN_CAPACITY;
+        Scale->Capacity = (ULONG)((ULONGLONG)S.FullMah * BAT_NOMINAL_MV / 1000);
         *ReturnedLength = sizeof (*Scale);
         return STATUS_SUCCESS;
 

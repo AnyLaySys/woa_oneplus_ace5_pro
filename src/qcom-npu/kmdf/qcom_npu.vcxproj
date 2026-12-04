@@ -26,7 +26,7 @@
   <ItemDefinitionGroup>
     <ClCompile><PreprocessorDefinitions>POOL_NX_OPTIN=1;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><Optimization>MinSpace</Optimization><DebugInformationFormat>None</DebugInformationFormat></ClCompile>
     <Link><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile></Link>
-    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>11/30/2026</DateStamp><TimeStamp>26.11.30.102</TimeStamp></Inf>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/04/2026</DateStamp><TimeStamp>26.12.4.103</TimeStamp></Inf>
   </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="..\driver.c" />
     <ClCompile Include="..\client.c" /><ClCompile Include="..\link.c" /><ClCompile Include="..\memory.c" /><ClCompile Include="..\iommu.c" /><ClCompile Include="..\rpc.c" /><ClCompile Include="..\heap.c" /><ClCompile Include="..\scheduler.c" /><ResourceCompile Include="qcom_npu.rc" /><Inf Include="qcom_npu.inx" /><FilesToPackage Include="$(TargetPath)" /></ItemGroup>

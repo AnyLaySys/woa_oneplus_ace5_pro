@@ -1,4 +1,5 @@
 #include "npu.h"
+#include "../platform/smem.h"
 
 #define SMEM_CANARY 0xa5a5u
 // qcom,smem is ordered inbound, outbound in both OEM and mainline SMP2P.
@@ -72,14 +73,8 @@ static PUCHAR Find(NPU *n, ULONG item, PULONG size) {
     return FindPartition(n->Smem + n->Partition, n->PartitionSize, n->Cacheline, item, size);
 }
 static PUCHAR Allocate(NPU *n, ULONG item, ULONG length, PULONG size) {
-    // TCSR hardware spinlock owner 1 is APSS, matching the platform SMEM ABI.
-    BOOLEAN locked = FALSE;
-    for (ULONG i = 0; i < 10000; i++) {
-        NpuWrite(n->Mutex, 0, 1);
-        if (NpuRead(n->Mutex, 0) == 1) { locked = TRUE; break; }
-        KeStallExecutionProcessor(1);
-    }
-    if (!locked) return NULL;
+    PLATFORM_LOCK_GUARD guard = {0};
+    if (!PlatformSmemLock(n->Mutex, &guard, 10000u)) return NULL;
     PUCHAR p = Find(n, item, size);
     if (!p) {
         ULONG at = NpuRead(n->Smem, n->Partition + 12);
@@ -99,8 +94,7 @@ static PUCHAR Allocate(NPU *n, ULONG item, ULONG length, PULONG size) {
             *size = length;
         }
     }
-    KeMemoryBarrier();
-    NpuWrite(n->Mutex, 0, 0);
+    PlatformSmemUnlock(n->Mutex, &guard);
     return p;
 }
 static BOOLEAN Send(NPU *n, const VOID *data, ULONG length) {

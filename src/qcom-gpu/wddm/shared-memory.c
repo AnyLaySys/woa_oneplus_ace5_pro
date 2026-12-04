@@ -65,7 +65,8 @@ NTSTATUS A830SharedStart(A830_ADAPTER *a) {
     ULONGLONG bytes=A830SharedBudget(total,A830_SEGMENT_BYTES);
     if(!bytes)return STATUS_INSUFFICIENT_RESOURCES;
     SIZE_T pages=(SIZE_T)(bytes/PAGE_SIZE);
-    PPFN_NUMBER pfns=ExAllocatePool2(POOL_FLAG_NON_PAGED,pages*sizeof(*pfns),GPU_TAG);
+    /* Every PFN is filled with UNMAPPED_PFN before publishing this table. */
+    PPFN_NUMBER pfns=ExAllocatePool2(POOL_FLAG_NON_PAGED|POOL_FLAG_UNINITIALIZED,pages*sizeof(*pfns),GPU_TAG);
     if(!pfns)return STATUS_INSUFFICIENT_RESOURCES;
     PMDL mapping=IoAllocateMdl(NULL,(ULONG)min(bytes,(ULONGLONG)GPU_BUFFER_LIMIT),FALSE,FALSE,NULL);
     if(!mapping){ExFreePoolWithTag(pfns,GPU_TAG);return STATUS_INSUFFICIENT_RESOURCES;}
@@ -99,7 +100,7 @@ NTSTATUS A830SharedMap(A830_ADAPTER *a,SIZE_T page,SIZE_T count,PMDL source,ULON
         SIZE_T attempted=0;status=MapPages(a,page,count,pfns,&attempted);
         if(!NT_SUCCESS(status) && attempted) {
             NTSTATUS rollback=UnmapPages(a,page,attempted);
-            if(!NT_SUCCESS(rollback))InterlockedExchange(&a->Failed,rollback);
+            if(!NT_SUCCESS(rollback))A830SetFailure(a,rollback);
         }
     }
     if(NT_SUCCESS(status))RtlCopyMemory(s->Pfns+page,pfns,count*sizeof(*pfns));
@@ -112,7 +113,7 @@ NTSTATUS A830SharedUnmap(A830_ADAPTER *a,SIZE_T page,SIZE_T count) {
     NTSTATUS status=UnmapPages(a,page,count);
     if(NT_SUCCESS(status)) {
         RtlFillMemory(s->Pfns+page,count*sizeof(*s->Pfns),0xff);
-    } else InterlockedExchange(&a->Failed,status);
+    } else A830SetFailure(a,status);
     KeReleaseMutex(&s->Lock,FALSE);return status;
 }
 NTSTATUS A830SharedRestore(A830_ADAPTER *a) {

@@ -16,11 +16,12 @@ typedef struct {
    D3DKMT_HANDLE adapter, device, context;
    HANDLE completion;
    void *commands, *submit_free;
-   UINT command_size, generation;
+   UINT command_size, generation, device_generation;
    uint64_t lease, submitted;
    A830_HOST host;
    SRWLOCK submit_lock;
    volatile A830_COMPLETION *page;
+   volatile GPU_STATUS *status_page;
    __typeof__(&D3DKMTEnumAdapters2) EnumAdapters2;
    __typeof__(&D3DKMTQueryAdapterInfo) QueryAdapterInfo;
    __typeof__(&D3DKMTCloseAdapter) CloseAdapter;
@@ -36,14 +37,29 @@ static int a830_ioctl(HANDLE handle, DWORD code, const void *input, DWORD input_
    DWORD bytes;
    return DeviceIoControl(handle,code,(void *)input,input_size,output,output_size,&bytes,NULL)!=FALSE;
 }
-static int a830_context_status(windows_context *ctx, uint64_t fence) {
+static __declspec(noinline) int a830_read_status(const volatile GPU_STATUS *page,GPU_STATUS *out) {
+   __try {
+      if(!page)return 0;
+      out->Generation=page->Generation;MemoryBarrier();out->Fault=page->Fault;out->Failure=page->Failure;
+      MemoryBarrier();return out->Generation==page->Generation;
+   } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+}
+static int a830_context_completed(windows_context *ctx, uint64_t *completed) {
+   GPU_STATUS status;
+   if(!a830_read_status(ctx->status_page,&status) || status.Fault || status.Failure || status.Generation!=ctx->device_generation)return -4;
    A830_COMPLETION page;
    if(!a830_read_completion(ctx->page,&page) || page.Status || page.Generation!=ctx->generation)return -4;
-   return page.Completed>=fence?0:1;
+   *completed=page.Completed;return 0;
+}
+static int a830_context_status(windows_context *ctx, uint64_t fence) {
+   uint64_t completed;
+   int result=a830_context_completed(ctx,&completed);
+   return result?result:completed>=fence?0:1;
 }
 static int a830_context_wait(windows_context *ctx, uint64_t fence, uint64_t deadline) {
    for(;;) {
       int result=a830_context_status(ctx,fence);if(result!=1)return result;
+      if(!deadline)return 2;
       uint64_t now=os_time_get_nano();if(now>=deadline)return 2;
       ResetEvent(ctx->completion);
       result=a830_context_status(ctx,fence);if(result!=1)return result;
@@ -68,7 +84,8 @@ static windows_context *a830_context_new(HANDLE handle, const A830_HOST *host) {
    if(!ctx)return NULL;
    InitializeSRWLock(&ctx->submit_lock);
    if(host) {
-      if(host->Version!=A830_HOST_VERSION || host->Size!=sizeof(A830_HOST) || !host->Synchronize ||
+      if(host->Version!=A830_HOST_VERSION || host->Size!=sizeof(A830_HOST) || !host->Create ||
+         !host->BeginRender || !host->EndRender || !host->Destroy || !host->Synchronize ||
          !host->OpenImage || !host->QueryImage || !host->CloseImage)goto fail;
       ctx->host=*host;ctx->completion=CreateEventW(NULL,TRUE,FALSE,NULL);
       HANDLE context=NULL;void *page=NULL;
@@ -112,6 +129,12 @@ static windows_context *a830_context_new(HANDLE handle, const A830_HOST *host) {
       ctx->page=(volatile A830_COMPLETION *)(uintptr_t)data.CompletionPage;
       if(!ctx->page)goto fail;
    }
+   uint64_t status_map;
+   GPU_STATUS status;
+   if(!a830_ioctl(handle,GPU_IOCTL_STATUS_MAP,NULL,0,&status_map,sizeof(status_map)))goto fail;
+   ctx->status_page=(volatile GPU_STATUS *)(uintptr_t)status_map;
+   if(!a830_read_status(ctx->status_page,&status) || status.Fault || status.Failure)goto fail;
+   ctx->device_generation=status.Generation;
    A830_COMPLETION page;
    if(!a830_read_completion(ctx->page,&page) || page.Status)goto fail;
    ctx->generation=page.Generation;
@@ -125,20 +148,30 @@ static int a830_context_submit(windows_context *ctx, const GPU_SUBMIT *entries, 
    for(unsigned at=0;result==0 && at<count;) {
       unsigned n=MIN2(count-at,256u);
       if(ctx->submitted>=INT32_MAX){result=-4;break;}
-      A830_BATCH_COMMAND batch={0};batch.Version=A830_ABI_VERSION;batch.Operation=A830_OP_CLIENT;
-      batch.Count=n;batch.Lease=ctx->lease;batch.Fence=ctx->submitted+1;
-      memcpy(batch.Commands,entries+at,n*sizeof(*entries));
       UINT bytes=(UINT)(offsetof(A830_BATCH_COMMAND,Commands)+n*sizeof(*entries));
+      A830_BATCH_COMMAND *batch;
       if(ctx->host.User) {
-         if(FAILED(ctx->host.Render(ctx->host.User,&batch,bytes))){result=-4;break;}
-      } else {
+         void *commands=NULL;
+         if(FAILED(ctx->host.BeginRender(ctx->host.User,bytes,&commands))){result=-4;break;}
+         if(!commands){ctx->host.EndRender(ctx->host.User,0);result=-4;break;}
+         batch=(A830_BATCH_COMMAND *)commands;
+      }
+      else {
          if(!ctx->commands || ctx->command_size<bytes){result=-4;break;}
-         memcpy(ctx->commands,&batch,bytes);
+         batch=(A830_BATCH_COMMAND *)ctx->commands;
+      }
+      uint64_t submitted=ctx->submitted+1;
+      batch->Version=A830_ABI_VERSION;batch->Operation=A830_OP_CLIENT;
+      batch->Count=n;batch->Reserved=0;batch->Lease=ctx->lease;batch->Fence=submitted;
+      memcpy(batch->Commands,entries+at,n*sizeof(*entries));
+      if(ctx->host.User) {
+         if(FAILED(ctx->host.EndRender(ctx->host.User,bytes))){result=-4;break;}
+      } else {
          D3DKMT_RENDER render={0};render.hContext=ctx->context;render.CommandLength=bytes;
          if(ctx->Render(&render)<0){result=-4;break;}
          ctx->commands=render.pNewCommandBuffer;ctx->command_size=render.NewCommandBufferSize;
       }
-      ctx->submitted=batch.Fence;at+=n;
+      ctx->submitted=submitted;at+=n;
    }
    *fence=ctx->submitted;ReleaseSRWLockExclusive(&ctx->submit_lock);return result;
 }

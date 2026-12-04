@@ -33,7 +33,7 @@ class DxgiCompositionPresenter : public ComObject<IDXGIVkSwapChain1> {
   struct Buffer {
     Com<ID3D12Resource> image;
     Com<ID3D12CommandAllocator> allocator;
-    Com<ID3D12GraphicsCommandList> commands;
+    Com<ID3D12GraphicsCommandList> commands[2];
     UINT64 serial=0;
   };
   struct Target {
@@ -89,9 +89,7 @@ class DxgiCompositionPresenter : public ComObject<IDXGIVkSwapChain1> {
       if(FAILED(hr))return hr;
       hr=m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&buffer.allocator));
       if(FAILED(hr))return hr;
-      hr=m_device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,buffer.allocator.ptr(),nullptr,IID_PPV_ARGS(&buffer.commands));
-      if(FAILED(hr))return hr;
-      hr=buffer.commands->Close();if(FAILED(hr))return hr;
+
     }
     D3D12_RESOURCE_DESC1 native={};
     native.Dimension=resource.Dimension;native.Width=resource.Width;native.Height=resource.Height;
@@ -102,6 +100,22 @@ class DxgiCompositionPresenter : public ComObject<IDXGIVkSwapChain1> {
       if(result!=VK_SUCCESS){CloseTargets();return result==VK_ERROR_DEVICE_LOST?DXGI_ERROR_DEVICE_REMOVED:E_FAIL;}
       hr=m_ext->CreateResourceFromBorrowedHandle(&native,(UINT64)m_targets[i].imported.image,&m_targets[i].resource);
       if(FAILED(hr)){CloseTargets();return hr;}
+    }
+    for(auto &buffer:buffers)for(unsigned target=0;target<2;target++) {
+      hr=m_device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,buffer.allocator.ptr(),nullptr,IID_PPV_ARGS(&buffer.commands[target]));
+      if(FAILED(hr))return hr;
+      D3D12_RESOURCE_BARRIER barriers[2]={};
+      for(auto &barrier:barriers){barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;barrier.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;}
+      barriers[0].Transition.pResource=buffer.image.ptr();barriers[0].Transition.StateBefore=D3D12_RESOURCE_STATE_PRESENT;barriers[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
+      barriers[1].Transition.pResource=m_targets[target].resource.ptr();barriers[1].Transition.StateBefore=D3D12_RESOURCE_STATE_COMMON;barriers[1].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
+      buffer.commands[target]->ResourceBarrier(2,barriers);
+      D3D12_TEXTURE_COPY_LOCATION src={},dst={};
+      src.pResource=buffer.image.ptr();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      dst.pResource=m_targets[target].resource.ptr();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      buffer.commands[target]->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
+      for(auto &barrier:barriers)std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+      buffer.commands[target]->ResourceBarrier(2,barriers);hr=buffer.commands[target]->Close();
+      if(FAILED(hr))return hr;
     }
     m_buffers=std::move(buffers);m_desc=desc;m_index=0;
     return S_OK;
@@ -166,7 +180,7 @@ public:
     /* Release every native texture reference before ResizeBuffers. Imported
      * VkImages and borrowed D3D12 resources do not own the native allocation.
      */
-    CloseTargets();m_buffers.clear();
+    m_buffers.clear();CloseTargets();
     hr=m_native->ResizeBuffers(2,desc->Width,desc->Height,desc->Format,desc->Flags);
     if(FAILED(hr))return hr;
     return CreateBuffers(*desc);
@@ -186,23 +200,9 @@ public:
     VkResult result=m_api->prepare(m_vkDevice,m_targets[0].imported.data,m_targets[1].imported.data,&target);
     m_interop->UnlockCommandQueue(m_queue.ptr());
     if(result!=VK_SUCCESS)return DXGI_ERROR_DEVICE_REMOVED;
-    hr=buffer.allocator->Reset();
-    if(SUCCEEDED(hr))hr=buffer.commands->Reset(buffer.allocator.ptr(),nullptr);
+    if(target>=2){m_api->finish(m_vkDevice);return DXGI_ERROR_DEVICE_REMOVED;}
     if(SUCCEEDED(hr)) {
-      D3D12_RESOURCE_BARRIER barriers[2]={};
-      for(auto &barrier:barriers){barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;barrier.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;}
-      barriers[0].Transition.pResource=buffer.image.ptr();barriers[0].Transition.StateBefore=D3D12_RESOURCE_STATE_PRESENT;barriers[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
-      barriers[1].Transition.pResource=m_targets[target].resource.ptr();barriers[1].Transition.StateBefore=D3D12_RESOURCE_STATE_COMMON;barriers[1].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_DEST;
-      buffer.commands->ResourceBarrier(2,barriers);
-      D3D12_TEXTURE_COPY_LOCATION src={},dst={};
-      src.pResource=buffer.image.ptr();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-      dst.pResource=m_targets[target].resource.ptr();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-      buffer.commands->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
-      for(auto &barrier:barriers)std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
-      buffer.commands->ResourceBarrier(2,barriers);hr=buffer.commands->Close();
-    }
-    if(SUCCEEDED(hr)) {
-      ID3D12CommandList *list=buffer.commands.ptr();m_queue->ExecuteCommandLists(1,&list);
+      ID3D12CommandList *list=buffer.commands[target].ptr();m_queue->ExecuteCommandLists(1,&list);
       buffer.serial=++m_serial;hr=m_queue->Signal(m_fence.ptr(),buffer.serial);
     }
     if(SUCCEEDED(hr)) {

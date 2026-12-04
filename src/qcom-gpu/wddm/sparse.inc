@@ -1,48 +1,97 @@
+static PSINGLE_LIST_ENTRY SparseBucket(A830_CLIENT *c,ULONG handle) {
+    return &c->SparseBuckets[handle%RTL_NUMBER_OF(c->SparseBuckets)];
+}
 static A830_SPARSE *FindSparse(A830_CLIENT *c,ULONG handle) {
-    for(PLIST_ENTRY e=c->Sparse.Flink;e!=&c->Sparse;e=e->Flink) {
-        A830_SPARSE *s=CONTAINING_RECORD(e,A830_SPARSE,Entry);
+    for(PSINGLE_LIST_ENTRY e=SparseBucket(c,handle)->Next;e;e=e->Next) {
+        A830_SPARSE *s=CONTAINING_RECORD(e,A830_SPARSE,HashEntry);
         if(s->Handle==handle && !s->Released)return s;
     }
     return NULL;
 }
+static VOID DropSparseRefs(A830_CLIENT *c,const ULONGLONG *pages,ULONG count) {
+    for(ULONG at=0;at<count;) {
+        ULONG handle=(ULONG)(pages[at]>>32),end=at+1;
+        while(end<count && (ULONG)(pages[end]>>32)==handle)end++;
+        if(handle)c->SparseRefs[handle-1]-=end-at;
+        at=end;
+    }
+}
 static VOID FreeSparse(A830_BRIDGE *g,A830_CLIENT *c,A830_SPARSE *s) {
-    if(g->Hardware && g->Hardware->Online && !NT_SUCCESS(GpuMapRange(g->Hardware,0,s->Address,s->Size,NULL,0,FALSE,TRUE)))GpuStop(g->Hardware);
-    for(ULONG i=0;i<(ULONG)(s->Size>>PAGE_SHIFT);i++)if(s->Pages[i])c->SparseRefs[(ULONG)(s->Pages[i]>>32)-1]--;
+    /* ClearSparseBatch has synchronized mappings or stopped the GPU. */
+    DropSparseRefs(c,s->Pages,(ULONG)(s->Size>>PAGE_SHIFT));
+    PSINGLE_LIST_ENTRY link=SparseBucket(c,s->Handle);
+    while(link->Next!=&s->HashEntry)link=link->Next;
+    link->Next=s->HashEntry.Next;
+    if(s->Released){RemoveEntryList(&s->ReleaseEntry);c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);}
     FreeAddress(g,s->Address,s->Size);RemoveEntryList(&s->Entry);ExFreePoolWithTag(s,GPU_TAG);
 }
-static VOID CollectSparse(A830_BRIDGE *g,A830_CLIENT *c) {
-    PLIST_ENTRY e=c->Sparse.Flink;
-    while(e!=&c->Sparse) {
-        A830_SPARSE *s=CONTAINING_RECORD(e,A830_SPARSE,Entry);e=e->Flink;
-        if(s->Released){FreeSparse(g,c,s);c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);}
+static VOID ClearSparseBatch(A830_BRIDGE *g,A830_SPARSE *const *sparse,ULONG count) {
+    if(!count || !g->Hardware || !g->Hardware->Online)return;
+    for(ULONG i=0;i<count;i++) {
+        NTSTATUS status=GpuMapRange(g->Hardware,0,sparse[i]->Address,sparse[i]->Size,NULL,0,FALSE,FALSE);
+        if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return;}
+    }
+    if(!NT_SUCCESS(GpuFlushMappings(g->Hardware,0)))GpuStop(g->Hardware);
+}
+static VOID ReleaseSparseList(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN releasedOnly) {
+    PLIST_ENTRY head=releasedOnly?&c->ReleasedSparse:&c->Sparse;
+    while(!IsListEmpty(head)) {
+        A830_SPARSE *sparse[64];ULONG count=0;
+        for(PLIST_ENTRY e=head->Flink;e!=head && count<RTL_NUMBER_OF(sparse);e=e->Flink)
+            sparse[count++]=releasedOnly?CONTAINING_RECORD(e,A830_SPARSE,ReleaseEntry):CONTAINING_RECORD(e,A830_SPARSE,Entry);
+        ClearSparseBatch(g,sparse,count);
+        for(ULONG i=0;i<count;i++)FreeSparse(g,c,sparse[i]);
     }
     if(IsListEmpty(&c->Sparse) && c->SparseRefs){ExFreePoolWithTag(c->SparseRefs,GPU_TAG);c->SparseRefs=NULL;}
 }
+static VOID CollectSparse(A830_BRIDGE *g,A830_CLIENT *c) {
+    ReleaseSparseList(g,c,TRUE);
+}
 static VOID CleanupSparse(A830_BRIDGE *g,A830_CLIENT *c) {
-    while(!IsListEmpty(&c->Sparse)) {
-        A830_SPARSE *s=CONTAINING_RECORD(c->Sparse.Flink,A830_SPARSE,Entry);
-        BOOLEAN released=s->Released;
-        FreeSparse(g,c,s);
-        if(released){c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);}
-    }
-    if(c->SparseRefs){ExFreePoolWithTag(c->SparseRefs,GPU_TAG);c->SparseRefs=NULL;}
+    ReleaseSparseList(g,c,FALSE);
 }
 static NTSTATUS ResetSparse(A830_BRIDGE *g,A830_CLIENT *c) {
     for(PLIST_ENTRY e=c->Sparse.Flink;e!=&c->Sparse;e=e->Flink) {
         A830_SPARSE *s=CONTAINING_RECORD(e,A830_SPARSE,Entry);
-        NTSTATUS status=GpuMapRange(g->Hardware,0,s->Address,s->Size,NULL,0,s->Zero,TRUE);
-        if(!NT_SUCCESS(status))return status;
+        NTSTATUS status=GpuMapRange(g->Hardware,0,s->Address,s->Size,NULL,0,s->Zero,FALSE);
+        if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return status;}
         ULONG count=(ULONG)(s->Size>>PAGE_SHIFT);
         for(ULONG at=0;at<count;) {
             ULONGLONG page=s->Pages[at];if(!page){at++;continue;}
             ULONG end=at+1;while(end<count && s->Pages[end]==page+end-at)end++;
             status=GpuMapRange(g->Hardware,0,s->Address+((ULONGLONG)at<<PAGE_SHIFT),(ULONGLONG)(end-at)<<PAGE_SHIFT,
-                c->Buffers+(ULONG)(page>>32)-1,(ULONGLONG)(ULONG)page<<PAGE_SHIFT,FALSE,TRUE);
-            if(!NT_SUCCESS(status))return status;
+                c->Buffers+(ULONG)(page>>32)-1,(ULONGLONG)(ULONG)page<<PAGE_SHIFT,FALSE,FALSE);
+            if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return status;}
             at=end;
         }
     }
     return STATUS_SUCCESS;
+}
+static NTSTATUS BindSparse(A830_BRIDGE *g,A830_CLIENT *c,ULONG count,const GPU_VA_BIND *binds,A830_SPARSE **selected) {
+    for(ULONG i=0;i<count;i++) {
+        const GPU_VA_BIND *b=binds+i;A830_SPARSE *s=FindSparse(c,b->Handle);
+        if(!s || !b->Size || ((b->Offset|b->BufferOffset|b->Size)&(PAGE_SIZE-1)) || b->Offset>s->Size || b->Size>s->Size-b->Offset || b->Buffer>GPU_MAX_BUFFERS)return STATUS_INVALID_PARAMETER;
+        if(b->Buffer) {
+            GPU_BO *bo=c->Buffers+b->Buffer-1;
+            if(!bo->Mdl || GpuIsDeferred(&c->Deferred,b->Buffer-1,FALSE) || b->BufferOffset>bo->Size || b->Size>bo->Size-b->BufferOffset)return STATUS_INVALID_PARAMETER;
+        } else if(b->BufferOffset)return STATUS_INVALID_PARAMETER;
+        selected[i]=s;
+    }
+    NTSTATUS status=GpuWait(g->Hardware,g->Hardware->Submitted,10000000);
+    if(!NT_SUCCESS(status))return status;
+    for(ULONG i=0;i<count;i++) {
+        const GPU_VA_BIND *b=binds+i;A830_SPARSE *s=selected[i];
+        status=GpuMapRange(g->Hardware,0,s->Address+b->Offset,b->Size,b->Buffer?c->Buffers+b->Buffer-1:NULL,b->BufferOffset,s->Zero,FALSE);
+        if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return status;}
+        ULONG at=(ULONG)(b->Offset>>PAGE_SHIFT),pages=(ULONG)(b->Size>>PAGE_SHIFT);
+        ULONGLONG first=((ULONGLONG)b->Buffer<<32)|(b->BufferOffset>>PAGE_SHIFT);
+        DropSparseRefs(c,s->Pages+at,pages);
+        if(b->Buffer){for(ULONG p=0;p<pages;p++)s->Pages[at+p]=first+p;c->SparseRefs[b->Buffer-1]+=pages;}
+        else RtlZeroMemory(s->Pages+at,(SIZE_T)pages*sizeof(*s->Pages));
+    }
+    status=GpuFlushMappings(g->Hardware,0);
+    if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return status;}
+    CollectClientDeferred(g,c);return STATUS_SUCCESS;
 }
 static NTSTATUS SparseIo(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,ULONG outLength) {
     PVOID data=request->AssociatedIrp.SystemBuffer;
@@ -61,40 +110,22 @@ static NTSTATUS SparseIo(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,U
         if(!s->Address){ExFreePoolWithTag(s,GPU_TAG);return STATUS_INSUFFICIENT_RESOURCES;}
         NTSTATUS status=GpuMapRange(g->Hardware,0,s->Address,s->Size,NULL,0,s->Zero,TRUE);
         if(!NT_SUCCESS(status)){FreeAddress(g,s->Address,s->Size);ExFreePoolWithTag(s,GPU_TAG);GpuStop(g->Hardware);return status;}
-        s->Handle=0x40000000|++c->NextSparse;InsertTailList(&c->Sparse,&s->Entry);
+        s->Handle=0x40000000|++c->NextSparse;InsertTailList(&c->Sparse,&s->Entry);PushEntryList(SparseBucket(c,s->Handle),&s->HashEntry);
         GPU_VA_ALLOCATION allocation={s->Address,s->Size,s->Handle,0};RtlCopyMemory(data,&allocation,sizeof(allocation));
         request->IoStatus.Information=sizeof(allocation);return STATUS_SUCCESS;
     }
     if(code==GPU_IOCTL_VA_RELEASE && inLength==sizeof(ULONG) && !outLength) {
         A830_SPARSE *s=FindSparse(c,*(PULONG)data);if(!s)return STATUS_INVALID_HANDLE;
-        s->Released=TRUE;c->Deferred.Pending++;InterlockedIncrement(&g->DeferredPending);if(c->Deferred.Fence<g->Hardware->Submitted)c->Deferred.Fence=g->Hardware->Submitted;
+        s->Released=TRUE;InsertTailList(&c->ReleasedSparse,&s->ReleaseEntry);c->Deferred.Pending++;InterlockedIncrement(&g->DeferredPending);QueueClientDeferred(g,c);if(c->Deferred.Fence<g->Hardware->Submitted)c->Deferred.Fence=g->Hardware->Submitted;
         CollectClientDeferred(g,c);return STATUS_SUCCESS;
     }
     if(code!=GPU_IOCTL_VA_BIND || !inLength || inLength%sizeof(GPU_VA_BIND) || outLength)return STATUS_INVALID_PARAMETER;
-    ULONG count=inLength/sizeof(GPU_VA_BIND);GPU_VA_BIND *binds=data;
-    for(ULONG i=0;i<count;i++) {
-        GPU_VA_BIND *b=binds+i;A830_SPARSE *s=FindSparse(c,b->Handle);
-        if(!s || !b->Size || ((b->Offset|b->BufferOffset|b->Size)&(PAGE_SIZE-1)) || b->Offset>s->Size || b->Size>s->Size-b->Offset || b->Buffer>GPU_MAX_BUFFERS)return STATUS_INVALID_PARAMETER;
-        if(b->Buffer) {
-            GPU_BO *bo=c->Buffers+b->Buffer-1;
-            if(!bo->Mdl || c->Deferred.Buffers[b->Buffer-1] || b->BufferOffset>bo->Size || b->Size>bo->Size-b->BufferOffset)return STATUS_INVALID_PARAMETER;
-        } else if(b->BufferOffset)return STATUS_INVALID_PARAMETER;
+    ULONG count=inLength/sizeof(GPU_VA_BIND);A830_SPARSE *local[64],**selected=local;
+    if(count>RTL_NUMBER_OF(local)) {
+        selected=ExAllocatePool2(POOL_FLAG_NON_PAGED|POOL_FLAG_UNINITIALIZED,(SIZE_T)count*sizeof(*selected),GPU_TAG);
+        if(!selected)return STATUS_INSUFFICIENT_RESOURCES;
     }
-    NTSTATUS status=GpuWait(g->Hardware,g->Hardware->Submitted,10000000);
-    if(!NT_SUCCESS(status))return status;
-    for(ULONG i=0;i<count;i++) {
-        GPU_VA_BIND *b=binds+i;A830_SPARSE *s=FindSparse(c,b->Handle);
-        status=GpuMapRange(g->Hardware,0,s->Address+b->Offset,b->Size,b->Buffer?c->Buffers+b->Buffer-1:NULL,b->BufferOffset,s->Zero,FALSE);
-        if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return status;}
-        ULONG at=(ULONG)(b->Offset>>PAGE_SHIFT),pages=(ULONG)(b->Size>>PAGE_SHIFT);
-        ULONGLONG first=((ULONGLONG)b->Buffer<<32)|(b->BufferOffset>>PAGE_SHIFT);
-        for(ULONG p=0;p<pages;p++) {
-            ULONGLONG old=s->Pages[at+p];if(old)c->SparseRefs[(ULONG)(old>>32)-1]--;
-            s->Pages[at+p]=b->Buffer?first+p:0;
-            if(b->Buffer)c->SparseRefs[b->Buffer-1]++;
-        }
-    }
-    status=GpuFlushMappings(g->Hardware,0);
-    if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return status;}
-    CollectClientDeferred(g,c);return STATUS_SUCCESS;
+    NTSTATUS status=BindSparse(g,c,count,data,selected);
+    if(selected!=local)ExFreePoolWithTag(selected,GPU_TAG);
+    return status;
 }

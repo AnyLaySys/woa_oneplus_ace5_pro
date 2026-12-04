@@ -57,6 +57,7 @@ ServiceType    = 16
 StartType      = 2
 ErrorControl   = 1
 ServiceBinary  = %13%\qcom_sensors.exe
+Dependencies   = sia9177,qcom_keys
 
 [qcom_sensors.NT.Wdf]
 KmdfService=qcom_sensors, qcom_sensors_wdfsect

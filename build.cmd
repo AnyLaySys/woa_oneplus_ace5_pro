@@ -148,6 +148,10 @@ if /i "%NAME%"=="qcom-modem" (
 if errorlevel 1 exit /b 1
 if defined APP_PACKAGE goto build_done
 if /i "%NAME%"=="qcom-cam" (
+  copy /y "%BIN%\qcom_cam_gpu.exe" "%DST%\qcom_cam_gpu.exe" >nul
+  if errorlevel 1 exit /b 1
+  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_cam_gpu.exe"
+  if errorlevel 1 exit /b 1
   for %%F in (qcom_cam_video.sys qcom_cam_video.inf) do (
     copy /y "%BIN%\%%F" "%DST%\%%F" >nul
     if errorlevel 1 exit /b 1
@@ -1065,7 +1069,7 @@ options = [
     '-Dplatforms=windows', '-Dvulkan-drivers=freedreno', '-Dfreedreno-kmds=windows',
     '-Dgallium-drivers=zink', '-Dgallium-wgl-dll-name=a830_gl_arm64', '-Dllvm=disabled', '-Dglx=disabled', '-Degl=disabled',
     '-Dgbm=disabled', '-Dgles1=disabled', '-Dgles2=disabled', '-Dopengl=true',
-    '-Dshader-cache=enabled', '-Dexpat=disabled', '-Dzlib=enabled', '-Dzstd=disabled',
+    '-Dshader-cache=disabled', '-Dexpat=disabled', '-Dzlib=enabled', '-Dzstd=disabled',
     '-Dbuild-tests=false', '-Dspirv-tools=disabled', '-Dtools=[]', '-Ddefault_library=static',
     '-Dtu-build-id=' + hashlib.sha256(mesa_commit.encode() + patch.read_bytes()).hexdigest()]
 def build_mesa(directory, cross_file, config, *targets):
@@ -1223,8 +1227,8 @@ build_forwarder(output / 'umd-forwarder', package / 'a830_umd.dll', {
     arch: 'EXPORTS\n' + ''.join(name + '=a830_umd_' + arch + '.' + name + '\n'
         for name in ['OpenAdapter10', 'OpenAdapter10_2']) for arch in ['arm64', 'x64']})
 build_forwarder(output / 'encoder-forwarder', package / 'a830_encoder.dll', {
-    arch: 'EXPORTS\n' + ''.join(name + '=a830_encoder_' + arch + '.' + name + '\n'
-        for name in ['DllGetClassObject', 'DllCanUnloadNow']) for arch in ['arm64', 'x64']})
+    arch: 'EXPORTS\n' + ''.join(name + ('=a830_encoder_x64.' + name if arch == 'x64' else '') + '\n'
+        for name in ['DllGetClassObject', 'DllCanUnloadNow']) for arch in ['arm64', 'x64']}, 'encoder-forward.cpp')
 build_forwarder(output / 'decoder-forwarder', package / 'a830_decoder.dll', {
     arch: 'EXPORTS\n' + ''.join(name + ('=a830_decoder_x64.' + name if arch == 'x64' else '') + '\n'
         for name in ['DllGetClassObject', 'DllCanUnloadNow']) for arch in ['arm64', 'x64']}, 'decoder-forward.cpp')
@@ -1243,9 +1247,9 @@ def patched_source(name, repository, tag, revision, patch):
     if subprocess.check_output(['git', '-C', str(directory), 'rev-parse', 'HEAD'], text=True).strip() != revision:
         raise ValueError('Unexpected ' + name + ' revision')
     patch = local / patch
-    if subprocess.run(['git', '-C', str(directory), 'apply', '--reverse', '--check', str(patch)], capture_output=True).returncode:
-        run('git', '-C', directory, 'apply', '--check', patch)
-        run('git', '-C', directory, 'apply', patch)
+    if subprocess.run(['git', '-C', str(directory), 'apply', '--ignore-whitespace', '--reverse', '--check', str(patch)], capture_output=True).returncode:
+        run('git', '-C', directory, 'apply', '--ignore-whitespace', '--check', patch)
+        run('git', '-C', directory, 'apply', '--ignore-whitespace', patch)
     return directory
 
 

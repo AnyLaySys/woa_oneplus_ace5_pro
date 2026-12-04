@@ -15,6 +15,7 @@ DriverCopy=13
 
 [SourceDisksFiles]
 qcom_cam.sys=1
+qcom_cam_gpu.exe=1
 
 [Manufacturer]
 %ManufacturerString%=Qualcomm,NT$ARCH$.10.0...22000
@@ -27,6 +28,7 @@ CopyFiles=DriverCopy
 
 [qcom_cam.NT.Services]
 AddService=qcom_cam,0x2,Service
+AddService=qcom_cam_gpu,0,GpuService
 
 [Service]
 DisplayName=%ServiceDesc%
@@ -36,6 +38,13 @@ ErrorControl=1
 ServiceBinary=%13%\qcom_cam.sys
 Dependencies=qcom_smmu
 
+[GpuService]
+DisplayName="Qualcomm Camera GPU Processor"
+ServiceType=16
+StartType=2
+ErrorControl=1
+ServiceBinary=%13%\qcom_cam_gpu.exe
+
 [qcom_cam.NT.Wdf]
 KmdfService=qcom_cam,Wdf
 
@@ -44,6 +53,7 @@ KmdfLibraryVersion=$KMDFVERSION$
 
 [DriverCopy]
 qcom_cam.sys
+qcom_cam_gpu.exe
 
 [Strings]
 ProviderString="AnyLaySys"

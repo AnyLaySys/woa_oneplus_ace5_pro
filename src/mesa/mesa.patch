@@ -13,17 +13,6 @@ diff --git a/include/drm-uapi/drm.h b/include/drm-uapi/drm.h
 diff --git a/meson.build b/meson.build
 --- a/meson.build
 +++ b/meson.build
-@@ -1170,9 +1170,7 @@
-   add_project_link_arguments('-Wl,--gdb-index', language : ['c', 'cpp'])
- endif
-
--with_shader_cache = get_option('shader-cache') \
--  .require(host_machine.system() != 'windows', error_message : 'Shader Cache does not currently work on Windows') \
--  .allowed()
-+with_shader_cache = get_option('shader-cache').allowed()
-
- if with_shader_cache
-   pre_args += '-DENABLE_SHADER_CACHE'
 @@ -1737,7 +1737,7 @@
 
  # Check for some linker flags
@@ -247,46 +236,22 @@ diff --git a/src/freedreno/ir3/instr-a3xx.h b/src/freedreno/ir3/instr-a3xx.h
 diff --git a/src/freedreno/ir3/ir3_disk_cache.c b/src/freedreno/ir3/ir3_disk_cache.c
 --- a/src/freedreno/ir3/ir3_disk_cache.c
 +++ b/src/freedreno/ir3/ir3_disk_cache.c
-@@ -30,22 +30,28 @@
+@@ -30,6 +30,8 @@
  void
  ir3_disk_cache_init(struct ir3_compiler *compiler)
  {
 +   compiler->disk_cache = NULL;
-+#if defined(ENABLE_SHADER_CACHE) && (HAVE_BUILD_ID || DETECT_OS_WINDOWS)
++#if defined(ENABLE_SHADER_CACHE) && HAVE_BUILD_ID
     if (ir3_shader_debug & IR3_DBG_NOCACHE)
        return;
-
-    const char *renderer = fd_dev_name(compiler->dev_id);
-+   blake3_hasher ctx;
-+   uint8_t blake3[BLAKE3_KEY_LEN];
-+   _mesa_blake3_init(&ctx);
-+#if HAVE_BUILD_ID
-    const struct build_id_note *note =
-       build_id_find_nhdr_for_addr(ir3_disk_cache_init);
-    unsigned build_id_len = build_id_length(note);
-    assert(note && build_id_len == BUILD_ID_EXPECTED_HASH_LENGTH); /* sha1 */
-
-    const uint8_t *id_sha1 = build_id_data(note);
-    assert(id_sha1);
--
--   blake3_hasher ctx;
--   uint8_t blake3[BLAKE3_KEY_LEN];
--   _mesa_blake3_init(&ctx);
-    _mesa_blake3_update(&ctx, id_sha1, build_id_len);
-+#else
-+   if (!disk_cache_get_function_identifier((void *)ir3_disk_cache_init, &ctx))
-+      return;
-+#endif
-    _mesa_blake3_update(&ctx, &compiler->options.uche_trap_base,
-                      sizeof(compiler->options.uche_trap_base));
-    _mesa_blake3_final(&ctx, blake3);
-@@ -55,6 +61,7 @@
-
+ 
+@@ -55,6 +57,7 @@
+ 
     uint64_t driver_flags = ir3_shader_debug_hash_key();
     compiler->disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
 +#endif
  }
-
+ 
  void
 diff --git a/src/freedreno/ir3/ir3_lexer.l b/src/freedreno/ir3/ir3_lexer.l
 --- a/src/freedreno/ir3/ir3_lexer.l
@@ -620,189 +585,6 @@ diff --git a/src/freedreno/vulkan/tu_cs_breadcrumbs.cc b/src/freedreno/vulkan/tu
 
     free(ctx);
  }
-diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
---- a/src/freedreno/vulkan/tu_device.cc
-+++ b/src/freedreno/vulkan/tu_device.cc
-@@ -8,6 +8,10 @@
-  */
-
- #include "tu_device.h"
-+#ifdef TU_HAS_WINDOWS
-+#include <io.h>
-+#define close _close
-+#endif
-
- #include "drm-uapi/drm_fourcc.h"
- #include "git_sha1.h"
-@@ -139,6 +143,9 @@
-    .KHR_surface                         = true,
-    .KHR_surface_maintenance1            = true,
-    .KHR_surface_protected_capabilities  = true,
-+#endif
-+#ifdef VK_USE_PLATFORM_WIN32_KHR
-+   .KHR_win32_surface = true,
- #endif
- #ifdef VK_USE_PLATFORM_WAYLAND_KHR
-    .KHR_wayland_surface                 = true,
-@@ -366,6 +373,9 @@
-       .EXT_provoking_vertex = true,
-       .EXT_queue_family_foreign = true,
-       .EXT_rasterization_order_attachment_access = true,
-+#ifdef _WIN32
-+      .EXT_fragment_shader_interlock = device->info->chip >= 7,
-+#endif
-       .EXT_robustness2 = true,
-       .EXT_sample_locations = device->info->props.has_sample_locations,
-       .EXT_sampler_filter_minmax = device->info->props.has_sampler_minmax,
-@@ -819,6 +829,10 @@
-    features->rasterizationOrderColorAttachmentAccess = true;
-    features->rasterizationOrderDepthAttachmentAccess = true;
-    features->rasterizationOrderStencilAttachmentAccess = true;
-+#ifdef _WIN32
-+   features->fragmentShaderPixelInterlock = pdevice->info->chip >= 7;
-+   features->fragmentShaderSampleInterlock = pdevice->info->chip >= 7;
-+#endif
-
-    /* VK_KHR_ray_query */
-    features->rayQuery = true;
-@@ -1761,6 +1775,10 @@
-    device->level1_dcache_size = util_cache_granularity();
-    device->has_cached_non_coherent_memory =
-       device->level1_dcache_size > 0 && !DETECT_ARCH_ARM;
-+#ifdef TU_HAS_WINDOWS
-+   if(!device->level1_dcache_size)device->level1_dcache_size=128;
-+   device->has_cached_non_coherent_memory=true;
-+#endif
-    device->preferred_uncached_as_cached_index = -1;
-
-    device->memory.type_count = 1;
-@@ -1896,6 +1914,9 @@
-    tu_wsi_finish(device);
- #endif
-
-+#ifdef TU_HAS_WINDOWS
-+   CloseHandle(device->windows_handle);
-+#else
-    close(device->local_fd);
-    if (device->master_fd != -1)
-       close(device->master_fd);
-@@ -1903,6 +1925,7 @@
-    if (device->kgsl_dma_fd != -1)
-       close(device->kgsl_dma_fd);
-
-+#endif
-    disk_cache_destroy(device->vk.disk_cache);
-    vk_free(&device->instance->vk.alloc, (void *)device->name);
-
-@@ -2785,7 +2808,7 @@
-
-    u_rwlock_destroy(&device->dma_bo_lock);
-    u_rwlock_destroy(&device->vm_bind_fence_lock);
--   pthread_mutex_destroy(&device->submit_mutex);
-+   mtx_destroy(&device->submit_mutex);
-
-    if (device->physical_device->has_set_iova) {
-       mtx_destroy(&device->vma_mutex);
-@@ -2902,7 +2925,7 @@
-
-    u_rwlock_init(&device->dma_bo_lock);
-    u_rwlock_init(&device->vm_bind_fence_lock);
--   pthread_mutex_init(&device->submit_mutex, NULL);
-+   mtx_init(&device->submit_mutex, mtx_plain);
-    device->vm_bind_fence_fd = -1;
-
-    if (physical_device->has_set_iova) {
-@@ -3031,12 +3054,12 @@
-    }
-
-    tu_bo_suballocator_init(&device->event_suballoc, device,
--      getpagesize(), TU_BO_ALLOC_INTERNAL_RESOURCE,
-+      os_page_size, TU_BO_ALLOC_INTERNAL_RESOURCE,
-       "event_suballoc");
-
-    tu_bo_suballocator_init(
-       &device->vis_stream_suballocator, device,
--      getpagesize(),
-+      os_page_size,
-       (enum tu_bo_alloc_flags)(TU_BO_ALLOC_INTERNAL_RESOURCE |
-                                TU_BO_ALLOC_ALLOW_DUMP),
-       "vis_stream_suballoc");
-@@ -3167,28 +3190,10 @@
-    tu_init_dbg_reg_stomper(device);
-
-    /* Initialize a condition variable for timeline semaphore */
--   pthread_condattr_t condattr;
--   if (pthread_condattr_init(&condattr) != 0) {
--      result = vk_startup_errorf(physical_device->instance,
--                                 VK_ERROR_INITIALIZATION_FAILED,
--                                 "pthread condattr init");
-+   if (cnd_init(&device->timeline_cond) != thrd_success) {
-+      result = VK_ERROR_INITIALIZATION_FAILED;
-       goto fail_timeline_cond;
-    }
--   if (pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC) != 0) {
--      pthread_condattr_destroy(&condattr);
--      result = vk_startup_errorf(physical_device->instance,
--                                 VK_ERROR_INITIALIZATION_FAILED,
--                                 "pthread condattr clock setup");
--      goto fail_timeline_cond;
--   }
--   if (pthread_cond_init(&device->timeline_cond, &condattr) != 0) {
--      pthread_condattr_destroy(&condattr);
--      result = vk_startup_errorf(physical_device->instance,
--                                 VK_ERROR_INITIALIZATION_FAILED,
--                                 "pthread cond init");
--      goto fail_timeline_cond;
--   }
--   pthread_condattr_destroy(&condattr);
-
-    device->use_z24uint_s8uint =
-       physical_device->info->props.has_z24uint_s8uint &&
-@@ -3405,7 +3410,7 @@
-
-    u_vector_finish(&device->zombie_vmas);
-
--   pthread_cond_destroy(&device->timeline_cond);
-+   cnd_destroy(&device->timeline_cond);
-    _mesa_hash_table_destroy(device->bo_sizes, NULL);
-    vk_free(&device->vk.alloc, device->submit_bo_list);
-    util_dynarray_fini(&device->dump_bo_list);
-diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
---- a/src/freedreno/vulkan/tu_device.h
-+++ b/src/freedreno/vulkan/tu_device.h
-@@ -102,6 +102,9 @@
-
-    char fd_path[20];
-    int local_fd;
-+#ifdef TU_HAS_WINDOWS
-+   void *windows_handle;
-+#endif
-    bool has_local;
-    int64_t local_major;
-    int64_t local_minor;
-@@ -302,6 +305,11 @@
- struct tu_device
- {
-    struct vk_device vk;
-+#ifdef TU_HAS_WINDOWS
-+   void *windows_handle;
-+   void *windows_context;
-+   void *windows_wsi;
-+#endif
-    struct tu_instance *instance;
-
-    struct tu_queue *queues[TU_MAX_QUEUE_FAMILIES];
-@@ -447,8 +455,8 @@
-
-    /* Condition variable for timeline semaphore to notify waiters when a
-     * new submit is executed. */
--   pthread_cond_t timeline_cond;
--   pthread_mutex_t submit_mutex;
-+   cnd_t timeline_cond;
-+   mtx_t submit_mutex;
-
-    struct fd_perfcntr_state *perfcntrs;
-
 diff --git a/src/freedreno/vulkan/tu_formats.h b/src/freedreno/vulkan/tu_formats.h
 --- a/src/freedreno/vulkan/tu_formats.h
 +++ b/src/freedreno/vulkan/tu_formats.h
@@ -925,65 +707,6 @@ diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
  VkResult tu_knl_kgsl_load(struct tu_instance *instance, int fd);
 
  struct _drmVersion;
-diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
---- a/src/freedreno/vulkan/tu_queue.cc
-+++ b/src/freedreno/vulkan/tu_queue.cc
-@@ -342,7 +342,7 @@
-    struct tu_queue *queue = list_entry(_queue, struct tu_queue, vk);
-    struct tu_device *device = queue->device;
-
--   pthread_mutex_lock(&device->submit_mutex);
-+   mtx_lock(&device->submit_mutex);
-
-    void *submit = tu_submit_create(device);
-    if (!submit)
-@@ -395,14 +395,14 @@
-                       NULL);
-
-    if (result != VK_SUCCESS) {
--      pthread_mutex_unlock(&device->submit_mutex);
-+      mtx_unlock(&device->submit_mutex);
-       goto out;
-    }
-
-    device->submit_count++;
-
--   pthread_mutex_unlock(&device->submit_mutex);
--   pthread_cond_broadcast(&queue->device->timeline_cond);
-+   mtx_unlock(&device->submit_mutex);
-+   cnd_broadcast(&queue->device->timeline_cond);
-
- out:
-    tu_submit_finish(device, submit);
-@@ -433,7 +433,7 @@
-    if (TU_DEBUG(LOG_SKIP_GMEM_OPS))
-       tu_dbg_log_gmem_load_store_skips(device);
-
--   pthread_mutex_lock(&device->submit_mutex);
-+   mtx_lock(&device->submit_mutex);
-
-    struct tu_cmd_buffer **cmd_buffers =
-       (struct tu_cmd_buffer **) vk_submit->command_buffers;
-@@ -559,7 +559,7 @@
-                       u_trace_submission_data);
-
-    if (result != VK_SUCCESS) {
--      pthread_mutex_unlock(&device->submit_mutex);
-+      mtx_unlock(&device->submit_mutex);
-       goto out;
-    }
-
-@@ -588,8 +588,8 @@
-
-    device->submit_count++;
-
--   pthread_mutex_unlock(&device->submit_mutex);
--   pthread_cond_broadcast(&queue->device->timeline_cond);
-+   mtx_unlock(&device->submit_mutex);
-+   cnd_broadcast(&queue->device->timeline_cond);
-
-    u_trace_context_process(&device->trace_context, false);
-
 diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
 --- a/src/freedreno/vulkan/tu_shader.cc
 +++ b/src/freedreno/vulkan/tu_shader.cc
@@ -1164,227 +887,6 @@ diff --git a/src/mesa/program/program_lexer.l b/src/mesa/program/program_lexer.l
  #include <unistd.h>
  #endif
 
-diff --git a/src/util/disk_cache.c b/src/util/disk_cache.c
---- a/src/util/disk_cache.c
-+++ b/src/util/disk_cache.c
-@@ -23,6 +23,210 @@
-
- #ifdef ENABLE_SHADER_CACHE
-
-+#include "util/detect_os.h"
-+#if DETECT_OS_WINDOWS
-+#include <windows.h>
-+#include <stdio.h>
-+#include <stdlib.h>
-+#include <string.h>
-+#include "util/compress.h"
-+#include "util/crc32.h"
-+#include "util/disk_cache.h"
-+#include "util/mesa-blake3.h"
-+#include "util/u_debug.h"
-+#include "util/u_queue.h"
-+
-+#define WIN_CACHE_MAGIC 0x4D534331u
-+#define WIN_CACHE_INDEX_BYTES (65536u * CACHE_KEY_SIZE)
-+#define WIN_CACHE_MAX_ITEM (64u * 1024u * 1024u)
-+
-+struct win_cache_header { uint32_t magic, crc, uncompressed_size, compressed_size; };
-+struct disk_cache {
-+   WCHAR path[MAX_PATH];
-+   struct util_queue queue;
-+   uint8_t *driver_keys, *index;
-+   size_t driver_keys_size;
-+   HANDLE index_map, index_file;
-+};
-+struct win_cache_job { struct util_queue_fence fence; struct disk_cache *cache; cache_key key; void *data; size_t size; };
-+
-+static void win_cache_paths(const struct disk_cache *cache, const cache_key key, WCHAR *bucket, WCHAR *file) {
-+   static const WCHAR d[] = L"0123456789abcdef";
-+   WCHAR hex[CACHE_KEY_SIZE * 2 + 1];
-+   for (size_t i = 0; i < CACHE_KEY_SIZE; i++) { hex[i * 2] = d[key[i] >> 4]; hex[i * 2 + 1] = d[key[i] & 15]; }
-+   hex[CACHE_KEY_SIZE * 2] = 0;
-+   if (bucket) swprintf(bucket, MAX_PATH + 8, L"%ls\\%c%c", cache->path, hex[0], hex[1]);
-+   swprintf(file, MAX_PATH + 128, L"%ls\\%c%c\\%ls", cache->path, hex[0], hex[1], hex);
-+}
-+static bool win_cache_dir(WCHAR out[MAX_PATH], const char *custom) {
-+   if (debug_get_bool_option("MESA_SHADER_CACHE_DISABLE", false)) return false;
-+   DWORD n = GetEnvironmentVariableW(L"MESA_SHADER_CACHE_DIR", out, MAX_PATH - 8);
-+   if (!n || n >= MAX_PATH - 8) {
-+      WCHAR base[MAX_PATH], root[MAX_PATH], sub[64];
-+      n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH - 80);
-+      if (!n || n >= MAX_PATH - 80) n = GetTempPathW(MAX_PATH - 80, base);
-+      if (!n || n >= MAX_PATH - 80) return false;
-+      while (n && (base[n - 1] == L'\\' || base[n - 1] == L'/')) base[--n] = 0;
-+      if (swprintf(root, MAX_PATH, L"%ls\\AnyLaySys", base) <= 0) return false;
-+      CreateDirectoryW(root, NULL);
-+      const char *name = custom && *custom ? custom : "ShaderCache";
-+      size_t i = 0;
-+      for (; name[i] && i < 63; i++) sub[i] = (WCHAR)(unsigned char)name[i];
-+      sub[i] = 0;
-+      if (swprintf(out, MAX_PATH, L"%ls\\%ls", root, sub) <= 0) return false;
-+   } else {
-+      while (n && (out[n - 1] == L'\\' || out[n - 1] == L'/')) out[--n] = 0;
-+   }
-+   CreateDirectoryW(out, NULL);
-+   DWORD attr = GetFileAttributesW(out);
-+   return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
-+}
-+static bool win_cache_io(HANDLE h, void *buf, DWORD len, bool write) {
-+   uint8_t *p = buf;
-+   while (len) {
-+      DWORD n = 0;
-+      if (!(write ? WriteFile(h, p, len, &n, NULL) : ReadFile(h, p, len, &n, NULL)) || !n) return false;
-+      p += n; len -= n;
-+   }
-+   return true;
-+}
-+static void win_cache_put_worker(void *ptr, void *gdata, int thread_index) {
-+   (void)gdata; (void)thread_index;
-+   struct win_cache_job *job = ptr;
-+   if (!job->data || !job->size || job->size > WIN_CACHE_MAX_ITEM) return;
-+   WCHAR bucket[MAX_PATH + 8], file[MAX_PATH + 128];
-+   win_cache_paths(job->cache, job->key, bucket, file);
-+   if (GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES) return;
-+   CreateDirectoryW(bucket, NULL);
-+   size_t max_comp = util_compress_max_compressed_len(job->size);
-+   uint8_t *comp = malloc(max_comp);
-+   if (!comp) return;
-+   size_t comp_size = util_compress_deflate(job->data, job->size, comp, max_comp);
-+   if (comp_size && comp_size <= UINT32_MAX) {
-+      struct win_cache_header hdr = { WIN_CACHE_MAGIC, util_hash_crc32(comp, comp_size), (uint32_t)job->size, (uint32_t)comp_size };
-+      WCHAR tmp[MAX_PATH + 128];
-+      swprintf(tmp, MAX_PATH + 128, L"%ls.t%lx_%lx", file, (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId());
-+      HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-+      if (h != INVALID_HANDLE_VALUE) {
-+         bool ok = win_cache_io(h, &hdr, sizeof(hdr), true) && win_cache_io(h, comp, (DWORD)comp_size, true);
-+         CloseHandle(h);
-+         if (!ok || !MoveFileExW(tmp, file, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp);
-+      }
-+   }
-+   free(comp);
-+}
-+static void win_cache_put_cleanup(void *ptr, void *gdata, int thread_index) {
-+   (void)gdata; (void)thread_index;
-+   struct win_cache_job *job = ptr;
-+   free(job->data); free(job);
-+}
-+struct disk_cache *disk_cache_create_custom(const char *gpu_name, const char *driver_id, uint64_t driver_flags, const char *cache_dir_name, uint32_t max_size) {
-+   (void)max_size;
-+   if (!gpu_name || !driver_id) return NULL;
-+   struct disk_cache *cache = calloc(1, sizeof(*cache));
-+   if (!cache) return NULL;
-+   cache->index_file = INVALID_HANDLE_VALUE;
-+   if (!win_cache_dir(cache->path, cache_dir_name)) { free(cache); return NULL; }
-+   uint8_t ver = 1, ptr_size = sizeof(void *);
-+   size_t id_len = strlen(driver_id) + 1, gpu_len = strlen(gpu_name) + 1;
-+   cache->driver_keys_size = sizeof(ver) + id_len + gpu_len + sizeof(ptr_size) + sizeof(driver_flags);
-+   cache->driver_keys = malloc(cache->driver_keys_size);
-+   if (!cache->driver_keys) { free(cache); return NULL; }
-+   uint8_t *p = cache->driver_keys;
-+   memcpy(p, &ver, sizeof(ver)); p += sizeof(ver);
-+   memcpy(p, driver_id, id_len); p += id_len;
-+   memcpy(p, gpu_name, gpu_len); p += gpu_len;
-+   memcpy(p, &ptr_size, sizeof(ptr_size)); p += sizeof(ptr_size);
-+   memcpy(p, &driver_flags, sizeof(driver_flags));
-+   WCHAR idx_path[MAX_PATH + 16];
-+   swprintf(idx_path, MAX_PATH + 16, L"%ls\\index", cache->path);
-+   cache->index_file = CreateFileW(idx_path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-+   if (cache->index_file != INVALID_HANDLE_VALUE) {
-+      cache->index_map = CreateFileMappingW(cache->index_file, NULL, PAGE_READWRITE, 0, WIN_CACHE_INDEX_BYTES, NULL);
-+      if (cache->index_map) cache->index = MapViewOfFile(cache->index_map, FILE_MAP_ALL_ACCESS, 0, 0, WIN_CACHE_INDEX_BYTES);
-+   }
-+   if (!util_queue_init(&cache->queue, "disk$", 32, 2, UTIL_QUEUE_INIT_RESIZE_IF_FULL | UTIL_QUEUE_INIT_USE_MINIMUM_PRIORITY, NULL)) {
-+      disk_cache_destroy(cache); return NULL;
-+   }
-+   return cache;
-+}
-+struct disk_cache *disk_cache_create(const char *gpu_name, const char *driver_id, uint64_t driver_flags) {
-+   return disk_cache_create_custom(gpu_name, driver_id, driver_flags, NULL, 0);
-+}
-+void disk_cache_destroy(struct disk_cache *cache) {
-+   if (!cache) return;
-+   if (util_queue_is_initialized(&cache->queue)) util_queue_destroy(&cache->queue);
-+   if (cache->index) UnmapViewOfFile(cache->index);
-+   if (cache->index_map) CloseHandle(cache->index_map);
-+   if (cache->index_file != INVALID_HANDLE_VALUE) CloseHandle(cache->index_file);
-+   free(cache->driver_keys); free(cache);
-+}
-+void disk_cache_wait_for_idle(struct disk_cache *cache) {
-+   if (cache && util_queue_is_initialized(&cache->queue)) util_queue_finish(&cache->queue);
-+}
-+void disk_cache_remove(struct disk_cache *cache, const cache_key key) {
-+   if (!cache) return;
-+   WCHAR file[MAX_PATH + 128]; win_cache_paths(cache, key, NULL, file); DeleteFileW(file);
-+}
-+void disk_cache_put_nocopy(struct disk_cache *cache, const cache_key key, void *data, size_t size, struct cache_item_metadata *meta) {
-+   (void)meta;
-+   if (!cache || !data || !size || !util_queue_is_initialized(&cache->queue)) { free(data); return; }
-+   struct win_cache_job *job = malloc(sizeof(*job));
-+   if (!job) { free(data); return; }
-+   job->cache = cache; memcpy(job->key, key, CACHE_KEY_SIZE); job->data = data; job->size = size;
-+   util_queue_fence_init(&job->fence);
-+   util_queue_add_job(&cache->queue, job, &job->fence, win_cache_put_worker, win_cache_put_cleanup, size);
-+}
-+void disk_cache_put(struct disk_cache *cache, const cache_key key, const void *data, size_t size, struct cache_item_metadata *meta) {
-+   if (!cache || !data || !size || !util_queue_is_initialized(&cache->queue)) return;
-+   void *copy = malloc(size);
-+   if (!copy) return;
-+   memcpy(copy, data, size);
-+   disk_cache_put_nocopy(cache, key, copy, size, meta);
-+}
-+void *disk_cache_get(struct disk_cache *cache, const cache_key key, size_t *size) {
-+   if (size) *size = 0;
-+   if (!cache) return NULL;
-+   WCHAR file[MAX_PATH + 128]; win_cache_paths(cache, key, NULL, file);
-+   HANDLE h = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-+   if (h == INVALID_HANDLE_VALUE) return NULL;
-+   LARGE_INTEGER fsz; struct win_cache_header hdr;
-+   bool ok = GetFileSizeEx(h, &fsz) && fsz.QuadPart > (LONGLONG)sizeof(hdr) &&
-+             fsz.QuadPart <= (LONGLONG)WIN_CACHE_MAX_ITEM && win_cache_io(h, &hdr, sizeof(hdr), false) &&
-+             hdr.magic == WIN_CACHE_MAGIC && hdr.uncompressed_size && hdr.uncompressed_size <= WIN_CACHE_MAX_ITEM &&
-+             hdr.compressed_size && (uint64_t)sizeof(hdr) + hdr.compressed_size == (uint64_t)fsz.QuadPart;
-+   uint8_t *comp = ok ? malloc(hdr.compressed_size) : NULL;
-+   ok = ok && comp && win_cache_io(h, comp, hdr.compressed_size, false);
-+   CloseHandle(h);
-+   void *out = NULL;
-+   if (ok && util_hash_crc32(comp, hdr.compressed_size) == hdr.crc) {
-+      out = malloc(hdr.uncompressed_size);
-+      if (out && !util_compress_inflate(comp, hdr.compressed_size, out, hdr.uncompressed_size)) { free(out); out = NULL; }
-+   }
-+   free(comp);
-+   if (!out) { DeleteFileW(file); return NULL; }
-+   if (size) *size = hdr.uncompressed_size;
-+   return out;
-+}
-+void disk_cache_put_key(struct disk_cache *cache, const cache_key key) {
-+   if (!cache || !cache->index) return;
-+   uint32_t k; memcpy(&k, key, sizeof(k));
-+   memcpy(cache->index + (size_t)(k & 0xFFFFu) * CACHE_KEY_SIZE, key, CACHE_KEY_SIZE);
-+}
-+bool disk_cache_has_key(struct disk_cache *cache, const cache_key key) {
-+   if (!cache || !cache->index) return false;
-+   uint32_t k; memcpy(&k, key, sizeof(k));
-+   return memcmp(cache->index + (size_t)(k & 0xFFFFu) * CACHE_KEY_SIZE, key, CACHE_KEY_SIZE) == 0;
-+}
-+void disk_cache_compute_key(struct disk_cache *cache, const void *data, size_t size, cache_key key) {
-+   blake3_hasher ctx; _mesa_blake3_init(&ctx);
-+   _mesa_blake3_update(&ctx, cache->driver_keys, cache->driver_keys_size);
-+   if (size) _mesa_blake3_update(&ctx, data, size);
-+   _mesa_blake3_final(&ctx, key);
-+}
-+void disk_cache_set_callbacks(struct disk_cache *cache, disk_cache_put_cb put, disk_cache_get_cb get) { (void)cache; (void)put; (void)get; }
-+#else
-+
- #include <ctype.h>
- #include <ftw.h>
- #include <string.h>
-@@ -702,4 +906,6 @@
-    disk_cache_init_queue(cache);
- }
-
-+#endif
-+
- #endif /* ENABLE_SHADER_CACHE */
 diff --git a/src/util/meson.build b/src/util/meson.build
 --- a/src/util/meson.build
 +++ b/src/util/meson.build
@@ -1568,99 +1070,6 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
        /* VK_EXT_rasterization_order_attachment_access:
         *
         * This extension allow access to framebuffer attachments when used as
-diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
---- a/src/vulkan/wsi/wsi_common.c
-+++ b/src/vulkan/wsi/wsi_common.c
-@@ -2291,20 +2291,28 @@
-
-    image->acquired = true;
-
--   if (pAcquireInfo->semaphore != VK_NULL_HANDLE) {
--      VkResult signal_result =
--         wsi_signal_semaphore_for_image(device, swapchain, image,
--                                        pAcquireInfo->semaphore);
-+   if (wsi->win32.signal_d3d11_acquire) {
-+      VkResult signal_result = wsi->win32.signal_d3d11_acquire(
-+         _device, swapchain->fences[*pImageIndex],
-+         pAcquireInfo->semaphore, pAcquireInfo->fence);
-       if (signal_result != VK_SUCCESS)
-          return signal_result;
--   }
--
--   if (pAcquireInfo->fence != VK_NULL_HANDLE) {
--      VkResult signal_result =
--         wsi_signal_fence_for_image(device, swapchain, image,
--                                    pAcquireInfo->fence);
--      if (signal_result != VK_SUCCESS)
--         return signal_result;
-+   } else {
-+      if (pAcquireInfo->semaphore != VK_NULL_HANDLE) {
-+         VkResult signal_result =
-+            wsi_signal_semaphore_for_image(device, swapchain, image,
-+                                           pAcquireInfo->semaphore);
-+         if (signal_result != VK_SUCCESS)
-+            return signal_result;
-+      }
-+
-+      if (pAcquireInfo->fence != VK_NULL_HANDLE) {
-+         VkResult signal_result =
-+            wsi_signal_fence_for_image(device, swapchain, image,
-+                                       pAcquireInfo->fence);
-+         if (signal_result != VK_SUCCESS)
-+            return signal_result;
-+      }
-    }
-
-    if (wsi->set_memory_ownership)
-@@ -2446,8 +2454,11 @@
-    VkResult final_result = handle_trace(queue, dev, current_frame);
-
-    STACK_ARRAY(VkResult, results, pPresentInfo->swapchainCount);
--   for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++)
-+   STACK_ARRAY(bool, prepared, pPresentInfo->swapchainCount);
-+   for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
-       results[i] = VK_SUCCESS;
-+      prepared[i] = false;
-+   }
-
-    /* First, do the throttle waits, creating the throttle fences if needed */
-    for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
-@@ -2476,6 +2487,16 @@
-                                        1, &swapchain->fences[image_index]);
-          if (results[i] != VK_SUCCESS)
-             continue;
-+      }
-+   }
-+
-+   /* Select platform backbuffers after throttle waits have retired the
-+    * previous use of each source image's recorded transfer commands. */
-+   for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
-+      VK_FROM_HANDLE(wsi_swapchain, swapchain, pPresentInfo->pSwapchains[i]);
-+      if (results[i] == VK_SUCCESS && swapchain->prepare_present) {
-+         results[i] = swapchain->prepare_present(swapchain, pPresentInfo->pImageIndices[i]);
-+         prepared[i] = results[i] == VK_SUCCESS;
-       }
-    }
-
-@@ -2908,6 +2929,10 @@
-    }
-
-    for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
-+      if (prepared[i]) {
-+         VK_FROM_HANDLE(wsi_swapchain, swapchain, pPresentInfo->pSwapchains[i]);
-+         swapchain->finish_present(swapchain);
-+      }
-       if (pPresentInfo->pResults != NULL)
-          pPresentInfo->pResults[i] = results[i];
-
-@@ -2918,6 +2943,7 @@
-
-    STACK_ARRAY_FINISH(image_signal_infos);
-    STACK_ARRAY_FINISH(semaphore_wait_infos);
-+   STACK_ARRAY_FINISH(prepared);
-    STACK_ARRAY_FINISH(results);
-
-    return final_result;
 diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
 --- a/src/vulkan/wsi/wsi_common.h
 +++ b/src/vulkan/wsi/wsi_common.h
@@ -1682,421 +1091,6 @@ diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
        /* Needs to be per VkDevice, not VkPhysicalDevice, depends on queue config */
        bool (*requires_blits)(VkDevice device);
        VkResult (*create_image_memory)(VkDevice device, void *resource,
-diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win32.cpp
---- a/src/vulkan/wsi/wsi_common_win32.cpp
-+++ b/src/vulkan/wsi/wsi_common_win32.cpp
-@@ -37,6 +37,7 @@
- #include "wsi_common_private.h"
-
- #include <dxgi1_4.h>
-+#include <d3d11.h>
- #include <directx/d3d12.h>
- #include <dxguids/dxguids.h>
-
-@@ -72,7 +73,13 @@
-    enum wsi_win32_image_state state;
-    struct wsi_win32_swapchain *chain;
-    struct {
--      ID3D12Resource *swapchain_res;
-+      struct {
-+         IUnknown *resource;
-+         void *data;
-+         VkImage image;
-+         VkDeviceMemory memory;
-+         VkCommandBuffer *commands;
-+      } buffers[3];
-    } dxgi;
-    struct {
-       HDC dc;
-@@ -185,7 +192,14 @@
-
-    caps->surfaceCapabilities.minImageCount = 1;
-
--   if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
-+   if (!wsi_device->sw && wsi_device->win32.get_d3d11_device) {
-+      /* Vulkan renders into independent images and copies each presented frame
-+       * to the current native backbuffer. Its image pool need not match DXGI's
-+       * two imported allocations or their presentation order.
-+       */
-+      caps->surfaceCapabilities.minImageCount = 3;
-+      caps->surfaceCapabilities.maxImageCount = 0;
-+   } else if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
-       /* DXGI doesn't support random presenting order (images need to
-        * be presented in the order they were acquired), so we can't
-        * expose more than two image per swapchain.
-@@ -399,7 +413,7 @@
- {
-    const VkPresentModeKHR *array;
-    size_t array_size;
--   if (wsi_device->sw || !wsi_device->win32.get_d3d12_command_queue) {
-+   if (wsi_device->sw || !(wsi_device->win32.get_d3d12_command_queue || wsi_device->win32.get_d3d11_device)) {
-       array = present_modes_gdi;
-       array_size = ARRAY_SIZE(present_modes_gdi);
-    } else {
-@@ -441,6 +455,34 @@
- }
-
- static VkResult
-+wsi_create_d3d11_buffer(const struct wsi_swapchain *base,
-+                         const struct wsi_image_info *info,
-+                         struct wsi_win32_image *image, uint32_t index)
-+{
-+   auto chain = (struct wsi_win32_swapchain *)base;
-+   auto &buffer = image->dxgi.buffers[index];
-+   const struct wsi_device *wsi = base->wsi;
-+   if (FAILED(chain->dxgi->GetBuffer(index, __uuidof(ID3D11Texture2D),
-+                                     (void **)&buffer.resource)))
-+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-+
-+   VkImageCreateInfo create = info->create;
-+   create.pNext = nullptr;
-+   create.flags = VK_IMAGE_CREATE_ALIAS_BIT;
-+   create.tiling = VK_IMAGE_TILING_LINEAR;
-+   create.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-+   create.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-+   VkResult result = wsi->CreateImage(base->device, &create, &base->alloc, &buffer.image);
-+   if (result != VK_SUCCESS)
-+      return result;
-+   result = wsi->win32.create_d3d11_image(base->device, buffer.resource, buffer.image,
-+                                         &base->alloc, &buffer.memory, &buffer.data);
-+   if (result != VK_SUCCESS)
-+      return result;
-+   return wsi->BindImageMemory(base->device, buffer.image, buffer.memory, 0);
-+}
-+
-+static VkResult
- wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
-                           const struct wsi_image_info *info,
-                           struct wsi_image *image)
-@@ -452,16 +494,35 @@
-
-    struct wsi_win32_image *win32_image =
-       container_of(image, struct wsi_win32_image, base);
--   uint32_t image_idx =
--      ((uintptr_t)win32_image - (uintptr_t)chain->images) /
--      sizeof(*win32_image);
--   if (FAILED(chain->dxgi->GetBuffer(image_idx,
--                                     IID_PPV_ARGS(&win32_image->dxgi.swapchain_res))))
-+   if (wsi->win32.get_d3d11_device) {
-+      for (uint32_t i = 0; i < 3; i++) {
-+         VkResult result = wsi_create_d3d11_buffer(drv_chain, info, win32_image, i);
-+         if (!i) {
-+            image->blit.image = win32_image->dxgi.buffers[0].image;
-+            image->blit.memory = win32_image->dxgi.buffers[0].memory;
-+         }
-+         if (result != VK_SUCCESS)
-+            return result;
-+      }
-+      VkMemoryRequirements reqs;
-+      wsi->GetImageMemoryRequirements(chain->base.device, image->image, &reqs);
-+      VkMemoryDedicatedAllocateInfo dedicated = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO };
-+      dedicated.image = image->image;
-+      VkMemoryAllocateInfo memory = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-+      memory.pNext = &dedicated;
-+      memory.allocationSize = reqs.size;
-+      memory.memoryTypeIndex = info->select_image_memory_type(wsi, reqs.memoryTypeBits);
-+      return wsi->AllocateMemory(chain->base.device, &memory, &chain->base.alloc, &image->memory);
-+   }
-+
-+   uint32_t image_idx = win32_image - chain->images;
-+   if (FAILED(chain->dxgi->GetBuffer(image_idx, __uuidof(ID3D12Resource),
-+                                     (void **)&win32_image->dxgi.buffers[0].resource)))
-       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-
-    VkResult result =
-       wsi->win32.create_image_memory(chain->base.device,
--                                     win32_image->dxgi.swapchain_res,
-+                                     win32_image->dxgi.buffers[0].resource,
-                                      &chain->base.alloc,
-                                      chain->base.blit.type == WSI_SWAPCHAIN_NO_BLIT ?
-                                      &image->memory : &image->blit.memory);
-@@ -540,6 +601,37 @@
-    return VK_SUCCESS;
- }
-
-+static void
-+wsi_win32_release_dxgi(struct wsi_win32_swapchain *chain,
-+                       struct wsi_win32_image *image)
-+{
-+   const struct wsi_device *wsi = chain->base.wsi;
-+   for (uint32_t i = 1; i < 3; i++) {
-+      if (image->dxgi.buffers[i].commands) {
-+         uint32_t count = chain->base.blit.queue ? 1 : wsi->queue_family_count;
-+         for (uint32_t q = 0; q < count; q++)
-+            if (chain->base.cmd_pools[q] && image->dxgi.buffers[i].commands[q])
-+               wsi->FreeCommandBuffers(chain->base.device, chain->base.cmd_pools[q],
-+                                        1, &image->dxgi.buffers[i].commands[q]);
-+         vk_free(&chain->base.alloc, image->dxgi.buffers[i].commands);
-+      }
-+      wsi->DestroyImage(chain->base.device, image->dxgi.buffers[i].image, &chain->base.alloc);
-+      wsi->FreeMemory(chain->base.device, image->dxgi.buffers[i].memory, &chain->base.alloc);
-+   }
-+   for (auto &buffer : image->dxgi.buffers) {
-+      if (buffer.data)
-+         wsi->win32.destroy_d3d11_image(chain->base.device, buffer.data);
-+      if (buffer.resource)
-+         buffer.resource->Release();
-+   }
-+   if (image->dxgi.buffers[0].image) {
-+      image->base.blit.image = image->dxgi.buffers[0].image;
-+      image->base.blit.memory = image->dxgi.buffers[0].memory;
-+      image->base.blit.cmd_buffers = image->dxgi.buffers[0].commands;
-+   }
-+   image->dxgi = {};
-+}
-+
- static VkResult
- wsi_win32_image_init(VkDevice device_h,
-                      struct wsi_win32_swapchain *chain,
-@@ -549,15 +641,36 @@
- {
-    VkResult result = wsi_create_image(&chain->base, &chain->base.image_info,
-                                       &image->base);
--   if (result != VK_SUCCESS)
-+   if (result != VK_SUCCESS) {
-+      /* wsi_create_image already freed the primary blit target. */
-+      image->dxgi.buffers[0].image = VK_NULL_HANDLE;
-+      wsi_win32_release_dxgi(chain, image);
-       return result;
-+   }
-
-    VkIcdSurfaceWin32 *win32_surface = (VkIcdSurfaceWin32 *)create_info->surface;
-    chain->wnd = win32_surface->hwnd;
-    image->chain = chain;
-
--   if (chain->dxgi)
-+   if (chain->dxgi) {
-+      if (chain->base.wsi->win32.get_d3d11_device) {
-+         image->dxgi.buffers[0].commands = image->base.blit.cmd_buffers;
-+         for (uint32_t i = 1; i < 3; i++) {
-+            struct wsi_image alternate = {};
-+            alternate.image = image->base.image;
-+            alternate.blit.image = image->dxgi.buffers[i].image;
-+            alternate.blit.memory = image->dxgi.buffers[i].memory;
-+            result = wsi_finish_create_blit_context(&chain->base, &chain->base.image_info, &alternate);
-+            image->dxgi.buffers[i].commands = alternate.blit.cmd_buffers;
-+            if (result != VK_SUCCESS) {
-+               wsi_win32_release_dxgi(chain, image);
-+               wsi_destroy_image(&chain->base, &image->base);
-+               return result;
-+            }
-+         }
-+      }
-       return VK_SUCCESS;
-+   }
-
-    chain->chain_dc = GetDC(chain->wnd);
-    image->sw.dc = CreateCompatibleDC(chain->chain_dc);
-@@ -590,8 +698,7 @@
-                        const VkAllocationCallbacks *allocator,
-                        struct wsi_win32_image *image)
- {
--   if (image->dxgi.swapchain_res)
--      image->dxgi.swapchain_res->Release();
-+   wsi_win32_release_dxgi(chain, image);
-
-    if (image->sw.dc)
-       DeleteDC(image->sw.dc);
-@@ -740,6 +847,22 @@
-    if (!chain->dxgi)
-       return wsi_win32_acquire_idle_cpu_image(chain, info, image_index);
-
-+   if (chain->base.wsi->win32.get_d3d11_device) {
-+      if (wsi_win32_find_idle_image(chain, image_index))
-+         return VK_SUCCESS;
-+      const uint32_t count = chain->base.image_count;
-+      const uint32_t first = chain->flip_sequence++ % count;
-+      for (uint32_t offset = 0; offset < count; offset++) {
-+         uint32_t index = (first + offset) % count;
-+         if (chain->images[index].state == WSI_IMAGE_DRAWING)
-+            continue;
-+         *image_index = index;
-+         chain->images[index].state = WSI_IMAGE_DRAWING;
-+         return VK_SUCCESS;
-+      }
-+      return info->timeout == 0 ? VK_NOT_READY : VK_TIMEOUT;
-+   }
-+
-    if (wsi_win32_find_idle_image(chain, image_index))
-       return VK_SUCCESS;
-
-@@ -760,6 +888,30 @@
- }
-
- static VkResult
-+wsi_win32_prepare_present(struct wsi_swapchain *base, uint32_t index)
-+{
-+   auto chain = (struct wsi_win32_swapchain *)base;
-+   auto image = &chain->images[index];
-+   uint32_t selected;
-+   void *buffers[3] = { image->dxgi.buffers[0].data, image->dxgi.buffers[1].data, image->dxgi.buffers[2].data };
-+   VkResult result = base->wsi->win32.prepare_d3d11_image(
-+      base->device, buffers, 3, &selected);
-+   if (result != VK_SUCCESS)
-+      return result;
-+   const auto &target = image->dxgi.buffers[selected];
-+   image->base.blit.image = target.image;
-+   image->base.blit.memory = target.memory;
-+   image->base.blit.cmd_buffers = target.commands;
-+   return VK_SUCCESS;
-+}
-+
-+static void
-+wsi_win32_finish_present(struct wsi_swapchain *base)
-+{
-+   base->wsi->win32.finish_d3d11_present(base->device);
-+}
-+
-+static VkResult
- wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
-                              struct wsi_win32_image *image,
-                              const VkPresentRegionKHR *damage)
-@@ -779,6 +925,12 @@
-       rects,
-    };
-
-+   if (chain->base.wsi->win32.get_d3d11_device) {
-+      VkResult result = chain->base.wsi->win32.present_d3d11_image(
-+         chain->base.device, chain->base.fences[image - chain->images]);
-+      if (result != VK_SUCCESS)
-+         return result;
-+   }
-    image->state = WSI_IMAGE_QUEUED;
-    UINT sync_interval = chain->base.present_mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 0;
-    UINT present_flags = chain->base.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ?
-@@ -845,8 +997,11 @@
-    struct wsi_win32_swapchain *chain)
- {
-    IDXGIFactory4 *factory = wsi->dxgi.factory;
--   ID3D12CommandQueue *queue =
--      (ID3D12CommandQueue *)wsi->wsi->win32.get_d3d12_command_queue(device);
-+   IUnknown *queue = wsi->wsi->win32.get_d3d11_device ?
-+      (IUnknown *)wsi->wsi->win32.get_d3d11_device(device) :
-+      (IUnknown *)wsi->wsi->win32.get_d3d12_command_queue(device);
-+   if (!queue)
-+      return VK_ERROR_INITIALIZATION_FAILED;
-
-    DXGI_ALPHA_MODE alpha_mode;
-    switch (create_info->compositeAlpha) {
-@@ -867,11 +1028,14 @@
-    DXGI_SWAP_CHAIN_DESC1 desc = {
-       create_info->imageExtent.width,
-       create_info->imageExtent.height,
--      DXGI_FORMAT_B8G8R8A8_UNORM,
-+      wsi->wsi->win32.get_d3d11_device &&
-+         (create_info->imageFormat == VK_FORMAT_R8G8B8A8_UNORM ||
-+          create_info->imageFormat == VK_FORMAT_R8G8B8A8_SRGB) ?
-+         DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM,
-       create_info->imageArrayLayers > 1,  // Stereo
-       { 1 },                              // SampleDesc
-       0,                                  // Usage (filled in below)
--      create_info->minImageCount,
-+      wsi->wsi->win32.get_d3d11_device ? 3u : create_info->minImageCount,
-       DXGI_SCALING_STRETCH,
-       DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-       alpha_mode,
-@@ -884,7 +1045,7 @@
-    if (image_usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
-       desc.BufferUsage |= DXGI_USAGE_SHADER_INPUT;
-
--   if (image_usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
-+   if ((image_usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || wsi->wsi->win32.get_d3d11_device)
-       desc.BufferUsage |= DXGI_USAGE_RENDER_TARGET_OUTPUT;
-
-    IDXGISwapChain1 *swapchain1;
-@@ -961,7 +1122,8 @@
-
-    bool supports_dxgi = wsi->dxgi.factory &&
-                         wsi->dxgi.dcomp &&
--                        wsi->wsi->win32.get_d3d12_command_queue;
-+                        (wsi->wsi->win32.get_d3d12_command_queue ||
-+                         wsi->wsi->win32.get_d3d11_device);
-    struct wsi_base_image_params *image_params = supports_dxgi ?
-       &dxgi_image_params.base : &cpu_image_params.base;
-
-@@ -980,6 +1142,10 @@
-    chain->base.acquire_next_image = wsi_win32_acquire_next_image;
-    chain->base.release_images = wsi_win32_release_images;
-    chain->base.queue_present = wsi_win32_queue_present;
-+   if (supports_dxgi && wsi_device->win32.get_d3d11_device) {
-+      chain->base.prepare_present = wsi_win32_prepare_present;
-+      chain->base.finish_present = wsi_win32_finish_present;
-+   }
-    chain->base.present_mode = wsi_swapchain_get_present_mode(wsi_device, create_info);
-    chain->extent = create_info->imageExtent;
-
-@@ -1099,12 +1265,10 @@
-          goto fail;
-       }
-       wsi->dxgi.dcomp = dcomp_get_device();
--      if (!wsi->dxgi.dcomp) {
--         wsi->dxgi.factory->Release();
--         vk_free(alloc, wsi);
--         result = VK_ERROR_INITIALIZATION_FAILED;
--         goto fail;
--      }
-+      /* Service sessions may not provide DirectComposition. Rendering and
-+       * video encoding still work without a composition swapchain; the
-+       * swapchain path already checks both the factory and dcomp device.
-+       */
-    }
-
-    wsi->base.get_support = wsi_win32_surface_get_support;
-diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
---- a/src/vulkan/wsi/wsi_common_private.h
-+++ b/src/vulkan/wsi/wsi_common_private.h
-@@ -307,6 +307,8 @@
-    VkResult (*acquire_next_image)(struct wsi_swapchain *swap_chain,
-                                   const VkAcquireNextImageInfoKHR *info,
-                                   uint32_t *image_index);
-+   VkResult (*prepare_present)(struct wsi_swapchain *swap_chain, uint32_t image_index);
-+   void (*finish_present)(struct wsi_swapchain *swap_chain);
-    VkResult (*queue_present)(struct wsi_swapchain *swap_chain,
-                              uint32_t image_index,
-                              uint64_t present_id,
---- a/src/freedreno/vulkan/tu_device.cc
-+++ b/src/freedreno/vulkan/tu_device.cc
-@@ -10,6 +10,7 @@
- #include "tu_device.h"
- #ifdef TU_HAS_WINDOWS
- #include <io.h>
-+extern const void *VKAPI_CALL tu_windows_get_composition_api();
- #define close _close
- #endif
-
-@@ -3487,6 +3488,10 @@
- VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
- tu_GetInstanceProcAddr(VkInstance _instance, const char *pName)
- {
-+#ifdef TU_HAS_WINDOWS
-+   if (pName && !strcmp(pName, "vkGetA830CompositionInterface"))
-+      return (PFN_vkVoidFunction)tu_windows_get_composition_api;
-+#endif
-    VK_FROM_HANDLE(tu_instance, instance, _instance);
-    return vk_instance_get_proc_addr(instance != NULL ? &instance->vk : NULL,
-                                     &tu_instance_entrypoints,
---- a/src/freedreno/vulkan/tu_device.cc
-+++ b/src/freedreno/vulkan/tu_device.cc
-@@ -10,6 +10,7 @@
- #include "tu_device.h"
- #ifdef TU_HAS_WINDOWS
- #include <io.h>
-+#include "qcom_gpu_uapi.h"
- extern const void *VKAPI_CALL tu_windows_get_composition_api();
- #define close _close
- #endif
-@@ -977,7 +978,11 @@
-     */
-    p->maxPerSetDescriptors = MAX_SET_SIZE / (2 * FDL6_TEX_CONST_DWORDS * 4);
-    /* Our buffer size fields allow only this much */
-+#ifdef TU_HAS_WINDOWS
-+   p->maxMemoryAllocationSize = GPU_MAX_BUFFER_SIZE;
-+#else
-    p->maxMemoryAllocationSize = 0xFFFFFFFFull;
-+#endif
- 
- }
- 
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
@@ -2146,3 +1140,1028 @@ diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/z
 
     if (zink_debug & ZINK_DEBUG_VALIDATION) {
        if (!screen->instance_info->have_layer_KHRONOS_validation &&
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -102,6 +102,9 @@
+ 
+    char fd_path[20];
+    int local_fd;
++#ifdef TU_HAS_WINDOWS
++   void *windows_handle;
++#endif
+    bool has_local;
+    int64_t local_major;
+    int64_t local_minor;
+@@ -302,6 +305,11 @@
+ struct tu_device
+ {
+    struct vk_device vk;
++#ifdef TU_HAS_WINDOWS
++   void *windows_handle;
++   void *windows_context;
++   void *windows_wsi;
++#endif
+    struct tu_instance *instance;
+ 
+    struct tu_queue *queues[TU_MAX_QUEUE_FAMILIES];
+@@ -447,8 +455,10 @@
+ 
+    /* Condition variable for timeline semaphore to notify waiters when a
+     * new submit is executed. */
+-   pthread_cond_t timeline_cond;
+-   pthread_mutex_t submit_mutex;
++#ifndef _WIN32
++   cnd_t timeline_cond;
++#endif
++   mtx_t submit_mutex;
+ 
+    struct fd_perfcntr_state *perfcntrs;
+ 
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -8,6 +8,12 @@
+  */
+ 
+ #include "tu_device.h"
++#ifdef TU_HAS_WINDOWS
++#include <io.h>
++#include "qcom_gpu_uapi.h"
++extern const void *VKAPI_CALL tu_windows_get_composition_api();
++#define close _close
++#endif
+ 
+ #include "drm-uapi/drm_fourcc.h"
+ #include "git_sha1.h"
+@@ -139,6 +145,9 @@
+    .KHR_surface                         = true,
+    .KHR_surface_maintenance1            = true,
+    .KHR_surface_protected_capabilities  = true,
++#endif
++#ifdef VK_USE_PLATFORM_WIN32_KHR
++   .KHR_win32_surface = true,
+ #endif
+ #ifdef VK_USE_PLATFORM_WAYLAND_KHR
+    .KHR_wayland_surface                 = true,
+@@ -366,6 +375,9 @@
+       .EXT_provoking_vertex = true,
+       .EXT_queue_family_foreign = true,
+       .EXT_rasterization_order_attachment_access = true,
++#ifdef _WIN32
++      .EXT_fragment_shader_interlock = device->info->chip >= 7,
++#endif
+       .EXT_robustness2 = true,
+       .EXT_sample_locations = device->info->props.has_sample_locations,
+       .EXT_sampler_filter_minmax = device->info->props.has_sampler_minmax,
+@@ -819,6 +831,10 @@
+    features->rasterizationOrderColorAttachmentAccess = true;
+    features->rasterizationOrderDepthAttachmentAccess = true;
+    features->rasterizationOrderStencilAttachmentAccess = true;
++#ifdef _WIN32
++   features->fragmentShaderPixelInterlock = pdevice->info->chip >= 7;
++   features->fragmentShaderSampleInterlock = pdevice->info->chip >= 7;
++#endif
+ 
+    /* VK_KHR_ray_query */
+    features->rayQuery = true;
+@@ -962,7 +978,11 @@
+     */
+    p->maxPerSetDescriptors = MAX_SET_SIZE / (2 * FDL6_TEX_CONST_DWORDS * 4);
+    /* Our buffer size fields allow only this much */
++#ifdef TU_HAS_WINDOWS
++   p->maxMemoryAllocationSize = GPU_MAX_BUFFER_SIZE;
++#else
+    p->maxMemoryAllocationSize = 0xFFFFFFFFull;
++#endif
+ 
+ }
+ 
+@@ -1761,6 +1781,10 @@
+    device->level1_dcache_size = util_cache_granularity();
+    device->has_cached_non_coherent_memory =
+       device->level1_dcache_size > 0 && !DETECT_ARCH_ARM;
++#ifdef TU_HAS_WINDOWS
++   if(!device->level1_dcache_size)device->level1_dcache_size=128;
++   device->has_cached_non_coherent_memory=true;
++#endif
+    device->preferred_uncached_as_cached_index = -1;
+ 
+    device->memory.type_count = 1;
+@@ -1896,6 +1920,9 @@
+    tu_wsi_finish(device);
+ #endif
+ 
++#ifdef TU_HAS_WINDOWS
++   CloseHandle(device->windows_handle);
++#else
+    close(device->local_fd);
+    if (device->master_fd != -1)
+       close(device->master_fd);
+@@ -1903,6 +1930,7 @@
+    if (device->kgsl_dma_fd != -1)
+       close(device->kgsl_dma_fd);
+ 
++#endif
+    disk_cache_destroy(device->vk.disk_cache);
+    vk_free(&device->instance->vk.alloc, (void *)device->name);
+ 
+@@ -2785,7 +2813,7 @@
+ 
+    u_rwlock_destroy(&device->dma_bo_lock);
+    u_rwlock_destroy(&device->vm_bind_fence_lock);
+-   pthread_mutex_destroy(&device->submit_mutex);
++   mtx_destroy(&device->submit_mutex);
+ 
+    if (device->physical_device->has_set_iova) {
+       mtx_destroy(&device->vma_mutex);
+@@ -2902,7 +2930,7 @@
+ 
+    u_rwlock_init(&device->dma_bo_lock);
+    u_rwlock_init(&device->vm_bind_fence_lock);
+-   pthread_mutex_init(&device->submit_mutex, NULL);
++   mtx_init(&device->submit_mutex, mtx_plain);
+    device->vm_bind_fence_fd = -1;
+ 
+    if (physical_device->has_set_iova) {
+@@ -3031,12 +3059,12 @@
+    }
+ 
+    tu_bo_suballocator_init(&device->event_suballoc, device,
+-      getpagesize(), TU_BO_ALLOC_INTERNAL_RESOURCE,
++      os_page_size, TU_BO_ALLOC_INTERNAL_RESOURCE,
+       "event_suballoc");
+ 
+    tu_bo_suballocator_init(
+       &device->vis_stream_suballocator, device,
+-      getpagesize(),
++      os_page_size,
+       (enum tu_bo_alloc_flags)(TU_BO_ALLOC_INTERNAL_RESOURCE |
+                                TU_BO_ALLOC_ALLOW_DUMP),
+       "vis_stream_suballoc");
+@@ -3166,29 +3194,13 @@
+ 
+    tu_init_dbg_reg_stomper(device);
+ 
++#ifndef _WIN32
+    /* Initialize a condition variable for timeline semaphore */
+-   pthread_condattr_t condattr;
+-   if (pthread_condattr_init(&condattr) != 0) {
+-      result = vk_startup_errorf(physical_device->instance,
+-                                 VK_ERROR_INITIALIZATION_FAILED,
+-                                 "pthread condattr init");
++   if (cnd_init(&device->timeline_cond) != thrd_success) {
++      result = VK_ERROR_INITIALIZATION_FAILED;
+       goto fail_timeline_cond;
+    }
+-   if (pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC) != 0) {
+-      pthread_condattr_destroy(&condattr);
+-      result = vk_startup_errorf(physical_device->instance,
+-                                 VK_ERROR_INITIALIZATION_FAILED,
+-                                 "pthread condattr clock setup");
+-      goto fail_timeline_cond;
+-   }
+-   if (pthread_cond_init(&device->timeline_cond, &condattr) != 0) {
+-      pthread_condattr_destroy(&condattr);
+-      result = vk_startup_errorf(physical_device->instance,
+-                                 VK_ERROR_INITIALIZATION_FAILED,
+-                                 "pthread cond init");
+-      goto fail_timeline_cond;
+-   }
+-   pthread_condattr_destroy(&condattr);
++#endif
+ 
+    device->use_z24uint_s8uint =
+       physical_device->info->props.has_z24uint_s8uint &&
+@@ -3244,7 +3256,9 @@
+    *pDevice = tu_device_to_handle(device);
+    return VK_SUCCESS;
+ 
++#ifndef _WIN32
+ fail_timeline_cond:
++#endif
+ fail_a725_workaround:
+ fail_autotune:
+    delete device->autotune;
+@@ -3405,7 +3419,9 @@
+ 
+    u_vector_finish(&device->zombie_vmas);
+ 
+-   pthread_cond_destroy(&device->timeline_cond);
++#ifndef _WIN32
++   cnd_destroy(&device->timeline_cond);
++#endif
+    _mesa_hash_table_destroy(device->bo_sizes, NULL);
+    vk_free(&device->vk.alloc, device->submit_bo_list);
+    util_dynarray_fini(&device->dump_bo_list);
+@@ -3482,6 +3498,10 @@
+ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+ tu_GetInstanceProcAddr(VkInstance _instance, const char *pName)
+ {
++#ifdef TU_HAS_WINDOWS
++   if (pName && !strcmp(pName, "vkGetA830CompositionInterface"))
++      return (PFN_vkVoidFunction)tu_windows_get_composition_api;
++#endif
+    VK_FROM_HANDLE(tu_instance, instance, _instance);
+    return vk_instance_get_proc_addr(instance != NULL ? &instance->vk : NULL,
+                                     &tu_instance_entrypoints,
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -167,6 +167,9 @@
+       VkImage image;
+       VkDeviceMemory memory;
+       VkCommandBuffer *cmd_buffers;
++#ifdef _WIN32
++      bool borrowed; /* Swapchain owns the native blit image and memory. */
++#endif
+       /* Whether the backing memory of the blit dst buffer is shared directly
+        * with the compositor instead of being mapped via vkMapMemory locally.
+        */
+@@ -307,6 +310,8 @@
+    VkResult (*acquire_next_image)(struct wsi_swapchain *swap_chain,
+                                   const VkAcquireNextImageInfoKHR *info,
+                                   uint32_t *image_index);
++   VkResult (*prepare_present)(struct wsi_swapchain *swap_chain, uint32_t image_index);
++   void (*finish_present)(struct wsi_swapchain *swap_chain);
+    VkResult (*queue_present)(struct wsi_swapchain *swap_chain,
+                              uint32_t image_index,
+                              uint64_t present_id,
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -1065,8 +1065,13 @@
+ 
+    wsi->FreeMemory(chain->device, image->memory, &chain->alloc);
+    wsi->DestroyImage(chain->device, image->image, &chain->alloc);
+-   wsi->DestroyImage(chain->device, image->blit.image, &chain->alloc);
+-   wsi->FreeMemory(chain->device, image->blit.memory, &chain->alloc);
++#ifdef _WIN32
++   if (!image->blit.borrowed)
++#endif
++   {
++      wsi->DestroyImage(chain->device, image->blit.image, &chain->alloc);
++      wsi->FreeMemory(chain->device, image->blit.memory, &chain->alloc);
++   }
+    wsi->DestroyBuffer(chain->device, image->blit.buffer, &chain->alloc);
+ }
+ 
+@@ -2291,20 +2296,28 @@
+ 
+    image->acquired = true;
+ 
+-   if (pAcquireInfo->semaphore != VK_NULL_HANDLE) {
+-      VkResult signal_result =
+-         wsi_signal_semaphore_for_image(device, swapchain, image,
+-                                        pAcquireInfo->semaphore);
++   if (wsi->win32.signal_d3d11_acquire) {
++      VkResult signal_result = wsi->win32.signal_d3d11_acquire(
++         _device, swapchain->fences[*pImageIndex],
++         pAcquireInfo->semaphore, pAcquireInfo->fence);
+       if (signal_result != VK_SUCCESS)
+          return signal_result;
+-   }
+-
+-   if (pAcquireInfo->fence != VK_NULL_HANDLE) {
+-      VkResult signal_result =
+-         wsi_signal_fence_for_image(device, swapchain, image,
+-                                    pAcquireInfo->fence);
+-      if (signal_result != VK_SUCCESS)
+-         return signal_result;
++   } else {
++      if (pAcquireInfo->semaphore != VK_NULL_HANDLE) {
++         VkResult signal_result =
++            wsi_signal_semaphore_for_image(device, swapchain, image,
++                                           pAcquireInfo->semaphore);
++         if (signal_result != VK_SUCCESS)
++            return signal_result;
++      }
++
++      if (pAcquireInfo->fence != VK_NULL_HANDLE) {
++         VkResult signal_result =
++            wsi_signal_fence_for_image(device, swapchain, image,
++                                       pAcquireInfo->fence);
++         if (signal_result != VK_SUCCESS)
++            return signal_result;
++      }
+    }
+ 
+    if (wsi->set_memory_ownership)
+@@ -2446,8 +2459,11 @@
+    VkResult final_result = handle_trace(queue, dev, current_frame);
+ 
+    STACK_ARRAY(VkResult, results, pPresentInfo->swapchainCount);
+-   for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++)
++   STACK_ARRAY(bool, prepared, pPresentInfo->swapchainCount);
++   for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
+       results[i] = VK_SUCCESS;
++      prepared[i] = false;
++   }
+ 
+    /* First, do the throttle waits, creating the throttle fences if needed */
+    for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
+@@ -2476,6 +2492,16 @@
+                                        1, &swapchain->fences[image_index]);
+          if (results[i] != VK_SUCCESS)
+             continue;
++      }
++   }
++
++   /* Select platform backbuffers after throttle waits have retired the
++    * previous use of each source image's recorded transfer commands. */
++   for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
++      VK_FROM_HANDLE(wsi_swapchain, swapchain, pPresentInfo->pSwapchains[i]);
++      if (results[i] == VK_SUCCESS && swapchain->prepare_present) {
++         results[i] = swapchain->prepare_present(swapchain, pPresentInfo->pImageIndices[i]);
++         prepared[i] = results[i] == VK_SUCCESS;
+       }
+    }
+ 
+@@ -2908,6 +2934,10 @@
+    }
+ 
+    for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++) {
++      if (prepared[i]) {
++         VK_FROM_HANDLE(wsi_swapchain, swapchain, pPresentInfo->pSwapchains[i]);
++         swapchain->finish_present(swapchain);
++      }
+       if (pPresentInfo->pResults != NULL)
+          pPresentInfo->pResults[i] = results[i];
+ 
+@@ -2918,6 +2948,7 @@
+ 
+    STACK_ARRAY_FINISH(image_signal_infos);
+    STACK_ARRAY_FINISH(semaphore_wait_infos);
++   STACK_ARRAY_FINISH(prepared);
+    STACK_ARRAY_FINISH(results);
+ 
+    return final_result;
+diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win32.cpp
+--- a/src/vulkan/wsi/wsi_common_win32.cpp
++++ b/src/vulkan/wsi/wsi_common_win32.cpp
+@@ -37,6 +37,7 @@
+ #include "wsi_common_private.h"
+ 
+ #include <dxgi1_4.h>
++#include <d3d11.h>
+ #include <directx/d3d12.h>
+ #include <dxguids/dxguids.h>
+ 
+@@ -67,13 +68,18 @@
+    WSI_IMAGE_QUEUED,
+ };
+ 
++struct wsi_win32_buffer {
++   IUnknown *resource;
++   void *data;
++   VkImage image;
++   VkDeviceMemory memory;
++   VkCommandBuffer *commands;
++};
+ struct wsi_win32_image {
+    struct wsi_image base;
+    enum wsi_win32_image_state state;
+    struct wsi_win32_swapchain *chain;
+-   struct {
+-      ID3D12Resource *swapchain_res;
+-   } dxgi;
++   struct { struct wsi_win32_buffer buffers[3]; } dxgi;
+    struct {
+       HDC dc;
+       HBITMAP bmp;
+@@ -109,6 +115,7 @@
+    VkExtent2D                 extent;
+    HWND wnd;
+    HDC chain_dc;
++   struct wsi_win32_buffer    targets[3];
+    struct wsi_win32_image     images[0];
+ };
+ 
+@@ -185,7 +192,14 @@
+ 
+    caps->surfaceCapabilities.minImageCount = 1;
+ 
+-   if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
++   if (!wsi_device->sw && wsi_device->win32.get_d3d11_device) {
++      /* Vulkan renders into independent images and copies each presented frame
++       * to the current native backbuffer. Its image pool need not match DXGI's
++       * two imported allocations or their presentation order.
++       */
++      caps->surfaceCapabilities.minImageCount = 3;
++      caps->surfaceCapabilities.maxImageCount = 0;
++   } else if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
+       /* DXGI doesn't support random presenting order (images need to
+        * be presented in the order they were acquired), so we can't
+        * expose more than two image per swapchain.
+@@ -399,7 +413,7 @@
+ {
+    const VkPresentModeKHR *array;
+    size_t array_size;
+-   if (wsi_device->sw || !wsi_device->win32.get_d3d12_command_queue) {
++   if (wsi_device->sw || !(wsi_device->win32.get_d3d12_command_queue || wsi_device->win32.get_d3d11_device)) {
+       array = present_modes_gdi;
+       array_size = ARRAY_SIZE(present_modes_gdi);
+    } else {
+@@ -441,6 +455,36 @@
+ }
+ 
+ static VkResult
++wsi_create_d3d11_buffer(const struct wsi_swapchain *base,
++                         const struct wsi_image_info *info,
++                         uint32_t index)
++{
++   auto chain = (struct wsi_win32_swapchain *)base;
++   auto &buffer = chain->targets[index];
++   if (buffer.image && buffer.memory && buffer.data)
++      return VK_SUCCESS;
++   const struct wsi_device *wsi = base->wsi;
++   if (FAILED(chain->dxgi->GetBuffer(index, __uuidof(ID3D11Texture2D),
++                                     (void **)&buffer.resource)))
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   VkImageCreateInfo create = info->create;
++   create.pNext = nullptr;
++   create.flags = VK_IMAGE_CREATE_ALIAS_BIT;
++   create.tiling = VK_IMAGE_TILING_LINEAR;
++   create.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++   create.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++   VkResult result = wsi->CreateImage(base->device, &create, &base->alloc, &buffer.image);
++   if (result != VK_SUCCESS)
++      return result;
++   result = wsi->win32.create_d3d11_image(base->device, buffer.resource, buffer.image,
++                                         &base->alloc, &buffer.memory, &buffer.data);
++   if (result != VK_SUCCESS)
++      return result;
++   return wsi->BindImageMemory(base->device, buffer.image, buffer.memory, 0);
++}
++
++static VkResult
+ wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
+                           const struct wsi_image_info *info,
+                           struct wsi_image *image)
+@@ -452,16 +496,37 @@
+ 
+    struct wsi_win32_image *win32_image =
+       container_of(image, struct wsi_win32_image, base);
+-   uint32_t image_idx =
+-      ((uintptr_t)win32_image - (uintptr_t)chain->images) /
+-      sizeof(*win32_image);
+-   if (FAILED(chain->dxgi->GetBuffer(image_idx,
+-                                     IID_PPV_ARGS(&win32_image->dxgi.swapchain_res))))
++   if (wsi->win32.get_d3d11_device) {
++      for (uint32_t i = 0; i < 3; i++) {
++         VkResult result = wsi_create_d3d11_buffer(drv_chain, info, i);
++         win32_image->dxgi.buffers[i] = chain->targets[i];
++         image->blit.borrowed = true;
++         if (!i) {
++            image->blit.image = win32_image->dxgi.buffers[0].image;
++            image->blit.memory = win32_image->dxgi.buffers[0].memory;
++         }
++         if (result != VK_SUCCESS)
++            return result;
++      }
++      VkMemoryRequirements reqs;
++      wsi->GetImageMemoryRequirements(chain->base.device, image->image, &reqs);
++      VkMemoryDedicatedAllocateInfo dedicated = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO };
++      dedicated.image = image->image;
++      VkMemoryAllocateInfo memory = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
++      memory.pNext = &dedicated;
++      memory.allocationSize = reqs.size;
++      memory.memoryTypeIndex = info->select_image_memory_type(wsi, reqs.memoryTypeBits);
++      return wsi->AllocateMemory(chain->base.device, &memory, &chain->base.alloc, &image->memory);
++   }
++
++   uint32_t image_idx = win32_image - chain->images;
++   if (FAILED(chain->dxgi->GetBuffer(image_idx, __uuidof(ID3D12Resource),
++                                     (void **)&win32_image->dxgi.buffers[0].resource)))
+       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ 
+    VkResult result =
+       wsi->win32.create_image_memory(chain->base.device,
+-                                     win32_image->dxgi.swapchain_res,
++                                     win32_image->dxgi.buffers[0].resource,
+                                      &chain->base.alloc,
+                                      chain->base.blit.type == WSI_SWAPCHAIN_NO_BLIT ?
+                                      &image->memory : &image->blit.memory);
+@@ -540,6 +605,39 @@
+    return VK_SUCCESS;
+ }
+ 
++static void
++wsi_win32_release_dxgi(struct wsi_win32_swapchain *chain,
++                       struct wsi_win32_image *image)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   for (uint32_t i = 1; i < 3; i++) {
++      if (image->dxgi.buffers[i].commands) {
++         uint32_t count = chain->base.blit.queue ? 1 : wsi->queue_family_count;
++         for (uint32_t q = 0; q < count; q++)
++            if (chain->base.cmd_pools[q] && image->dxgi.buffers[i].commands[q])
++               wsi->FreeCommandBuffers(chain->base.device, chain->base.cmd_pools[q],
++                                        1, &image->dxgi.buffers[i].commands[q]);
++         vk_free(&chain->base.alloc, image->dxgi.buffers[i].commands);
++      }
++      if (!image->base.blit.borrowed) {
++         wsi->DestroyImage(chain->base.device, image->dxgi.buffers[i].image, &chain->base.alloc);
++         wsi->FreeMemory(chain->base.device, image->dxgi.buffers[i].memory, &chain->base.alloc);
++      }
++   }
++   if (!image->base.blit.borrowed) for (auto &buffer : image->dxgi.buffers) {
++      if (buffer.data)
++         wsi->win32.destroy_d3d11_image(chain->base.device, buffer.data);
++      if (buffer.resource)
++         buffer.resource->Release();
++   }
++   if (image->dxgi.buffers[0].image) {
++      image->base.blit.image = image->dxgi.buffers[0].image;
++      image->base.blit.memory = image->dxgi.buffers[0].memory;
++      image->base.blit.cmd_buffers = image->dxgi.buffers[0].commands;
++   }
++   image->dxgi = {};
++}
++
+ static VkResult
+ wsi_win32_image_init(VkDevice device_h,
+                      struct wsi_win32_swapchain *chain,
+@@ -549,15 +647,36 @@
+ {
+    VkResult result = wsi_create_image(&chain->base, &chain->base.image_info,
+                                       &image->base);
+-   if (result != VK_SUCCESS)
++   if (result != VK_SUCCESS) {
++      /* wsi_create_image already freed the primary blit target. */
++      image->dxgi.buffers[0].image = VK_NULL_HANDLE;
++      wsi_win32_release_dxgi(chain, image);
+       return result;
++   }
+ 
+    VkIcdSurfaceWin32 *win32_surface = (VkIcdSurfaceWin32 *)create_info->surface;
+    chain->wnd = win32_surface->hwnd;
+    image->chain = chain;
+ 
+-   if (chain->dxgi)
++   if (chain->dxgi) {
++      if (chain->base.wsi->win32.get_d3d11_device) {
++         image->dxgi.buffers[0].commands = image->base.blit.cmd_buffers;
++         for (uint32_t i = 1; i < 3; i++) {
++            struct wsi_image alternate = {};
++            alternate.image = image->base.image;
++            alternate.blit.image = image->dxgi.buffers[i].image;
++            alternate.blit.memory = image->dxgi.buffers[i].memory;
++            result = wsi_finish_create_blit_context(&chain->base, &chain->base.image_info, &alternate);
++            image->dxgi.buffers[i].commands = alternate.blit.cmd_buffers;
++            if (result != VK_SUCCESS) {
++               wsi_win32_release_dxgi(chain, image);
++               wsi_destroy_image(&chain->base, &image->base);
++               return result;
++            }
++         }
++      }
+       return VK_SUCCESS;
++   }
+ 
+    chain->chain_dc = GetDC(chain->wnd);
+    image->sw.dc = CreateCompatibleDC(chain->chain_dc);
+@@ -590,8 +709,7 @@
+                        const VkAllocationCallbacks *allocator,
+                        struct wsi_win32_image *image)
+ {
+-   if (image->dxgi.swapchain_res)
+-      image->dxgi.swapchain_res->Release();
++   wsi_win32_release_dxgi(chain, image);
+ 
+    if (image->sw.dc)
+       DeleteDC(image->sw.dc);
+@@ -609,6 +727,15 @@
+ 
+    for (uint32_t i = 0; i < chain->base.image_count; i++)
+       wsi_win32_image_finish(chain, allocator, &chain->images[i]);
++
++   for (auto &target : chain->targets) {
++      if (target.data)
++         chain->base.wsi->win32.destroy_d3d11_image(chain->base.device, target.data);
++      chain->base.wsi->DestroyImage(chain->base.device, target.image, &chain->base.alloc);
++      chain->base.wsi->FreeMemory(chain->base.device, target.memory, &chain->base.alloc);
++      if (target.resource)
++         target.resource->Release();
++   }
+ 
+    DeleteDC(chain->chain_dc);
+ 
+@@ -740,6 +867,22 @@
+    if (!chain->dxgi)
+       return wsi_win32_acquire_idle_cpu_image(chain, info, image_index);
+ 
++   if (chain->base.wsi->win32.get_d3d11_device) {
++      if (wsi_win32_find_idle_image(chain, image_index))
++         return VK_SUCCESS;
++      const uint32_t count = chain->base.image_count;
++      const uint32_t first = chain->flip_sequence++ % count;
++      for (uint32_t offset = 0; offset < count; offset++) {
++         uint32_t index = (first + offset) % count;
++         if (chain->images[index].state == WSI_IMAGE_DRAWING)
++            continue;
++         *image_index = index;
++         chain->images[index].state = WSI_IMAGE_DRAWING;
++         return VK_SUCCESS;
++      }
++      return info->timeout == 0 ? VK_NOT_READY : VK_TIMEOUT;
++   }
++
+    if (wsi_win32_find_idle_image(chain, image_index))
+       return VK_SUCCESS;
+ 
+@@ -760,6 +903,30 @@
+ }
+ 
+ static VkResult
++wsi_win32_prepare_present(struct wsi_swapchain *base, uint32_t index)
++{
++   auto chain = (struct wsi_win32_swapchain *)base;
++   auto image = &chain->images[index];
++   uint32_t selected;
++   void *buffers[3] = { image->dxgi.buffers[0].data, image->dxgi.buffers[1].data, image->dxgi.buffers[2].data };
++   VkResult result = base->wsi->win32.prepare_d3d11_image(
++      base->device, buffers, 3, &selected);
++   if (result != VK_SUCCESS)
++      return result;
++   const auto &target = image->dxgi.buffers[selected];
++   image->base.blit.image = target.image;
++   image->base.blit.memory = target.memory;
++   image->base.blit.cmd_buffers = target.commands;
++   return VK_SUCCESS;
++}
++
++static void
++wsi_win32_finish_present(struct wsi_swapchain *base)
++{
++   base->wsi->win32.finish_d3d11_present(base->device);
++}
++
++static VkResult
+ wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
+                              struct wsi_win32_image *image,
+                              const VkPresentRegionKHR *damage)
+@@ -779,6 +946,12 @@
+       rects,
+    };
+ 
++   if (chain->base.wsi->win32.get_d3d11_device) {
++      VkResult result = chain->base.wsi->win32.present_d3d11_image(
++         chain->base.device, chain->base.fences[image - chain->images]);
++      if (result != VK_SUCCESS)
++         return result;
++   }
+    image->state = WSI_IMAGE_QUEUED;
+    UINT sync_interval = chain->base.present_mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 0;
+    UINT present_flags = chain->base.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ?
+@@ -845,8 +1018,11 @@
+    struct wsi_win32_swapchain *chain)
+ {
+    IDXGIFactory4 *factory = wsi->dxgi.factory;
+-   ID3D12CommandQueue *queue =
+-      (ID3D12CommandQueue *)wsi->wsi->win32.get_d3d12_command_queue(device);
++   IUnknown *queue = wsi->wsi->win32.get_d3d11_device ?
++      (IUnknown *)wsi->wsi->win32.get_d3d11_device(device) :
++      (IUnknown *)wsi->wsi->win32.get_d3d12_command_queue(device);
++   if (!queue)
++      return VK_ERROR_INITIALIZATION_FAILED;
+ 
+    DXGI_ALPHA_MODE alpha_mode;
+    switch (create_info->compositeAlpha) {
+@@ -867,11 +1043,14 @@
+    DXGI_SWAP_CHAIN_DESC1 desc = {
+       create_info->imageExtent.width,
+       create_info->imageExtent.height,
+-      DXGI_FORMAT_B8G8R8A8_UNORM,
++      wsi->wsi->win32.get_d3d11_device &&
++         (create_info->imageFormat == VK_FORMAT_R8G8B8A8_UNORM ||
++          create_info->imageFormat == VK_FORMAT_R8G8B8A8_SRGB) ?
++         DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM,
+       create_info->imageArrayLayers > 1,  // Stereo
+       { 1 },                              // SampleDesc
+       0,                                  // Usage (filled in below)
+-      create_info->minImageCount,
++      wsi->wsi->win32.get_d3d11_device ? 3u : create_info->minImageCount,
+       DXGI_SCALING_STRETCH,
+       DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+       alpha_mode,
+@@ -884,7 +1063,7 @@
+    if (image_usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
+       desc.BufferUsage |= DXGI_USAGE_SHADER_INPUT;
+ 
+-   if (image_usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
++   if ((image_usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || wsi->wsi->win32.get_d3d11_device)
+       desc.BufferUsage |= DXGI_USAGE_RENDER_TARGET_OUTPUT;
+ 
+    IDXGISwapChain1 *swapchain1;
+@@ -961,7 +1140,8 @@
+ 
+    bool supports_dxgi = wsi->dxgi.factory &&
+                         wsi->dxgi.dcomp &&
+-                        wsi->wsi->win32.get_d3d12_command_queue;
++                        (wsi->wsi->win32.get_d3d12_command_queue ||
++                         wsi->wsi->win32.get_d3d11_device);
+    struct wsi_base_image_params *image_params = supports_dxgi ?
+       &dxgi_image_params.base : &cpu_image_params.base;
+ 
+@@ -980,6 +1160,10 @@
+    chain->base.acquire_next_image = wsi_win32_acquire_next_image;
+    chain->base.release_images = wsi_win32_release_images;
+    chain->base.queue_present = wsi_win32_queue_present;
++   if (supports_dxgi && wsi_device->win32.get_d3d11_device) {
++      chain->base.prepare_present = wsi_win32_prepare_present;
++      chain->base.finish_present = wsi_win32_finish_present;
++   }
+    chain->base.present_mode = wsi_swapchain_get_present_mode(wsi_device, create_info);
+    chain->extent = create_info->imageExtent;
+ 
+@@ -1099,12 +1283,10 @@
+          goto fail;
+       }
+       wsi->dxgi.dcomp = dcomp_get_device();
+-      if (!wsi->dxgi.dcomp) {
+-         wsi->dxgi.factory->Release();
+-         vk_free(alloc, wsi);
+-         result = VK_ERROR_INITIALIZATION_FAILED;
+-         goto fail;
+-      }
++      /* Service sessions may not provide DirectComposition. Rendering and
++       * video encoding still work without a composition swapchain; the
++       * swapchain path already checks both the factory and dcomp device.
++       */
+    }
+ 
+    wsi->base.get_support = wsi_win32_surface_get_support;
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -3329,24 +3329,29 @@
+                         !tc->options.is_resource_busy(tc->pipe->screen, tres->latest, usage | unsync_usage);
+ 
+       if (!can_unsync && resource->usage != PIPE_USAGE_STAGING &&
+-          tc->options.parse_renderpass_info && tc->in_renderpass) {
+-         /* upload to staging buffer and then buf2img copy */
+-         struct pipe_resource *pres = pipe_buffer_create(pipe->screen, 0, PIPE_USAGE_STREAM, layer_stride * box->depth);
+-         pipe->buffer_subdata(pipe, pres, unsync_usage, 0, layer_stride * box->depth, data);
+-         tc->base.image_copy_buffer(&tc->base, resource, pres, 0, stride, layer_stride, level, box);
+-         pipe_resource_reference(&pres, NULL);
++          tc->options.parse_renderpass_info && tc->in_renderpass &&
++          size <= UINT_MAX) {
++         /* The final row/layer padding need not exist in the client buffer.
++          * Use the addressed byte range for both allocation and upload.
++          */
++         struct pipe_resource *pres = pipe_buffer_create(pipe->screen, 0, PIPE_USAGE_STREAM, size);
++         if (pres) {
++            pipe->buffer_subdata(pipe, pres, unsync_usage, 0, size, data);
++            tc->base.image_copy_buffer(&tc->base, resource, pres, 0, stride, layer_stride, level, box);
++            pipe_resource_reference(&pres, NULL);
++            return;
++         }
++      }
++      if (can_unsync) {
++         usage |= unsync_usage;
+       } else {
+-         if (can_unsync) {
+-            usage |= unsync_usage;
+-         } else {
+-            tc_sync(tc);
+-            tc_set_driver_thread(tc);
+-         }
+-         pipe->texture_subdata(pipe, resource, level, usage, box, data,
+-                              stride, layer_stride);
+-         if (!can_unsync)
+-            tc_clear_driver_thread(tc);
++         tc_sync(tc);
++         tc_set_driver_thread(tc);
+       }
++      pipe->texture_subdata(pipe, resource, level, usage, box, data,
++                           stride, layer_stride);
++      if (!can_unsync)
++         tc_clear_driver_thread(tc);
+    }
+ }
+ 
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -342,11 +342,13 @@
+    struct tu_queue *queue = list_entry(_queue, struct tu_queue, vk);
+    struct tu_device *device = queue->device;
+ 
+-   pthread_mutex_lock(&device->submit_mutex);
++   mtx_lock(&device->submit_mutex);
+ 
+    void *submit = tu_submit_create(device);
+-   if (!submit)
++   if (!submit) {
++      mtx_unlock(&device->submit_mutex);
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
+ 
+    for (uint32_t i = 0; i < vk_submit->buffer_bind_count; i++) {
+       const VkSparseBufferMemoryBindInfo *bind = &vk_submit->buffer_binds[i];
+@@ -395,14 +397,16 @@
+                       NULL);
+ 
+    if (result != VK_SUCCESS) {
+-      pthread_mutex_unlock(&device->submit_mutex);
++      mtx_unlock(&device->submit_mutex);
+       goto out;
+    }
+ 
+    device->submit_count++;
+ 
+-   pthread_mutex_unlock(&device->submit_mutex);
+-   pthread_cond_broadcast(&queue->device->timeline_cond);
++   mtx_unlock(&device->submit_mutex);
++#ifndef _WIN32
++   cnd_broadcast(&queue->device->timeline_cond);
++#endif
+ 
+ out:
+    tu_submit_finish(device, submit);
+@@ -433,18 +437,20 @@
+    if (TU_DEBUG(LOG_SKIP_GMEM_OPS))
+       tu_dbg_log_gmem_load_store_skips(device);
+ 
+-   pthread_mutex_lock(&device->submit_mutex);
++   mtx_lock(&device->submit_mutex);
+ 
+    struct tu_cmd_buffer **cmd_buffers =
+       (struct tu_cmd_buffer **) vk_submit->command_buffers;
+    uint32_t cmdbuf_count = vk_submit->command_buffer_count;
+ 
++   void *submit = NULL;
++   struct tu_u_trace_submission_data *u_trace_submission_data = NULL;
++   bool has_trace_points = false;
+    VkResult result =
+       tu_insert_dynamic_cmdbufs(device, &cmd_buffers, &cmdbuf_count);
+    if (result != VK_SUCCESS)
+-      return result;
+-
+-   bool has_trace_points = false;
++      goto out;
++
+    static_assert(offsetof(struct tu_cmd_buffer, vk) == 0,
+                  "vk must be first member of tu_cmd_buffer");
+    for (unsigned i = 0; i < vk_submit->command_buffer_count; i++) {
+@@ -452,11 +458,11 @@
+          has_trace_points = true;
+    }
+ 
+-   struct tu_u_trace_submission_data *u_trace_submission_data = NULL;
+-
+-   void *submit = tu_submit_create(device);
+-   if (!submit)
+-      goto fail_create_submit;
++   submit = tu_submit_create(device);
++   if (!submit) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto out;
++   }
+ 
+    result = resolve_vis_stream_patchpoints(queue, submit, &dump_cmds,
+                                            cmd_buffers, cmdbuf_count);
+@@ -543,8 +549,6 @@
+       fd_rd_output_end(rd_output);
+    }
+ 
+-   util_dynarray_fini(&dump_cmds);
+-
+ #ifdef HAVE_PERFETTO
+    if (u_trace_should_process(&device->trace_context)) {
+       for (int i = 0; i < vk_submit->command_buffer_count; i++)
+@@ -558,10 +562,8 @@
+                       vk_submit->signals, vk_submit->signal_count,
+                       u_trace_submission_data);
+ 
+-   if (result != VK_SUCCESS) {
+-      pthread_mutex_unlock(&device->submit_mutex);
++   if (result != VK_SUCCESS)
+       goto out;
+-   }
+ 
+    tu_debug_bos_print_stats(device);
+ 
+@@ -588,15 +590,18 @@
+ 
+    device->submit_count++;
+ 
+-   pthread_mutex_unlock(&device->submit_mutex);
+-   pthread_cond_broadcast(&queue->device->timeline_cond);
+-
+-   u_trace_context_process(&device->trace_context, false);
+-
+ out:
+-   tu_submit_finish(device, submit);
+-
+-fail_create_submit:
++   mtx_unlock(&device->submit_mutex);
++   if (result == VK_SUCCESS) {
++#ifndef _WIN32
++      cnd_broadcast(&queue->device->timeline_cond);
++#endif
++      u_trace_context_process(&device->trace_context, false);
++   }
++   if (submit)
++      tu_submit_finish(device, submit);
++   util_dynarray_fini(&dump_cmds);
++
+    if (cmd_buffers != (struct tu_cmd_buffer **) vk_submit->command_buffers)
+       vk_free(&queue->device->vk.alloc, cmd_buffers);
+ 
+--- a/src/freedreno/vulkan/tu_dynamic_rendering.cc
++++ b/src/freedreno/vulkan/tu_dynamic_rendering.cc
+@@ -75,12 +75,16 @@
+ 
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd_buffer, vk_buf);
+ 
+-   struct dynamic_rendering_entry entry = {
+-      .cmd_buffer = cmd_buffer,
+-      .fence = ++dev->dynamic_rendering_fence,
+-   };
+-
+-   util_dynarray_append(&dev->dynamic_rendering_pending, entry);
++   struct dynamic_rendering_entry *entry =
++      (struct dynamic_rendering_entry *) util_dynarray_grow(
++         &dev->dynamic_rendering_pending, struct dynamic_rendering_entry, 1);
++   if (!entry) {
++      vk_common_FreeCommandBuffers(tu_device_to_handle(dev),
++                                   dev->dynamic_rendering_pool, 1, &vk_buf);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++   entry->cmd_buffer = cmd_buffer;
++   entry->fence = ++dev->dynamic_rendering_fence;
+    *cmd_buffer_out = cmd_buffer;
+ 
+    return VK_SUCCESS;
+@@ -113,6 +117,28 @@
+    util_dynarray_fini(&dev->dynamic_rendering_pending);
+ }
+ 
++static void
++discard_dynamic_cmdbufs(struct tu_device *dev, uint32_t first_fence)
++{
++   uint32_t created = dev->dynamic_rendering_fence - first_fence;
++   struct dynamic_rendering_entry *dst =
++      (struct dynamic_rendering_entry *) dev->dynamic_rendering_pending.data;
++   uint32_t retained = 0;
++   util_dynarray_foreach(&dev->dynamic_rendering_pending,
++                        struct dynamic_rendering_entry, entry) {
++      uint32_t delta = entry->fence - first_fence;
++      if (delta && delta <= created) {
++         VkCommandBuffer vk_buf = tu_cmd_buffer_to_handle(entry->cmd_buffer);
++         vk_common_FreeCommandBuffers(tu_device_to_handle(dev),
++                                      dev->dynamic_rendering_pool, 1, &vk_buf);
++      } else {
++         dst[retained++] = *entry;
++      }
++   }
++   dev->dynamic_rendering_pending.size = retained * sizeof(*dst);
++   dev->dynamic_rendering_fence = first_fence;
++}
++
+ VkResult
+ tu_insert_dynamic_cmdbufs(struct tu_device *dev,
+                           struct tu_cmd_buffer ***cmds_ptr,
+@@ -133,6 +159,14 @@
+ 
+    struct util_dynarray cmds = {0};
+    struct tu_cmd_buffer *cmd_buffer = NULL;
++   uint32_t first_fence = dev->dynamic_rendering_fence;
++
++   /* Each input contributes itself and at most one generated command buffer.
++    * Check capacity once so append cannot fail midway through the merge.
++    */
++   if (*size > UINT_MAX / (2 * sizeof(*old_cmds)) ||
++       !util_dynarray_ensure_cap(&cmds, *size * 2 * sizeof(*old_cmds)))
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+    for (unsigned i = 0; i < *size; i++) {
+       switch (old_cmds[i]->state.suspend_resume) {
+@@ -172,8 +206,11 @@
+       case SR_IN_CHAIN_AFTER_PRE_CHAIN: {
+          assert(!cmd_buffer);
+          VkResult result = get_cmd_buffer(dev, &cmd_buffer);
+-         if (result != VK_SUCCESS)
++         if (result != VK_SUCCESS) {
++            discard_dynamic_cmdbufs(dev, first_fence);
++            util_dynarray_fini(&cmds);
+             return result;
++         }
+ 
+          const VkCommandBufferBeginInfo begin = {
+             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+@@ -205,8 +242,11 @@
+    struct tu_cmd_buffer **new_cmds = (struct tu_cmd_buffer **)
+       vk_alloc(&dev->vk.alloc, cmds.size, alignof(struct tu_cmd_buffer *),
+                VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+-   if (!new_cmds)
++   if (!new_cmds) {
++      discard_dynamic_cmdbufs(dev, first_fence);
++      util_dynarray_fini(&cmds);
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
+    memcpy(new_cmds, cmds.data, cmds.size);
+    *cmds_ptr = new_cmds;
+    *size = util_dynarray_num_elements(&cmds, struct tu_cmd_buffer *);

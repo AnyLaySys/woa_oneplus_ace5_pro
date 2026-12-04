@@ -35,7 +35,8 @@ struct DEVICE {
     HANDLE Backend;
     WDFWAITLOCK Lock;
     SENSOROBJECT Sensors[5];
-    BOOLEAN Powered, HallOnly;
+    volatile LONG Powered;
+    BOOLEAN HallOnly;
 };
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SENSOR, Sensor);
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEVICE, Device);
@@ -182,33 +183,31 @@ static NTSTATUS SetThresholds(SENSOROBJECT object, PSENSOR_COLLECTION_LIST input
 static BOOLEAN Read(SENSOR *s, QCOM_ROTATION *sample) {
     DEVICE *d = Device(s->Device);
     WdfWaitLockAcquire(d->Lock, NULL);
-    if (d->Backend == INVALID_HANDLE_VALUE)
-        d->Backend = CreateFileW(d->HallOnly ? L"\\\\.\\QcomHaptics" : L"\\\\.\\QcomSensorData", GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     DWORD bytes = 0;
     BOOLEAN ok = d->Backend != INVALID_HANDLE_VALUE &&
                  (d->HallOnly ? ReadHall(d->Backend, sample)
                               : DeviceIoControl(d->Backend, QCOM_SENSOR_READ, (PVOID)&s->Config->Kind,
                                     sizeof(s->Config->Kind), sample, sizeof(*sample), &bytes, NULL) &&
                                     bytes == sizeof(*sample));
-    if (!ok && d->Backend != INVALID_HANDLE_VALUE) {
-        CloseHandle(d->Backend);
-        d->Backend = INVALID_HANDLE_VALUE;
-    }
     WdfWaitLockRelease(d->Lock);
-    return ok && sample->Status >= 0 && sample->Time;
+    return ok;
 }
 static EVT_WDF_TIMER Poll;
 static VOID Poll(WDFTIMER timer) {
     SENSOROBJECT object = WdfTimerGetParentObject(timer);
     SENSOR *s = Sensor(object);
     WdfWaitLockAcquire(s->Lock, NULL);
-    if (!s->Started || !Device(s->Device)->Powered) {
+    if (!s->Started || !InterlockedCompareExchange(&Device(s->Device)->Powered, 0, 0)) {
         WdfWaitLockRelease(s->Lock);
         return;
     }
     QCOM_ROTATION q{};
-    if (Read(s, &q) && (s->First || q.Time != s->Last)) {
+    if (!Read(s, &q)) {
+        InitPropVariantFromUInt32(SensorState_Error, &s->Properties->List[0].Value);
+        WdfWaitLockRelease(s->Lock);
+        return;
+    }
+    if (q.Status >= 0 && q.Time && (s->First || q.Time != s->Last)) {
         FILETIME time;
         GetSystemTimePreciseAsFileTime(&time);
         InitPropVariantFromFileTime(&time, &s->Data->List[0].Value);
@@ -229,7 +228,8 @@ static NTSTATUS Start(SENSOROBJECT object) {
     s->First = TRUE;
     s->Last = 0;
     InitPropVariantFromUInt32(SensorState_Active, &s->Properties->List[0].Value);
-    WdfTimerStart(s->Timer, WDF_REL_TIMEOUT_IN_MS(1));
+    if (InterlockedCompareExchange(&Device(s->Device)->Powered, 0, 0))
+        WdfTimerStart(s->Timer, WDF_REL_TIMEOUT_IN_MS(1));
     WdfWaitLockRelease(s->Lock);
     return STATUS_SUCCESS;
 }
@@ -239,8 +239,8 @@ static NTSTATUS Stop(SENSOROBJECT object) {
     if (s->Lock) WdfWaitLockAcquire(s->Lock, NULL);
     s->Started = FALSE;
     if (s->Properties) InitPropVariantFromUInt32(SensorState_Idle, &s->Properties->List[0].Value);
+    if (s->Timer) WdfTimerStop(s->Timer, FALSE);
     if (s->Lock) WdfWaitLockRelease(s->Lock);
-    if (s->Timer) WdfTimerStop(s->Timer, TRUE);
     return STATUS_SUCCESS;
 }
 static NTSTATUS Initialize(WDFDEVICE device, SENSOROBJECT object, ULONG index) {
@@ -355,16 +355,33 @@ static NTSTATUS Release(WDFDEVICE device, WDFCMRESLIST) {
 }
 static NTSTATUS Enter(WDFDEVICE device, WDF_POWER_DEVICE_STATE) {
     DEVICE *d = Device(device);
-    d->Powered = TRUE;
+    d->Backend = CreateFileW(d->HallOnly ? L"\\\\.\\QcomHaptics" : L"\\\\.\\QcomSensorData", GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (d->Backend == INVALID_HANDLE_VALUE) return STATUS_DEVICE_NOT_CONNECTED;
+    InterlockedExchange(&d->Powered, TRUE);
     for (auto object : d->Sensors)
-        if (object && Sensor(object)->Started) WdfTimerStart(Sensor(object)->Timer, WDF_REL_TIMEOUT_IN_MS(1));
+        if (object) {
+            SENSOR *s = Sensor(object);
+            WdfWaitLockAcquire(s->Lock, NULL);
+            if (s->Started) WdfTimerStart(s->Timer, WDF_REL_TIMEOUT_IN_MS(1));
+            WdfWaitLockRelease(s->Lock);
+        }
     return STATUS_SUCCESS;
 }
 static NTSTATUS Exit(WDFDEVICE device, WDF_POWER_DEVICE_STATE) {
     DEVICE *d = Device(device);
-    d->Powered = FALSE;
+    InterlockedExchange(&d->Powered, FALSE);
     for (auto object : d->Sensors)
-        if (object) WdfTimerStop(Sensor(object)->Timer, TRUE);
+        if (object) {
+            SENSOR *s = Sensor(object);
+            WdfWaitLockAcquire(s->Lock, NULL);
+            WdfTimerStop(s->Timer, FALSE);
+            WdfWaitLockRelease(s->Lock);
+        }
+    WdfWaitLockAcquire(d->Lock, NULL);
+    CloseHandle(d->Backend);
+    d->Backend = INVALID_HANDLE_VALUE;
+    WdfWaitLockRelease(d->Lock);
     return STATUS_SUCCESS;
 }
 static NTSTATUS Add(WDFDRIVER, PWDFDEVICE_INIT init) {

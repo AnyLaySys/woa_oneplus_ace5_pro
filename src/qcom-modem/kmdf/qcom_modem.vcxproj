@@ -10,7 +10,7 @@
   <ItemDefinitionGroup>
     <ClCompile><PreprocessorDefinitions>_UNICODE;UNICODE;POOL_NX_OPTIN=1;%(PreprocessorDefinitions)</PreprocessorDefinitions><AdditionalIncludeDirectories>%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level3</WarningLevel><Optimization>MinSpace</Optimization><DebugInformationFormat>None</DebugInformationFormat></ClCompile>
     <Link><AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies><GenerateDebugInformation>false</GenerateDebugInformation></Link>
-    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/03/2026</DateStamp><TimeStamp>26.12.03.115</TimeStamp></Inf>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/04/2026</DateStamp><TimeStamp>26.12.04.117</TimeStamp></Inf>
   </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="..\driver.c" /><ClCompile Include="..\transport.c" /><ClCompile Include="..\mpss_pas.c" /><ClCompile Include="..\ipa.c" /><ClCompile Include="..\qtee.c" /><MARMASM Include="..\smc.asm" /><Inf Include="qcom_modem.inx" /><FilesToPackage Include="$(TargetPath)" /><FilesToPackage Include="$(OutDir)qcom_modem_service.exe" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

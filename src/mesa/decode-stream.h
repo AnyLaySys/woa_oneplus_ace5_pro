@@ -9,11 +9,11 @@ class DecodeStream {
  unsigned codec_=0,length_=0;
  std::vector<uint8_t> header_;
  static bool AnnexB(const uint8_t *p,size_t n){return n>=3 && !p[0] && !p[1] && (p[2]==1 || (n>=4 && !p[2] && p[3]==1));}
- static bool Nals(const uint8_t *p,size_t n,unsigned length,std::vector<uint8_t> &out) {
+ static bool Nals(const uint8_t *p,size_t n,unsigned length,std::vector<uint8_t> &out,size_t prefix) {
   while(n) {
    if(n<length)return false;
    unsigned size=0;for(unsigned i=0;i<length;i++)size=size*256+p[i];p+=length;n-=length;
-   if(!size || size>n || size>33554428 || out.size()>33554428-size)return false;
+   if(!size || size>n || size>33554428 || out.size()-prefix>33554428-size)return false;
    out.insert(out.end(),{0,0,0,1});out.insert(out.end(),p,p+size);p+=size;n-=size;
   }
   return true;
@@ -50,11 +50,14 @@ public:
   }
   return p==end;
  }
- bool Frame(const uint8_t *p,size_t n,bool first,std::vector<uint8_t> &out) const {
-  out.clear();if(!p || !n || n>33554432)return false;
-  if(first)out=header_;
-  if((codec_==1 || codec_==3) && length_)return Nals(p,n,length_,out);
+ bool Frame(const uint8_t *p,size_t n,bool first,std::vector<uint8_t> &out,size_t prefix=0) const {
+  out.resize(prefix);if(!p || !n || n>33554432)return false;
+  size_t header=first?header_.size():0;if(header>33554432)return false;
+  size_t estimate=n;if((codec_==1 || codec_==3) && length_<4 && length_)estimate=n+n/length_*(4-length_);
+  out.reserve(prefix+header+(estimate<33554432-header?estimate:33554432-header));
+  if(first)out.insert(out.end(),header_.begin(),header_.end());
+  if((codec_==1 || codec_==3) && length_)return Nals(p,n,length_,out,prefix);
   if((codec_==1 || codec_==3) && !AnnexB(p,n))return false;
-  out.insert(out.end(),p,p+n);return out.size()<=33554432;
+  out.insert(out.end(),p,p+n);return out.size()-prefix<=33554432;
  }
 };

@@ -7,18 +7,24 @@
 typedef struct A830_CLIENT A830_CLIENT;
 typedef struct { A830_CLIENT *Owner;ULONG Slot; } A830_DECODE_REFERENCE;
 typedef struct {
-    LIST_ENTRY Entry;
+    LIST_ENTRY Entry,ReleaseEntry;
+    SINGLE_LIST_ENTRY HashEntry;
     ULONGLONG Address,Size;
     ULONG Handle;
     BOOLEAN Zero,Released;
     ULONGLONG Pages[];
 } A830_SPARSE;
 struct A830_CLIENT {
-    LIST_ENTRY Entry,Sparse;
+    LIST_ENTRY Entry,Sparse,ReleasedSparse,DeferredEntry;
+    SINGLE_LIST_ENTRY SparseBuckets[64];
+    SINGLE_LIST_ENTRY LeaseEntry;
     ULONG NextSparse;
     PULONG SparseRefs;
     GPU_BO Buffers[GPU_MAX_BUFFERS];
-    PVOID Maps[GPU_MAX_BUFFERS];
+    RTL_BITMAP BufferSlots;
+    ULONG BufferBits[GPU_MAX_BUFFERS/32],BufferHint;
+    PVOID Maps[GPU_MAX_BUFFERS],StatusMap;
+    PMDL StatusMdl;
     PEPROCESS Owner;
     ULONGLONG Lease;
     LONG PendingRefs;
@@ -26,6 +32,9 @@ struct A830_CLIENT {
     BOOLEAN Draining,DisplayBlanked;
     KEVENT Drained;
     A830_ALLOCATION *Imports[GPU_MAX_BUFFERS];
+    RTL_BITMAP ImportSlots;
+    ULONG ImportBits[GPU_MAX_BUFFERS/32],ImportHint;
+    BOOLEAN DeferredQueued;
     GPU_DEFERRED_FREE Deferred;
     IRIS *Decoder;
     ULONG DecodeReferences[GPU_MAX_BUFFERS];
@@ -41,7 +50,9 @@ typedef struct {
     A830_ALLOCATION *VideoInput;
     GPU_VIDEO_CONFIG VideoConfig;
     LIST_ENTRY Clients;
-    LIST_ENTRY Shared;
+    SINGLE_LIST_ENTRY LeaseBuckets[64];
+    LIST_ENTRY Shared,DeferredClients,ReleasedShared;
+    SINGLE_LIST_ENTRY SharedBuckets[128];
     ULONGLONG NextLease;
     KMUTEX Lock;
     KMUTEX VideoLock;
@@ -67,6 +78,25 @@ static VOID CollectClientDeferred(A830_BRIDGE *g,A830_CLIENT *c);
 static VOID CollectSparse(A830_BRIDGE *g,A830_CLIENT *c);
 static VOID CleanupSparse(A830_BRIDGE *g,A830_CLIENT *c);
 static NTSTATUS ResetSparse(A830_BRIDGE *g,A830_CLIENT *c);
+static VOID CollectSharedPending(VOID);
+/* All queue and address-index changes are protected by Bridge.Lock. */
+static VOID QueueClientDeferred(A830_BRIDGE *g,A830_CLIENT *c) {
+    if(!c->DeferredQueued){InsertTailList(&g->DeferredClients,&c->DeferredEntry);c->DeferredQueued=TRUE;}
+}
+static VOID UnqueueClientDeferred(A830_CLIENT *c) {
+    if(c->DeferredQueued){RemoveEntryList(&c->DeferredEntry);c->DeferredQueued=FALSE;}
+}
+static PSINGLE_LIST_ENTRY SharedBucket(ULONGLONG address) {
+    ULONGLONG page=address>>PAGE_SHIFT;page^=page>>7;page^=page>>17;
+    return &Bridge.SharedBuckets[page%RTL_NUMBER_OF(Bridge.SharedBuckets)];
+}
+static A830_ALLOCATION *FindShared(ULONGLONG address) {
+    for(PSINGLE_LIST_ENTRY e=SharedBucket(address)->Next;e;e=e->Next) {
+        A830_ALLOCATION *allocation=CONTAINING_RECORD(e,A830_ALLOCATION,AddressEntry);
+        if(allocation->Buffer.Address==address)return allocation;
+    }
+    return NULL;
+}
 static VOID DisplayBlank(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN blank) {
     if(c->DisplayBlanked==blank)return;
     c->DisplayBlanked=blank;
@@ -84,7 +114,7 @@ static BOOLEAN FenceComplete(GPU *hardware,ULONGLONG fence) {
 }
 static VOID MarkDeferred(A830_BRIDGE *g,A830_CLIENT *c,ULONG slot,BOOLEAN imported) {
     ULONGLONG fence=g->Hardware?g->Hardware->Submitted:0;
-    if(GpuDeferFree(&c->Deferred,slot,imported,fence))InterlockedIncrement(&g->DeferredPending);
+    if(GpuDeferFree(&c->Deferred,slot,imported,fence)){InterlockedIncrement(&g->DeferredPending);QueueClientDeferred(g,c);}
     if(g->Adapter)A830WakeDisplay(g->Adapter);
 }
 NTSTATUS A830SharedCreate(A830_ALLOCATION *allocation) {
@@ -103,18 +133,18 @@ NTSTATUS A830SharedCreate(A830_ALLOCATION *allocation) {
         if(!NT_SUCCESS(status) && allocation->Resource.Format!=A830_FORMAT_NV12)status=GpuAllocate(&allocation->Buffer,size);
         if(!NT_SUCCESS(status))goto done;
         size=allocation->Buffer.Size;
-        ULONGLONG address=A830_SHARED_BASE;BOOLEAN overlap;
-        do {
-            overlap=FALSE;
-            for(PLIST_ENTRY e=Bridge.Shared.Flink;e!=&Bridge.Shared;e=e->Flink) {
-                GPU_BO *bo=&CONTAINING_RECORD(e,A830_ALLOCATION,Entry)->Buffer;
-                if(address<bo->Address+bo->Size && address+size>bo->Address){address=bo->Address+bo->Size;overlap=TRUE;break;}
-            }
-        } while(overlap);
+        /* The address-ordered list exposes each free interval once. */
+        ULONGLONG address=A830_SHARED_BASE;PLIST_ENTRY position=Bridge.Shared.Flink;
+        for(;position!=&Bridge.Shared;position=position->Flink) {
+            GPU_BO *bo=&CONTAINING_RECORD(position,A830_ALLOCATION,Entry)->Buffer;
+            if(address+size<=bo->Address)break;
+            address=bo->Address+bo->Size;
+        }
         if(address+size>A830_SHARED_END){if(!A830ScanoutFree(Bridge.Adapter,&allocation->Buffer))GpuFree(&allocation->Buffer);status=STATUS_INSUFFICIENT_RESOURCES;goto done;}
         status=GpuMap(Bridge.Hardware,0,&allocation->Buffer,address);
         if(!NT_SUCCESS(status)){if(!A830ScanoutFree(Bridge.Adapter,&allocation->Buffer))GpuFree(&allocation->Buffer);goto done;}
-        InsertTailList(&Bridge.Shared,&allocation->Entry);
+        InsertTailList(position,&allocation->Entry);
+        PushEntryList(SharedBucket(address),&allocation->AddressEntry);
         allocation->References=1;
     }
 done:KeReleaseMutex(&Bridge.Lock,FALSE);return status;
@@ -135,26 +165,51 @@ NTSTATUS A830BridgeReserveDisplay(PVOID context,GPU_BO buffers[2]) {
 }
 static VOID SharedRelease(A830_ALLOCATION *allocation) {
     if(allocation->References && --allocation->References)return;
-    if(!allocation->ReleasePending){allocation->ReleaseFence=Bridge.Hardware?Bridge.Hardware->Submitted:0;allocation->ReleasePending=TRUE;InterlockedIncrement(&Bridge.DeferredPending);}
-    if(!FenceComplete(Bridge.Hardware,allocation->ReleaseFence))return;
-    if(InterlockedCompareExchange(&allocation->ScanoutReferences,0,0))return;
-    if(Bridge.Adapter && A830DpuReferences(Bridge.Adapter,allocation->Buffer.Physical))return;
-    if(allocation->ReleasePending){allocation->ReleasePending=FALSE;InterlockedDecrement(&Bridge.DeferredPending);}
-    if(allocation->Buffer.Mdl) {
-        RemoveEntryList(&allocation->Entry);
-        if(Bridge.Hardware && Bridge.Hardware->Online) {
-            GpuUnmap(Bridge.Hardware,0,&allocation->Buffer);
-        }
-        if(!A830ScanoutFree(Bridge.Adapter,&allocation->Buffer))GpuFree(&allocation->Buffer);
+    if(!allocation->ReleasePending) {
+        allocation->ReleaseFence=Bridge.Hardware?Bridge.Hardware->Submitted:0;
+        allocation->ReleasePending=TRUE;InsertTailList(&Bridge.ReleasedShared,&allocation->ReleaseEntry);
+        InterlockedIncrement(&Bridge.DeferredPending);
+        if(Bridge.Adapter)A830WakeDisplay(Bridge.Adapter);
     }
-    ExFreePoolWithTag(allocation,GPU_TAG);
+}
+static VOID SharedRetain(A830_ALLOCATION *allocation) {
+    if(allocation->ReleasePending) {
+        RemoveEntryList(&allocation->ReleaseEntry);allocation->ReleasePending=FALSE;
+        InterlockedDecrement(&Bridge.DeferredPending);
+    }
+    allocation->References++;
+}
+static VOID CollectSharedPending(VOID) {
+    PLIST_ENTRY entry=Bridge.ReleasedShared.Flink;
+    while(entry!=&Bridge.ReleasedShared) {
+        A830_ALLOCATION *allocations[64];GPU_BO *buffers[64];ULONG count=0;
+        while(entry!=&Bridge.ReleasedShared && count<RTL_NUMBER_OF(buffers)) {
+            A830_ALLOCATION *allocation=CONTAINING_RECORD(entry,A830_ALLOCATION,ReleaseEntry);entry=entry->Flink;
+            if(allocation->References || !FenceComplete(Bridge.Hardware,allocation->ReleaseFence) ||
+               InterlockedCompareExchange(&allocation->ScanoutReferences,0,0) ||
+               (Bridge.Adapter && A830DpuReferences(Bridge.Adapter,allocation->Buffer.Physical)))continue;
+            PSINGLE_LIST_ENTRY link=SharedBucket(allocation->Buffer.Address);
+            while(link->Next && link->Next!=&allocation->AddressEntry)link=link->Next;
+            if(link->Next)link->Next=allocation->AddressEntry.Next;
+            RemoveEntryList(&allocation->Entry);RemoveEntryList(&allocation->ReleaseEntry);
+            allocation->ReleasePending=FALSE;InterlockedDecrement(&Bridge.DeferredPending);
+            allocations[count]=allocation;buffers[count]=&allocation->Buffer;count++;
+        }
+        if(!count)continue;
+        /* Recycle physical pages only after one TLB sync for the whole group. */
+        if(Bridge.Hardware && Bridge.Hardware->Online)GpuUnmapBatch(Bridge.Hardware,0,buffers,count);
+        for(ULONG i=0;i<count;i++) {
+            if(!A830ScanoutFree(Bridge.Adapter,buffers[i]))GpuFree(buffers[i]);
+            ExFreePoolWithTag(allocations[i],GPU_TAG);
+        }
+    }
 }
 static NTSTATUS CloseVideo(VOID) {
     NTSTATUS status=IrisDelete(Bridge.Video);
     if(NT_SUCCESS(status)) {
         KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
         Bridge.Video=NULL;Bridge.VideoClient=NULL;
-        if(Bridge.VideoInput){SharedRelease(Bridge.VideoInput);Bridge.VideoInput=NULL;}
+        if(Bridge.VideoInput){SharedRelease(Bridge.VideoInput);Bridge.VideoInput=NULL;CollectSharedPending();}
         KeReleaseMutex(&Bridge.Lock,FALSE);
     }
     return status;
@@ -169,6 +224,7 @@ static NTSTATUS CloseDecoder(A830_CLIENT *c) {
             r->Owner->DecodeReferences[r->Slot]--;r->Owner=NULL;
         }
         for(ULONG i=0;i<RTL_NUMBER_OF(c->DecodeShared);i++)if(c->DecodeShared[i]){SharedRelease(c->DecodeShared[i]);c->DecodeShared[i]=NULL;}
+        CollectSharedPending();
         KeReleaseMutex(&Bridge.Lock,FALSE);
     }
     return status;
@@ -191,47 +247,62 @@ NTSTATUS A830BridgeCloseVideo(VOID) {
     KeWaitForSingleObject(&Bridge.VideoLock,Executive,KernelMode,FALSE,NULL);
     NTSTATUS status=CloseAllVideo();KeReleaseMutex(&Bridge.VideoLock,FALSE);return status;
 }
-static VOID CollectClientDeferred(A830_BRIDGE *g,A830_CLIENT *c) {
-    GPU *hardware=g->Hardware;ULONGLONG completed=0;KeMemoryBarrier();
-    if(hardware && hardware->Memory.Cpu)completed=*(volatile ULONGLONG *)hardware->Memory.Cpu;
-    if(!GpuDeferredReady(&c->Deferred,(ULONG)InterlockedCompareExchange(&c->PendingRefs,0,0),hardware && hardware->Online,hardware && hardware->Memory.Cpu,completed))return;
-    CollectSparse(g,c);
+static VOID ReleaseClientBuffers(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN deferredOnly) {
     BOOLEAN attached=FALSE;KAPC_STATE state;
-    for(ULONG i=0;i<GPU_MAX_BUFFERS;i++) {
-        if(c->Deferred.Buffers[i] && !c->DecodeReferences[i] && (!c->SparseRefs || !c->SparseRefs[i])) {
-            GPU_BO *bo=c->Buffers+i;
-            ULONGLONG address=bo->Address;
+    RTL_BITMAP selected;
+    RtlInitializeBitMap(&selected,deferredOnly?c->Deferred.Buffers:c->BufferBits,GPU_MAX_BUFFERS);
+    for(ULONG at=0;at<GPU_MAX_BUFFERS;) {
+        /* Bounded scratch space keeps the kernel stack small. One TLB sync per group. */
+        GPU_BO *buffers[64];ULONGLONG addresses[64];ULONG slots[64],count=0;
+        while(at<GPU_MAX_BUFFERS && count<RTL_NUMBER_OF(buffers)) {
+            ULONG i=RtlFindSetBits(&selected,1,at);
+            if(i==MAXULONG || i<at){at=GPU_MAX_BUFFERS;break;}at=i+1;
+            if(deferredOnly?(!GpuIsDeferred(&c->Deferred,i,FALSE) || c->DecodeReferences[i] || (c->SparseRefs && c->SparseRefs[i])):
+               (!c->Buffers[i].Mdl && !c->Maps[i] && !GpuIsDeferred(&c->Deferred,i,FALSE)))continue;
+            slots[count]=i;buffers[count]=c->Buffers+i;addresses[count]=buffers[count]->Address;count++;
+        }
+        if(g->Hardware && g->Hardware->Online)GpuUnmapBatch(g->Hardware,0,buffers,count);
+        for(ULONG n=0;n<count;n++) {
+            ULONG i=slots[n];GPU_BO *bo=buffers[n];
             if(c->Maps[i]) {
                 if(!attached && PsGetCurrentProcess()!=c->Owner){KeStackAttachProcess(c->Owner,&state);attached=TRUE;}
                 MmUnmapLockedPages(c->Maps[i],bo->Mdl);c->Maps[i]=NULL;
             }
-            if(bo->Mdl && g->Hardware && g->Hardware->Online)GpuUnmap(g->Hardware,0,bo);
-            FreeAddress(g,address,bo->Size);
-            GpuFree(bo);c->Deferred.Buffers[i]=FALSE;c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);
+            FreeAddress(g,addresses[n],bo->Size);GpuFree(bo);RtlClearBit(&c->BufferSlots,i);
+            if(GpuIsDeferred(&c->Deferred,i,FALSE)){GpuClearDeferred(&c->Deferred,i,FALSE);InterlockedDecrement(&g->DeferredPending);}
         }
     }
     if(attached)KeUnstackDetachProcess(&state);
-    for(ULONG i=0;i<GPU_MAX_BUFFERS;i++)if(c->Deferred.Imports[i]) {
-        A830_ALLOCATION *allocation=c->Imports[i];c->Imports[i]=NULL;c->Deferred.Imports[i]=FALSE;c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);
+}
+static VOID CollectClientDeferred(A830_BRIDGE *g,A830_CLIENT *c) {
+    if(!c->Deferred.Pending){UnqueueClientDeferred(c);return;}
+    GPU *hardware=g->Hardware;ULONGLONG completed=0;KeMemoryBarrier();
+    if(hardware && hardware->Memory.Cpu)completed=*(volatile ULONGLONG *)hardware->Memory.Cpu;
+    if(!GpuDeferredReady(&c->Deferred,(ULONG)InterlockedCompareExchange(&c->PendingRefs,0,0),hardware && hardware->Online,hardware && hardware->Memory.Cpu,completed))return;
+    CollectSparse(g,c);ReleaseClientBuffers(g,c,TRUE);
+    RTL_BITMAP imports;RtlInitializeBitMap(&imports,c->Deferred.Imports,GPU_MAX_BUFFERS);
+    for(ULONG at=0;at<GPU_MAX_BUFFERS;) {
+        ULONG i=RtlFindSetBits(&imports,1,at);if(i==MAXULONG || i<at)break;at=i+1;
+        A830_ALLOCATION *allocation=c->Imports[i];c->Imports[i]=NULL;RtlClearBit(&c->ImportSlots,i);GpuClearDeferred(&c->Deferred,i,TRUE);InterlockedDecrement(&g->DeferredPending);
         if(allocation)SharedRelease(allocation);
     }
-    if(!c->Deferred.Pending)c->Deferred.Fence=0;
+    if(!c->Deferred.Pending){c->Deferred.Fence=0;UnqueueClientDeferred(c);}
 }
 VOID A830BridgeCollectShared(VOID) {
     if(!InterlockedCompareExchange(&Bridge.DeferredPending,0,0))return;
     KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
-    for(PLIST_ENTRY e=Bridge.Clients.Flink;e!=&Bridge.Clients;e=e->Flink)
-        CollectClientDeferred(&Bridge,CONTAINING_RECORD(e,A830_CLIENT,Entry));
-    PLIST_ENTRY entry=Bridge.Shared.Flink;
-    while(entry!=&Bridge.Shared) {
-        A830_ALLOCATION *allocation=CONTAINING_RECORD(entry,A830_ALLOCATION,Entry);entry=entry->Flink;
-        if(!allocation->References)SharedRelease(allocation);
+    PLIST_ENTRY entry=Bridge.DeferredClients.Flink;
+    while(entry!=&Bridge.DeferredClients) {
+        A830_CLIENT *c=CONTAINING_RECORD(entry,A830_CLIENT,DeferredEntry);entry=entry->Flink;
+        CollectClientDeferred(&Bridge,c);
     }
+    CollectSharedPending();
     KeReleaseMutex(&Bridge.Lock,FALSE);
 }
 VOID A830SharedDestroy(A830_ALLOCATION *allocation) {
     KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
     SharedRelease(allocation);
+    CollectSharedPending();
     KeReleaseMutex(&Bridge.Lock,FALSE);
 }
 static VOID LoadPowerPolicy(GPU *gpu) {
@@ -281,24 +352,21 @@ static VOID Cleanup(A830_BRIDGE *g,A830_CLIENT *c) {
         BOOLEAN stopped=g->ClockStopped;
         PauseClock(g);GpuStop(g->Hardware);if(!stopped)ResumeClock(g);
     }
+    if(c->StatusMap) {
+        KAPC_STATE state;BOOLEAN attach=PsGetCurrentProcess()!=c->Owner;
+        if(attach)KeStackAttachProcess(c->Owner,&state);
+        MmUnmapLockedPages(c->StatusMap,c->StatusMdl);c->StatusMap=NULL;c->StatusMdl=NULL;
+        if(attach)KeUnstackDetachProcess(&state);
+    }
     CleanupSparse(g,c);
-    KAPC_STATE state;BOOLEAN attach=PsGetCurrentProcess()!=c->Owner;
-    if(attach)KeStackAttachProcess(c->Owner,&state);
-    for(ULONG i=0;i<RTL_NUMBER_OF(c->Buffers);i++) {
-        GPU_BO *bo=c->Buffers+i;
-        ULONGLONG address=bo->Address;
-        if(g->Hardware->Online)GpuUnmap(g->Hardware,0,bo);
-        if(c->Maps[i])MmUnmapLockedPages(c->Maps[i],bo->Mdl);
-        c->Maps[i]=NULL;
-        FreeAddress(g,address,bo->Size);
-        GpuFree(bo);
-        if(c->Deferred.Buffers[i]){c->Deferred.Buffers[i]=FALSE;c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);}
-    }
-    if(attach)KeUnstackDetachProcess(&state);
-    for(ULONG i=0;i<RTL_NUMBER_OF(c->Imports);i++) {
+    ReleaseClientBuffers(g,c,FALSE);
+    for(ULONG at=0;at<GPU_MAX_BUFFERS;) {
+        ULONG i=RtlFindSetBits(&c->ImportSlots,1,at);if(i==MAXULONG || i<at)break;at=i+1;
         if(c->Imports[i]){SharedRelease(c->Imports[i]);c->Imports[i]=NULL;}
-        if(c->Deferred.Imports[i]){c->Deferred.Imports[i]=FALSE;c->Deferred.Pending--;InterlockedDecrement(&g->DeferredPending);}
+        RtlClearBit(&c->ImportSlots,i);
+        if(GpuIsDeferred(&c->Deferred,i,TRUE)){GpuClearDeferred(&c->Deferred,i,TRUE);InterlockedDecrement(&g->DeferredPending);}
     }
+    CollectSharedPending();UnqueueClientDeferred(c);
     c->Deferred.Fence=0;
     ObDereferenceObject(c->Owner);c->Owner=NULL;
 }
@@ -323,22 +391,22 @@ static ULONGLONG Address(A830_BRIDGE *g,ULONGLONG size,ULONGLONG requested) {
     return GPU_CLIENT_VA_BASE+((ULONGLONG)index<<PAGE_SHIFT);
 }
 #include "sparse.inc"
-struct A830_PREPARED { A830_CLIENT *Client; ULONG Count; GPU_COMMAND Commands[GPU_MAX_COMMANDS]; };
+struct A830_PREPARED { A830_CLIENT *Client; ULONG Count; GPU_IB Commands[GPU_MAX_COMMANDS]; };
 NTSTATUS A830Prepare(PEPROCESS process,ULONGLONG lease,const GPU_SUBMIT *entries,ULONG count,A830_PREPARED **out) {
     if(!count || count>GPU_MAX_COMMANDS || KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
     A830_PREPARED *p=ExAllocateFromNPagedLookasideList(&Bridge.PreparedPool);if(!p)return STATUS_INSUFFICIENT_RESOURCES;
     NTSTATUS status=STATUS_INVALID_HANDLE;
     KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
-    for(PLIST_ENTRY e=Bridge.Clients.Flink;e!=&Bridge.Clients;e=e->Flink) {
-        A830_CLIENT *c=CONTAINING_RECORD(e,A830_CLIENT,Entry);
+    for(PSINGLE_LIST_ENTRY e=Bridge.LeaseBuckets[lease%RTL_NUMBER_OF(Bridge.LeaseBuckets)].Next;e;e=e->Next) {
+        A830_CLIENT *c=CONTAINING_RECORD(e,A830_CLIENT,LeaseEntry);
         if(c->Owner!=process || c->Lease!=lease || c->Draining)continue;
         status=STATUS_SUCCESS;
         for(ULONG i=0;i<count;i++) {
             const GPU_SUBMIT *v=entries+i;
-            if(!v->Handle || v->Handle>GPU_MAX_BUFFERS || v->Reserved || !v->Words || v->Words>0xfffff || (v->Offset&3) || c->Deferred.Buffers[v->Handle-1]) {status=STATUS_INVALID_PARAMETER;break;}
+            if(!v->Handle || v->Handle>GPU_MAX_BUFFERS || v->Reserved || !v->Words || v->Words>0xfffff || (v->Offset&3) || GpuIsDeferred(&c->Deferred,v->Handle-1,FALSE)) {status=STATUS_INVALID_PARAMETER;break;}
             GPU_BO *b=c->Buffers+v->Handle-1;
             if(!b->Mdl || !b->Address || v->Offset>b->Size || v->Words>(b->Size-v->Offset)/4){status=STATUS_INVALID_PARAMETER;break;}
-            p->Commands[i]=(GPU_COMMAND){b,v->Offset,v->Words};
+            p->Commands[i]=(GPU_IB){b->Address+v->Offset,v->Words};
         }
         if(NT_SUCCESS(status)){p->Client=c;p->Count=count;InterlockedIncrement(&c->PendingRefs);KeClearEvent(&c->Drained);}
         break;
@@ -348,8 +416,9 @@ NTSTATUS A830Prepare(PEPROCESS process,ULONGLONG lease,const GPU_SUBMIT *entries
     *out=p;return STATUS_SUCCESS;
 }
 NTSTATUS A830Issue(A830_PREPARED *p,PULONGLONG fence) {
-    NTSTATUS status=GpuSubmitContextBatch(Bridge.Hardware,p->Commands,p->Count,p->Client->Lease);
-    if(NT_SUCCESS(status)){*fence=Bridge.Hardware->Submitted;}
+    /* PendingRefs pins every BO and VA from validation until retirement. */
+    NTSTATUS status=GpuSubmitPreparedBatch(Bridge.Hardware,p->Commands,p->Count,0,p->Client->Lease);
+    if(NT_SUCCESS(status))*fence=Bridge.Hardware->Submitted;
     return status;
 }
 VOID A830ReleasePrepared(A830_PREPARED *p) {
@@ -395,16 +464,19 @@ NTSTATUS A830BridgeReset(VOID) {
         GpuStop(Bridge.Hardware);status=StartHardware(&Bridge);
         for(PLIST_ENTRY entry=Bridge.Clients.Flink;NT_SUCCESS(status) && entry!=&Bridge.Clients;entry=entry->Flink) {
             A830_CLIENT *c=CONTAINING_RECORD(entry,A830_CLIENT,Entry);
-            for(ULONG i=0;NT_SUCCESS(status) && i<RTL_NUMBER_OF(c->Buffers);i++) {
-                GPU_BO *b=c->Buffers+i;
-                if(b->Mdl)status=GpuMap(Bridge.Hardware,0,b,b->Address);
+            for(ULONG at=0;NT_SUCCESS(status) && at<GPU_MAX_BUFFERS;) {
+                ULONG slot=RtlFindSetBits(&c->BufferSlots,1,at);if(slot==MAXULONG || slot<at)break;at=slot+1;
+                GPU_BO *b=c->Buffers+slot;
+                if(b->Mdl)status=GpuMapRange(Bridge.Hardware,0,b->Address,b->Size,b,0,FALSE,FALSE);
             }
             if(NT_SUCCESS(status))status=ResetSparse(&Bridge,c);
         }
         for(PLIST_ENTRY entry=Bridge.Shared.Flink;NT_SUCCESS(status) && entry!=&Bridge.Shared;entry=entry->Flink) {
             GPU_BO *bo=&CONTAINING_RECORD(entry,A830_ALLOCATION,Entry)->Buffer;
-            status=GpuMap(Bridge.Hardware,0,bo,bo->Address);
+            status=GpuMapRange(Bridge.Hardware,0,bo->Address,bo->Size,bo,0,FALSE,FALSE);
         }
+        if(NT_SUCCESS(status))status=GpuFlushMappings(Bridge.Hardware,0);
+        if(!NT_SUCCESS(status))GpuStop(Bridge.Hardware);
         ResumeClock(&Bridge);
     }
     KeReleaseMutex(&Bridge.Lock,FALSE);KeReleaseMutex(&Bridge.VideoLock,FALSE);return status;
@@ -444,6 +516,31 @@ NTSTATUS A830BridgeTimestamp(PULONGLONG counter) {
     NTSTATUS status=hardware?GpuTimestamp(hardware,counter):STATUS_DEVICE_NOT_READY;
     ExReleaseRundownProtection(&Bridge.ClockAccess);return status;
 }
+static NTSTATUS AllocateClientBuffer(A830_BRIDGE *g,A830_CLIENT *c,ULONG size,BOOLEAN cached,GPU_ALLOCATION *allocation) {
+    ULONG i=RtlFindClearBitsAndSet(&c->BufferSlots,1,c->BufferHint);
+    if(i==MAXULONG)return STATUS_INSUFFICIENT_RESOURCES;
+    c->BufferHint=(i+1)%GPU_MAX_BUFFERS;
+    GPU_BO *bo=c->Buffers+i;
+    NTSTATUS status=cached?GpuAllocateCached(bo,size):GpuAllocate(bo,size);
+    if(!NT_SUCCESS(status))goto failed;
+    ULONGLONG address=Address(g,bo->Size,0);
+    if(!address){status=STATUS_INSUFFICIENT_RESOURCES;goto failed;}
+    status=GpuMap(g->Hardware,0,bo,address);
+    if(!NT_SUCCESS(status)){GpuStop(g->Hardware);goto failedAddress;}
+    KAPC_STATE state;BOOLEAN attach=PsGetCurrentProcess()!=c->Owner;
+    if(attach)KeStackAttachProcess(c->Owner,&state);
+    __try {c->Maps[i]=MmMapLockedPagesSpecifyCache(bo->Mdl,UserMode,bo->Cached?MmCached:MmWriteCombined,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute);}
+    __except(EXCEPTION_EXECUTE_HANDLER){status=GetExceptionCode();}
+    if(attach)KeUnstackDetachProcess(&state);
+    if(!c->Maps[i]) {
+        GpuUnmap(g->Hardware,0,bo);if(NT_SUCCESS(status))status=STATUS_INSUFFICIENT_RESOURCES;goto failedAddress;
+    }
+    *allocation=(GPU_ALLOCATION){i+1,bo->Size,bo->Address,(ULONGLONG)c->Maps[i]};return STATUS_SUCCESS;
+failedAddress:
+    FreeAddress(g,address,bo->Size);
+failed:
+    GpuFree(bo);RtlClearBit(&c->BufferSlots,i);return status;
+}
 static NTSTATUS Io(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,ULONG outLength) {
     PVOID in=request->AssociatedIrp.SystemBuffer,out=in;ULONG_PTR bytes=0;NTSTATUS status=STATUS_INVALID_PARAMETER;
     if((inLength || outLength) && !in)return STATUS_INVALID_PARAMETER;
@@ -456,18 +553,29 @@ static NTSTATUS Io(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG i
     if(code==GPU_IOCTL_SHARED_RETAIN && inLength==sizeof(GPU_SHARED_IMPORT) && outLength>=sizeof(ULONG)) {
         GPU_SHARED_IMPORT import=*(GPU_SHARED_IMPORT *)in;
         if(!import.Size || import.Address<GPU_SHARED_VA_BASE || import.Address>=GPU_VA_END || import.Size>GPU_VA_END-import.Address)return STATUS_INVALID_PARAMETER;
-        ULONG slot=0;while(slot<RTL_NUMBER_OF(c->Imports) && (c->Imports[slot] || c->Deferred.Imports[slot]))slot++;
-        if(slot==RTL_NUMBER_OF(c->Imports))return STATUS_INSUFFICIENT_RESOURCES;
-        for(PLIST_ENTRY e=g->Shared.Flink;e!=&g->Shared;e=e->Flink) {
-            A830_ALLOCATION *allocation=CONTAINING_RECORD(e,A830_ALLOCATION,Entry);
-            if(allocation->Buffer.Address==import.Address && import.Size<=allocation->Buffer.Size) {
-                allocation->References++;c->Imports[slot]=allocation;*(PULONG)out=0x80000000u|(slot+1);bytes=sizeof(ULONG);status=STATUS_SUCCESS;break;
-            }
+        A830_ALLOCATION *allocation=FindShared(import.Address);
+        if(allocation && import.Size<=allocation->Buffer.Size) {
+            ULONG slot=RtlFindClearBitsAndSet(&c->ImportSlots,1,c->ImportHint);
+            if(slot==MAXULONG)return STATUS_INSUFFICIENT_RESOURCES;
+            c->ImportHint=(slot+1)%GPU_MAX_BUFFERS;SharedRetain(allocation);c->Imports[slot]=allocation;
+            *(PULONG)out=0x80000000u|(slot+1);bytes=sizeof(ULONG);status=STATUS_SUCCESS;
         }
     } else if(code==GPU_IOCTL_SHARED_RELEASE && inLength==sizeof(ULONG) && !outLength) {
         ULONG slot=(*(PULONG)in&0x7fffffffu)-1;
-        if(slot>=RTL_NUMBER_OF(c->Imports) || !c->Imports[slot] || c->Deferred.Imports[slot])return STATUS_INVALID_HANDLE;
+        if(slot>=RTL_NUMBER_OF(c->Imports) || !c->Imports[slot] || GpuIsDeferred(&c->Deferred,slot,TRUE))return STATUS_INVALID_HANDLE;
         MarkDeferred(g,c,slot,TRUE);CollectClientDeferred(g,c);status=STATUS_SUCCESS;
+    } else if(code==GPU_IOCTL_STATUS_MAP && !inLength && outLength>=sizeof(ULONGLONG)) {
+        if(!g->Hardware->StatusBuffer.Mdl)return STATUS_DEVICE_NOT_READY;
+        if(!c->StatusMap) {
+            KAPC_STATE state;BOOLEAN attach=PsGetCurrentProcess()!=c->Owner;
+            if(attach)KeStackAttachProcess(c->Owner,&state);
+            __try {c->StatusMap=MmMapLockedPagesSpecifyCache(g->Hardware->StatusBuffer.Mdl,UserMode,MmCached,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute|MdlMappingNoWrite);}
+            __except(EXCEPTION_EXECUTE_HANDLER){status=GetExceptionCode();}
+            if(attach)KeUnstackDetachProcess(&state);
+            if(!c->StatusMap)return NT_SUCCESS(status)?STATUS_INSUFFICIENT_RESOURCES:status;
+            c->StatusMdl=g->Hardware->StatusBuffer.Mdl;
+        }
+        *(PULONGLONG)out=(ULONGLONG)c->StatusMap;bytes=sizeof(ULONGLONG);status=STATUS_SUCCESS;
     } else if(code==GPU_IOCTL_QUERY && outLength>=sizeof(GPU_INFO)) {
         const GPU_INFO info={GPU_UAPI_VERSION,0x44050001,g->Hardware->Fault};
         RtlCopyMemory(out,&info,sizeof(info));bytes=sizeof(info);status=STATUS_SUCCESS;
@@ -475,32 +583,17 @@ static NTSTATUS Io(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG i
         *(PULONGLONG)out=c->Lease;bytes=sizeof(ULONGLONG);status=STATUS_SUCCESS;
     } else if(!g->Hardware->Online)status=STATUS_DEVICE_NOT_READY;
     else if((code==GPU_IOCTL_ALLOC || code==GPU_IOCTL_ALLOC_CACHED) && inLength==sizeof(ULONG) && outLength>=sizeof(GPU_ALLOCATION)) {
-        ULONG size=*(PULONG)in;
-        status=STATUS_INSUFFICIENT_RESOURCES;
-        for(ULONG i=0;i<RTL_NUMBER_OF(c->Buffers);i++)if(!c->Buffers[i].Mdl) {
-            GPU_BO *bo=c->Buffers+i;
-            status=code==GPU_IOCTL_ALLOC_CACHED?GpuAllocateCached(bo,size):GpuAllocate(bo,size);
-            if(!NT_SUCCESS(status)){break;}
-            ULONGLONG address=Address(g,bo->Size,0);
-            if(!address){GpuFree(bo);status=STATUS_INSUFFICIENT_RESOURCES;break;}
-            status=GpuMap(g->Hardware,0,bo,address);
-            if(!NT_SUCCESS(status)){FreeAddress(g,address,bo->Size);GpuStop(g->Hardware);GpuFree(bo);break;}
-            KAPC_STATE state;BOOLEAN attach=PsGetCurrentProcess()!=c->Owner;
-            if(attach)KeStackAttachProcess(c->Owner,&state);
-            __try { c->Maps[i]=MmMapLockedPagesSpecifyCache(bo->Mdl,UserMode,bo->Cached?MmCached:MmWriteCombined,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute); }
-            __except(EXCEPTION_EXECUTE_HANDLER) { status=GetExceptionCode(); }
-            if(attach)KeUnstackDetachProcess(&state);
-            if(!c->Maps[i]){GpuUnmap(g->Hardware,0,bo);FreeAddress(g,address,bo->Size);GpuFree(bo);if(NT_SUCCESS(status))status=STATUS_INSUFFICIENT_RESOURCES;break;}
-            GPU_ALLOCATION allocation={i+1,bo->Size,bo->Address,(ULONGLONG)c->Maps[i]};
-            RtlCopyMemory(out,&allocation,sizeof(allocation));bytes=sizeof(allocation);break;
-        }
+        ULONG size=*(PULONG)in;GPU_ALLOCATION allocation;
+        status=AllocateClientBuffer(g,c,size,code==GPU_IOCTL_ALLOC_CACHED,&allocation);
+        if(NT_SUCCESS(status)){RtlCopyMemory(out,&allocation,sizeof(allocation));bytes=sizeof(allocation);}
     } else if(code==GPU_IOCTL_FENCE_READ && inLength==sizeof(ULONGLONG) && outLength>=sizeof(ULONGLONG)) {
         ULONGLONG address=*(PULONGLONG)in;
         if(address&7)return STATUS_INVALID_PARAMETER;
         status=STATUS_INVALID_ADDRESS;
-        for(ULONG i=0;i<RTL_NUMBER_OF(c->Buffers);i++) {
+        for(ULONG at=0;at<GPU_MAX_BUFFERS;) {
+            ULONG i=RtlFindSetBits(&c->BufferSlots,1,at);if(i==MAXULONG || i<at)break;at=i+1;
             GPU_BO *bo=c->Buffers+i;
-            if(!bo->Mdl || c->Deferred.Buffers[i] || address<bo->Address ||
+            if(!bo->Mdl || GpuIsDeferred(&c->Deferred,i,FALSE) || address<bo->Address ||
                address-bo->Address>bo->Size || sizeof(ULONGLONG)>bo->Size-(address-bo->Address))continue;
             if(bo->Cached)return STATUS_NOT_SUPPORTED;
             KeMemoryBarrier();*(PULONGLONG)out=*(volatile ULONGLONG *)(bo->Cpu+(SIZE_T)(address-bo->Address));
@@ -508,7 +601,7 @@ static NTSTATUS Io(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG i
         }
     } else if(code==GPU_IOCTL_FREE && inLength==sizeof(ULONG)) {
         ULONG id=*(PULONG)in;
-        if(id && id<=RTL_NUMBER_OF(c->Buffers) && c->Buffers[id-1].Mdl && !c->Deferred.Buffers[id-1]) {
+        if(id && id<=RTL_NUMBER_OF(c->Buffers) && c->Buffers[id-1].Mdl && !GpuIsDeferred(&c->Deferred,id-1,FALSE)) {
             MarkDeferred(g,c,id-1,FALSE);CollectClientDeferred(g,c);status=STATUS_SUCCESS;
         }
     }
@@ -548,14 +641,15 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
     } else if(c->Decoder && code==GPU_IOCTL_DECODE_SURFACE && data && inLength==sizeof(GPU_DECODE_SURFACE) && !outLength) {
         GPU_DECODE_SURFACE surface=*(GPU_DECODE_SURFACE *)data;
         status=STATUS_INVALID_ADDRESS;
-        for(ULONG i=0;i<GPU_MAX_BUFFERS;i++) {
+        for(ULONG at=0;at<GPU_MAX_BUFFERS;) {
+            ULONG i=RtlFindSetBits(&c->ImportSlots,1,at);if(i==MAXULONG || i<at)break;at=i+1;
             A830_ALLOCATION *shared=c->Imports[i];
-            if(!shared || c->Deferred.Imports[i] || shared->Buffer.Address!=surface.Address ||
+            if(!shared || GpuIsDeferred(&c->Deferred,i,TRUE) || shared->Buffer.Address!=surface.Address ||
                (shared->Resource.Format!=A830_FORMAT_NV12 && shared->Resource.Format!=A830_FORMAT_P010))continue;
             ULONG ref=0;
             while(ref<RTL_NUMBER_OF(c->DecodeShared) && c->DecodeShared[ref] && c->DecodeShared[ref]!=shared)ref++;
             if(ref==RTL_NUMBER_OF(c->DecodeShared)){status=STATUS_INSUFFICIENT_RESOURCES;goto surfaceDone;}
-            if(!c->DecodeShared[ref]){c->DecodeShared[ref]=shared;shared->References++;}
+            if(!c->DecodeShared[ref]){c->DecodeShared[ref]=shared;SharedRetain(shared);}
             status=GpuWait(Bridge.Hardware,Bridge.Hardware->Submitted,10000000);
             if(!NT_SUCCESS(status))goto surfaceDone;
             KeReleaseMutex(&Bridge.Lock,FALSE);status=IrisDecodeSurface(c->Decoder,&shared->Buffer,&surface);
@@ -564,9 +658,10 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
         for(PLIST_ENTRY e=Bridge.Clients.Flink;e!=&Bridge.Clients;e=e->Flink) {
             A830_CLIENT *owner=CONTAINING_RECORD(e,A830_CLIENT,Entry);
             if(owner->Owner!=c->Owner || owner->Draining)continue;
-            for(ULONG slot=0;slot<GPU_MAX_BUFFERS;slot++) {
+            for(ULONG at=0;at<GPU_MAX_BUFFERS;) {
+                ULONG slot=RtlFindSetBits(&owner->BufferSlots,1,at);if(slot==MAXULONG || slot<at)break;at=slot+1;
                 GPU_BO *bo=owner->Buffers+slot;
-                if(!bo->Mdl || owner->Deferred.Buffers[slot] || bo->Address!=surface.Address ||
+                if(!bo->Mdl || GpuIsDeferred(&owner->Deferred,slot,FALSE) || bo->Address!=surface.Address ||
                    surface.Offset>bo->Size || surface.ChromaOffset>bo->Size)continue;
                 ULONG ref=0;
                 while(ref<RTL_NUMBER_OF(c->DecodeSources) && c->DecodeSources[ref].Owner &&
@@ -606,15 +701,16 @@ surfaceDone:;
         GPU_VIDEO_INPUT input=*(GPU_VIDEO_INPUT *)data;
         if(input.Keyframe<=1 && (!input.Bitrate || input.Bitrate>=64000) && !Bridge.VideoInput) {
             status=STATUS_INVALID_HANDLE;
-            for(ULONG i=0;i<RTL_NUMBER_OF(c->Imports);i++) {
+            for(ULONG at=0;at<GPU_MAX_BUFFERS;) {
+                ULONG i=RtlFindSetBits(&c->ImportSlots,1,at);if(i==MAXULONG || i<at)break;at=i+1;
                 A830_ALLOCATION *allocation=c->Imports[i];
-                if(!allocation || c->Deferred.Imports[i] || allocation->Buffer.Address!=input.Address ||
+                if(!allocation || GpuIsDeferred(&c->Deferred,i,TRUE) || allocation->Buffer.Address!=input.Address ||
                    !allocation->Buffer.Contiguous || allocation->Resource.Format!=A830_FORMAT_NV12 ||
                    allocation->Resource.Width!=Bridge.VideoConfig.Width || allocation->Resource.Height!=Bridge.VideoConfig.Height ||
                    allocation->Resource.Pitch!=((Bridge.VideoConfig.Width+127)&~127u))continue;
                 GPU_VIDEO_OUTPUT *out=MmGetSystemAddressForMdlSafe(request->MdlAddress,NormalPagePriority|MdlMappingNoExecute);
                 if(!out){status=STATUS_INSUFFICIENT_RESOURCES;break;}
-                allocation->References++;Bridge.VideoInput=allocation;
+                SharedRetain(allocation);Bridge.VideoInput=allocation;
                 KeReleaseMutex(&Bridge.Lock,FALSE);
                 BOOLEAN keyframe=FALSE;ULONG bytes=0;
                 status=IrisEncode(Bridge.Video,&allocation->Buffer,input.Time,input.Keyframe!=0,input.Bitrate,
@@ -655,8 +751,12 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
                     if(!c->Owner){ExFreePoolWithTag(c,GPU_TAG);status=STATUS_INVALID_PARAMETER;}
                     else {
                         InitializeListHead(&c->Sparse);
+                        InitializeListHead(&c->ReleasedSparse);
+                        RtlInitializeBitMap(&c->BufferSlots,c->BufferBits,GPU_MAX_BUFFERS);
+                        RtlInitializeBitMap(&c->ImportSlots,c->ImportBits,GPU_MAX_BUFFERS);
                         ObReferenceObject(c->Owner);c->Lease=++Bridge.NextLease;KeInitializeEvent(&c->Drained,NotificationEvent,TRUE);KeInitializeSpinLock(&c->RefLock);
-                        InsertTailList(&Bridge.Clients,&c->Entry);stack->FileObject->FsContext=c;status=STATUS_SUCCESS;
+                        InsertTailList(&Bridge.Clients,&c->Entry);
+                        PushEntryList(&Bridge.LeaseBuckets[c->Lease%RTL_NUMBER_OF(Bridge.LeaseBuckets)],&c->LeaseEntry);stack->FileObject->FsContext=c;status=STATUS_SUCCESS;
                     }
                 }
             }
@@ -692,6 +792,9 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
                 A830CancelRenderedClient(Bridge.Adapter,c->Owner,c->Lease);
                 KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
                 DrainClient(c);if(Bridge.Hardware)Cleanup(&Bridge,c);
+                PSINGLE_LIST_ENTRY link=&Bridge.LeaseBuckets[c->Lease%RTL_NUMBER_OF(Bridge.LeaseBuckets)];
+                while(link->Next && link->Next!=&c->LeaseEntry)link=link->Next;
+                if(link->Next)link->Next=c->LeaseEntry.Next;
                 RemoveEntryList(&c->Entry);ExFreePoolWithTag(c,GPU_TAG);stack->FileObject->FsContext=NULL;
             }
             status=STATUS_SUCCESS;break;
@@ -705,8 +808,11 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
                     !request->AssociatedIrp.SystemBuffer)status=STATUS_INVALID_PARAMETER;
                 else {
                     ULONG rotation=(ULONG)ReadAcquire(&Bridge.Adapter->DisplayRotation);
-                    *(PULONG)request->AssociatedIrp.SystemBuffer=rotation?rotation:1;
-                    request->IoStatus.Information=sizeof(ULONG);status=STATUS_SUCCESS;
+                    if(rotation<1 || rotation>4)status=STATUS_DEVICE_NOT_READY;
+                    else {
+                        *(PULONG)request->AssociatedIrp.SystemBuffer=rotation;
+                        request->IoStatus.Information=sizeof(ULONG);status=STATUS_SUCCESS;
+                    }
                 }
             } else if(!Bridge.Adapter || !c || c==(PVOID)(ULONG_PTR)1 || !c->Owner || IoGetRequestorProcess(request)!=c->Owner)
                 status=STATUS_DEVICE_NOT_READY;
@@ -769,6 +875,8 @@ NTSTATUS A830BridgeInitialize(PDRIVER_OBJECT object) {
     KeInitializeMutex(&Bridge.VideoLock,0);
     InitializeListHead(&Bridge.Clients);
     InitializeListHead(&Bridge.Shared);
+    InitializeListHead(&Bridge.DeferredClients);
+    InitializeListHead(&Bridge.ReleasedShared);
     ExInitializeRundownProtection(&Bridge.ClockAccess);
     KeInitializeEvent(&Bridge.GovernorStop,NotificationEvent,FALSE);
     UNICODE_STRING name,link,sddl;

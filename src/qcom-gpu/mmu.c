@@ -10,7 +10,8 @@ static NTSTATUS Allocate(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache) {
     bo->Cpu=MmMapLockedPagesSpecifyCache(bo->Mdl,KernelMode,cache,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute);
     if(!bo->Cpu){MmFreePagesFromMdl(bo->Mdl);ExFreePool(bo->Mdl);bo->Mdl=NULL;return STATUS_INSUFFICIENT_RESOURCES;}
     bo->Size=size;bo->Physical=(ULONGLONG)MmGetMdlPfnArray(bo->Mdl)[0]<<12;
-    RtlZeroMemory(bo->Cpu,size);KeMemoryBarrier();
+    /* MmAllocatePagesForMdlEx zeroes pages without MM_DONT_ZERO_ALLOCATION. */
+    KeMemoryBarrier();
     bo->Cached=cache==MmCached;
     if(bo->Cached)KeFlushIoBuffers(bo->Mdl,TRUE,TRUE);
     return STATUS_SUCCESS;
@@ -41,7 +42,7 @@ VOID GpuFree(GPU_BO *bo) {
 static NTSTATUS Tables(GPU_VM *vm) {
     if(vm->Tables.Mdl)return STATUS_SUCCESS;
     NTSTATUS status=GpuAllocateContiguous(&vm->Tables,GPU_TABLE_BYTES,MmCached,0xFFFFFFFF,0);
-    if(NT_SUCCESS(status))vm->Used=1;
+    if(NT_SUCCESS(status)){vm->Used=1;vm->RootGeneration++;}
     return status;
 }
 static NTSTATUS Flush(GPU *g,ULONG vm) {
@@ -92,9 +93,7 @@ static NTSTATUS MapLocked(GPU *g,ULONG vm,GPU_BO *bo,ULONGLONG address) {
     if(NT_SUCCESS(status))bo->Address=address;
     return status;
 }
-static VOID UnmapLocked(GPU *g,ULONG vm,GPU_BO *bo) {
-    if(!bo->Address)return;
-    if(vm>1 || !g->Vm[vm].Tables.Mdl || !g->Vm[vm].Tables.Cpu || !g->Registers){bo->Address=0;return;}
+static VOID ClearMappingLocked(GPU *g,ULONG vm,GPU_BO *bo) {
     for(ULONG i=0;i<bo->Size/4096;) {
         ULONGLONG current=bo->Address+((ULONGLONG)i<<12);
         ULONG count=min(bo->Size/4096-i,512u-(ULONG)((current>>12)&511));
@@ -102,8 +101,6 @@ static VOID UnmapLocked(GPU *g,ULONG vm,GPU_BO *bo) {
         if(p)for(ULONG j=0;j<count;j++)p[j]=0;
         i+=count;
     }
-    NTSTATUS status=Flush(g,vm);bo->Address=0;
-    if(!NT_SUCCESS(status)){g->Fault=(ULONG)status;GpuStop(g);}
 }
 static NTSTATUS MmuStartLocked(GPU *g) {
     PUCHAR m=g->Registers+0xA0000;
@@ -171,9 +168,24 @@ NTSTATUS GpuMap(GPU *g,ULONG vm,GPU_BO *bo,ULONGLONG address) {
     KeReleaseMutex(&g->MappingLock,FALSE);return status;
 }
 VOID GpuUnmap(GPU *g,ULONG vm,GPU_BO *bo) {
+    GpuUnmapBatch(g,vm,&bo,1);
+}
+VOID GpuUnmapBatch(GPU *g,ULONG vm,GPU_BO *const *buffers,ULONG count) {
+    if(!buffers || !count)return;
     if(KeGetCurrentIrql()>APC_LEVEL)return;
     KeWaitForSingleObject(&g->MappingLock,Executive,KernelMode,FALSE,NULL);
-    UnmapLocked(g,vm,bo);KeReleaseMutex(&g->MappingLock,FALSE);
+    BOOLEAN available=vm<RTL_NUMBER_OF(g->Vm) && g->Vm[vm].Tables.Mdl && g->Vm[vm].Tables.Cpu && g->Registers;
+    BOOLEAN changed=FALSE;
+    for(ULONG i=0;i<count;i++)if(buffers[i] && buffers[i]->Address) {
+        if(available){ClearMappingLocked(g,vm,buffers[i]);changed=TRUE;}
+    }
+    if(changed) {
+        NTSTATUS status=Flush(g,vm);
+        if(!NT_SUCCESS(status)){GpuSetFault(g,(ULONG)status);GpuStop(g);}
+    }
+    /* Physical pages and VAs may be recycled only after the flush or quiesced stop. */
+    for(ULONG i=0;i<count;i++)if(buffers[i])buffers[i]->Address=0;
+    KeReleaseMutex(&g->MappingLock,FALSE);
 }
 NTSTATUS GpuMmuStart(GPU *g) {
     if(KeGetCurrentIrql()>APC_LEVEL)return STATUS_INVALID_DEVICE_STATE;

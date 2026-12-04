@@ -24,7 +24,6 @@ BOOLEAN SmDeviceNotification(ULONG notification,PVOID data) {
         PPEP_PREPARE_DEVICE prepare=data;
         core=FindCore(prepare->DeviceId);
         prepare->DeviceAccepted=(core>=0);
-        /* Recognition of the notification is separate from ownership. */
         return TRUE;
     }
     case PEP_DPM_REGISTER_DEVICE: {
@@ -52,15 +51,11 @@ BOOLEAN SmDeviceNotification(ULONG notification,PVOID data) {
         if(!CoreHandle(power->DeviceHandle))return FALSE;
         power->Complete=TRUE;return TRUE;
     }
-    case PEP_DPM_DEVICE_STARTED:return TRUE;
     case PEP_DPM_NOTIFY_COMPONENT_IDLE_STATE: {
         PPEP_NOTIFY_COMPONENT_IDLE_STATE state=data;
         if(state->IdleState!=0)return FALSE;
         state->Completed=TRUE;return TRUE;
     }
-    case PEP_DPM_SYSTEM_LATENCY_UPDATE:
-        /* The OS owns idle-state selection; acknowledge this legacy notice. */
-        return TRUE;
     case PEP_DPM_WORK: {
         PPEP_WORK work=data;
         work->WorkInformation=NULL;work->NeedWork=FALSE;
@@ -71,6 +66,8 @@ BOOLEAN SmDeviceNotification(ULONG notification,PVOID data) {
         request->Status=STATUS_NOT_SUPPORTED;request->BytesReturned=0;
         return TRUE;
     }
+    case PEP_DPM_DEVICE_STARTED:
+    case PEP_DPM_SYSTEM_LATENCY_UPDATE:
     case PEP_DPM_POWER_CONTROL_COMPLETE:return TRUE;
     default:return FALSE;
     }
@@ -78,14 +75,12 @@ BOOLEAN SmDeviceNotification(ULONG notification,PVOID data) {
 
 BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) {
     SM_CORE *core=CoreHandle(handle);ULONG domain,index,i;
-    /* Platform queries are not addressed to an individual processor. */
     if(notification==PEP_NOTIFY_PPM_QUERY_PLATFORM_STATES) {
         if(!data)return FALSE;
         ((PPEP_PPM_QUERY_PLATFORM_STATES)data)->PlatformStateCount=0;
         return TRUE;
     }
     if(notification==PEP_NOTIFY_PPM_PERF_CHECK_COMPLETE) {
-        if(KeQueryInterruptTime()-Sm.LastSample>=DVFS_SAMPLE_100NS)SmWake();
         return TRUE;
     }
     if(notification==PEP_NOTIFY_PPM_QUERY_DOMAIN_INFO) {
@@ -118,7 +113,7 @@ BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) 
         for(i=0;i<2;i++) {
             counters->Counters[i].Type=PROCESSOR_FEEDBACK_TYPE_INSTANTANEOUS;
             counters->Counters[i].Counter=i;
-            counters->Counters[i].NominalRate=i?Sm.NominalKhz[domain]:(Sm.NominalKhz[domain]+500)/1000;
+            counters->Counters[i].NominalRate=i?SmFrequencyKhz[domain][SM_LEVEL_COUNT-1]:(SmFrequencyKhz[domain][SM_LEVEL_COUNT-1]+500)/1000;
         }
         return TRUE;
     }
@@ -127,15 +122,13 @@ BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) 
         LONG applied=InterlockedCompareExchange(&Sm.Applied[domain],0,0);
         if(read->CounterIndex>=2 || applied<0 || applied>=SM_LEVEL_COUNT)return FALSE;
         ULONG khz=SmFrequencyKhz[domain][applied];
-        /* Read the firmware-acknowledged operating point from any processor.
-         * No PMU programming, affinity changes, stalls or hardware polling. */
         read->InstantaneousValue=read->CounterIndex?khz:(khz+500)/1000;
         return TRUE;
     }
     case PEP_NOTIFY_PPM_QUERY_PERF_CAPABILITIES: {
         PPEP_PPM_QUERY_PERF_CAPABILITIES capabilities=data;
         capabilities->HighestPerformance=SmFrequencyKhz[domain][SM_LEVEL_COUNT-1];
-        capabilities->NominalPerformance=Sm.NominalKhz[domain];
+        capabilities->NominalPerformance=capabilities->HighestPerformance;
         capabilities->LowestNonlinearPerformance=SmFrequencyKhz[domain][0];
         capabilities->LowestPerformance=capabilities->LowestNonlinearPerformance;
         capabilities->DomainId=domain;capabilities->DomainMembers=domain?2:6;
@@ -156,7 +149,7 @@ BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) 
         PPEP_PPM_PERF_CONSTRAINTS constraints=data;
         constraints->GuaranteedPerformanceLimit=min(Sm.NominalKhz[domain],SmFrequencyKhz[domain][SmEffectiveCeiling(domain)]);
         constraints->LimitReasons=Sm.Fault?PERFORMANCE_LIMIT_POWER:
-            (Sm.CoolingBand[domain] || Sm.SweetBand[domain] || Sm.TemperatureAverage[domain]==MINLONG)?PERFORMANCE_LIMIT_THERMAL:0;
+            (Sm.ThermalLimit[domain]<SM_LEVEL_COUNT-1 || Sm.TemperatureAverage[domain]==MINLONG)?PERFORMANCE_LIMIT_THERMAL:0;
         return TRUE;
     }
     case PEP_NOTIFY_PPM_PERF_SET: {
@@ -200,8 +193,6 @@ BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) 
         return TRUE;
     }
     case PEP_NOTIFY_PPM_IDLE_COMPLETE:
-        /* Context is retained: acknowledge completion without a restore step.
-         * fxppm treats rejection of this required notification as bugcheck 143. */
         return TRUE;
     case PEP_NOTIFY_PPM_IDLE_PRE_EXECUTE:
     case PEP_NOTIFY_PPM_IDLE_EXECUTE: {
@@ -211,8 +202,6 @@ BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) 
         state->Status=STATUS_SUCCESS;
         if(notification==PEP_NOTIFY_PPM_IDLE_PRE_EXECUTE)return TRUE;
         __dsb(_ARM64_BARRIER_SY);
-        /* SM8750 DT retention state 4 keeps CPU context, caches and timers.
-         * Firmware rejection permanently falls back to WFI for this boot. */
         if(!state->ProcessorState || !Sm.Retention)__wfi();
         else if(SmPsci(SM_CPU_SUSPEND,4)<0){InterlockedExchange(&Sm.Retention,0);__wfi();}
         return TRUE;

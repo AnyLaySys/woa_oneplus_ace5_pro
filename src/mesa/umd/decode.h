@@ -110,7 +110,7 @@ static HRESULT APIENTRY ViewCreate(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVI
 static void APIENTRY ViewDestroy(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEODECODEROUTPUTVIEW h){object<Output>(h)->~Output();}
 void Clear(Device *d,void *handle,const FLOAT *color,const D3D10_DDI_RECT *rects,UINT count){
  auto *view=(Output *)handle;if(!view || !view->resource)return;Resource *r=view->resource;
- bool ten=r->format==DXGI_FORMAT_P010;UINT bytes=ten?2:1;uint16_t value[3];
+ bool ten=r->format==DXGI_FORMAT_P010;uint16_t value[3];
  // Video view colors are unsigned integers, including NV12 and P010 (ClearView DDI).
  for(UINT i=0;i<3;i++)value[i]=(uint16_t)(color[i]>0?std::min(color[i],ten?65535.0f:255.0f):0);
  try{for(UINT i=0;i<(count?count:1);i++){
@@ -118,12 +118,8 @@ void Clear(Device *d,void *handle,const FLOAT *color,const D3D10_DDI_RECT *rects
   LONG left=std::max(0L,rect.left),top=std::max(0L,rect.top),right=std::min((LONG)r->width,rect.right),bottom=std::min((LONG)r->height,rect.bottom);
   if(right<=left || bottom<=top)continue;
   if((left|top|right|bottom)&1){error(d,E_INVALIDARG);return;}
-  UINT width=(UINT)(right-left),height=(UINT)(bottom-top),luma=width*height;
-  std::vector<uint16_t> data((size_t)width*height*3/2*bytes/2);
-  if(ten){std::fill_n(data.data(),luma,value[0]);for(UINT j=0;j<luma/2;j+=2){data[luma+j]=value[1];data[luma+j+1]=value[2];}}
-  else {auto *p=(uint8_t *)data.data();memset(p,value[0],luma);for(UINT j=0;j<luma/2;j+=2){p[luma+j]=(uint8_t)value[1];p[luma+j+1]=(uint8_t)value[2];}}
   D3D10_DDI_BOX box={left,top,0,right,bottom,1};
-  ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE{d},D3D10DDI_HRESOURCE{r},view->sub,&box,data.data(),width*bytes,0);
+  image_upload(d,r,view->sub,&box,nullptr,0,0,value);
   if(FAILED(d->failure))return;
  }}catch(const std::bad_alloc &){error(d,E_OUTOFMEMORY);}
 }

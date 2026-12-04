@@ -35,8 +35,7 @@ static NTSTATUS Execute(CAM *c,const ULONG *words,ULONG count,ULONG done) {
         if(KeQueryInterruptTime()>=deadline)break;
         CamDelay(50);
     }
-    c->Diag.Step=201;c->Diag.Region=c->Sensor==2?CamCci1:CamCci;c->Diag.Offset=0xc0c;
-    c->Diag.Observed=c->Info.CciIrq;c->Diag.Mask=done;c->Diag.Expected=done;c->Diag.Count=count;
+
     Recover(c);return STATUS_IO_TIMEOUT;
 }
 

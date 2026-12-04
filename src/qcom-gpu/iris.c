@@ -156,9 +156,14 @@ static NTSTATUS Firmware(IRIS *v) {
     }
 done:if(memory)MmUnmapIoSpace(memory,IRIS_FIRMWARE_BYTES);if(!v->ScmPending)GpuFree(metadata);if(data)ExFreePoolWithTag(data,GPU_TAG);return status;
 }
+static VOID Header(IRIS *v,IRIS_HEADER *header,ULONG session) {
+    header->Size=sizeof(*header);header->Session=session;header->Id=++v->Core->HeaderId;
+    RtlZeroMemory(header->Reserved,sizeof(header->Reserved));header->Count=0;
+}
 static ULONG Packet(IRIS *v,IRIS_HEADER *header,ULONG type,ULONG flags,ULONG payload,ULONG port,const VOID *data,ULONG bytes) {
     IRIS_PACKET *p=(IRIS_PACKET *)((PUCHAR)header+header->Size);
     p->Size=sizeof(*p)+bytes;p->Type=type;p->Flags=flags;p->Payload=payload;p->Port=port;p->Id=++v->Core->PacketId;
+    p->Reserved[0]=p->Reserved[1]=0;
     if(bytes)RtlCopyMemory(p+1,data,bytes);
     header->Size+=p->Size;header->Count++;return p->Id;
 }
@@ -174,9 +179,9 @@ static NTSTATUS WriteCommand(IRIS *v,IRIS_HEADER *header) {
     return STATUS_SUCCESS;
 }
 static NTSTATUS Send(IRIS *v,ULONG type,ULONG flags,ULONG payload,ULONG session,ULONG port,const VOID *data,ULONG bytes,PULONG id) {
-    ULONG packet[256]={0};
+    ULONG packet[256];
     if((bytes&3) || bytes>sizeof(packet)-sizeof(IRIS_HEADER)-sizeof(IRIS_PACKET))return STATUS_INVALID_BUFFER_SIZE;
-    IRIS_HEADER *header=(IRIS_HEADER *)packet;header->Size=sizeof(*header);header->Session=session;header->Id=++v->Core->HeaderId;
+    IRIS_HEADER *header=(IRIS_HEADER *)packet;Header(v,header,session);
     ULONG next=Packet(v,header,type,flags,payload,port,data,bytes);if(id)*id=next;
     return WriteCommand(v,header);
 }
@@ -277,8 +282,8 @@ static NTSTATUS Response(IRIS *v,ULONG id) {
     return STATUS_IO_TIMEOUT;
 }
 static NTSTATUS SystemInit(IRIS *v) {
-    ULONG data[80]={0},values[]={1,8,32,16,0,1,1,1};
-    IRIS_HEADER *header=(IRIS_HEADER *)data;header->Size=sizeof(*header);header->Id=++v->Core->HeaderId;
+    ULONG data[80],values[]={1,8,32,16,0,1,1,1};
+    IRIS_HEADER *header=(IRIS_HEADER *)data;Header(v,header,0);
     ULONG id=Packet(v,header,0x01000001,7,1,0,values,4);
     for(ULONG i=1;i<RTL_NUMBER_OF(values);i++)Packet(v,header,0x03000002+i,0,1,0,values+i,4);
     NTSTATUS status=WriteCommand(v,header);return NT_SUCCESS(status)?Response(v,id):status;
@@ -332,24 +337,43 @@ NTSTATUS IrisStart(IRIS *v,const GPU_VIDEO_CONFIG *config) {
     if(NT_SUCCESS(status))status=GpuAllocateContiguous(&v->Arp,204800,MmNonCached,0xdfffffff,0);
     if(NT_SUCCESS(status))status=Buffer(v,9,0,&v->Arp,0,0,0);
     if(!NT_SUCCESS(status)){v->Error=status;return status;}
-    ULONG data[256]={0},stride=Align(width,128),scanline=Align(height,64);
-    IRIS_HEADER *header=(IRIS_HEADER *)data;header->Size=sizeof(*header);header->Session=session;header->Id=++v->Core->HeaderId;
+    ULONG data[256],stride=Align(width,128),scanline=Align(height,64);
+    IRIS_HEADER *header=(IRIS_HEADER *)data;Header(v,header,session);
     ULONG inputValues[][3]={{0x03000101,9,1},{0x03000178,10,(width<<16)|height},{0x03000155,10,0x35010101}};
     for(ULONG i=0;i<RTL_NUMBER_OF(inputValues);i++)Packet(v,header,inputValues[i][0],0,inputValues[i][1],2,inputValues[i]+2,4);
     ULONG lines[]={stride<<16|scanline,stride<<16|(scanline/2)},crop[]={0,0};
     Packet(v,header,0x03000104,0,13,2,lines,sizeof(lines));Packet(v,header,0x03000105,0,13,2,crop,sizeof(crop));
+    /* Initialise RAW-port rate controls before starting that port. Firmware
+       must not start with its default bitrate/peak and GOP values. */
+    ULONG gop=config->Gop?config->Gop:rate*2;
+    Packet(v,header,0x0300013b,0,1,2,&bitrate,4);
+    Packet(v,header,0x0300017c,0,1,2,&bitrate,4);
+    Packet(v,header,0x03000146,0,1,2,&gop,4);
     status=WriteCommand(v,header);
     if(NT_SUCCESS(status)){status=Command(v,0x01000005,2);if(NT_SUCCESS(status))v->Started=2;}
     if(!NT_SUCCESS(status)){v->Error=status;return status;}
-    RtlZeroMemory(data,sizeof(data));header->Size=sizeof(*header);header->Session=session;header->Id=++v->Core->HeaderId;
+    Header(v,header,session);
     ULONG values[][3]={
         {0x03000103,10,(Align(width,16)<<16)|Align(height,16)},
         {0x03000107,9,config->Profile},{0x03000108,9,config->Level},
         {0x0300010c,8,rate<<16},{0x03000121,1,config->Profile>=2},{0x03000123,1,4},
-        {0x0300012a,9,1},{0x03000134,1,0},{0x03000139,1,1},{0x0300013b,1,bitrate},
-        {0x03000146,1,config->Gop?config->Gop:rate*2},{0x03000147,1,0},{0x03000148,9,2},{0x03000149,9,4}
+        {0x0300012a,9,1},{0x03000134,1,0},{0x03000139,1,1},
+        {0x03000147,1,0},{0x03000148,9,2},{0x03000149,9,4}
     };
     for(ULONG i=0;i<RTL_NUMBER_OF(values);i++)Packet(v,header,values[i][0],0,values[i][1],1,values[i]+2,4);
+    /* High-bitrate capture must retain fine detail. Without an explicit bound,
+       firmware can raise the slice QP to 51 despite a generous rate budget.
+       Keep low-bitrate clients unrestricted; enable the I/P/B QP cap only when
+       the request provides at least 0.1 bit per pixel per frame. */
+    if((ULONGLONG)bitrate*10>=(ULONGLONG)width*height*rate) {
+        ULONG maximumQp=0x07202020; /* I/P/B <= 32, all three enable bits set. */
+        Packet(v,header,0x03000130,0,10,1,&maximumQp,sizeof(maximumQp));
+    }
+    /* Gen2 bitrate and GOP controls belong to the raw input port, even though
+       they describe the compressed output. The bitstream port ignores them. */
+    Packet(v,header,0x0300013b,0,1,2,&bitrate,4);
+    Packet(v,header,0x0300017c,0,1,2,&bitrate,4);
+    Packet(v,header,0x03000146,0,1,2,&gop,4);
     ULONG stage=2,pipes=4;
     Packet(v,header,0x0300010a,0,1,0,&stage,4);Packet(v,header,0x0300010b,0,1,0,&pipes,4);
     crop[1]=(Align(width,16)-width)<<16|(Align(height,16)-height);
@@ -378,7 +402,9 @@ NTSTATUS IrisEncode(IRIS *v,GPU_BO *input,ULONGLONG time,BOOLEAN key,ULONG bitra
     v->InputAddress=input->Physical;v->InputDone=FALSE;v->Picture=0;*bytes=0;*keyframe=FALSE;
     NTSTATUS status=key?Property(v,0x03000145,9,1,2):STATUS_SUCCESS;
     if(NT_SUCCESS(status) && bitrate && bitrate!=v->Bitrate) {
-        status=Property(v,0x0300013b,1,1,bitrate);if(NT_SUCCESS(status))v->Bitrate=bitrate;
+        status=Property(v,0x0300013b,1,2,bitrate);
+        if(NT_SUCCESS(status))status=Property(v,0x0300017c,1,2,bitrate);
+        if(NT_SUCCESS(status))v->Bitrate=bitrate;
     }
     if(input->Cached)KeFlushIoBuffers(input->Mdl,FALSE,TRUE);
     if(NT_SUCCESS(status))status=Buffer(v,2,0,input,2,size,time);

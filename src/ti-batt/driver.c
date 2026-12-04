@@ -16,6 +16,8 @@ static DRIVER_DISPATCH BatSystemControl;
 static WMI_QUERY_REGINFO_CALLBACK BatWmiInfo;
 static WMI_QUERY_DATABLOCK_CALLBACK BatWmiData;
 static UNICODE_STRING DriverPath;
+static const ULONGLONG Hardware[]={BAT_TLMM_PHYS,BAT_SE_PHYS,BAT_CLOCK_PHYS};
+static const ULONG HardwareSize[]={BAT_TLMM_SIZE,BAT_SE_SIZE,BAT_CLOCK_SIZE};
 
 VOID
 BatSnapshotGet (
@@ -97,7 +99,6 @@ BatAddDevice (
 
     Dev->Lower = IoAttachDeviceToDeviceStack (DeviceObject, PhysicalDeviceObject);
     if (Dev->Lower == NULL) {
-
         IoDeleteDevice (DeviceObject);
         return STATUS_DEVICE_REMOVED;
     }
@@ -107,7 +108,7 @@ BatAddDevice (
 
     Status=BatMiniportInit(Dev);
     if(!NT_SUCCESS(Status)){
-        BatHardwareStop(Dev);IoDetachDevice(Dev->Lower);IoDeleteDevice(DeviceObject);return Status;
+        IoDetachDevice(Dev->Lower);IoDeleteDevice(DeviceObject);return Status;
     }
     Dev->Wmi.QueryWmiRegInfo=BatWmiInfo;
     Dev->Wmi.QueryWmiDataBlock=BatWmiData;
@@ -121,23 +122,13 @@ BatHardwareInit (
     _In_ PBAT_DEVICE Dev
     )
 {
-    PHYSICAL_ADDRESS Phys;
-    NTSTATUS Status;
-
-    if (Dev->Tlmm == NULL) {
-        Phys=Dev->Registers;
-        if(Phys.QuadPart!=BAT_TLMM_PHYS)return STATUS_DEVICE_CONFIGURATION_ERROR;
-        Dev->Tlmm = (PUCHAR)MmMapIoSpaceEx (Phys, BAT_TLMM_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
-        if (Dev->Tlmm == NULL) {
-            return STATUS_INSUFFICIENT_RESOURCES;
-        }
+    PUCHAR *regions[]={&Dev->Tlmm,&Dev->Se,&Dev->Clock};
+    for(ULONG i=0;i<RTL_NUMBER_OF(Hardware);i++) {
+        PHYSICAL_ADDRESS phys;phys.QuadPart=Hardware[i];
+        *regions[i]=MmMapIoSpaceEx(phys,HardwareSize[i],(i==2?PAGE_READONLY:PAGE_READWRITE)|PAGE_NOCACHE);
+        if(!*regions[i])return STATUS_INSUFFICIENT_RESOURCES;
     }
-
-    Status = BatI2cInit (Dev);
-    Dev->I2cReady = NT_SUCCESS (Status);
-    (VOID)BatGaugeSample (Dev);
-
-    return Status;
+    return BatI2cInit(Dev);
 }
 
 NTSTATUS
@@ -149,18 +140,18 @@ BatHardwareStart (
     HANDLE Thread = NULL;
     NTSTATUS Status;
 
+    KeClearEvent (&Dev->StopEvent);
+    InterlockedExchange (&Dev->Stopping, 0);
     Status = BatHardwareInit (Dev);
     if (!NT_SUCCESS (Status)) {
         return Status;
     }
 
-    KeClearEvent (&Dev->StopEvent);
-    InterlockedExchange (&Dev->Stopping, 0);
+    (VOID)BatGaugeSample(Dev);
+    if(!Dev->I2cReady)return STATUS_IO_DEVICE_ERROR;
     InitializeObjectAttributes (&Attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
     Status = PsCreateSystemThread (&Thread, THREAD_ALL_ACCESS, &Attributes, NULL, NULL, BatPollThread, Dev);
     if (!NT_SUCCESS (Status)) {
-
-        BatHardwareStop (Dev);
         return Status;
     }
 
@@ -174,21 +165,22 @@ BatHardwareStop (
     _In_ PBAT_DEVICE Dev
     )
 {
+    InterlockedExchange (&Dev->Stopping, 1);
+    KeSetEvent (&Dev->StopEvent, IO_NO_INCREMENT, FALSE);
     if (Dev->Thread != NULL) {
-        InterlockedExchange (&Dev->Stopping, 1);
-        KeSetEvent (&Dev->StopEvent, IO_NO_INCREMENT, FALSE);
         (VOID)ZwWaitForSingleObject (Dev->Thread, FALSE, NULL);
         ZwClose (Dev->Thread);
         Dev->Thread = NULL;
     }
+    BatI2cStop(Dev);
     KIRQL Irql;
     KeAcquireSpinLock (&Dev->Lock, &Irql);
     Dev->Now.Valid = FALSE;
     Dev->Source.Valid = 0;
     KeReleaseSpinLock (&Dev->Lock, Irql);
-    if (Dev->Tlmm != NULL) {
-        MmUnmapIoSpace (Dev->Tlmm, BAT_TLMM_SIZE);
-        Dev->Tlmm = NULL;
+    PUCHAR *regions[]={&Dev->Tlmm,&Dev->Se,&Dev->Clock};
+    for(ULONG i=0;i<RTL_NUMBER_OF(Hardware);i++) {
+        if(*regions[i]){MmUnmapIoSpace(*regions[i],HardwareSize[i]);*regions[i]=NULL;}
     }
 }
 
@@ -241,12 +233,11 @@ BatDeviceControl (
     ULONG Code = Stack->Parameters.DeviceIoControl.IoControlCode;
     NTSTATUS Status = STATUS_NOT_SUPPORTED;
 
-    if (Stack->MajorFunction == IRP_MJ_DEVICE_CONTROL && (Code >> 16) == FILE_DEVICE_BATTERY) {
+    if ((Code >> 16) == FILE_DEVICE_BATTERY) {
         if (Dev->ClassData != NULL) {
             Status = BatteryClassIoctl (Dev->ClassData, Irp);
         }
         if (Status != STATUS_NOT_SUPPORTED) {
-
             return Status;
         }
         return BatComplete (Irp, STATUS_INVALID_DEVICE_REQUEST);
@@ -337,17 +328,23 @@ BatPnp (
     switch (Stack->MinorFunction) {
     case IRP_MN_START_DEVICE: {
         PCM_RESOURCE_LIST resources=Stack->Parameters.StartDevice.AllocatedResourcesTranslated;
-        ULONG count=0;if(!resources)return BatComplete(Irp,STATUS_DEVICE_CONFIGURATION_ERROR);
+        ULONG mask=0;if(!resources)return BatComplete(Irp,STATUS_DEVICE_CONFIGURATION_ERROR);
         for(ULONG i=0;i<resources->Count;i++) {
             PCM_PARTIAL_RESOURCE_LIST list=&resources->List[i].PartialResourceList;
             for(ULONG n=0;n<list->Count;n++) {
                 PCM_PARTIAL_RESOURCE_DESCRIPTOR r=&list->PartialDescriptors[n];
-                if(r->Type!=CmResourceTypeMemory||r->u.Memory.Start.QuadPart!=BAT_TLMM_PHYS||r->u.Memory.Length!=BAT_TLMM_SIZE)
-                    return BatComplete(Irp,STATUS_DEVICE_CONFIGURATION_ERROR);
-                Dev->Registers=r->u.Memory.Start;count++;
+                ULONG slot=0;
+                if(r->Type==CmResourceTypeMemory) {
+                    while(slot<RTL_NUMBER_OF(Hardware) &&
+                        ((ULONGLONG)r->u.Memory.Start.QuadPart!=Hardware[slot] || r->u.Memory.Length!=HardwareSize[slot]))slot++;
+                    if(slot==RTL_NUMBER_OF(Hardware))return BatComplete(Irp,STATUS_DEVICE_CONFIGURATION_ERROR);
+                }else if(r->Type==CmResourceTypeInterrupt){slot=3;Dev->Irq=*r;}
+                else return BatComplete(Irp,STATUS_DEVICE_CONFIGURATION_ERROR);
+                if(mask&(1u<<slot))return BatComplete(Irp,STATUS_DEVICE_CONFIGURATION_ERROR);
+                mask|=1u<<slot;
             }
         }
-        if(count!=1)return BatComplete(Irp,STATUS_DEVICE_CONFIGURATION_ERROR);
+        if(mask!=15)return BatComplete(Irp,STATUS_DEVICE_CONFIGURATION_ERROR);
         if(!IoForwardIrpSynchronously(Dev->Lower,Irp))return BatComplete(Irp,STATUS_UNSUCCESSFUL);
         Status=Irp->IoStatus.Status;
         if(NT_SUCCESS(Status))Status=BatHardwareStart(Dev);
@@ -357,7 +354,6 @@ BatPnp (
 
     case IRP_MN_STOP_DEVICE:
         BatHardwareStop (Dev);
-        Dev->Registers.QuadPart=0;
         break;
 
     case IRP_MN_REMOVE_DEVICE:

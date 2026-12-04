@@ -80,11 +80,11 @@ HRESULT APIENTRY _Present(DXGI_DDI_ARG_PRESENT *p) {
    ULONGLONG now=GetTickCount64();
    if(!d->last_rotation || now-d->rotation_check>=500) {
      d->rotation_check=now;DEVMODEW mode{};mode.dmSize=sizeof(mode);
-     if(EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&mode) && mode.dmDisplayOrientation<=DMDO_270 && mode.dmDisplayOrientation+1!=d->last_rotation) {
-       d->last_rotation=mode.dmDisplayOrientation+1;
-       A830_DISPLAY_ROTATION rotation={A830_ABI_VERSION,d->last_rotation};D3DDDICB_ESCAPE e{};
+     if(EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&mode) && (mode.dmFields&DM_DISPLAYORIENTATION) &&
+        mode.dmDisplayOrientation<=DMDO_270 && mode.dmDisplayOrientation+1!=d->last_rotation) {
+       A830_DISPLAY_ROTATION rotation={A830_ABI_VERSION,mode.dmDisplayOrientation+1};D3DDDICB_ESCAPE e{};
        e.hDevice=d->runtime;e.pPrivateDriverData=&rotation;e.PrivateDriverDataSize=sizeof(rotation);
-       d->callbacks.pfnEscapeCb(d->adapter,&e);
+       if(SUCCEEDED(d->callbacks.pfnEscapeCb(d->adapter,&e)))d->last_rotation=rotation.Rotation;
      }
    }
  }
@@ -103,7 +103,7 @@ HRESULT APIENTRY _RotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITI
  Storage saved=first->storage;D3DKMT_HANDLE allocation=first->allocation,kmresource=first->kmresource;
  for(UINT i=0;i<p->Resources;i++) {
    Resource *dst=res(p->pResources[i]);Resource *src=i+1<p->Resources?res(p->pResources[i+1]):nullptr;
-   dst->storage=src?src->storage:saved;dst->allocation=src?src->allocation:allocation;dst->kmresource=src?src->kmresource:kmresource;dst->generation++;d->resource_revision++;
+   dst->storage=src?src->storage:saved;dst->allocation=src?src->allocation:allocation;dst->kmresource=src?src->kmresource:kmresource;dst->generation++;resource_changed(d,dst);
  }
  LeaveCriticalSection(&d->lock);
  return S_OK;
@@ -116,20 +116,24 @@ HRESULT blit(Device *d,View *target,const std::array<View *,2> &inputs,Shader *p
  if(!d->blit_constants.storage.buffer || offset+128>d->blit_constants.width) {
    if(d->blit_constants.storage.buffer){d->transient_bytes+=d->blit_constants.storage.size;d->temporary.push_back(std::move(d->blit_constants.storage));}d->blit_constants={};
    d->blit_constants.dimension=D3D10DDIRESOURCE_BUFFER;d->blit_constants.width=65536;
-   if(!buffer_create(d,d->blit_constants.storage,65536,VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT))return d->failure;offset=0;d->resource_revision++;
+   if(!buffer_create(d,d->blit_constants.storage,65536,VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT))return d->failure;offset=0;resource_changed(d,&d->blit_constants);
  }
  d->constants_offset=offset+128;
  memcpy((char *)d->blit_constants.storage.map+offset,values,size);if(!sync_memory(d,d->blit_constants.storage,false,offset,size))return d->failure;
- Raster raster{};raster.desc.FillMode=D3D10_DDI_FILL_SOLID;raster.desc.CullMode=D3D10_DDI_CULL_NONE;raster.desc.DepthClipEnable=TRUE;
- auto shaders=d->shaders;auto cb=d->cb;auto cb_first=d->cb_first;auto cb_count=d->cb_count;auto samplers=d->samplers;auto textures=d->textures;auto vertices=d->vertices;auto targets=d->targets;
+ /* Reserve a distinct pipeline identity for the internal no-cull blit state. */
+ Raster raster{};raster.id=UINT64_MAX;raster.desc.FillMode=D3D10_DDI_FILL_SOLID;raster.desc.CullMode=D3D10_DDI_CULL_NONE;raster.desc.DepthClipEnable=TRUE;
+ auto shaders=d->shaders;
+ Resource *cb[2]={d->cb[0][0],d->cb[1][0]};UINT cb_first[2]={d->cb_first[0][0],d->cb_first[1][0]},cb_count[2]={d->cb_count[0][0],d->cb_count[1][0]};
+ Sampler *sampler=d->samplers[1][0];View *textures[2]={d->textures[1][0],d->textures[1][1]},*old_target=d->targets[0];
  Layout *layout=d->layout;Blend *blend=d->blend;Depth *depth=d->depth;Raster *old_raster=d->raster;View *depth_view=d->depth_view;
- UINT target_count=d->target_count,sample_mask=d->sample_mask;auto topology=d->topology;auto viewport=d->viewport;
- end_pass(d);d->shaders={&d->blit_vertex,pixel,nullptr};d->cb={};d->cb_first={};d->cb_count={};d->cb[0][0]=d->cb[1][0]=&d->blit_constants;d->cb_first[0][0]=d->cb_first[1][0]=offset;d->cb_count[0][0]=d->cb_count[1][0]=128;d->pipeline_dirty=true;d->descriptor_dirty.fill(true);
- d->samplers={};d->textures={};d->textures[1][0]=inputs[0];d->textures[1][1]=inputs[1];d->vertices={};
- d->targets={target};d->target_count=1;d->depth_view=nullptr;d->layout=nullptr;d->blend=nullptr;d->depth=nullptr;d->raster=&raster;d->sample_mask=~0u;
+ UINT target_count=d->target_count,sample_mask=d->sample_mask,vertex_mask=d->vertex_mask;auto topology=d->topology;auto viewport=d->viewport;
+ end_pass(d);d->shaders={&d->blit_vertex,pixel,nullptr};d->cb[0][0]=d->cb[1][0]=&d->blit_constants;d->cb_first[0][0]=d->cb_first[1][0]=offset;d->cb_count[0][0]=d->cb_count[1][0]=128;d->pipeline_dirty=true;d->descriptor_dirty.fill(true);
+ d->samplers[1][0]=nullptr;d->textures[1][0]=inputs[0];d->textures[1][1]=inputs[1];d->vertex_mask=0;
+ d->targets[0]=target;d->target_count=1;d->depth_view=nullptr;d->targets_dirty=true;d->layout=nullptr;d->blend=nullptr;d->depth=nullptr;d->raster=&raster;d->sample_mask=~0u;
  d->topology=D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST;d->viewport={(FLOAT)rect.left,(FLOAT)rect.top,(FLOAT)(rect.right-rect.left),(FLOAT)(rect.bottom-rect.top),0,1};
  bool okay=draw(d,3,0,0,1,0,false);end_pass(d);
- d->shaders=shaders;d->cb=cb;d->cb_first=cb_first;d->cb_count=cb_count;d->samplers=samplers;d->textures=textures;d->vertices=vertices;d->targets=targets;
+ d->shaders=shaders;for(UINT i=0;i<2;i++){d->cb[i][0]=cb[i];d->cb_first[i][0]=cb_first[i];d->cb_count[i][0]=cb_count[i];}
+ d->samplers[1][0]=sampler;d->textures[1][0]=textures[0];d->textures[1][1]=textures[1];d->vertex_mask=vertex_mask;d->targets[0]=old_target;d->targets_dirty=true;
  d->layout=layout;d->blend=blend;d->depth=depth;d->raster=old_raster;d->depth_view=depth_view;d->target_count=target_count;d->sample_mask=sample_mask;d->topology=topology;d->viewport=viewport;d->pipeline_dirty=true;d->descriptor_dirty.fill(true);
  return okay?S_OK:FAILED(d->failure)?d->failure:E_FAIL;
 }
@@ -138,10 +142,9 @@ static HRESULT rotated_blt(Device *d,DXGI_DDI_ARG_BLT *p) {
  if(!src || !dst || src==dst || p->SrcSubresource>=src->levels*src->layers || p->DstSubresource>=dst->levels*dst->layers ||
     p->DstRight<=p->DstLeft || p->DstBottom<=p->DstTop)return E_INVALIDARG;
  if(!d->rotation_pixel.module && !shader_create(d,&d->rotation_pixel,rotation_ps_code,&rotation_ps_io,1))return d->failure;
- View source{};source.resource=src;source.format=src->format;source.level=p->SrcSubresource%src->levels;source.layer=p->SrcSubresource/src->levels;
- View target{};target.resource=dst;target.format=dst->format;target.level=p->DstSubresource%dst->levels;target.layer=p->DstSubresource/dst->levels;
- HRESULT hr=blit(d,&target,{&source,nullptr},&d->rotation_pixel,blit_matrices[(UINT)p->Rotate-1],32,{(LONG)p->DstLeft,(LONG)p->DstTop,(LONG)p->DstRight,(LONG)p->DstBottom});
- view_destroy(d,&source);view_destroy(d,&target);return hr;
+ View *source=blit_view(d,src,p->SrcSubresource,true),*target=blit_view(d,dst,p->DstSubresource,false);
+ if(!source || !target)return d->failure;
+ return blit(d,target,{source,nullptr},&d->rotation_pixel,blit_matrices[(UINT)p->Rotate-1],32,{(LONG)p->DstLeft,(LONG)p->DstTop,(LONG)p->DstRight,(LONG)p->DstBottom});
 }
 HRESULT APIENTRY _Blt(DXGI_DDI_ARG_BLT *p) {
  Device *d=dev(p->hDevice);Resource *src=res(p->hSrcResource),*dst=res(p->hDstResource);

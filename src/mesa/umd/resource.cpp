@@ -80,8 +80,9 @@ void APIENTRY OpenResource(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *p,
 void APIENTRY DestroyResource(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr) {
  Device *d=dev(h);Resource *r=res(hr);
  if(r->allocation)flush(d,true);
+ for(auto *views:{&r->blit_sources,&r->blit_targets})for(auto &v:*views)view_destroy(d,&v);
  if(r->storage.external)d->shared_access.erase(r->storage.address);
- if(d->recording){d->temporary.push_back(r->mapping.staging);d->temporary.push_back(r->storage);r->mapping.staging={};r->storage={};}
+ if(d->recording){d->temporary.push_back(std::move(r->mapping.staging));d->temporary.push_back(std::move(r->storage));r->mapping.staging={};r->storage={};}
  else {storage_recycle(d,r->mapping.staging);storage_recycle(d,r->storage);}
  if(r->allocation){D3DDDICB_DEALLOCATE a{};a.hResource=r->runtime;d->callbacks.pfnDeallocateCb(d->runtime,&a);}
  r->~Resource();
@@ -124,7 +125,7 @@ void APIENTRY ResourceUnmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UINT) {
  if(m.mode!=D3D10_DDI_MAP_READ) {
    if(!sync_memory(d,m.staging,false))return;
    UINT level=m.sub%r->levels;access(d,m.staging,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);access(d,r->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,false,level,1,m.sub/r->levels,1);VkBufferImageCopy copies[2]{};UINT count=image_copies(r,m.sub,0,0,0,std::max(1u,r->width>>level),std::max(1u,r->height>>level),std::max(1u,r->depth>>level),copies);
-   d->vk.CmdCopyBufferToImage(d->cmd,m.staging.buffer,r->storage.image,VK_IMAGE_LAYOUT_GENERAL,count,copies);d->temporary.push_back(m.staging);m.staging={};
+   d->vk.CmdCopyBufferToImage(d->cmd,m.staging.buffer,r->storage.image,VK_IMAGE_LAYOUT_GENERAL,count,copies);d->temporary.push_back(std::move(m.staging));m.staging={};
  } else buffer_recycle(d,m.staging);
 }
 void APIENTRY ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UINT sub,const D3D10_DDI_BOX *box,const void *data,UINT pitch,UINT slice) {
@@ -147,6 +148,9 @@ void APIENTRY ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE 
    }
    memcpy((char *)r->storage.map+x,data,size);sync_memory(d,r->storage,false);return;
  }
+ image_upload(d,r,sub,box,data,pitch,slice,nullptr);
+}
+void image_upload(Device *d,Resource *r,UINT sub,const D3D10_DDI_BOX *box,const void *data,UINT pitch,UINT slice,const uint16_t *clear) {
  UINT level=sub%r->levels;
  UINT x=box?box->left:0,y=box?box->top:0,z=box?box->front:0;
  UINT w=box?box->right-x:std::max(1u,r->width>>level),height=box?box->bottom-y:std::max(1u,r->height>>level),depth=box?box->back-z:std::max(1u,r->depth>>level);
@@ -157,7 +161,11 @@ void APIENTRY ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE 
  if(pitch<row){error(d,E_INVALIDARG);return;}
  VkDeviceSize size=(VkDeviceSize)row*rows*depth,offset;Storage *staging=upload_space(d,size,offset);if(!staging)return;
  char *mapped=(char *)staging->map+offset;
- if(pitch==row && (depth==1 || slice==row*rows))memcpy(mapped,data,(size_t)size);
+ if(clear) {
+   UINT luma=w*height;
+   if(r->format==DXGI_FORMAT_P010){auto *p=(uint16_t *)mapped;std::fill_n(p,luma,clear[0]);for(UINT i=0;i<luma/2;i+=2){p[luma+i]=clear[1];p[luma+i+1]=clear[2];}}
+   else {auto *p=(uint8_t *)mapped;memset(p,clear[0],luma);for(UINT i=0;i<luma/2;i+=2){p[luma+i]=(uint8_t)clear[1];p[luma+i+1]=(uint8_t)clear[2];}}
+ } else if(pitch==row && (depth==1 || slice==row*rows))memcpy(mapped,data,(size_t)size);
  else for(UINT iz=0;iz<depth;iz++)for(UINT iy=0;iy<rows;iy++)memcpy(mapped+((size_t)iz*rows+iy)*row,(const char *)data+(size_t)iz*slice+(size_t)iy*pitch,row);
  if(!sync_memory(d,*staging,false,offset,size))return;
  access(d,*staging,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);access(d,r->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,false,level,1,sub/r->levels,1);

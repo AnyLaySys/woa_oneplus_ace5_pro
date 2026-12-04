@@ -57,6 +57,17 @@ static inline VOID CamPdafRoiOrigin(const QCAM_ROI_OPTIONS *roi,ULONG zoom,ULONG
     *x=(ULONG)max(0,min(centerX-128,1792));*y=(ULONG)max(0,min(centerY-80,615));
 }
 
+static inline VOID CamPdafVideoRoiOrigin(const QCAM_ROI_OPTIONS *roi,ULONG zoom,ULONG outputWidth,ULONG outputHeight,ULONG *x,ULONG *y) {
+    ULONG cropWidth=QCAM_WIDTH,cropHeight=QCAM_HEIGHT;
+    if((ULONGLONG)cropWidth*outputHeight>(ULONGLONG)cropHeight*outputWidth)cropWidth=(ULONG)((ULONGLONG)cropHeight*outputWidth/outputHeight);
+    else cropHeight=(ULONG)((ULONGLONG)cropWidth*outputHeight/outputWidth);
+    ULONG width=(ULONG)((ULONGLONG)cropWidth*2048*65536/(QCAM_WIDTH*(ULONGLONG)zoom));
+    ULONG height=(ULONG)((ULONGLONG)cropHeight*768*65536/(QCAM_HEIGHT*(ULONGLONG)zoom));
+    LONG centerX=(LONG)((2048-width)/2+(ULONGLONG)(roi->Left+roi->Right)*width/131072);
+    LONG centerY=(LONG)((768-height)/2+(ULONGLONG)(roi->Top+roi->Bottom)*height/131072);
+    *x=(ULONG)max(0,min(centerX-128,1792));*y=(ULONG)max(0,min(centerY-80,615));
+}
+
 static inline CAM_PDAF_RESULT CamPdafRegion(const UCHAR *raw,const CAM_PDAF_CAL *cal,ULONG x,ULONG y,ULONG window,LONG *workspace) {
     CAM_PDAF_RESULT result={0};LONG (*left)[63]=(LONG (*)[63])workspace,(*right)[63]=(LONG (*)[63])(workspace+1260);
     ULONG saturated=0,signal=0;

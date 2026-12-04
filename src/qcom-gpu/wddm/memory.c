@@ -24,28 +24,45 @@ VOID A830MemoryStop(A830_ADAPTER *a) {
 
     A830SharedStop(a);GpuFree(&a->Memory.Commands);GpuFree(&a->Memory.Segment);
 }
-NTSTATUS A830CopyKernelMappings(A830_ADAPTER *a,ULONGLONG physical) {
+/* Caller holds process->Lock. Root updates, rebinding and adapter reset invalidate the snapshot. */
+static NTSTATUS SyncKernelMappingsLocked(A830_ADAPTER *a,A830_PROCESS *process,ULONGLONG physical,BOOLEAN force) {
     if(!physical)return STATUS_DEVICE_NOT_READY;
     if((physical&4095) || physical>>44)return STATUS_INVALID_ADDRESS;
+    KeWaitForSingleObject(&a->Hardware.MappingLock,Executive,KernelMode,FALSE,NULL);
+    PULONGLONG global=(PULONGLONG)a->Hardware.Vm[0].Tables.Cpu;
+    NTSTATUS status=!global?STATUS_DEVICE_NOT_READY:global[0]?STATUS_DEVICE_CONFIGURATION_ERROR:STATUS_SUCCESS;
+    if(!NT_SUCCESS(status)){KeReleaseMutex(&a->Hardware.MappingLock,FALSE);return status;}
+    ULONGLONG version=a->Hardware.Vm[0].RootGeneration;
+    LONG generation=ReadAcquire(&a->Generation);
+    if(!force && process->KernelMappingsValid && process->KernelRoot==physical &&
+       process->KernelVersion==version && process->KernelAdapterGeneration==generation) {
+        KeReleaseMutex(&a->Hardware.MappingLock,FALSE);return STATUS_SUCCESS;
+    }
+    process->KernelMappingsValid=FALSE;
     PULONGLONG root;PMDL mdl=NULL;
     if(a->Memory.Segment.Cpu && physical>=a->Memory.Segment.Physical && physical-a->Memory.Segment.Physical<=A830_SEGMENT_BYTES-PAGE_SIZE)
         root=(PVOID)(a->Memory.Segment.Cpu+(SIZE_T)(physical-a->Memory.Segment.Physical));
     else {
-        mdl=IoAllocateMdl(NULL,PAGE_SIZE,FALSE,FALSE,NULL);if(!mdl)return STATUS_INSUFFICIENT_RESOURCES;
+        mdl=IoAllocateMdl(NULL,PAGE_SIZE,FALSE,FALSE,NULL);if(!mdl){KeReleaseMutex(&a->Hardware.MappingLock,FALSE);return STATUS_INSUFFICIENT_RESOURCES;}
         *MmGetMdlPfnArray(mdl)=(PFN_NUMBER)(physical>>12);mdl->MdlFlags|=MDL_PAGES_LOCKED;
         __try {root=MmMapLockedPagesSpecifyCache(mdl,KernelMode,MmCached,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute);}
-        __except(EXCEPTION_EXECUTE_HANDLER){IoFreeMdl(mdl);return GetExceptionCode();}
-        if(!root){IoFreeMdl(mdl);return STATUS_INSUFFICIENT_RESOURCES;}
+        __except(EXCEPTION_EXECUTE_HANDLER){IoFreeMdl(mdl);KeReleaseMutex(&a->Hardware.MappingLock,FALSE);return GetExceptionCode();}
+        if(!root){IoFreeMdl(mdl);KeReleaseMutex(&a->Hardware.MappingLock,FALSE);return STATUS_INSUFFICIENT_RESOURCES;}
     }
-    KeWaitForSingleObject(&a->Hardware.MappingLock,Executive,KernelMode,FALSE,NULL);
-    PULONGLONG global=(PULONGLONG)a->Hardware.Vm[0].Tables.Cpu;
-    NTSTATUS status=!global?STATUS_DEVICE_NOT_READY:global[0]?STATUS_DEVICE_CONFIGURATION_ERROR:STATUS_SUCCESS;
     for(ULONG i=1;NT_SUCCESS(status) && i<GPU_VA_END/0x40000000;i++)if(A830KernelRoot(i) && root[i] && root[i]!=global[i])status=STATUS_CONFLICTING_ADDRESSES;
     if(NT_SUCCESS(status)) {
-        for(ULONG i=1;i<GPU_VA_END/0x40000000;i++)if(A830KernelRoot(i))root[i]=global[i];KeMemoryBarrier();A830FlushPageTable(root);
+        BOOLEAN changed=FALSE;
+        for(ULONG i=1;i<GPU_VA_END/0x40000000;i++)if(A830KernelRoot(i) && root[i]!=global[i]){root[i]=global[i];changed=TRUE;}
+        if(changed){KeMemoryBarrier();A830FlushPageTable(root);}
+        process->KernelRoot=physical;process->KernelVersion=version;process->KernelAdapterGeneration=generation;process->KernelMappingsValid=TRUE;
     }
     KeReleaseMutex(&a->Hardware.MappingLock,FALSE);
     if(mdl){MmUnmapLockedPages(root,mdl);IoFreeMdl(mdl);}return status;
+}
+NTSTATUS A830SyncKernelMappings(A830_ADAPTER *a,A830_PROCESS *process,ULONGLONG physical,BOOLEAN force) {
+    KeWaitForSingleObject(&a->PagingLock,Executive,KernelMode,FALSE,NULL);
+    NTSTATUS status=SyncKernelMappingsLocked(a,process,physical,force);
+    KeReleaseMutex(&a->PagingLock,FALSE);return status;
 }
 NTSTATUS APIENTRY A830CreateAllocation(HANDLE adapter,DXGKARG_CREATEALLOCATION *p) {
 
@@ -149,13 +166,15 @@ static NTSTATUS MapVirtualCpu(A830_ADAPTER *a,ULONGLONG root,ULONGLONG address,S
     ULONG offset=(ULONG)(address&4095);SIZE_T pages=(offset+bytes+4095)/PAGE_SIZE;
     PMDL mdl=IoAllocateMdl((PVOID)(ULONG_PTR)offset,(ULONG)bytes,FALSE,FALSE,NULL);
     if(!mdl)return STATUS_INSUFFICIENT_RESOURCES;
-    PPFN_NUMBER pfns=MmGetMdlPfnArray(mdl);NTSTATUS status=STATUS_SUCCESS;MEMORY_CACHING_TYPE cache=MmCached;
+    PPFN_NUMBER pfns=MmGetMdlPfnArray(mdl);NTSTATUS status=STATUS_SUCCESS;MEMORY_CACHING_TYPE cache=MmCached;A830_GPUVA_WALK walk={0};
+    KeWaitForSingleObject(&a->PagingLock,Executive,KernelMode,FALSE,NULL);
     for(SIZE_T i=0;i<pages;i++) {
-        ULONGLONG physical;status=A830ResolveGpuAddress(a,root,(address&~4095ULL)+i*PAGE_SIZE,&physical);if(!NT_SUCCESS(status))break;
+        ULONGLONG physical;status=A830ResolveGpuAddressWalk(a,root,(address&~4095ULL)+i*PAGE_SIZE,&physical,&walk);if(!NT_SUCCESS(status))break;
         MEMORY_CACHING_TYPE type=physical>=a->Memory.Segment.Physical && physical-a->Memory.Segment.Physical<A830_SEGMENT_BYTES?MmWriteCombined:MmCached;
         if(!i)cache=type;else if(cache!=type){status=STATUS_NOT_SUPPORTED;break;}
         pfns[i]=(PFN_NUMBER)(physical>>12);
     }
+    KeReleaseMutex(&a->PagingLock,FALSE);
     if(NT_SUCCESS(status)) {
         mdl->MdlFlags|=MDL_PAGES_LOCKED;
         __try {*map=MmMapLockedPagesSpecifyCache(mdl,KernelMode,cache,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute);}
@@ -173,6 +192,43 @@ NTSTATUS A830ResolvePaging(A830_ADAPTER *a,A830_DMA *dma) {
     if(NT_SUCCESS(status))dma->Operation=dma->Operation==9?2:dma->Operation==10?3:8;
     return status;
 }
+static NTSTATUS ResolvePageTableEntries(A830_ADAPTER *a,const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE *p,BOOLEAN root,PULONGLONG entries) {
+    A830_SHARED_MEMORY *shared=&a->Memory.Shared;
+    BOOLEAN sharedLocked=FALSE,repeated=FALSE;ULONGLONG repeatValue=0;
+    NTSTATUS status=STATUS_SUCCESS;
+    for(ULONG i=0;i<p->NumPageTableEntries;i++) {
+        const DXGK_PTE *entry=p->pPageTableEntries+(p->Flags.Repeat?0:i);
+        if(root && A830KernelRoot(p->StartIndex+i)) {
+            if(entry->Valid || entry->Zero){status=STATUS_CONFLICTING_ADDRESSES;break;}
+            continue;
+        }
+        if(p->Flags.Repeat && repeated){entries[i]=repeatValue;continue;}
+        ULONGLONG physical=0;
+        if(entry->Valid) {
+            if(entry->PageAddress>>32){status=STATUS_NOT_SUPPORTED;break;}
+            if(entry->Segment==2) {
+                ULONGLONG offset=entry->PageAddress<<12;
+                /* Hold the shared PFN table once for this complete update.
+                   Release it before acquiring the hardware mapping lock. */
+                if(!sharedLocked) {
+                    if(!shared->Pfns || offset>=shared->Bytes){status=STATUS_INVALID_PARAMETER;break;}
+                    KeWaitForSingleObject(&shared->Lock,Executive,KernelMode,FALSE,NULL);sharedLocked=TRUE;
+                }
+                if(!shared->Pfns || offset>=shared->Bytes){status=STATUS_INVALID_PARAMETER;break;}
+                PFN_NUMBER pfn=shared->Pfns[(SIZE_T)entry->PageAddress];
+                if(pfn==(PFN_NUMBER)-1){status=STATUS_INVALID_ADDRESS;break;}
+                physical=(ULONGLONG)pfn<<12;
+            } else {
+                status=A830PhysicalAddress(a,(ULONG)entry->Segment,entry->PageAddress<<12,&physical);
+                if(!NT_SUCCESS(status))break;
+            }
+        }
+        if(!A830GpuPte(entry,p->PageTableLevel,physical,entries+i)){status=STATUS_NOT_SUPPORTED;break;}
+        if(p->Flags.Repeat){repeatValue=entries[i];repeated=TRUE;}
+    }
+    if(sharedLocked)KeReleaseMutex(&shared->Lock,FALSE);
+    return status;
+}
 static NTSTATUS UpdatePageTableLocked(A830_ADAPTER *a,const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE *p) {
     if(p->UpdateMode!=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL || !p->PageTableAddress.CpuVirtual ||
        ((ULONG_PTR)p->PageTableAddress.CpuVirtual&4095) || !p->pPageTableEntries || p->PageTableLevel>2 ||
@@ -183,20 +239,7 @@ static NTSTATUS UpdatePageTableLocked(A830_ADAPTER *a,const DXGK_BUILDPAGINGBUFF
     A830_PROCESS *process=p->hProcess;
     BOOLEAN root=process && !process->System && p->PageTableLevel==2 && process->Root &&
         (ULONGLONG)MmGetPhysicalAddress(p->PageTableAddress.CpuVirtual).QuadPart==process->Root;
-    for(ULONG i=0;i<p->NumPageTableEntries;i++) {
-        const DXGK_PTE *entry=p->pPageTableEntries+(p->Flags.Repeat?0:i);
-        if(root && A830KernelRoot(p->StartIndex+i)) {
-            if(entry->Valid || entry->Zero)return STATUS_CONFLICTING_ADDRESSES;
-            continue;
-        }
-        ULONGLONG physical=0;
-        if(entry->Valid) {
-            if(entry->PageAddress>>32)return STATUS_NOT_SUPPORTED;
-            NTSTATUS status=A830PhysicalAddress(a,(ULONG)entry->Segment,entry->PageAddress<<12,&physical);
-            if(!NT_SUCCESS(status))return status;
-        }
-        if(!A830GpuPte(entry,p->PageTableLevel,physical,entries+i))return STATUS_NOT_SUPPORTED;
-    }
+    NTSTATUS status=ResolvePageTableEntries(a,p,root,entries);if(!NT_SUCCESS(status))return status;
     /* Validate the entire update before changing any live descriptor. */
     if(root)KeWaitForSingleObject(&a->Hardware.MappingLock,Executive,KernelMode,FALSE,NULL);
     PULONGLONG global=(PULONGLONG)a->Hardware.Vm[0].Tables.Cpu;
@@ -209,10 +252,12 @@ static NTSTATUS UpdatePageTableLocked(A830_ADAPTER *a,const DXGK_BUILDPAGINGBUFF
 static NTSTATUS UpdatePageTable(A830_ADAPTER *a,const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE *p) {
     A830_PROCESS *process=p->hProcess;
     if(process)KeWaitForSingleObject(&process->Lock,Executive,KernelMode,FALSE,NULL);
+    KeWaitForSingleObject(&a->PagingLock,Executive,KernelMode,FALSE,NULL);
     NTSTATUS status=UpdatePageTableLocked(a,p);
+    if(process && p->PageTableLevel==2)process->KernelMappingsValid=FALSE;
     if(NT_SUCCESS(status) && process && !process->System && p->PageTableLevel==2 && (p->Flags.InitialUpdate || !process->Root))
         process->Root=MmGetPhysicalAddress(p->PageTableAddress.CpuVirtual).QuadPart;
-    if(process)KeReleaseMutex(&process->Lock,FALSE);return status;
+    KeReleaseMutex(&a->PagingLock,FALSE);if(process)KeReleaseMutex(&process->Lock,FALSE);return status;
 }
 NTSTATUS APIENTRY A830Paging(HANDLE adapter,DXGKARG_BUILDPAGINGBUFFER *p) {
     A830_ADAPTER *a=adapter;

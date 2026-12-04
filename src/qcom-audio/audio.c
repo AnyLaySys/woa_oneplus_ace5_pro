@@ -146,14 +146,25 @@ NTSTATUS SiaVoiceControl(PIRP Irp, PULONG Bytes) {
     NTSTATUS Status = STATUS_DEVICE_NOT_READY;
     if (Dev && !Dev->Stopping) {
         if (Input) {
+            if (Request != (ULONG)Dev->VoiceApplied) Dev->VoiceStatus = STATUS_PENDING;
             KeClearEvent(&Dev->VoiceDone);
             InterlockedExchange(&Dev->VoiceRequested, (LONG)Request);
             KeSetEvent(&Dev->WorkEvent, IO_NO_INCREMENT, FALSE);
         }
-        if (Input && Request != (ULONG)Dev->VoiceApplied) {
-            LARGE_INTEGER Timeout; Timeout.QuadPart = -300000000LL;
-            Status = KeWaitForSingleObject(&Dev->VoiceDone, Executive, KernelMode, FALSE, &Timeout);
-            if (Status == STATUS_TIMEOUT) Status = STATUS_IO_TIMEOUT;
+        if (Input && Dev->Stopping) Status = STATUS_DEVICE_NOT_READY;
+        else if (Input && Request != (ULONG)Dev->VoiceApplied) {
+            ULONGLONG Due = KeQueryInterruptTime() + 300000000;
+            Status = STATUS_SUCCESS;
+            while (Request != (ULONG)Dev->VoiceApplied && NT_SUCCESS(Dev->VoiceStatus) && !Dev->Stopping) {
+                KeClearEvent(&Dev->VoiceDone);
+                if (Request == (ULONG)Dev->VoiceApplied || !NT_SUCCESS(Dev->VoiceStatus) || Dev->Stopping) break;
+                ULONGLONG Now = KeQueryInterruptTime();
+                if (Now >= Due) { Status = STATUS_IO_TIMEOUT; break; }
+                LARGE_INTEGER Timeout; Timeout.QuadPart = -(LONGLONG)(Due - Now);
+                Status = KeWaitForSingleObject(&Dev->VoiceDone, Executive, KernelMode, FALSE, &Timeout);
+                if (Status != STATUS_SUCCESS) { if (Status == STATUS_TIMEOUT) Status = STATUS_IO_TIMEOUT; break; }
+            }
+            if (Dev->Stopping) Status = STATUS_DEVICE_NOT_READY;
         } else Status = STATUS_SUCCESS;
         if (Input && !Request && !Dev->VoiceApplied && !Dev->RetainedDma) Dev->VoiceStatus = STATUS_SUCCESS;
         SIA_VOICE_STATE State = { (ULONG)Dev->VoiceRequested, (ULONG)Dev->VoiceApplied, Dev->VoiceStatus };
@@ -888,8 +899,8 @@ done:
         ExFreePoolWithTag(Au,SIA_AUDIO_TAG);
     }
 failed:
-    InterlockedExchange(&Dev->RecordActive, 0);
     InterlockedExchange(&Dev->RecordRequested, 0);
+    InterlockedExchange(&Dev->RecordActive, 0);
     KeSetEvent(&Dev->RecordDone, IO_NO_INCREMENT, FALSE);
     InterlockedExchange(&Dev->VoiceApplied, 0);
     if (!NT_SUCCESS(Status)) {

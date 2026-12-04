@@ -50,7 +50,6 @@ static VOID AuVoiceSilent(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
             KeSetEvent(Pcm->NotifyEvent, IO_NO_INCREMENT, FALSE);
         KeReleaseSpinLock(&Pcm->NotifyLock, Irql);
         KeSetEvent(&Pcm->ReadyEvent, IO_NO_INCREMENT, FALSE);
-        KeSetEvent(&Pcm->IdleEvent, IO_NO_INCREMENT, FALSE);
     }
 }
 
@@ -73,8 +72,9 @@ static BOOLEAN AuVoiceStep(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
         for (ULONG I = 0; I < 2; I++) {
             Au->Current = I;
             if (Au->Flow[I].Blob) AuStopFlow(Dev, Au);
-            if (I && Dev->Stream[I].Pcm) RtlZeroMemory(Dev->Stream[I].Pcm, Dev->Stream[I].PcmSize);
-            KeSetEvent(&Dev->Stream[I].IdleEvent, IO_NO_INCREMENT, FALSE);
+            if (I && (Dev->Running & (1u << I)) && Dev->Stream[I].Pcm)
+                RtlZeroMemory(Dev->Stream[I].Pcm, Dev->Stream[I].PcmSize);
+            if (!(Dev->Running & (1u << I))) KeSetEvent(&Dev->Stream[I].IdleEvent, IO_NO_INCREMENT, FALSE);
         }
         Au->Current = 0;
         Au->Voice = TRUE;

@@ -67,7 +67,6 @@ NTSTATUS CamFlashSet(CAM *c,const QCAM_FLASH_OPTIONS *options) {
     if(NT_SUCCESS(status))status=Write(c,0x4e,9);
     if(!NT_SUCCESS(status)){CamFlashStop(c);return status;}
     c->FlashSof=c->RxActive?CamRead64(c->Base[CamCsid],0x6a8):0;
-    if(options->Mode==QCAM_FLASH_STROBE){c->Trace.StrobeCount++;c->Trace.StrobeStarted=KeQueryInterruptTime();}
     c->FlashMode=options->Mode;c->FlashPower=power;c->FlashTimeout=timer?((timer&127)+1)*10:0;
     c->FlashDeadline=timer?KeQueryInterruptTime()+(ULONGLONG)c->FlashTimeout*10000:0;return STATUS_SUCCESS;
 }

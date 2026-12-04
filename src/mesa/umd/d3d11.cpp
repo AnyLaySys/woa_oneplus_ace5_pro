@@ -24,7 +24,7 @@ void APIENTRY SetRenderTargets(D3D10DDI_HDEVICE h,const D3D10DDI_HRENDERTARGETVI
 }
 #define CONSTANTS(stage,index) \
 void APIENTRY stage##SetConstantBuffers(D3D10DDI_HDEVICE h,UINT start,UINT count,const D3D10DDI_HRESOURCE *r,const UINT *first,const UINT *sizes) { \
- stage##SetConstantBuffers(h,start,count,r);if(start+count>16)return;for(UINT i=0;i<count;i++){dev(h)->cb_first[index][start+i]=first?first[i]*16:0;dev(h)->cb_count[index][start+i]=sizes?sizes[i]*16:0;} \
+ set_constant_buffers(dev(h),index,start,count,r,first,sizes); \
 }
 CONSTANTS(Vs,0)
 CONSTANTS(Ps,1)
@@ -45,17 +45,9 @@ void APIENTRY CreateRasterizerState(D3D10DDI_HDEVICE h,const D3D11_1_DDI_RASTERI
  desc.ScissorEnable=p->ScissorEnable;desc.MultisampleEnable=p->MultisampleEnable;desc.AntialiasedLineEnable=p->AntialiasedLineEnable;CreateRasterizerState(h,&desc,s,rt);
 }
 SIZE_T APIENTRY CalcPrivateShaderSize(D3D10DDI_HDEVICE,const UINT *,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *){return sizeof(Shader);}
-static bool create_shader(Device *d,Shader *s,const UINT *code,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *p,UINT stage) {
- std::vector<D3D10DDIARG_SIGNATURE_ENTRY> input,output;
- if(p) {
-   for(UINT i=0;i<p->NumInputSignatureEntries;i++){auto &e=p->pInputSignature[i];input.push_back({e.SystemValue,e.Register,e.Mask});}
-   for(UINT i=0;i<p->NumOutputSignatureEntries;i++){auto &e=p->pOutputSignature[i];output.push_back({e.SystemValue,e.Register,e.Mask});}
- }
- D3D10DDIARG_STAGE_IO_SIGNATURES io{input.data(),(UINT)input.size(),output.data(),(UINT)output.size()};return shader_create(d,s,code,&io,stage);
-}
-void APIENTRY CreateVertexShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *p){create_shader(dev(h),new(s.pDrvPrivate) Shader{},code,p,0);}
-void APIENTRY CreatePixelShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *p){create_shader(dev(h),new(s.pDrvPrivate) Shader{},code,p,1);}
-void APIENTRY CreateGeometryShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *p){create_shader(dev(h),new(s.pDrvPrivate) Shader{},code,p,2);}
+void APIENTRY CreateVertexShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *p){shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,p,0);}
+void APIENTRY CreatePixelShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *p){shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,p,1);}
+void APIENTRY CreateGeometryShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *p){shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,p,2);}
 SIZE_T APIENTRY CalcPrivateGeometryShaderWithStreamOutput(D3D10DDI_HDEVICE,const D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *){return sizeof(Shader);}
 void APIENTRY CreateGeometryShaderWithStreamOutput(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *p,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER rt,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *io) {
  if(p->NumEntries){new(s.pDrvPrivate) Shader{};error(dev(h),DXGI_ERROR_UNSUPPORTED);return;}CreateGeometryShader(h,p->pShaderCode,s,rt,io);
@@ -79,17 +71,16 @@ static void APIENTRY ClearView(D3D10DDI_HDEVICE h,D3D11DDI_HANDLETYPE type,void 
  if(type!=D3D10DDI_HT_RENDERTARGETVIEW){error(dev(h),DXGI_ERROR_UNSUPPORTED);return;}
  D3D10DDI_HRENDERTARGETVIEW hv{handle};if(!count){FLOAT value[4];memcpy(value,color,sizeof(value));ClearRenderTargetView(h,hv,value);return;}
  Device *d=dev(h);auto *v=(View *)handle;Resource *r=v->resource;
- UINT width=std::max(1u,r->width>>v->level),height=std::max(1u,r->height>>v->level);std::vector<VkClearRect> areas;
- areas.reserve(count);
+ UINT width=std::max(1u,r->width>>v->level),height=std::max(1u,r->height>>v->level);auto &areas=d->clear_rects;areas.clear();areas.reserve(count);
  for(UINT i=0;i<count;i++) {
    LONG left=std::max(0L,rects[i].left),top=std::max(0L,rects[i].top),right=std::min((LONG)width,rects[i].right),bottom=std::min((LONG)height,rects[i].bottom);
    if(right>left && bottom>top)areas.push_back({{{left,top},{(UINT)(right-left),(UINT)(bottom-top)}},0,1});
  }
  if(areas.empty() || !view_create(d,v) || !begin(d))return;
  if(!v->image){error(d,DXGI_ERROR_UNSUPPORTED);return;}
- std::vector<VkImageView> views{v->image};std::array<VkFormat,9> formats{};formats[0]=format(v->format);
+ std::array<VkImageView,1> views{v->image};std::array<VkFormat,9> formats{};formats[0]=format(v->format);
  VkRenderPass pass=render_pass(d,formats,1);if(!pass)return;
- if(d->pass_views!=views || d->pass_formats!=formats || d->pass_targets!=1)end_pass(d);
+ if(!std::equal(d->pass_views.begin(),d->pass_views.end(),views.begin(),views.end()) || d->pass_formats!=formats || d->pass_targets!=1)end_pass(d);
  access(d,r->storage,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,true,v->level,1,v->layer,v->layers);
  if(!begin_pass(d,pass,views,formats,width,height,1))return;
  VkClearAttachment clear{};clear.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;

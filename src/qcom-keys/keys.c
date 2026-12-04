@@ -21,10 +21,10 @@ static EVT_WDF_INTERRUPT_ISR Isr;
 typedef struct { UCHAR Id,Value; } REPORT;
 typedef struct {
     PUCHAR Observe[2],Channel[2],Irq[2];
-    WDFQUEUE Reads;
+    WDFQUEUE Reads,Power;
     WDFTIMER Timer;
     volatile LONG Online;
-    UCHAR State,Candidate,Debounce[3],Failures,Head,Count;
+    UCHAR State,Deferred,Blocked,Head,Count;
     REPORT Pending[16];
     PUCHAR HapticObserve[2],HapticChannel[2];
     BOOLEAN HapticInterrupt[2];
@@ -105,56 +105,63 @@ static VOID Flush(KEYS *k) {
     }
 }
 static VOID Put(KEYS *k,UCHAR id,UCHAR value) {
+    if(k->Count==RTL_NUMBER_OF(k->Pending)){k->Head=(k->Head+1)&15;k->Count--;}
     REPORT *r=&k->Pending[(k->Head+k->Count)&15];
     r->Id=id;r->Value=value;k->Count++;
 }
 static VOID Update(KEYS *k,UCHAR state,BOOLEAN repeat) {
     Flush(k);
-    if(k->Count>RTL_NUMBER_OF(k->Pending)-2)return;
-    if(k->State!=state || repeat){Put(k,1,state);if(state==2 || state==4)Put(k,1,0);}
-    k->State=state;Flush(k);
+    UCHAR previous=k->State;k->State=state;k->Blocked&=state;
+    if(k->Deferred && (state&k->Deferred)!=k->Deferred) {
+        if(!k->Feedback.PowerSent){Put(k,1,k->Deferred);Put(k,1,0);}
+        k->Blocked|=state&k->Deferred;k->Deferred=0;
+        if(!(state&~k->Blocked)){Flush(k);return;}
+    }
+    state&=~k->Blocked;
+    if(state&1){k->Deferred=state;if(previous==6)Put(k,1,0);}
+    else if(previous!=k->State || repeat){Put(k,1,state);if(state==2 || state==4)Put(k,1,0);}
+    Flush(k);
 }
 static ULONG VolumeLimits(KEYS *k) {
-    ULONG limits=0;UNICODE_STRING name=RTL_CONSTANT_STRING(L"\\Device\\AlsCharge");WDF_IO_TARGET_OPEN_PARAMS p;
-    WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&p,&name,GENERIC_READ);p.ShareAccess=FILE_SHARE_READ|FILE_SHARE_WRITE;
-    if(!NT_SUCCESS(WdfIoTargetOpen(k->Audio,&p)))return 0;
+    ULONG limits=0;
+    if(WdfIoTargetGetState(k->Audio)!=WdfIoTargetStarted) {
+        UNICODE_STRING name=RTL_CONSTANT_STRING(L"\\Device\\AlsCharge");WDF_IO_TARGET_OPEN_PARAMS p;
+        WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&p,&name,GENERIC_READ);p.ShareAccess=FILE_SHARE_READ|FILE_SHARE_WRITE;
+        if(!NT_SUCCESS(WdfIoTargetOpen(k->Audio,&p)))return 0;
+    }
     WDF_MEMORY_DESCRIPTOR output;WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&output,&limits,sizeof(limits));
-    WDF_REQUEST_SEND_OPTIONS options;WDF_REQUEST_SEND_OPTIONS_INIT(&options,WDF_REQUEST_SEND_OPTION_TIMEOUT);
-    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&options,WDF_REL_TIMEOUT_IN_MS(10));
-    NTSTATUS status=WdfIoTargetSendIoctlSynchronously(k->Audio,NULL,QH_VOLUME,NULL,&output,&options,NULL);
-    WdfIoTargetClose(k->Audio);return NT_SUCCESS(status)?limits:0;
+    NTSTATUS status=WdfIoTargetSendIoctlSynchronously(k->Audio,NULL,QH_VOLUME,NULL,&output,NULL,NULL);
+    return NT_SUCCESS(status)?limits:0;
 }
 static VOID Poll(WDFTIMER timer) {
     KEYS *k=Context(WdfTimerGetParentObject(timer));
     if(!k->Online)return;
-    UCHAR pon,gpio;
-    if((!k->Failures||NT_SUCCESS(SetInterrupts(k,TRUE)))&&NT_SUCCESS(Transfer(k->Observe[0],0x10,&pon,FALSE))&&NT_SUCCESS(Transfer(k->Observe[1],0x10,&gpio,FALSE))) {
-        UCHAR sample=(UCHAR)(((pon>>7)&1)|((pon>>5)&2)|((~gpio&1)<<2)),state=k->State;
-        k->Failures=0;
-        for(UCHAR i=0;i<3;i++) {
-            UCHAR bit=(UCHAR)(1<<i);
-            if((sample^k->Candidate)&bit)k->Debounce[i]=0;
-            if(k->Debounce[i]<4)k->Debounce[i]++;
-            if(k->Debounce[i]==4)state=(state&~bit)|(sample&bit);
-        }
-        k->Candidate=sample;Update(k,state,FALSE);
-    } else {
-        RtlZeroMemory(k->Debounce,sizeof(k->Debounce));
-        if(k->Failures<4)k->Failures++;
-        if(k->Failures==4)Update(k,0,FALSE);
-    }
-    if(k->Failures)RtlZeroMemory(&k->Feedback,sizeof(k->Feedback));
+    UCHAR state=k->State&~k->Blocked;
     ULONGLONG now=KeQueryInterruptTime();ULONG limits=0;
-    if(k->Feedback.Volume && now>=k->Feedback.VolumeAt && now-k->Feedback.VolumeAt>=2700000)limits=VolumeLimits(k);
-    ULONG action=k->Failures?0:KeyFeedback(&k->Feedback,k->State,now,limits);
+    if(state==k->Feedback.Volume && state && !k->Feedback.Limited && now>=k->Feedback.RepeatDue)limits=VolumeLimits(k);
+    ULONG action=KeyFeedback(&k->Feedback,state,now,limits);
     if(action&4)Update(k,k->State,TRUE);
     if(action&2){if(NT_SUCCESS(HapticPulse(k,1200,2)))k->Feedback.Limited=2;}
     else if(action&1)HapticPulse(k,800,1);
-    if(k->Online&&(k->State||k->Failures||k->State!=k->Candidate||k->Debounce[0]<4||k->Debounce[1]<4||k->Debounce[2]<4)) {
-        ULONG delay=k->Failures?100:10;now=KeQueryInterruptTime();
-        if(k->Feedback.Volume && !k->Feedback.Limited && now<k->Feedback.RepeatDue)delay=min(delay,(ULONG)((k->Feedback.RepeatDue-now+9999)/10000));
-        WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(delay));
+    if(action&8){WDFREQUEST request;if(NT_SUCCESS(WdfIoQueueRetrieveNextRequest(k->Power,&request))){ULONG *reboot;NTSTATUS status=WdfRequestRetrieveOutputBuffer(request,sizeof(*reboot),(PVOID*)&reboot,NULL);if(NT_SUCCESS(status))*reboot=state==3;WdfRequestCompleteWithInformation(request,status,NT_SUCCESS(status)?sizeof(*reboot):0);}}
+    ULONGLONG due=MAXULONGLONG;
+    if(state==1 || state==3) {
+        if(state==1 && !k->Feedback.PowerDone)due=k->Feedback.PowerAt+24000000;
+        if(!k->Feedback.PowerSent)due=min(due,k->Feedback.PowerAt+30000000);
     }
+    if(k->Feedback.Volume && !k->Feedback.Limited)due=min(due,k->Feedback.RepeatDue);
+    if(k->Feedback.Limited==1 && !k->HapticPhase && k->DisplayOn && NT_SUCCESS(k->HapticStatus) &&
+        (k->Hall.Sample.Position==0 || k->Hall.Sample.Position==3))due=min(due,k->HapticDue);
+    if(due!=MAXULONGLONG){now=KeQueryInterruptTime();WdfTimerStart(timer,-(LONGLONG)max(due>now?due-now:0,1ULL));}
+}
+static VOID ReadKeys(KEYS *k) {
+    UCHAR pon=0,gpio=0;
+    BOOLEAN ok=NT_SUCCESS(Transfer(k->Observe[0],0x10,&pon,FALSE))&&NT_SUCCESS(Transfer(k->Observe[1],0x10,&gpio,FALSE));
+    UCHAR state=ok?(UCHAR)(((pon>>7)&1)|((pon>>5)&2)|((~gpio&1)<<2)):0;
+    if(!ok){RtlZeroMemory(&k->Feedback,sizeof(k->Feedback));k->Deferred=k->Blocked=0;}
+    else if(k->Deferred && (state&k->Deferred)!=k->Deferred)Poll(k->Timer);
+    Update(k,state,FALSE);
+    WdfTimerStop(k->Timer,FALSE);Poll(k->Timer);
 }
 static BOOLEAN Isr(WDFINTERRUPT interrupt,ULONG message) {
     UNREFERENCED_PARAMETER(message);
@@ -165,10 +172,10 @@ static BOOLEAN Isr(WDFINTERRUPT interrupt,ULONG message) {
             UCHAR pending=(UCHAR)Read(k->Irq[i],0x104)&Masks[i];
             if(!pending)continue;
             Write(k->Irq[i],0x108,pending);
-            if(!NT_SUCCESS(Transfer(k->Channel[i],0x14,&pending,TRUE))){Write(k->Irq[i],0x100,0);k->Failures=4;}
+            if(!NT_SUCCESS(Transfer(k->Channel[i],0x14,&pending,TRUE)))Write(k->Irq[i],0x100,0);
             handled=TRUE;
         }
-        if(handled){RtlZeroMemory(k->Debounce,sizeof(k->Debounce));WdfTimerStart(k->Timer,WDF_REL_TIMEOUT_IN_MS(10));}
+        if(handled)ReadKeys(k);
     }
     WdfObjectReleaseLock(device);return handled;
 }
@@ -225,11 +232,12 @@ static NTSTATUS Start(WDFDEVICE device,WDF_POWER_DEVICE_STATE previous) {
     if(!NT_SUCCESS(status))return status;
     status=SetInterrupts(k,TRUE);
     if(!NT_SUCCESS(status)){SetInterrupts(k,FALSE);return status;}
-    k->Candidate=0;k->Failures=0;RtlZeroMemory(k->Debounce,sizeof(k->Debounce));
     RtlZeroMemory(&k->Feedback,sizeof(k->Feedback));
+    k->Deferred=k->Blocked=0;
     HapticPrepare(k);HallStart(&k->Hall);
+    WdfObjectAcquireLock(device);
     InterlockedExchange(&k->Online,1);
-    WdfTimerStart(k->Timer,WDF_REL_TIMEOUT_IN_MS(10));return STATUS_SUCCESS;
+    ReadKeys(k);WdfObjectReleaseLock(device);return STATUS_SUCCESS;
 }
 static NTSTATUS Stop(WDFDEVICE device,WDF_POWER_DEVICE_STATE next) {
     UNREFERENCED_PARAMETER(next);
@@ -239,9 +247,9 @@ static NTSTATUS Stop(WDFDEVICE device,WDF_POWER_DEVICE_STATE next) {
     WdfObjectAcquireLock(device);
     if(k->HapticPhase)HapticOff(k);
     HallStop(&k->Hall);SetInterrupts(k,FALSE);
-    k->Head=0;k->Count=0;k->State=0;Put(k,1,0);Flush(k);
+    k->Head=0;k->Count=0;k->State=k->Deferred=k->Blocked=0;Put(k,1,0);Flush(k);
     RtlZeroMemory(&k->Feedback,sizeof(k->Feedback));k->HapticRepeat=0;
-    WdfObjectReleaseLock(device);return STATUS_SUCCESS;
+    WdfObjectReleaseLock(device);WdfIoTargetClose(k->Audio);return STATUS_SUCCESS;
 }
 static NTSTATUS Release(WDFDEVICE device,WDFCMRESLIST resources) {
     UNREFERENCED_PARAMETER(resources);

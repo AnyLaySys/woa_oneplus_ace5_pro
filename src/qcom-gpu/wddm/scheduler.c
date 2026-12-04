@@ -6,19 +6,26 @@
    DMA private data carries a context+sequence token, never the prepared pointer.
    Cancel/Destroy can therefore discard unsubmitted work without stale pointers
    or releasing a packet that the GPU may still read. */
-typedef struct { LIST_ENTRY Entry; A830_DMA Dma; } A830_RENDERED;
+typedef struct { LIST_ENTRY Entry; SINGLE_LIST_ENTRY HashEntry; A830_DMA Dma; } A830_RENDERED;
+static PSINGLE_LIST_ENTRY RenderBucket(A830_ADAPTER *a,const A830_DMA *token) {
+    return &a->RenderBuckets[(((ULONG_PTR)token->Context>>4)^token->Sequence)%RTL_NUMBER_OF(a->RenderBuckets)];
+}
+/* ContextLock protects the index and context lifetime, before TokenLock. */
+static VOID UnindexRendered(A830_ADAPTER *a,A830_RENDERED *record) {
+    PSINGLE_LIST_ENTRY link=RenderBucket(a,&record->Dma);
+    while(link->Next && link->Next!=&record->HashEntry)link=link->Next;
+    if(link->Next)link->Next=record->HashEntry.Next;
+}
 static BOOLEAN HardwareJob(const A830_DMA *dma){return dma->Operation==5 || dma->Operation==7;}
 static BOOLEAN TakeRendered(A830_ADAPTER *a,const A830_DMA *token,A830_DMA *out) {
     BOOLEAN found=FALSE;KIRQL old;KeAcquireSpinLock(&a->ContextLock,&old);
-    for(PLIST_ENTRY e=a->Contexts.Flink;e!=&a->Contexts;e=e->Flink) {
-        A830_CONTEXT *c=CONTAINING_RECORD(e,A830_CONTEXT,Entry);
-        if(c!=token->Context)continue;
-        KeAcquireSpinLockAtDpcLevel(&c->TokenLock);
-        for(PLIST_ENTRY v=c->Rendered.Flink;v!=&c->Rendered;v=v->Flink) {
-            A830_RENDERED *record=CONTAINING_RECORD(v,A830_RENDERED,Entry);
-            if(record->Dma.Sequence!=token->Sequence)continue;
-            RemoveEntryList(v);*out=record->Dma;ExFreeToNPagedLookasideList(&c->RenderPool,record);found=TRUE;break;
-        }
+    PSINGLE_LIST_ENTRY link=RenderBucket(a,token);
+    while(link->Next) {
+        A830_RENDERED *record=CONTAINING_RECORD(link->Next,A830_RENDERED,HashEntry);
+        if(record->Dma.Context!=token->Context || record->Dma.Sequence!=token->Sequence){link=link->Next;continue;}
+        A830_CONTEXT *c=record->Dma.Context;KeAcquireSpinLockAtDpcLevel(&c->TokenLock);
+        link->Next=record->HashEntry.Next;RemoveEntryList(&record->Entry);*out=record->Dma;
+        ExFreeToNPagedLookasideList(&c->RenderPool,record);found=TRUE;
         KeReleaseSpinLockFromDpcLevel(&c->TokenLock);break;
     }
     KeReleaseSpinLock(&a->ContextLock,old);return found;
@@ -46,7 +53,7 @@ VOID A830CancelRenderedClient(A830_ADAPTER *a,PEPROCESS process,ULONGLONG lease)
         PLIST_ENTRY v=c->Rendered.Flink;
         while(v!=&c->Rendered) {
             A830_RENDERED *record=CONTAINING_RECORD(v,A830_RENDERED,Entry);v=v->Flink;
-            if(record->Dma.Lease==lease){RemoveEntryList(&record->Entry);InsertTailList(&cancelled,&record->Entry);}
+            if(record->Dma.Lease==lease){UnindexRendered(a,record);RemoveEntryList(&record->Entry);InsertTailList(&cancelled,&record->Entry);}
         }
         KeReleaseSpinLockFromDpcLevel(&c->TokenLock);
     }
@@ -57,7 +64,6 @@ VOID A830CancelRenderedClient(A830_ADAPTER *a,PEPROCESS process,ULONGLONG lease)
     }
 }
 NTSTATUS A830ContextStart(A830_CONTEXT *c,A830_CONTEXT_DATA *data) {
-    ExInitializeRundownProtection(&c->Jobs);
     NTSTATUS status=GpuAllocateCached(&c->CompletionBuffer,PAGE_SIZE);if(!NT_SUCCESS(status))return status;
     __try {c->CompletionMap=MmMapLockedPagesSpecifyCache(c->CompletionBuffer.Mdl,UserMode,MmCached,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute|MdlMappingNoWrite);}
     __except(EXCEPTION_EXECUTE_HANDLER){status=GetExceptionCode();}
@@ -73,7 +79,9 @@ VOID A830ContextStop(A830_CONTEXT *c) {
     KIRQL old;KeAcquireSpinLock(&c->Adapter->ContextLock,&old);
     KeAcquireSpinLockAtDpcLevel(&c->TokenLock);c->Closing=TRUE;
     if(c->CompletionBuffer.Mdl)RemoveEntryList(&c->Entry);
-    while(!IsListEmpty(&c->Rendered))InsertTailList(&cancelled,RemoveHeadList(&c->Rendered));
+    while(!IsListEmpty(&c->Rendered)) {
+        PLIST_ENTRY entry=RemoveHeadList(&c->Rendered);UnindexRendered(c->Adapter,CONTAINING_RECORD(entry,A830_RENDERED,Entry));InsertTailList(&cancelled,entry);
+    }
     KeReleaseSpinLockFromDpcLevel(&c->TokenLock);KeReleaseSpinLock(&c->Adapter->ContextLock,old);
     while(!IsListEmpty(&cancelled)) {
         A830_RENDERED *record=CONTAINING_RECORD(RemoveHeadList(&cancelled),A830_RENDERED,Entry);
@@ -145,13 +153,14 @@ NTSTATUS APIENTRY A830Render(HANDLE context,DXGKARG_RENDER *p) {
             A830_RENDERED *record=ExAllocateFromNPagedLookasideList(&ctx->RenderPool);
             if(!record){A830ReleasePrepared(dma->Prepared);dma->Prepared=NULL;ExReleaseRundownProtection(&ctx->Jobs);return STATUS_INSUFFICIENT_RESOURCES;}
             record->Dma=*dma;ObReferenceObject(record->Dma.Completion);
-            KIRQL old;KeAcquireSpinLock(&ctx->TokenLock,&old);
+            KIRQL old;KeAcquireSpinLock(&ctx->Adapter->ContextLock,&old);KeAcquireSpinLockAtDpcLevel(&ctx->TokenLock);
             if(ctx->Closing || batch->Fence<=page->Submitted || page->Status) {
-                KeReleaseSpinLock(&ctx->TokenLock,old);A830_JOB cancelled={0};cancelled.Dma=record->Dma;
+                KeReleaseSpinLockFromDpcLevel(&ctx->TokenLock);KeReleaseSpinLock(&ctx->Adapter->ContextLock,old);A830_JOB cancelled={0};cancelled.Dma=record->Dma;
                 ExFreeToNPagedLookasideList(&ctx->RenderPool,record);dma->Context=NULL;dma->Prepared=NULL;dma->Completion=NULL;A830FinishJob(&cancelled,FALSE);return STATUS_DEVICE_REMOVED;
             }
-            InsertTailList(&ctx->Rendered,&record->Entry);InterlockedExchange64((volatile LONG64 *)&page->Submitted,batch->Fence);
-            KeReleaseSpinLock(&ctx->TokenLock,old);
+            InsertTailList(&ctx->Rendered,&record->Entry);PushEntryList(RenderBucket(ctx->Adapter,&record->Dma),&record->HashEntry);
+            InterlockedExchange64((volatile LONG64 *)&page->Submitted,batch->Fence);
+            KeReleaseSpinLockFromDpcLevel(&ctx->TokenLock);KeReleaseSpinLock(&ctx->Adapter->ContextLock,old);
             dma->Prepared=NULL;dma->Completion=NULL;
             p->pDmaBuffer=(PUCHAR)p->pDmaBuffer+p->CommandLength;
             p->pDmaBufferPrivateData=(PUCHAR)p->pDmaBufferPrivateData+sizeof(*dma);
@@ -244,7 +253,7 @@ BOOLEAN A830InterruptComplete(PVOID context) {
 /* Caller holds QueueLock. Ring records are single-producer, ISR consumes only
    fully published records and never takes a PASSIVE/DISPATCH spin lock. */
 static NTSTATUS IssueJob(A830_ADAPTER *a,A830_JOB *job,PBOOLEAN wake) {
-    if(a->IrqWrite-a->IrqRead>=RTL_NUMBER_OF(a->IrqRecords))return STATUS_DEVICE_BUSY;
+    if(a->IrqWrite-a->IrqNotified>=RTL_NUMBER_OF(a->IrqRecords))return STATUS_DEVICE_BUSY;
     NTSTATUS status;
     if(job->Dma.Operation==7) {
         GPU_IB ib={job->Dma.CommandAddress,job->Dma.Bytes/4};
@@ -255,6 +264,8 @@ static NTSTATUS IssueJob(A830_ADAPTER *a,A830_JOB *job,PBOOLEAN wake) {
     ULONG slot=a->IrqWrite%RTL_NUMBER_OF(a->IrqRecords);
     a->IrqRecords[slot].HardwareFence=job->HardwareFence;a->IrqRecords[slot].Fence=job->Fence;a->IrqRecords[slot].Node=job->Node;
     a->IrqRecords[slot].Context=job->Dma.Context;a->IrqRecords[slot].Sequence=job->Dma.Sequence;
+    /* Transfer the owned event reference; DPC never dereferences a retired context. */
+    a->IrqRecords[slot].Completion=job->Dma.Completion;job->Dma.Completion=NULL;
     KeMemoryBarrier();InterlockedIncrement((volatile LONG *)&a->IrqWrite);
     if(a->Hardware.Memory.Cpu && *(volatile ULONGLONG *)a->Hardware.Memory.Cpu>=job->HardwareFence) {
         BOOLEAN result=FALSE;
@@ -263,23 +274,35 @@ static NTSTATUS IssueJob(A830_ADAPTER *a,A830_JOB *job,PBOOLEAN wake) {
     }
     return STATUS_SUCCESS;
 }
+VOID A830DrainCompletionNotifications(A830_ADAPTER *a,BOOLEAN stopped) {
+    KIRQL old;KeAcquireSpinLock(&a->CompletionNotifyLock,&old);
+    ULONG end=stopped?a->IrqWrite:a->IrqRead;KeMemoryBarrier();
+    if(stopped)InterlockedExchange((volatile LONG *)&a->IrqRead,(LONG)end);
+    PKEVENT previous=NULL;
+    while(a->IrqNotified!=end) {
+        ULONG slot=a->IrqNotified%RTL_NUMBER_OF(a->IrqRecords);
+        PKEVENT event=a->IrqRecords[slot].Completion;a->IrqRecords[slot].Completion=NULL;
+        if(event){if(event!=previous)KeSetEvent(event,IO_NO_INCREMENT,FALSE);previous=event;ObDereferenceObject(event);}
+        KeMemoryBarrier();InterlockedIncrement((volatile LONG *)&a->IrqNotified);
+    }
+    KeReleaseSpinLock(&a->CompletionNotifyLock,old);
+}
 NTSTATUS APIENTRY A830Submit(HANDLE adapter,const DXGKARG_SUBMITCOMMAND *p) {
     A830_ADAPTER *a=adapter;
     ULONG node=p->hContext?((A830_CONTEXT *)p->hContext)->Node:p->NodeOrdinal;
     /* Publish the accepted WDDM fence before any command can complete.
        QueueLock also prevents an older concurrent caller from moving it back. */
+    BOOLEAN valid=!p->EngineOrdinal && node<A830_NODE_COUNT && !p->DmaBufferPrivateDataSubmissionStartOffset &&
+        p->DmaBufferPrivateDataSubmissionEndOffset==sizeof(A830_DMA) && p->DmaBufferPrivateDataSize>=sizeof(A830_DMA);
     KIRQL publish;KeAcquireSpinLock(&a->QueueLock,&publish);
     if(node<A830_NODE_COUNT)A830PublishFence(&a->LastSubmitted[node],p->SubmissionFenceId);
+    PLIST_ENTRY entry=valid && !IsListEmpty(&a->Free)?RemoveHeadList(&a->Free):NULL;
     KeReleaseSpinLock(&a->QueueLock,publish);
     /* SubmitCommand must never return an error: VidSch treats one as 0x119. */
-    if(p->EngineOrdinal || node>=A830_NODE_COUNT || p->DmaBufferPrivateDataSubmissionStartOffset ||
-       p->DmaBufferPrivateDataSubmissionEndOffset!=sizeof(A830_DMA) || p->DmaBufferPrivateDataSize<sizeof(A830_DMA)) {
-        InterlockedExchange(&a->Failed,STATUS_INVALID_PARAMETER);KeSetEvent(&a->Wake,0,FALSE);return STATUS_SUCCESS;
-    }
-    PLIST_ENTRY entry=ExInterlockedRemoveHeadList(&a->Free,&a->QueueLock);
-    A830_JOB *job=entry?CONTAINING_RECORD(entry,A830_JOB,Entry):ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(A830_JOB),GPU_TAG);
+    if(!valid){A830SetFailure(a,STATUS_INVALID_PARAMETER);KeSetEvent(&a->Wake,0,FALSE);return STATUS_SUCCESS;}
+    A830_JOB *job=entry?CONTAINING_RECORD(entry,A830_JOB,Entry):ExAllocatePool2(POOL_FLAG_NON_PAGED|POOL_FLAG_UNINITIALIZED,sizeof(A830_JOB),GPU_TAG);
     if(!job){
-        InterlockedExchange(&a->Failed,STATUS_INSUFFICIENT_RESOURCES);
+        A830SetFailure(a,STATUS_INSUFFICIENT_RESOURCES);
         A830_DMA *dma=p->pDmaBufferPrivateData;
         CancelIncoming(a,dma);
         InterlockedExchange64(&a->FaultFence,((LONG64)node<<32)|p->SubmissionFenceId);KeSetEvent(&a->Wake,0,FALSE);return STATUS_SUCCESS;
@@ -292,7 +315,7 @@ NTSTATUS APIENTRY A830Submit(HANDLE adapter,const DXGKARG_SUBMITCOMMAND *p) {
             /* Context teardown/Cancel already owns this token. Do not access
                the context pointer or a prepared allocation after lookup fails. */
             job->Dma.Context=NULL;job->Dma.Prepared=NULL;job->Dma.Completion=NULL;job->Dma.Operation=0;
-            InterlockedExchange(&a->Failed,STATUS_DEVICE_REMOVED);InterlockedExchange64(&a->FaultFence,((LONG64)node<<32)|p->SubmissionFenceId);
+            A830SetFailure(a,STATUS_DEVICE_REMOVED);InterlockedExchange64(&a->FaultFence,((LONG64)node<<32)|p->SubmissionFenceId);
             if(job->Dynamic)ExFreePoolWithTag(job,GPU_TAG);else ExInterlockedInsertTailList(&a->Free,&job->Entry,&a->QueueLock);
             KeSetEvent(&a->Wake,0,FALSE);return STATUS_SUCCESS;
         }
@@ -332,7 +355,7 @@ NTSTATUS APIENTRY A830SubmitVirtual(HANDLE adapter,const DXGKARG_SUBMITCOMMANDVI
        p->DmaBufferSize>0x8000000000ULL-p->DmaBufferVirtualAddress){status=STATUS_INVALID_USER_BUFFER;goto fail;}
     A830_PROCESS *process=c->AddressSpace;
     KeWaitForSingleObject(&process->Lock,Executive,KernelMode,FALSE,NULL);
-    ULONGLONG root=process->Root;status=A830CopyKernelMappings(a,root);
+    ULONGLONG root=process->Root;status=A830SyncKernelMappings(a,process,root,FALSE);
     KeReleaseMutex(&process->Lock,FALSE);if(!NT_SUCCESS(status))goto fail;
     A830_DMA dma={0};dma.Operation=7;dma.Context=c;dma.CommandAddress=p->DmaBufferVirtualAddress;
     dma.Root=root;dma.Bytes=p->DmaBufferSize;dma.Completion=c->Completion;
@@ -350,7 +373,7 @@ fail:
         A830PublishFence(&a->LastSubmitted[node],p->SubmissionFenceId);
         InterlockedExchange64(&a->FaultFence,((LONG64)node<<32)|p->SubmissionFenceId);
     }
-    InterlockedExchange(&a->Failed,status);KeSetEvent(&a->Wake,0,FALSE);return STATUS_SUCCESS;
+    A830SetFailure(a,status);KeSetEvent(&a->Wake,0,FALSE);return STATUS_SUCCESS;
 }
 typedef struct { A830_ADAPTER *Adapter; PULONG Boundaries; } A830_FENCE_SNAPSHOT;
 static BOOLEAN FreezeAtInterrupt(PVOID context) {
@@ -380,7 +403,7 @@ static BOOLEAN Notify(PVOID context) {
 static VOID Signal(A830_ADAPTER *a) {
     BOOLEAN result=FALSE;
     NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,Notify,a,0,&result);
-    if(!NT_SUCCESS(status))InterlockedExchange(&a->Failed,status);
+    if(!NT_SUCCESS(status))A830SetFailure(a,status);
 }
 static BOOLEAN TakePreemption(A830_ADAPTER *a,PULONG node,PULONG fence) {
     if(!a->PreemptPending)return FALSE;
@@ -403,18 +426,29 @@ VOID A830Retire(A830_ADAPTER *a) {
             if(a->IrqRecords[read%RTL_NUMBER_OF(a->IrqRecords)].HardwareFence<=completed) {
                 BOOLEAN result=FALSE;
                 NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,A830InterruptComplete,a,0,&result);
-                if(!NT_SUCCESS(status)){InterlockedExchange(&a->Failed,status);return;}
+                if(!NT_SUCCESS(status)){A830SetFailure(a,status);return;}
                 completed=a->Hardware.Memory.Cpu?*(volatile ULONGLONG *)a->Hardware.Memory.Cpu:0;
             }
         }
     }
-    for(;;) {
-        PLIST_ENTRY entry=ExInterlockedRemoveHeadList(&a->Inflight,&a->QueueLock);if(!entry)break;
-        A830_JOB *job=CONTAINING_RECORD(entry,A830_JOB,Entry);
-        if(!a->Stopping && !a->Failed && (job->HardwareFence>completed || A830FenceAfter(job->Fence,a->Completed[job->Node]))) {
-            ExInterlockedInsertHeadList(&a->Inflight,entry,&a->QueueLock);break;
-        }
-        A830FinishJob(job,TRUE);A830RecycleJob(a,job);
+    LIST_ENTRY retired,freeJobs;InitializeListHead(&retired);InitializeListHead(&freeJobs);
+    KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);
+    while(!IsListEmpty(&a->Inflight)) {
+        A830_JOB *job=CONTAINING_RECORD(a->Inflight.Flink,A830_JOB,Entry);
+        if(!a->Stopping && !a->Failed && (job->HardwareFence>completed || A830FenceAfter(job->Fence,a->Completed[job->Node])))break;
+        InsertTailList(&retired,RemoveHeadList(&a->Inflight));
+    }
+    KeReleaseSpinLock(&a->QueueLock,old);
+    while(!IsListEmpty(&retired)) {
+        A830_JOB *job=CONTAINING_RECORD(RemoveHeadList(&retired),A830_JOB,Entry);
+        A830FinishJob(job,TRUE);
+        if(!HardwareJob(&job->Dma))InterlockedDecrement(&a->CpuBarriers);
+        if(job->Dynamic)ExFreePoolWithTag(job,GPU_TAG);else InsertTailList(&freeJobs,&job->Entry);
+    }
+    if(!IsListEmpty(&freeJobs)) {
+        KeAcquireSpinLock(&a->QueueLock,&old);
+        while(!IsListEmpty(&freeJobs))InsertTailList(&a->Free,RemoveHeadList(&freeJobs));
+        KeReleaseSpinLock(&a->QueueLock,old);
     }
 }
 BOOLEAN A830NotifyVsync(PVOID context) {
@@ -467,10 +501,11 @@ A830_JOB *A830TakePending(A830_ADAPTER *a) {
 }
 VOID A830Worker(PVOID context) {
     A830_ADAPTER *a=context;
-    ULONGLONG vsyncPeriod=(10000000ULL+A830RefreshRate(a)/2)/A830RefreshRate(a);
-    ULONGLONG nextVsync=KeQueryInterruptTime()+vsyncPeriod;
+    ULONGLONG nextVsync=KeQueryInterruptTime();
+    if(!A830DpuEnabled(a)) {
+        ULONG rate=A830RefreshRate(a);nextVsync+=(10000000ULL+rate/2)/rate;
+    }
     for(;;) {
-        vsyncPeriod=(10000000ULL+A830RefreshRate(a)/2)/A830RefreshRate(a);
         LARGE_INTEGER timeout={0},*wait=NULL;
         BOOLEAN dpu=A830DpuEnabled(a);
         if(!dpu && a->VsyncEnabled) {
@@ -497,12 +532,12 @@ VOID A830Worker(PVOID context) {
             a->Notify.DmaPageFaulted.FaultErrorCode.DeviceSpecificCode=(ULONG)a->Failed&0x7fffffffu;Signal(a);
         }
         ULONGLONG now=KeQueryInterruptTime();BOOLEAN tick=!dpu && a->VsyncEnabled && now>=nextVsync;
-        if(tick)nextVsync=now+vsyncPeriod;
+        if(tick){ULONG rate=A830RefreshRate(a);nextVsync=now+(10000000ULL+rate/2)/rate;}
         if(QcomGpuScanoutEnabled(a))QcomGpuScanoutPump(a);
         if(tick && a->ScanoutPitch) {
             BOOLEAN result=FALSE;
             NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,A830NotifyVsync,a,0,&result);
-            if(!NT_SUCCESS(status))InterlockedExchange(&a->Failed,status);
+            if(!NT_SUCCESS(status))A830SetFailure(a,status);
         }
         InterlockedExchange(&a->WorkerBusy,1);
         for(;;) {
@@ -528,13 +563,15 @@ VOID A830Worker(PVOID context) {
             if(HardwareJob(&job->Dma)) {
                 KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);
                 status=IssueJob(a,job,NULL);
+                if(NT_SUCCESS(status))InsertTailList(&a->Inflight,entry);
+                else if(status==STATUS_DEVICE_BUSY)InsertHeadList(&a->Pending,entry);
                 KeReleaseSpinLock(&a->QueueLock,old);
-                if(status==STATUS_DEVICE_BUSY){ExInterlockedInsertHeadList(&a->Pending,entry,&a->QueueLock);break;}
-                if(NT_SUCCESS(status)){ExInterlockedInsertTailList(&a->Inflight,entry,&a->QueueLock);continue;}
+                if(status==STATUS_DEVICE_BUSY)break;
+                if(NT_SUCCESS(status))continue;
             } else status=Execute(a,&job->Dma);
             if(!NT_SUCCESS(status)) {
 
-                InterlockedExchange(&a->Failed,status);RtlZeroMemory(&a->Notify,sizeof(a->Notify));
+                A830SetFailure(a,status);RtlZeroMemory(&a->Notify,sizeof(a->Notify));
                 a->Notify.InterruptType=DXGK_INTERRUPT_DMA_PAGE_FAULTED;
                 a->Notify.DmaPageFaulted.FaultedFenceId=job->Fence;
                 a->Notify.DmaPageFaulted.NodeOrdinal=job->Node;

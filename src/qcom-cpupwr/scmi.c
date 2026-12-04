@@ -1,4 +1,5 @@
 #include "cpupower.h"
+typedef struct { ULONG Count,Words[120]; } SM_REPLY;
 
 static ULONG Read(ULONG offset) {
     return READ_REGISTER_ULONG((PULONG)(Sm.Mailbox+offset));
@@ -7,14 +8,13 @@ static VOID Write(ULONG offset,ULONG value) {
     WRITE_REGISTER_ULONG((PULONG)(Sm.Mailbox+offset),value);
 }
 
-NTSTATUS SmScmiRequest(ULONG command,ULONG domain,ULONG index,SM_REPLY *reply) {
+static NTSTATUS SmScmiRequest(ULONG command,ULONG domain,ULONG index,SM_REPLY *reply) {
     ULONG bytes,header,status,i;
     LARGE_INTEGER begin,frequency,now,delay;
-    NTSTATUS result=STATUS_SUCCESS;
     if(KeGetCurrentIrql()!=PASSIVE_LEVEL || domain>=2) return STATUS_INVALID_PARAMETER;
     switch(command) {
     case 0:case 1:bytes=0;break;
-    case 3:case 8:bytes=4;break;
+    case 3:bytes=4;break;
     case 4:bytes=8;if(index>=SM_LEVEL_COUNT)return STATUS_INVALID_PARAMETER;break;
     case 7:bytes=8;
         if(index>=SM_LEVEL_COUNT)
@@ -22,10 +22,8 @@ NTSTATUS SmScmiRequest(ULONG command,ULONG domain,ULONG index,SM_REPLY *reply) {
         break;
     default:return STATUS_ACCESS_DENIED;
     }
-    ExAcquireFastMutex(&Sm.ScmiLock);
-    RtlZeroMemory(reply,sizeof(*reply));
     status=Read(4);
-    if(!(status&1) || (status&2)){result=STATUS_DEVICE_BUSY;goto done;}
+    if(!(status&1) || (status&2))return STATUS_DEVICE_BUSY;
     header=command | (0x13u<<10) | ((++Sm.Token&1023u)<<18);
     Write(4,0);Write(16,0);Write(20,4+bytes);Write(24,header);
     if(bytes>=4)Write(28,domain);
@@ -36,19 +34,17 @@ NTSTATUS SmScmiRequest(ULONG command,ULONG domain,ULONG index,SM_REPLY *reply) {
     for(;;) {
         status=Read(4);if(status&3)break;
         now=KeQueryPerformanceCounter(NULL);
-        if(now.QuadPart-begin.QuadPart>frequency.QuadPart/10){result=STATUS_IO_TIMEOUT;goto done;}
-        KeDelayExecutionThread(KernelMode,FALSE,&delay);
+        if(now.QuadPart-begin.QuadPart>frequency.QuadPart/10)return STATUS_IO_TIMEOUT;
+        if(now.QuadPart-begin.QuadPart<frequency.QuadPart/10000)KeStallExecutionProcessor(5);
+        else KeDelayExecutionThread(KernelMode,FALSE,&delay);
     }
     KeMemoryBarrier();bytes=Read(20);
-    if((status&2) || Read(24)!=header || bytes<8 || bytes>488 || (bytes&3)) {
-        result=STATUS_DEVICE_PROTOCOL_ERROR;goto done;
-    }
+    if((status&2) || Read(24)!=header || bytes<8 || bytes>488 || (bytes&3))
+        return STATUS_DEVICE_PROTOCOL_ERROR;
+    if((LONG)Read(28)!=0)return STATUS_UNSUCCESSFUL;
     reply->Count=(bytes-8)/4;
     for(i=0;i<reply->Count;i++)reply->Words[i]=Read(32+i*4);
-    if((LONG)Read(28)!=0)result=STATUS_UNSUCCESSFUL;
-done:
-    ExReleaseFastMutex(&Sm.ScmiLock);
-    return result;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS SmScmiSet(ULONG domain,ULONG index) {
@@ -76,21 +72,16 @@ NTSTATUS SmScmiInitialize(VOID) {
             return STATUS_NOT_SUPPORTED;
         Sm.NominalKhz[domain]=reply.Words[2];
         if(Sm.NominalKhz[domain]<SmFrequencyKhz[domain][0] ||
-           Sm.NominalKhz[domain]>SmFrequencyKhz[domain][15])return STATUS_NOT_SUPPORTED;
+           Sm.NominalKhz[domain]>SmFrequencyKhz[domain][SM_LEVEL_COUNT-1])return STATUS_NOT_SUPPORTED;
         for(index=0;index<SM_LEVEL_COUNT;index++) {
             status=SmScmiRequest(4,domain,index,&reply);
             if(!NT_SUCCESS(status) || reply.Count<6 || ! (reply.Words[0]&0xfff) ||
                reply.Words[4]!=SmFrequencyKhz[domain][index] || reply.Words[5]!=index)
                 return STATUS_NOT_SUPPORTED;
         }
-        Sm.Ceiling[domain]=SM_LEVEL_COUNT-1;Sm.Applied[domain]=-1;
+        Sm.Applied[domain]=-1;
         status=SmScmiSet(domain,0);if(!NT_SUCCESS(status))return status;
     }
-    ULONG bytes=0;
-    status=ZwQuerySystemInformation(8,Sm.Previous,sizeof(Sm.Previous),&bytes);
-    if(!NT_SUCCESS(status))return status;
-    if(bytes!=sizeof(Sm.Previous))return STATUS_INFO_LENGTH_MISMATCH;
-    Sm.LastSample=KeQueryInterruptTime();
     return STATUS_SUCCESS;
 }
 VOID SmScmiClose(VOID) {

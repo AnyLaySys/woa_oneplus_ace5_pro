@@ -29,9 +29,11 @@ static VOID ReportHall(SENSOR *s, const QCOM_ROTATION *q) {
 static BOOLEAN ReadHall(HANDLE backend, QCOM_ROTATION *sample) {
     AKM_HALL_SAMPLE raw{};
     DWORD bytes = 0;
-    if (!DeviceIoControl(backend, AKM_HALL_READ, NULL, 0, &raw, sizeof(raw), &bytes, NULL) ||
-        bytes != sizeof(raw))
-        return FALSE;
+    if (!DeviceIoControl(backend, AKM_HALL_READ, NULL, 0, &raw, sizeof(raw), &bytes, NULL)) {
+        sample->Status = STATUS_DEVICE_NOT_READY;
+        return GetLastError() == ERROR_NOT_READY;
+    }
+    if (bytes != sizeof(raw)) return FALSE;
     sample->Time = raw.Time;
     sample->Status = STATUS_SUCCESS;
     sample->Micro[0] = raw.X;
@@ -47,33 +49,26 @@ static const NATIVE_CONFIG HallConfig = { QcomHall, &GUID_SensorType_Custom, &GU
 static DWORD WINAPI HallWorker(PVOID) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
     IMMDeviceEnumerator *enumerator = nullptr;
-    HANDLE device = INVALID_HANDLE_VALUE;
+    HANDLE device = CreateFileW(L"\\\\.\\QcomHaptics", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr, OPEN_EXISTING, 0, nullptr);
     ULONG position = 0;
     CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
         (void **)&enumerator);
-    while (WaitForSingleObject(Stop, 200) == WAIT_TIMEOUT) {
-        if (device == INVALID_HANDLE_VALUE)
-            device = CreateFileW(L"\\\\.\\QcomHaptics", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                nullptr, OPEN_EXISTING, 0, nullptr);
+    while (device != INVALID_HANDLE_VALUE && enumerator && WaitForSingleObject(Stop, 200) == WAIT_TIMEOUT) {
         AKM_HALL_SAMPLE sample{};
         DWORD bytes = 0;
-        if (device == INVALID_HANDLE_VALUE) continue;
         if (!DeviceIoControl(device, AKM_HALL_READ, nullptr, 0, &sample, sizeof(sample), &bytes, nullptr) ||
             bytes != sizeof(sample)) {
-            CloseHandle(device);
-            device = INVALID_HANDLE_VALUE;
-            continue;
+            break;
         }
         if (sample.Position < 1 || sample.Position > 3 || sample.Position == position) continue;
-        if (!enumerator)
-            CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
-                (void **)&enumerator);
+        position = sample.Position;
         IMMDevice *endpoint = nullptr;
         IAudioEndpointVolume *volume = nullptr;
         if (enumerator && SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &endpoint))) {
             if (SUCCEEDED(endpoint->Activate(
                     __uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void **)&volume))) {
-                if (SUCCEEDED(volume->SetMute(sample.Position == 1, nullptr))) position = sample.Position;
+                volume->SetMute(sample.Position == 1, nullptr);
                 volume->Release();
             }
             endpoint->Release();

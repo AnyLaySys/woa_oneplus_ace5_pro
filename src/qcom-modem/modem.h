@@ -25,7 +25,7 @@
 #define QCOM_SMP2P_MAGIC            0x504D5324u
 #define QCOM_MPSS_SMP2P_IN_ITEM     435u
 #define QCOM_MPSS_SMP2P_OUT_ITEM    428u
-#define QCOM_SMP2P_ITEM_SIZE        0x158u
+#define QCOM_SMP2P_ITEM_SIZE        0x154u
 
 #define QCOM_GLINK_DESC_ITEM        478u
 #define QCOM_GLINK_TX_ITEM          479u

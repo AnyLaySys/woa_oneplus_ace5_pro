@@ -5,7 +5,7 @@
 #include <ksmedia.h>
 #include "../uapi.h"
 #include "../frame-clock.h"
-#include "yuy2.h"
+#include "gpu-bridge.h"
 
 DRIVER_INITIALIZE DriverEntry;
 
@@ -14,15 +14,16 @@ DRIVER_INITIALIZE DriverEntry;
 #define VIDEO_RECORD_BYTES (128u*1024u*1024u)
 typedef struct { volatile LONG Online; ULONG Sensor; KS_DATARANGE_VIDEO2 Range[3][VIDEO_RANGE_COUNT]; PKSDATARANGE Ranges[3][VIDEO_RANGE_COUNT]; ULONG RangeCount[3]; KSPIN_DESCRIPTOR_EX Pins[3]; KSFILTER_DESCRIPTOR Filter; } VIDEO_DEVICE;
 typedef struct VIDEO_PIN VIDEO_PIN;
-typedef struct { KSPIN_LOCK PhotoLock; VIDEO_PIN *Photo,*Endpoints[3],*Engine; volatile LONG PhotoPending; ULONGLONG PhotoSof,PhotoDeadline; BOOLEAN PhotoPrepared,PhotoFlash; ULONG FocusPosition,FocusFlags,Zoom,TorchPower,FlashPower; ULONGLONG FocusMode,TorchMode,FlashMode; QCAM_ROI_OPTIONS Roi; KSCAMERA_EXTENDEDPROP_ROI_FOCUS RoiSetting; volatile LONG FocusPending,FocusGeneration; NTSTATUS FocusResult; } VIDEO_FILTER;
+typedef struct { ULONG Width,Height; } VIDEO_FORMAT;
+typedef struct { KSPIN_LOCK PhotoLock; KMUTEX EngineLock; VIDEO_PIN *Photo,*Endpoints[3],*Engine; volatile LONG PhotoPending; ULONGLONG PhotoSof,PhotoDeadline; BOOLEAN PhotoPrepared,PhotoFlash; ULONG FocusPosition,FocusFlags,Zoom,TorchPower,FlashPower; ULONGLONG FocusMode,TorchMode,FlashMode; QCAM_ROI_OPTIONS Roi; KSCAMERA_EXTENDEDPROP_ROI_FOCUS RoiSetting; volatile LONG FocusPending,FocusGeneration; NTSTATUS FocusResult; } VIDEO_FILTER;
 typedef struct { ULONG State; QCAM_FRAME_TIME Time; LONGLONG Presentation; } VIDEO_FRAME;
 struct VIDEO_PIN {
     EX_RUNDOWN_REF PhotoRundown;
     HANDLE Parent,Thread; PKSPIN Pin; PKSFILTER Filter;
-    QCAM_VIDEO_FORMAT_OPTIONS Format; ULONG Bytes,SourceWidth,SourceHeight,ScaleX[QCAM_VIDEO_MAX_WIDTH],ScaleY[QCAM_VIDEO_MAX_HEIGHT]; LONGLONG Interval; ULONGLONG NextSof; KMUTEX IoLock; KSPIN_LOCK FrameLock;
+    VIDEO_FORMAT Format; ULONG Bytes; LONGLONG Interval; ULONGLONG NextSof; KMUTEX IoLock; KSPIN_LOCK FrameLock;
     volatile LONG Stopping; BOOLEAN Resizing,Yuy2; PUCHAR Storage; VIDEO_FRAME Slots[VIDEO_RECORD_FRAMES]; NTSTATUS CaptureStatus;
     PIKSREFERENCECLOCK Clock; ULONGLONG Started; LONGLONG ClockStart;
-    ULONG Sequence,Dropped,QueueDepth; CAM_FRAME_CLOCK Timeline; ULONGLONG CaptureDue;
+    ULONG Sequence,QueueDepth; CAM_FRAME_CLOCK Timeline; ULONGLONG CaptureDue;
 };
 #define STATIC_QCAM_NV12 0x3231564e,0,0x0010,0x80,0,0,0xaa,0,0x38,0x9b,0x71
 static const GUID Nv12={STATIC_QCAM_NV12};
@@ -30,15 +31,15 @@ static const GUID Yuy2={0x32595559,0,0x0010,0x80,0,0,0xaa,0,0x38,0x9b,0x71};
 static const GUID Categories[]={{STATIC_KSCATEGORY_CAPTURE},{STATIC_KSCATEGORY_VIDEO},{STATIC_KSCATEGORY_VIDEO_CAMERA}};
 #include "frame-queue.h"
 static const LONGLONG FrameInterval=166667;
-static const LONGLONG IspFrameInterval=166667;
-static LONGLONG IspSourceInterval(ULONG width,ULONG height) {
+static LONGLONG SourceInterval(ULONG width,ULONG height) {
     ULONG pixels=width*height;
-    return pixels>3840*2160?666667:pixels>1280*720?333333:IspFrameInterval;
+    return pixels>3840*2160?666667:pixels>1280*720?333333:FrameInterval;
 }
 
 static VIDEO_PIN *CaptureSource(PKSFILTER filter);
 static NTSTATUS StartEngine(PKSFILTER filter);
 static VOID StopCapture(VIDEO_PIN *v);
+static ULONG Running(VIDEO_FILTER *f);
 
 static NTSTATUS ParentIoLocked(VIDEO_PIN *v,ULONG code,PVOID input,ULONG inputBytes,PVOID output,ULONG outputBytes,ULONG_PTR *bytes) {
     if(!v->Parent)return STATUS_DEVICE_NOT_READY;
@@ -60,7 +61,7 @@ static NTSTATUS ParentIo(VIDEO_PIN *v,ULONG code,PVOID input,ULONG inputBytes,PV
 
 static VOID CloseParent(VIDEO_PIN *v) {
     KeWaitForSingleObject(&v->IoLock,Executive,KernelMode,FALSE,NULL);
-    if(v->Parent){ParentIoLocked(v,QCAM_STREAM_STOP,NULL,0,NULL,0,NULL);ZwClose(v->Parent);v->Parent=NULL;}
+    if(v->Parent){GpuEndSession(v->Parent);v->CaptureStatus=ParentIoLocked(v,QCAM_STREAM_STOP,NULL,0,NULL,0,NULL);ZwClose(v->Parent);v->Parent=NULL;}
     KeReleaseMutex(&v->IoLock,FALSE);
 }
 
@@ -76,12 +77,11 @@ static NTSTATUS FilterCreate(PKSFILTER filter,PIRP irp) {
     v->Engine->Filter=filter;v->Engine->Stopping=1;KeInitializeMutex(&v->Engine->IoLock,0);KeInitializeSpinLock(&v->Engine->FrameLock);
     v->Engine->Storage=ExAllocatePool2(POOL_FLAG_NON_PAGED,QCAM_VIDEO_MAX_BYTES,'sCcQ');if(!v->Engine->Storage)return STATUS_INSUFFICIENT_RESOURCES;
     status=KsAddItemToObjectBag(filter->Bag,v->Engine->Storage,NULL);if(!NT_SUCCESS(status)){ExFreePoolWithTag(v->Engine->Storage,'sCcQ');return status;}
-    KeInitializeSpinLock(&v->PhotoLock);v->FocusPosition=QCAM_FOCUS_MIN;v->FocusFlags=QCAM_FOCUS_AUTO|QCAM_FOCUS_CONTINUOUS;v->Zoom=QCAM_ZOOM_MIN;v->FocusMode=KSCAMERA_EXTENDEDPROP_FOCUS_CONTINUOUS|KSCAMERA_EXTENDEDPROP_FOCUS_RANGE_FULLRANGE;if(!((VIDEO_DEVICE *)KsFilterGetDevice(filter)->Context)->Sensor){v->FocusPosition=656;v->FocusFlags=QCAM_FOCUS_AUTO|QCAM_FOCUS_CONTINUOUS;v->FocusMode=KSCAMERA_EXTENDEDPROP_FOCUS_CONTINUOUS|KSCAMERA_EXTENDEDPROP_FOCUS_RANGE_FULLRANGE;}filter->Context=v;return STATUS_SUCCESS;
+    KeInitializeMutex(&v->EngineLock,0);KeInitializeSpinLock(&v->PhotoLock);v->FocusPosition=((VIDEO_DEVICE *)KsFilterGetDevice(filter)->Context)->Sensor?QCAM_FOCUS_MIN:656;v->FocusFlags=QCAM_FOCUS_AUTO|QCAM_FOCUS_CONTINUOUS;v->Zoom=QCAM_ZOOM_MIN;v->FocusMode=KSCAMERA_EXTENDEDPROP_FOCUS_CONTINUOUS|KSCAMERA_EXTENDEDPROP_FOCUS_RANGE_FULLRANGE;filter->Context=v;return STATUS_SUCCESS;
 }
 
 static NTSTATUS SetZoom(PKSFILTER filter,ULONG ratio) {
     if(ratio<QCAM_ZOOM_MIN||ratio>QCAM_ZOOM_MAX)return STATUS_INVALID_PARAMETER;
-    if(!((VIDEO_DEVICE *)KsFilterGetDevice(filter)->Context)->Sensor&&ratio!=QCAM_ZOOM_MIN)return STATUS_NOT_SUPPORTED;
     VIDEO_FILTER *f=filter->Context;VIDEO_PIN *v=CaptureSource(filter);
     NTSTATUS status=STATUS_SUCCESS;QCAM_ZOOM_OPTIONS zoom={sizeof(zoom),QCAM_ABI,ratio,0};
     if(v&&v->Parent&&!v->Stopping)status=ParentIo(v,QCAM_ZOOM,&zoom,sizeof(zoom),NULL,0,NULL);
@@ -122,14 +122,9 @@ static NTSTATUS SetRoi(PKSFILTER filter,const QCAM_ROI_OPTIONS *roi) {
     NTSTATUS status=STATUS_SUCCESS;
     if(v&&v->Parent&&!v->Stopping) {
         status=ParentIo(v,QCAM_FOCUS_ROI,(PVOID)roi,sizeof(*roi),NULL,0,NULL);
-        if(NT_SUCCESS(status)&&roi->Flags) {
-            QCAM_FOCUS_OPTIONS focus={sizeof(focus),QCAM_ABI,f->FocusPosition,QCAM_FOCUS_AUTO|QCAM_FOCUS_CONTINUOUS,0};
-            status=ParentIo(v,QCAM_FOCUS,&focus,sizeof(focus),NULL,0,NULL);
-        }
     }
     if(NT_SUCCESS(status)) {
         f->Roi=*roi;
-        if(roi->Flags){FocusComplete(filter,f->FocusPending,STATUS_CANCELLED);f->FocusFlags=QCAM_FOCUS_AUTO|QCAM_FOCUS_CONTINUOUS;f->FocusMode=KSCAMERA_EXTENDEDPROP_FOCUS_CONTINUOUS|KSCAMERA_EXTENDEDPROP_FOCUS_RANGE_FULLRANGE;}
     }
     return status;
 }
@@ -325,15 +320,15 @@ static NTSTATUS VideoControl(PIRP irp,PKSIDENTIFIER request,PVOID data) {
     mode->StreamIndex=input.StreamIndex;
     if(mode->StreamIndex!=1||mode->Mode&~(KS_VideoControlFlag_ExternalTriggerEnable|KS_VideoControlFlag_Trigger))return mode->Mode?STATUS_NOT_SUPPORTED:STATUS_SUCCESS;
     if(!(mode->Mode&KS_VideoControlFlag_Trigger))return STATUS_SUCCESS;
-    VIDEO_PIN *v=CaptureSource(filter),*photo=PhotoReference(f);
-    if(!v||!photo||photo->Stopping){if(photo)ExReleaseRundownProtection(&photo->PhotoRundown);return STATUS_INVALID_DEVICE_STATE;}
+    VIDEO_PIN *photo=PhotoReference(f);
+    if(!photo||photo->Stopping){if(photo)ExReleaseRundownProtection(&photo->PhotoRundown);return STATUS_INVALID_DEVICE_STATE;}
     if(InterlockedCompareExchange(&f->PhotoPending,-1,0)){ExReleaseRundownProtection(&photo->PhotoRundown);return STATUS_DEVICE_BUSY;}
     f->PhotoPrepared=f->PhotoFlash=FALSE;f->PhotoSof=0;
     f->PhotoDeadline=KeQueryInterruptTime()+150000000;
     KIRQL irql;KeAcquireSpinLock(&photo->FrameLock,&irql);
     for(ULONG i=0;i<photo->QueueDepth;i++)if(photo->Slots[i].State==2)photo->Slots[i].State=0;
     KeReleaseSpinLock(&photo->FrameLock,irql);InterlockedExchange(&f->PhotoPending,1);
-    NTSTATUS status=STATUS_SUCCESS;
+    NTSTATUS status=StartEngine(filter);if(!NT_SUCCESS(status))InterlockedExchange(&f->PhotoPending,0);
     ExReleaseRundownProtection(&photo->PhotoRundown);return status;
 }
 
@@ -393,7 +388,7 @@ static NTSTATUS ExtendedFocus(PIRP irp,PKSIDENTIFIER request,PVOID data) {
         }
         if(flags&~(FocusCaps&~KSCAMERA_EXTENDEDPROP_CAPS_MASK))return STATUS_INVALID_PARAMETER;
         if(mode!=KSCAMERA_EXTENDEDPROP_VIDEOPROCFLAG_MANUAL&&mode!=KSCAMERA_EXTENDEDPROP_VIDEOPROCFLAG_LOCK&&mode!=KSCAMERA_EXTENDEDPROP_VIDEOPROCFLAG_AUTO&&mode!=KSCAMERA_EXTENDEDPROP_FOCUS_CONTINUOUS&&mode!=(KSCAMERA_EXTENDEDPROP_VIDEOPROCFLAG_AUTO|KSCAMERA_EXTENDEDPROP_VIDEOPROCFLAG_LOCK)&&mode!=(KSCAMERA_EXTENDEDPROP_VIDEOPROCFLAG_AUTO|KSCAMERA_EXTENDEDPROP_FOCUS_CONTINUOUS))return STATUS_NOT_SUPPORTED;
-        options.Flags=mode&(KSCAMERA_EXTENDEDPROP_VIDEOPROCFLAG_AUTO|KSCAMERA_EXTENDEDPROP_FOCUS_CONTINUOUS)?QCAM_FOCUS_AUTO|((mode&KSCAMERA_EXTENDEDPROP_VIDEOPROCFLAG_LOCK)?QCAM_FOCUS_LOCK:QCAM_FOCUS_CONTINUOUS):(ULONG)mode;
+        options.Flags=mode&(KSCAMERA_EXTENDEDPROP_VIDEOPROCFLAG_AUTO|KSCAMERA_EXTENDEDPROP_FOCUS_CONTINUOUS)?QCAM_FOCUS_AUTO|((mode&KSCAMERA_EXTENDEDPROP_VIDEOPROCFLAG_LOCK)?QCAM_FOCUS_LOCK:0)|((mode&KSCAMERA_EXTENDEDPROP_FOCUS_CONTINUOUS)?QCAM_FOCUS_CONTINUOUS:0):(ULONG)mode;
         if(mode==KSCAMERA_EXTENDEDPROP_VIDEOPROCFLAG_MANUAL) {
             LONG position=((FOCUS_MODE *)data)->Setting.VideoProc.Value.l;
             if(position<(LONG)QCAM_FOCUS_MIN||position>(LONG)QCAM_FOCUS_MAX)return STATUS_INVALID_PARAMETER;
@@ -417,37 +412,7 @@ static NTSTATUS ExtendedFocus(PIRP irp,PKSIDENTIFIER request,PVOID data) {
     return STATUS_SUCCESS;
 }
 
-static VOID ScaleFrame(VIDEO_PIN *v,const UCHAR *source,ULONG width,ULONG height,UCHAR *output) {
-    ULONG ow=v->Format.Width,oh=v->Format.Height;
-    if(width==ow&&height==oh){if(v->Yuy2)CamNv12Yuy2(source,output,width,height);else RtlCopyMemory(output,source,v->Bytes);return;}
-    if(v->SourceWidth!=width||v->SourceHeight!=height) {
-        ULONG cw=width,ch=height;
-        if((ULONGLONG)cw*oh>(ULONGLONG)ch*ow)cw=(ULONG)((ULONGLONG)ch*ow/oh);else ch=(ULONG)((ULONGLONG)cw*oh/ow);
-        ULONG left=((width-cw)/2)&~1u,top=((height-ch)/2)&~1u;
-        for(ULONG x=0;x<ow;x++)v->ScaleX[x]=left+x*cw/ow;
-        for(ULONG y=0;y<oh;y++)v->ScaleY[y]=top+y*ch/oh;
-        v->SourceWidth=width;v->SourceHeight=height;
-    }
-    if(v->Yuy2) {
-        const UCHAR *uv=source+width*height;
-        for(ULONG y=0;y<oh;y++) {
-            const UCHAR *row=source+v->ScaleY[y]*width,*chroma=uv+(v->ScaleY[y]/2)*width;UCHAR *target=output+y*ow*2;
-            for(ULONG x=0;x<ow;x+=2){ULONG at=v->ScaleX[x]&~1u;target[x*2]=row[v->ScaleX[x]];target[x*2+1]=chroma[at];target[x*2+2]=row[v->ScaleX[x+1]];target[x*2+3]=chroma[at+1];}
-        }
-        return;
-    }
-    for(ULONG y=0;y<oh;y++) {
-        const UCHAR *row=source+v->ScaleY[y]*width;UCHAR *out=output+y*ow;
-        for(ULONG x=0;x<ow;x++)out[x]=row[v->ScaleX[x]];
-    }
-    const UCHAR *uv=source+width*height;UCHAR *out=output+ow*oh;
-    for(ULONG y=0;y<oh;y+=2) {
-        const USHORT *row=(const USHORT *)(uv+(v->ScaleY[y]/2)*width);USHORT *target=(USHORT *)(out+(y/2)*ow);
-        for(ULONG x=0;x<ow;x+=2)target[x/2]=row[v->ScaleX[x]/2];
-    }
-}
-
-static VOID Deliver(VIDEO_PIN *v,VIDEO_PIN *engine,const QCAM_FRAME_TIME *time,ULONG width,ULONG height,NTSTATUS status) {
+static VOID Deliver(VIDEO_PIN *v,VIDEO_PIN *engine,const QCAM_FRAME_TIME *time,ULONG width,ULONG height,NTSTATUS status,const QCAM_GPU_RAW *raw,BOOLEAN *retained) {
     if(v->Stopping)return;
     if(NT_SUCCESS(status)&&(time->Captured<v->Started||time->Captured-v->Started<CamFrameTicks(time->Eof-time->Sof,time->ClockHz)))return;
     if(NT_SUCCESS(status)&&v->Pin->Id!=1&&v->NextSof&&time->Sof<v->NextSof)return;
@@ -459,7 +424,10 @@ static VOID Deliver(VIDEO_PIN *v,VIDEO_PIN *engine,const QCAM_FRAME_TIME *time,U
     if(slot<v->QueueDepth) {
         VIDEO_FRAME *frame=v->Slots+slot;frame->Time=*time;
         if(!CamFrameClock(&v->Timeline,time,v->Started,v->ClockStart,&frame->Presentation))status=STATUS_DATA_ERROR;
-        if(NT_SUCCESS(status))ScaleFrame(v,engine->Storage,width,height,v->Storage+slot*v->Bytes);
+        if(NT_SUCCESS(status)) {
+            if(v->Yuy2||v->Format.Width!=width||v->Format.Height!=height)status=GpuRender(engine->Parent,raw,v->Format.Width,v->Format.Height,v->Yuy2,v->Storage+slot*v->Bytes,retained);
+            else RtlCopyMemory(v->Storage+slot*v->Bytes,engine->Storage,v->Bytes);
+        }
         KeAcquireSpinLock(&v->FrameLock,&irql);
         if(NT_SUCCESS(status)&&!v->Stopping) {
             CamVideoPublishFrame(v->Slots,v->QueueDepth,slot,v->QueueDepth==3);v->NextSof=time->Sof+(ULONGLONG)v->Interval*time->ClockHz/10000000-time->ClockHz/1000;
@@ -469,12 +437,20 @@ static VOID Deliver(VIDEO_PIN *v,VIDEO_PIN *engine,const QCAM_FRAME_TIME *time,U
     KsPinAttemptProcessing(v->Pin,TRUE);
 }
 
+static VOID WakeCapture(PEX_TIMER timer,PVOID context) {
+    UNREFERENCED_PARAMETER(timer);KeSetEvent(context,IO_NO_INCREMENT,FALSE);
+}
+
 static VOID Capture(PVOID context) {
     VIDEO_PIN *engine=context;PKSFILTER filter=engine->Filter;VIDEO_FILTER *f=filter->Context;VIDEO_DEVICE *d=KsFilterGetDevice(filter)->Context;
     if(KeQueryActiveProcessorCountEx(0)>=8){GROUP_AFFINITY affinity={0},previous={0};affinity.Mask=0x40;KeSetSystemGroupAffinityThread(&affinity,&previous);}
     KeSetPriorityThread(KeGetCurrentThread(),15);
+    KEVENT wake;KeInitializeEvent(&wake,SynchronizationEvent,FALSE);
+    PEX_TIMER timer=ExAllocateTimer(WakeCapture,&wake,EX_TIMER_HIGH_RESOLUTION);
+    if(!timer){engine->CaptureStatus=STATUS_INSUFFICIENT_RESOURCES;InterlockedExchange(&engine->Stopping,1);}
     while(!engine->Stopping&&d->Online) {
-        VIDEO_PIN *pins[3]={0};QCAM_VIDEO_FORMAT_OPTIONS format={sizeof(format),QCAM_ABI,QCAM_VIDEO_WIDTH,QCAM_VIDEO_HEIGHT};ULONG pixels=0;
+        if(!Running(f)){LARGE_INTEGER immediate={0};if(KeWaitForSingleObject(&f->EngineLock,Executive,KernelMode,FALSE,&immediate)==STATUS_SUCCESS){BOOLEAN idle=!Running(f);if(idle)InterlockedExchange(&engine->Stopping,1);KeReleaseMutex(&f->EngineLock,FALSE);if(idle)break;}}
+        VIDEO_PIN *pins[3]={0};VIDEO_FORMAT format={QCAM_VIDEO_WIDTH,QCAM_VIDEO_HEIGHT};ULONG pixels=0;
         LONGLONG interval=MAXLONGLONG;
         for(ULONG i=0;i<3;i++) {
             pins[i]=EndpointReference(f,i);
@@ -483,22 +459,21 @@ static VOID Capture(PVOID context) {
         }
         BOOLEAN pending=InterlockedCompareExchange(&f->PhotoPending,1,1)==1;
         if(pending&&pins[1]&&!pins[1]->Stopping)format=pins[1]->Format;
-        if(!d->Sensor) {
-            interval=max(interval==MAXLONGLONG?IspFrameInterval:interval,IspSourceInterval(format.Width,format.Height));
-            while(!engine->Stopping&&!pending) {
-                ULONGLONG now=KeQueryInterruptTime();if(now>=engine->CaptureDue)break;
-                LARGE_INTEGER delay;delay.QuadPart=-(LONGLONG)min(engine->CaptureDue-now,100000ULL);
-                KeDelayExecutionThread(KernelMode,FALSE,&delay);
-                pending=InterlockedCompareExchange(&f->PhotoPending,1,1)==1;
-            }
+        interval=max(interval==MAXLONGLONG?FrameInterval:interval,SourceInterval(format.Width,format.Height));
+        while(!engine->Stopping&&!pending&&interval>FrameInterval) {
+            ULONGLONG now=KeQueryInterruptTime();if(now>=engine->CaptureDue)break;
+            ExSetTimer(timer,-(LONGLONG)min(engine->CaptureDue-now,100000ULL),0,NULL);
+            KeWaitForSingleObject(&wake,Executive,KernelMode,FALSE,NULL);
+            pending=InterlockedCompareExchange(&f->PhotoPending,1,1)==1;
         }
         if(engine->Stopping){for(ULONG i=0;i<3;i++)if(pins[i])ExReleaseRundownProtection(&pins[i]->PhotoRundown);break;}
-        ULONG_PTR bytes=0;NTSTATUS status=ParentIo(engine,d->Sensor?QCAM_STREAM_NV12:QCAM_ISP_PREVIEW_FRAME,&format,sizeof(format),engine->Storage,format.Width*format.Height*3/2,&bytes);
-        if(NT_SUCCESS(status)&&bytes!=format.Width*format.Height*3/2)status=STATUS_DATA_ERROR;
-        QCAM_FRAME_TIME time={0};if(NT_SUCCESS(status))status=ParentIo(engine,QCAM_FRAME_TIME_QUERY,NULL,0,&time,sizeof(time),NULL);
-        if(!d->Sensor&&NT_SUCCESS(status)) {
-            QCAM_ISP_ASSIST_STATE assist={0};status=ParentIo(engine,QCAM_ISP_ASSIST_QUERY,NULL,0,&assist,sizeof(assist),NULL);
-            if(NT_SUCCESS(status))engine->CaptureDue=time.Captured+(ULONGLONG)interval-assist.CopyTime;
+        ULONG_PTR bytes=0;QCAM_GPU_RAW raw={0};BOOLEAN retained=FALSE,leased=FALSE;QCAM_FRAME_TIME time={0};NTSTATUS status;
+        status=ParentIo(engine,QCAM_GPU_FRAME,NULL,0,&raw,sizeof(raw),&bytes);
+        if(NT_SUCCESS(status)&&bytes!=sizeof(raw))status=STATUS_DATA_ERROR;
+        if(NT_SUCCESS(status)) {
+            leased=TRUE;time=raw.Time;
+            status=GpuRender(engine->Parent,&raw,format.Width,format.Height,FALSE,engine->Storage,&retained);
+            engine->CaptureDue=time.Captured+(ULONGLONG)interval;
         }
         BOOLEAN photo=FALSE;
         if(pending&&pins[1]&&!pins[1]->Stopping&&NT_SUCCESS(status)&&format.Width==pins[1]->Format.Width&&format.Height==pins[1]->Format.Height) {
@@ -511,8 +486,13 @@ static VOID Capture(PVOID context) {
             InterlockedExchange(&f->PhotoPending,0);
         }
         for(ULONG i=0;i<3;i++)if(pins[i]) {
-            if(i!=1||photo||pending&&!NT_SUCCESS(status))Deliver(pins[i],engine,&time,format.Width,format.Height,status);
+            if(i!=1||photo||pending&&!NT_SUCCESS(status))Deliver(pins[i],engine,&time,format.Width,format.Height,status,&raw,&retained);
             ExReleaseRundownProtection(&pins[i]->PhotoRundown);
+        }
+        if(retained)status=STATUS_IO_TIMEOUT;
+        if(leased&&!retained) {
+            QCAM_GPU_FEEDBACK feedback={sizeof(feedback),QCAM_ABI,format.Width,format.Height,NT_SUCCESS(status)?1u:0u,time.Sequence,0};
+            NTSTATUS released=ParentIo(engine,QCAM_GPU_RELEASE,&feedback,sizeof(feedback),NULL,0,NULL);if(NT_SUCCESS(status))status=released;
         }
         LONG generation=f->FocusPending;
         if(generation) {
@@ -521,11 +501,11 @@ static VOID Capture(PVOID context) {
                 FocusComplete(filter,generation,NT_SUCCESS(result)&&focus.State==KSCAMERA_EXTENDEDPROP_FOCUSSTATE_FAILED?STATUS_IO_DEVICE_ERROR:result);
         }
         if(!NT_SUCCESS(status)) {
-            PIO_ERROR_LOG_PACKET log=IoAllocateErrorLogEntry(KsFilterGetDevice(filter)->FunctionalDeviceObject,sizeof(IO_ERROR_LOG_PACKET)+4*sizeof(ULONG));
-            if(log){log->ErrorCode=0xc0040007;log->FinalStatus=status;log->UniqueErrorValue=381;log->MajorFunctionCode=IRP_MJ_READ;log->DumpDataSize=4*sizeof(ULONG);log->DumpData[0]=(ULONG)bytes;log->DumpData[1]=time.Sequence;log->DumpData[2]=pending;log->DumpData[3]=engine->Stopping;IoWriteErrorLogEntry(log);}
             break;
         }
     }
+    if(timer)ExDeleteTimer(timer,TRUE,TRUE,NULL);
+    InterlockedExchange(&engine->Stopping,1);CloseParent(engine);
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
@@ -600,7 +580,7 @@ static NTSTATUS ApplyFormat(PKSPIN pin,VIDEO_PIN *v) {
     KS_VIDEOINFOHEADER2 *h=&((PKS_DATAFORMAT_VIDEOINFOHEADER2)pin->ConnectionFormat)->VideoInfoHeader2;
     ULONG bytes=h->bmiHeader.biSizeImage;
     if(!bytes)return STATUS_INVALID_PARAMETER;
-    BOOLEAN record=pin->Id==0&&!((VIDEO_DEVICE *)KsPinGetDevice(pin)->Context)->Sensor;
+    BOOLEAN record=pin->Id==0;
     ULONG depth=record?max(3u,min(VIDEO_RECORD_FRAMES,VIDEO_RECORD_BYTES/bytes)):3u;
     NTSTATUS edited=KsEdit(pin,&pin->Descriptor,'pCcQ');if(!NT_SUCCESS(edited))return edited;
     edited=KsEdit(pin,&pin->Descriptor->AllocatorFraming,'aCcQ');if(!NT_SUCCESS(edited))return edited;
@@ -613,8 +593,8 @@ static NTSTATUS ApplyFormat(PKSPIN pin,VIDEO_PIN *v) {
         if(v->Storage)KsRemoveItemFromObjectBag(pin->Bag,v->Storage,TRUE);v->Storage=storage;v->Bytes=bytes;
     }
     v->QueueDepth=depth;
-    v->Format.Size=sizeof(v->Format);v->Format.Abi=QCAM_ABI;v->Format.Width=h->bmiHeader.biWidth;v->Format.Height=h->bmiHeader.biHeight;v->Interval=h->AvgTimePerFrame;v->Yuy2=IsEqualGUID(&pin->ConnectionFormat->SubFormat,&Yuy2);
-    v->SourceWidth=v->SourceHeight=0;return STATUS_SUCCESS;
+    v->Format.Width=h->bmiHeader.biWidth;v->Format.Height=h->bmiHeader.biHeight;v->Interval=h->AvgTimePerFrame;v->Yuy2=IsEqualGUID(&pin->ConnectionFormat->SubFormat,&Yuy2);
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS PinCreate(PKSPIN pin,PIRP irp) {
@@ -623,7 +603,7 @@ static NTSTATUS PinCreate(PKSPIN pin,PIRP irp) {
     if(!Format(pin->ConnectionFormat,((VIDEO_DEVICE *)KsPinGetDevice(pin)->Context)->Sensor))return STATUS_NO_MATCH;
     VIDEO_PIN *v=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*v),'iCcQ');if(!v)return STATUS_INSUFFICIENT_RESOURCES;
     NTSTATUS status=KsAddItemToObjectBag(pin->Bag,v,NULL);if(!NT_SUCCESS(status)){ExFreePoolWithTag(v,'iCcQ');return status;}
-    v->QueueDepth=pin->Id==0&&!((VIDEO_DEVICE *)KsPinGetDevice(pin)->Context)->Sensor?VIDEO_RECORD_FRAMES:3;
+    v->QueueDepth=pin->Id==0?VIDEO_RECORD_FRAMES:3;
     status=ApplyFormat(pin,v);if(!NT_SUCCESS(status))return status;
     ExInitializeRundownProtection(&v->PhotoRundown);v->Pin=pin;v->Filter=KsPinGetParentFilter(pin);KeInitializeMutex(&v->IoLock,0);KeInitializeSpinLock(&v->FrameLock);v->Stopping=1;
     VIDEO_FILTER *f=v->Filter->Context;KIRQL irql;KeAcquireSpinLock(&f->PhotoLock,&irql);f->Endpoints[pin->Id]=v;if(pin->Id==1)f->Photo=v;KeReleaseSpinLock(&f->PhotoLock,irql);
@@ -634,21 +614,24 @@ static VOID EndpointClock(VIDEO_PIN *v) {
     if(!v->Clock)KsPinGetReferenceClockInterface(v->Pin,&v->Clock);
     LARGE_INTEGER frequency,counter=KeQueryPerformanceCounter(&frequency);ULONGLONG qpc;
     v->Started=KeQueryInterruptTimePrecise(&qpc);v->ClockStart=v->Clock?v->Clock->lpVtbl->GetTime(v->Clock):counter.QuadPart*10000000/frequency.QuadPart;
-    RtlZeroMemory(&v->Timeline,sizeof(v->Timeline));v->Sequence=v->Dropped=0;v->NextSof=0;
+    RtlZeroMemory(&v->Timeline,sizeof(v->Timeline));v->Sequence=0;v->NextSof=0;
 }
 
 static ULONG Running(VIDEO_FILTER *f) {
     ULONG count=0;KIRQL irql;KeAcquireSpinLock(&f->PhotoLock,&irql);
-    for(ULONG i=0;i<3;i++)if(f->Endpoints[i]&&!f->Endpoints[i]->Stopping)count++;
+    for(ULONG i=0;i<3;i++)if((i!=1||f->PhotoPending)&&f->Endpoints[i]&&!f->Endpoints[i]->Stopping)count++;
     KeReleaseSpinLock(&f->PhotoLock,irql);return count;
 }
 
-static NTSTATUS StartEngine(PKSFILTER filter) {
+static NTSTATUS StartEngineLocked(PKSFILTER filter) {
     VIDEO_FILTER *f=filter->Context;VIDEO_PIN *v=f->Engine;VIDEO_DEVICE *d=KsFilterGetDevice(filter)->Context;
+    if(!Running(f))return STATUS_SUCCESS;
     if(v->Thread&&!v->Stopping)return STATUS_SUCCESS;
+    StopCapture(v);
     NTSTATUS status=Open(v);if(!NT_SUCCESS(status))return status;
+    if(!GpuAvailable()){CloseParent(v);return STATUS_DEVICE_NOT_READY;}
     QCAM_CAMERA_OPTIONS camera={sizeof(camera),QCAM_ABI,d->Sensor,0};status=ParentIo(v,QCAM_CAMERA,&camera,sizeof(camera),NULL,0,NULL);
-    QCAM_CAPTURE_OPTIONS options={sizeof(options),QCAM_ABI,5000,0,4980000000ULL};if(NT_SUCCESS(status))status=d->Sensor?ParentIo(v,QCAM_STREAM_START,&options,sizeof(options),NULL,0,NULL):ParentIo(v,QCAM_ISP_PREVIEW_START,NULL,0,NULL,0,NULL);
+    if(NT_SUCCESS(status))status=ParentIo(v,QCAM_GPU_START,NULL,0,NULL,0,NULL);
     QCAM_FOCUS_OPTIONS focus={sizeof(focus),QCAM_ABI,f->FocusPosition,f->FocusFlags,0};if(NT_SUCCESS(status)&&!d->Sensor)status=ParentIo(v,QCAM_FOCUS,&focus,sizeof(focus),NULL,0,NULL);
     if(NT_SUCCESS(status)){QCAM_ZOOM_OPTIONS zoom={sizeof(zoom),QCAM_ABI,f->Zoom,0};status=ParentIo(v,QCAM_ZOOM,&zoom,sizeof(zoom),NULL,0,NULL);}
     if(NT_SUCCESS(status)&&!d->Sensor){QCAM_ROI_OPTIONS roi=f->Roi;roi.Size=sizeof(roi);roi.Abi=QCAM_ABI;status=ParentIo(v,QCAM_FOCUS_ROI,&roi,sizeof(roi),NULL,0,NULL);}
@@ -659,12 +642,23 @@ static NTSTATUS StartEngine(PKSFILTER filter) {
     status=PsCreateSystemThread(&v->Thread,SYNCHRONIZE,&attributes,NULL,NULL,Capture,v);if(!NT_SUCCESS(status)){InterlockedExchange(&v->Stopping,1);CloseParent(v);}return status;
 }
 
+static NTSTATUS StartEngine(PKSFILTER filter) {
+    VIDEO_FILTER *f=filter->Context;KeWaitForSingleObject(&f->EngineLock,Executive,KernelMode,FALSE,NULL);
+    NTSTATUS status=StartEngineLocked(filter);KeReleaseMutex(&f->EngineLock,FALSE);return status;
+}
+
+static VOID StopEngine(VIDEO_FILTER *f) {
+    KeWaitForSingleObject(&f->EngineLock,Executive,KernelMode,FALSE,NULL);
+    if(!Running(f)){StopCapture(f->Engine);CloseParent(f->Engine);}
+    KeReleaseMutex(&f->EngineLock,FALSE);
+}
+
 static NTSTATUS PinClose(PKSPIN pin,PIRP irp) {
     UNREFERENCED_PARAMETER(irp);VIDEO_PIN *v=PinContext(pin);if(!v)return STATUS_SUCCESS;
     VIDEO_FILTER *f=v->Filter->Context;InterlockedExchange(&v->Stopping,1);KIRQL irql;KeAcquireSpinLock(&f->PhotoLock,&irql);f->Endpoints[pin->Id]=NULL;if(pin->Id==1)f->Photo=NULL;KeReleaseSpinLock(&f->PhotoLock,irql);
     ExWaitForRundownProtectionRelease(&v->PhotoRundown);
     if(pin->Id==1){InterlockedExchange(&f->PhotoPending,0);FlashFinish(f);}
-    if(!Running(f)){StopCapture(f->Engine);CloseParent(f->Engine);FocusComplete(v->Filter,f->FocusPending,STATUS_CANCELLED);}
+    if(!Running(f)){StopEngine(f);FocusComplete(v->Filter,f->FocusPending,STATUS_CANCELLED);}
     if(v->Clock){v->Clock->lpVtbl->Release(v->Clock);v->Clock=NULL;}pin->Context=NULL;return STATUS_SUCCESS;
 }
 
@@ -690,7 +684,7 @@ static NTSTATUS State(PKSPIN pin,KSSTATE to,KSSTATE from) {
         LONG stopping=InterlockedExchange(&v->Stopping,1);
         if(!stopping)ExWaitForRundownProtectionRelease(&v->PhotoRundown);
         if(pin->Id==1){InterlockedExchange(&f->PhotoPending,0);FlashFinish(f);}
-        if(!Running(f)){StopCapture(f->Engine);CloseParent(f->Engine);FocusComplete(v->Filter,f->FocusPending,STATUS_CANCELLED);}
+        if(!Running(f)){StopEngine(f);FocusComplete(v->Filter,f->FocusPending,STATUS_CANCELLED);}
         KIRQL irql;KeAcquireSpinLock(&v->FrameLock,&irql);for(ULONG i=0;i<v->QueueDepth;i++)v->Slots[i].State=0;KeReleaseSpinLock(&v->FrameLock,irql);
         if(!stopping)ExReInitializeRundownProtection(&v->PhotoRundown);
         return STATUS_SUCCESS;
@@ -737,7 +731,7 @@ static NTSTATUS Process(PKSPIN pin) {
             f->ExtendedHeaderSize=sizeof(*f);f->PictureNumber=v->Sequence;
             h->OptionsFlags|=KSSTREAM_HEADER_OPTIONSF_FRAMEINFO;
         }
-        v->Dropped=frame->Time.Dropped;v->Sequence++;
+        v->Sequence++;
     } else {
         h->DataUsed=0;h->OptionsFlags&=~KSSTREAM_HEADER_OPTIONSF_ENDOFSTREAM;
         KsStreamPointerSetStatusCode(p,status);
@@ -833,7 +827,7 @@ static const KSPROPERTY_SET PropertySets[]={
 };
 static const KSAUTOMATION_TABLE Automation={DEFINE_KSAUTOMATION_PROPERTIES(PropertySets),DEFINE_KSAUTOMATION_METHODS_NULL,DEFINE_KSAUTOMATION_EVENTS(EventSets)};
 static NTSTATUS FilterClose(PKSFILTER filter,PIRP irp) {
-    UNREFERENCED_PARAMETER(irp);VIDEO_FILTER *f=filter->Context;StopCapture(f->Engine);CloseParent(f->Engine);return STATUS_SUCCESS;
+    UNREFERENCED_PARAMETER(irp);VIDEO_FILTER *f=filter->Context;KeWaitForSingleObject(&f->EngineLock,Executive,KernelMode,FALSE,NULL);StopCapture(f->Engine);CloseParent(f->Engine);KeReleaseMutex(&f->EngineLock,FALSE);return STATUS_SUCCESS;
 }
 static const KSFILTER_DISPATCH FilterDispatch={FilterCreate,FilterClose,NULL,NULL};
 static const KSFILTER_DESCRIPTOR Filter={&FilterDispatch,&Automation,KSFILTER_DESCRIPTOR_VERSION,0,&KSNAME_Filter,
@@ -841,10 +835,10 @@ static const KSFILTER_DESCRIPTOR Filter={&FilterDispatch,&Automation,KSFILTER_DE
 static NTSTATUS CreateFilter(PKSDEVICE device) {
     VIDEO_DEVICE *v=device->Context;
     for(ULONG pin=0;pin<3;pin++) {
-        ULONG preferredW=pin==2?(v->Sensor?640:1280):pin==1?(v->Sensor==1?3264:v->Sensor==2?1600:v->Sensor==3?2304:4096):1280;
-        ULONG preferredH=pin==2?(v->Sensor?480:720):pin==1?(v->Sensor==1?2448:v->Sensor==2?1200:v->Sensor==3?1728:3072):720;
-        for(ULONG n=0;n<=RTL_NUMBER_OF(QcamVideoDimensions);n++) {
-            ULONG w=n?QcamVideoDimensions[n-1][0]:preferredW,h=n?QcamVideoDimensions[n-1][1]:preferredH;if(n&&w==preferredW&&h==preferredH)continue;
+        ULONG preferredW=v->Sensor?640:1280,preferredH=v->Sensor?480:720;
+        for(ULONG n=pin==2?0:1;n<=RTL_NUMBER_OF(QcamVideoDimensions);n++) {
+            ULONG dimension=pin==2?n-1:RTL_NUMBER_OF(QcamVideoDimensions)-n;
+            ULONG w=n?QcamVideoDimensions[dimension][0]:preferredW,h=n?QcamVideoDimensions[dimension][1]:preferredH;if(n&&pin==2&&w==preferredW&&h==preferredH)continue;
             BOOLEAN slow=v->Sensor==1||v->Sensor==2||w*h>(v->Sensor?1920u*1080u:1280u*720u);
             for(ULONG fps=!v->Sensor&&w*h>3840*2160?15:slow?30:60;fps>=(!v->Sensor&&slow?15u:30u);fps-=(!v->Sensor&&slow?15u:30u)) {
                 ULONG index=v->RangeCount[pin]++;if(index>=VIDEO_RANGE_COUNT)return STATUS_INSUFFICIENT_RESOURCES;
@@ -867,4 +861,4 @@ static NTSTATUS CreateFilter(PKSDEVICE device) {
 static const KSDEVICE_DISPATCH DeviceDispatch={Add,Start,NULL,NULL,NULL,Stop,NULL,NULL,Stop,NULL,Stop,NULL,Power,NULL};
 static const KSDEVICE_DESCRIPTOR DeviceDescriptor={&DeviceDispatch,0,NULL,KSDEVICE_DESCRIPTOR_VERSION_2,0};
 
-NTSTATUS DriverEntry(PDRIVER_OBJECT object,PUNICODE_STRING registry) {return KsInitializeDriver(object,registry,&DeviceDescriptor);}
+NTSTATUS DriverEntry(PDRIVER_OBJECT object,PUNICODE_STRING registry) {NTSTATUS status=KsInitializeDriver(object,registry,&DeviceDescriptor);return NT_SUCCESS(status)?GpuInitialize(object):status;}

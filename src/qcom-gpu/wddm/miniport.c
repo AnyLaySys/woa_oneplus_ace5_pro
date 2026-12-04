@@ -5,7 +5,7 @@ static BOOLEAN Barrier(PVOID context){UNREFERENCED_PARAMETER(context);return TRU
 static VOID Synchronize(PVOID context) {
     A830_ADAPTER *a=context;BOOLEAN result;
     NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,Barrier,a,0,&result);
-    if(!NT_SUCCESS(status))InterlockedExchange(&a->Failed,status);
+    if(!NT_SUCCESS(status))A830SetFailure(a,status);
 }
 static VOID DisplayWake(PKDPC dpc,PVOID context,PVOID first,PVOID second) {
     UNREFERENCED_PARAMETER(dpc);UNREFERENCED_PARAMETER(first);UNREFERENCED_PARAMETER(second);
@@ -40,14 +40,19 @@ static NTSTATUS Add(PDEVICE_OBJECT device,PVOID *context) {
     KeInitializeEvent(&a->BrightnessIdle,NotificationEvent,TRUE);
     RegisterHardwareInfo(device);
 
-    GpuInitialize(&a->Hardware,Synchronize,a);KeInitializeSpinLock(&a->QueueLock);KeInitializeMutex(&a->DisplayPowerLock,0);
+    /* ExAllocatePool2 already zeroed the embedded GPU state. */
+    a->Hardware.Synchronize=Synchronize;a->Hardware.Host=a;
+    KeInitializeEvent(&a->Hardware.Event,SynchronizationEvent,FALSE);KeInitializeSpinLock(&a->Hardware.RingLock);
+    KeInitializeMutex(&a->Hardware.MappingLock,0);KeInitializeMutex(&a->Hardware.PowerLock,0);
+    KeInitializeSpinLock(&a->QueueLock);KeInitializeMutex(&a->DisplayPowerLock,0);KeInitializeMutex(&a->PagingLock,0);
     KeInitializeEvent(&a->Wake,SynchronizationEvent,FALSE);InitializeListHead(&a->Pending);InitializeListHead(&a->Free);InitializeListHead(&a->Inflight);InitializeListHead(&a->Contexts);KeInitializeSpinLock(&a->ContextLock);
     KeInitializeDpc(&a->DisplayWake,DisplayWake,a);
+    KeInitializeSpinLock(&a->CompletionNotifyLock);
     for(ULONG i=0;i<A830_QUEUE_DEPTH;i++)InsertTailList(&a->Free,&a->Jobs[i].Entry);
     a->Brightness=47;a->PanelBrightness=A830BacklightLevel(a->Brightness);*context=a;return STATUS_SUCCESS;
 }
 static VOID StopWorker(A830_ADAPTER *a) {
-    InterlockedIncrement(&a->Generation);InterlockedExchange(&a->Failed,STATUS_DEVICE_NOT_READY);
+    InterlockedIncrement(&a->Generation);A830SetFailure(a,STATUS_DEVICE_NOT_READY);
     InterlockedExchange(&a->Stopping,1);
     A830BrightnessStop(a);
     KIRQL old;KeAcquireSpinLock(&a->ContextLock,&old);
@@ -63,7 +68,10 @@ static VOID StopWorker(A830_ADAPTER *a) {
        if(a->BridgeAttached)A830BridgeStopHardware(a);
         else if(a->Hardware.Online)GpuStop(&a->Hardware);
     }
-    A830Retire(a);a->IrqRead=a->IrqWrite;
+    KeAcquireSpinLock(&a->QueueLock,&old);
+    A830DrainCompletionNotifications(a,TRUE);
+    KeReleaseSpinLock(&a->QueueLock,old);
+    A830Retire(a);
     PLIST_ENTRY entry;
     while((entry=ExInterlockedRemoveHeadList(&a->Pending,&a->QueueLock))) {
         A830FinishJob(CONTAINING_RECORD(entry,A830_JOB,Entry),TRUE);
@@ -93,7 +101,7 @@ NTSTATUS A830AdapterStop(PVOID context) {
 static NTSTATUS Start(PVOID context,PDXGK_START_INFO start,PDXGKRNL_INTERFACE dxgk,PULONG sources,PULONG children) {
     UNREFERENCED_PARAMETER(start);
     A830_ADAPTER *a=context;a->Dxgk=*dxgk;*sources=0;*children=0;
-    InterlockedExchange(&a->Failed,0);
+    A830SetFailure(a,0);
 
     NTSTATUS displayStatus=A830DisplayStart(a);
 
@@ -144,7 +152,7 @@ static BOOLEAN Interrupt(PVOID context,ULONG message) {
     if(!handled) {
         for(ULONG i=1;i<4+RTL_NUMBER_OF(a->Hardware.Vm);i++)if(GpuInterrupt(&a->Hardware,i))handled=TRUE;
     }
-    if(handled && a->Hardware.Fault && !InterlockedCompareExchange(&a->Failed,(LONG)a->Hardware.Fault,0)) {
+    if(handled && a->Hardware.Fault && !A830CompareFailure(a,(LONG)a->Hardware.Fault,0)) {
         KeMemoryBarrier();
         if(a->IrqRead!=a->IrqWrite) {
             ULONG slot=a->IrqRead%RTL_NUMBER_OF(a->IrqRecords);
@@ -156,19 +164,19 @@ static BOOLEAN Interrupt(PVOID context,ULONG message) {
 }
 static VOID Dpc(PVOID context) {
     A830_ADAPTER *a=context;GpuDpc(&a->Hardware);
-    KIRQL old;KeAcquireSpinLock(&a->ContextLock,&old);
-    for(PLIST_ENTRY e=a->Contexts.Flink;e!=&a->Contexts;e=e->Flink) {
-        A830_CONTEXT *c=CONTAINING_RECORD(e,A830_CONTEXT,Entry);
-        A830_COMPLETION *page=(PVOID)c->CompletionBuffer.Cpu;
-        LONG failed=InterlockedCompareExchange(&a->Failed,0,0);
-        if(failed && !InterlockedCompareExchange((volatile LONG *)&page->Status,failed,0))
-            InterlockedIncrement((volatile LONG *)&page->Generation);
-        ULONGLONG completed=page->Completed;
-        if(c->Completion && (completed!=c->NotifiedSequence || page->Status)) {
-            c->NotifiedSequence=completed;KeSetEvent(c->Completion,IO_NO_INCREMENT,FALSE);
+    A830DrainCompletionNotifications(a,FALSE);
+    LONG failed=ReadAcquire(&a->Failed);
+    if(failed) {
+        KIRQL old;KeAcquireSpinLock(&a->ContextLock,&old);
+        for(PLIST_ENTRY e=a->Contexts.Flink;e!=&a->Contexts;e=e->Flink) {
+            A830_CONTEXT *c=CONTAINING_RECORD(e,A830_CONTEXT,Entry);
+            A830_COMPLETION *page=(PVOID)c->CompletionBuffer.Cpu;
+            if(!InterlockedCompareExchange((volatile LONG *)&page->Status,failed,0))
+                InterlockedIncrement((volatile LONG *)&page->Generation);
+            if(c->Completion)KeSetEvent(c->Completion,IO_NO_INCREMENT,FALSE);
         }
+        KeReleaseSpinLock(&a->ContextLock,old);
     }
-    KeReleaseSpinLock(&a->ContextLock,old);
     KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);
     if(InterlockedExchange(&a->SchedulerDpcPending,0))a->Dxgk.DxgkCbNotifyDpc(a->Dxgk.DeviceHandle);
 }
@@ -267,7 +275,7 @@ static NTSTATUS APIENTRY Cancel(HANDLE adapter,const DXGKARG_CANCELCOMMAND *p) {
     return STATUS_SUCCESS;
 }
 static VOID ResetDevice(PVOID context) {
-    A830_ADAPTER *a=context;InterlockedExchange(&a->Failed,STATUS_DEVICE_HARDWARE_ERROR);
+    A830_ADAPTER *a=context;A830SetFailure(a,STATUS_DEVICE_HARDWARE_ERROR);
     /* Bugcheck callbacks cannot wait or delete timers. Restore inherited
        framebuffer addresses using the dedicated MMIO-only DPU hook. */
     A830DpuRestoreRegisters(a);
@@ -317,11 +325,11 @@ static VOID APIENTRY SetRoot(HANDLE adapter,const DXGKARG_SETROOTPAGETABLE *p) {
     if(!c->Virtual || !c->AddressSpace){status=STATUS_INVALID_DEVICE_STATE;goto fail;}
     A830_PROCESS *process=c->AddressSpace;
     KeWaitForSingleObject(&process->Lock,Executive,KernelMode,FALSE,NULL);
-    status=A830CopyKernelMappings(a,physical);if(NT_SUCCESS(status))process->Root=physical;
+    status=A830SyncKernelMappings(a,process,physical,TRUE);if(NT_SUCCESS(status))process->Root=physical;
     KeReleaseMutex(&process->Lock,FALSE);
     if(NT_SUCCESS(status))return;
 fail:
-    InterlockedExchange(&a->Failed,status);KeSetEvent(&a->Wake,0,FALSE);
+    A830SetFailure(a,status);KeSetEvent(&a->Wake,0,FALSE);
 }
 static NTSTATUS APIENTRY DestroyDevice(HANDLE device){ExFreePoolWithTag(device,GPU_TAG);return STATUS_SUCCESS;}
 static NTSTATUS APIENTRY CreateContext(HANDLE device,DXGKARG_CREATECONTEXT *p) {
@@ -413,7 +421,7 @@ static NTSTATUS ResetToFence(A830_ADAPTER *a,ULONG aborted[A830_NODE_COUNT]) {
            Do not use Hardware.Submitted: scanout copies have private fences. */
         for(ULONG node=0;node<A830_NODE_COUNT;node++)a->Completed[node]=aborted[node]=boundary[node];
     }
-    InterlockedExchange(&a->Failed,NT_SUCCESS(status)?0:status);InterlockedExchange(&a->PreemptPending,0);
+    A830SetFailure(a,NT_SUCCESS(status)?0:status);InterlockedExchange(&a->PreemptPending,0);
     return status;
 }
 static NTSTATUS APIENTRY Reset(HANDLE adapter) {

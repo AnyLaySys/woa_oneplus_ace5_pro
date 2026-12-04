@@ -27,10 +27,7 @@
     <TargetName>ti_batt</TargetName>
     <Inf2CatUseLocalTime>true</Inf2CatUseLocalTime>
     <QcbVersionDate Condition="'$(QcbVersionDate)' == ''">$([System.DateTime]::Now.ToString('yyyy-MM-dd'))</QcbVersionDate>
-    <QcbRevision Condition="'$(QcbRevision)' == '' and '$(QcbVersionDate)' == '2026-11-04'">19</QcbRevision>
-    <QcbRevision Condition="'$(QcbRevision)' == '' and '$(QcbVersionDate)' == '2026-11-06'">2</QcbRevision>
-    <QcbRevision Condition="'$(QcbRevision)' == '' and '$(QcbVersionDate)' == '2026-11-07'">4</QcbRevision>
-    <QcbRevision Condition="'$(QcbRevision)' == ''">8</QcbRevision>
+    <QcbRevision Condition="'$(QcbRevision)' == ''">10</QcbRevision>
     <QcbDriverDate>$([System.DateTime]::Parse('$(QcbVersionDate)').ToString('MM/dd/yyyy'))</QcbDriverDate>
     <QcbDriverVersion>$([System.DateTime]::Parse('$(QcbVersionDate)').ToString('yy.M.d')).$(QcbRevision)</QcbDriverVersion>
     <QcbDriverVersionComma>$([System.String]::Copy('$(QcbDriverVersion)').Replace('.', ','))</QcbDriverVersionComma>
@@ -63,6 +60,7 @@
   <ItemGroup>
     <ClCompile Include="..\driver.c" />
     <ClCompile Include="..\gauge.c" />
+    <ClCompile Include="..\i2c.c" />
     <ResourceCompile Include="ti_batt.rc" />
   </ItemGroup>
   <ItemGroup>

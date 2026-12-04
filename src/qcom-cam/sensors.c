@@ -72,11 +72,11 @@ NTSTATUS CamOtherSensorInit(CAM *c) {
     if(!NT_SUCCESS(status))return status;
     c->Info.SensorId=((ULONG)id[0]<<8)|id[1];
     if(c->Info.SensorId!=(c->Sensor==1?0x355u:c->Sensor==2?0x2bu:0x471u))return STATUS_NO_SUCH_DEVICE;
-    c->Info.Stage=4;status=Write(c,c->Sensor==2?0xfd:0x0100,0);
+    status=Write(c,c->Sensor==2?0xfd:0x0100,0);
     if(NT_SUCCESS(status))status=c->Sensor==1?Table(c,WideInit,RTL_NUMBER_OF(WideInit)):c->Sensor==2?Table(c,MicroInit,RTL_NUMBER_OF(MicroInit)):Table(c,FrontInit,RTL_NUMBER_OF(FrontInit));
     if(NT_SUCCESS(status))status=c->Sensor==1?Table(c,WideMode,RTL_NUMBER_OF(WideMode)):c->Sensor==2?Table(c,MicroMode,RTL_NUMBER_OF(MicroMode)):Table(c,FrontMode,RTL_NUMBER_OF(FrontMode));
     if(NT_SUCCESS(status)) {
-        c->Configured=TRUE;c->Info.Flags|=QCAM_INITIALIZED;c->Info.Stage=6;
+        c->Configured=TRUE;c->Info.Flags|=QCAM_INITIALIZED;
         c->Info.FrameLength=c->Sensor==1?2532:c->Sensor==2?1221:3762;
         c->Info.Exposure=min(1000u,c->Info.FrameLength-48);c->Info.Gain=0;
         c->FocusFlags=QCAM_FOCUS_LOCK;c->FocusComplete=TRUE;c->FocusCalibration.Valid=FALSE;
@@ -103,13 +103,4 @@ NTSTATUS CamOtherSensorExposure(CAM *c,ULONG lines,ULONG gain) {
     NTSTATUS released=Write(c,c->Sensor==2?0xfe:0x104,c->Sensor==2?2:0);
     if(NT_SUCCESS(status))status=released;
     if(NT_SUCCESS(status)){c->Info.Exposure=lines;c->Info.Gain=gain;}return status;
-}
-
-VOID CamOtherSensorSnapshot(CAM *c) {
-    UCHAR value=0;
-    if(c->Sensor==2)Write(c,0xfd,3);
-    if(NT_SUCCESS(Read(c,c->Sensor==2?0xc2:0x100,&value,1)))c->Trace.SensorStream=value;
-    if(c->Sensor!=2&&NT_SUCCESS(Read(c,5,&value,1)))c->Trace.SensorCounter=value;
-    static const ULONG regs[]={0xc0,0xc4,0xc8,0xcc,0x4c0,0x8c0,0xcc0,0xec0,0xec4,0xec8,0xecc,0x1184};
-    for(ULONG i=0;i<RTL_NUMBER_OF(regs);i++)c->Trace.Dphy[i]=CamRead(CamPhyBase(c),regs[i]);
 }

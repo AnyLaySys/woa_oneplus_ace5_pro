@@ -1,5 +1,6 @@
 #include <ntifs.h>
 #include "sia9177.h"
+#include "../platform/smem.h"
 
 #define SMEM_PHYS               0x81D00000ull
 #define SMEM_SIZE               0x00200000u
@@ -16,7 +17,7 @@
 #define SMP2P_MAGIC             0x504D5324u
 #define SMP2P_IN_ITEM           443u
 #define SMP2P_OUT_ITEM          429u
-#define SMP2P_ITEM_SIZE         0x158u
+#define SMP2P_ITEM_SIZE         0x154u
 
 #define GLINK_DESC_ITEM         478u
 #define GLINK_TX_ITEM           479u
@@ -110,35 +111,6 @@ Wr16 (
 }
 
 static
-BOOLEAN
-SiaSmemLock (
-    _In_ PSIA_LINK Link
-    )
-{
-    ULONG Retry;
-
-    for (Retry = 0; Retry < 100000; Retry++) {
-        SiaWrite32 (Link->Mutex, 0, 1);
-        KeMemoryBarrier ();
-        if (SiaRead32 (Link->Mutex, 0) == 1) {
-            return TRUE;
-        }
-        KeStallExecutionProcessor (1);
-    }
-    return FALSE;
-}
-
-static
-VOID
-SiaSmemUnlock (
-    _In_ PSIA_LINK Link
-    )
-{
-    KeMemoryBarrier ();
-    SiaWrite32 (Link->Mutex, 0, 0);
-}
-
-static
 PUCHAR
 SiaSmemFind (
     _In_ PSIA_LINK Link,
@@ -182,12 +154,15 @@ SiaSmemAlloc (
     ULONG Cached;
     ULONG Aligned = (Size + 7) & ~7u;
     ULONG Base;
-
-    if (!SiaSmemLock (Link)) {
+    ULONG Existing;
+    PLATFORM_LOCK_GUARD Guard = { 0 };
+    if (!PlatformSmemLock (Link->Mutex, &Guard, 100000u)) {
         return NULL;
     }
-    Found = SiaSmemFind (Link, Item, NULL);
-    if (Found == NULL) {
+    Found = SiaSmemFind (Link, Item, &Existing);
+    if (Found != NULL) {
+        if (Existing < Size) Found = NULL;
+    } else {
         Free = SiaRead32 (Link->Smem, Link->Partition + 12);
         Cached = SiaRead32 (Link->Smem, Link->Partition + 16);
         if (Free + 16 + Aligned <= Cached) {
@@ -203,7 +178,7 @@ SiaSmemAlloc (
             Found = Link->Smem + Base + 16;
         }
     }
-    SiaSmemUnlock (Link);
+    PlatformSmemUnlock (Link->Mutex, &Guard);
     return Found;
 }
 
@@ -542,10 +517,11 @@ SiaGprSendRaw (
     ULONG Index;
     ULONG Tries;
 
-    if (Link == NULL || !Link->AudioOpenAcked || Length > SIA_GPR_MAX) {
+    if (Link == NULL || !Link->AudioOpenAcked || !Link->AudioRcid || Length > SIA_GPR_MAX) {
         return STATUS_INVALID_DEVICE_STATE;
     }
     for (Tries = 0; Tries < 2000; Tries++) {
+        if (!Link->AudioOpenAcked || !Link->AudioRcid) return STATUS_DEVICE_NOT_CONNECTED;
         for (Index = 0; Index < Link->IntentCount; Index++) {
             if (Link->IntentFree[Index] && Link->IntentSize[Index] >= Length) {
                 break;
@@ -560,20 +536,24 @@ SiaGprSendRaw (
     if (Index >= Link->IntentCount) {
         return STATUS_DEVICE_BUSY;
     }
+    ULONG Rcid = Link->AudioRcid, Iid = Link->IntentIid[Index];
+    Link->IntentFree[Index] = FALSE;
     *(USHORT UNALIGNED *)(Msg + 0) = GLINK_CMD_TX_DATA;
     *(USHORT UNALIGNED *)(Msg + 2) = GLINK_AUDIO_LCID;
-    *(ULONG UNALIGNED *)(Msg + 4) = Link->IntentIid[Index];
+    *(ULONG UNALIGNED *)(Msg + 4) = Iid;
     *(ULONG UNALIGNED *)(Msg + 8) = Length;
     *(ULONG UNALIGNED *)(Msg + 12) = 0;
     RtlCopyMemory (Msg + 16, Packet, Length);
     for (Tries = 0; Tries < 1000; Tries++) {
+        if (!Link->AudioOpenAcked || Link->AudioRcid != Rcid) return STATUS_DEVICE_NOT_CONNECTED;
         if (SiaGlinkSend (Link, Msg, 16 + Length)) {
-            Link->IntentFree[Index] = FALSE;
             return STATUS_SUCCESS;
         }
         SiaLinkPoll (Dev);
         SiaSleep (1);
     }
+    for (Index = 0; Index < Link->IntentCount; Index++)
+        if (Link->IntentIid[Index] == Iid) { Link->IntentFree[Index] = TRUE; break; }
     return STATUS_DEVICE_BUSY;
 }
 
@@ -708,20 +688,21 @@ SiaLinkStart (
             return STATUS_CANCELLED;
         }
         SiaLinkPoll (Dev);
-        SiaSleep (1);
+        if (!(Link->AudioOpenAcked && Link->IntentCount > 0)) SiaSleep (1);
     }
     if (!Link->AudioOpenAcked || Link->IntentCount == 0) {
         return STATUS_IO_TIMEOUT;
     }
 
-    SiaGprHeader (Packet, sizeof (Packet), 1, 1, 0x5A, APM_CMD_GET_SPF_STATE);
-    for (Count = 0; Count < 20; Count++) {
+    ULONGLONG Due = KeQueryInterruptTime() + 60000000;
+    for (Count = 0; KeQueryInterruptTime() < Due; Count++) {
         ULONG State;
         if(Dev->Stopping)return STATUS_CANCELLED;
+        SiaGprHeader (Packet, sizeof (Packet), 1, 1, 0x5A + Count, APM_CMD_GET_SPF_STATE);
         NTSTATUS Status=SiaLinkRequest(Dev,Packet,sizeof(Packet),APM_CMD_RSP_SPF_STATE,200,&State);
         if(Status==STATUS_CANCELLED)return Status;
         if(NT_SUCCESS(Status) && State==1)return SiaLinkPower(Dev,TRUE);
-        SiaSleep (100);
+        SiaSleep (1);
     }
     return STATUS_DEVICE_NOT_READY;
 }

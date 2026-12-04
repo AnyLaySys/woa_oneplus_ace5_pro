@@ -3,7 +3,7 @@
 DRIVER_INITIALIZE DriverEntry;
 
 typedef struct {
-    WDFWAITLOCK IpaInitLock;
+    WDFWAITLOCK InitLock;
 } MODEM_DEVICE_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MODEM_DEVICE_CONTEXT, ModemContext);
 
@@ -26,6 +26,8 @@ static VOID ModemIoControl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, s
         QCOM_MODEM_BOOT_REPLY *out_buf = NULL;
         status = WdfRequestRetrieveOutputBuffer(request, sizeof(*out_buf), (PVOID *)&out_buf, NULL);
         if (NT_SUCCESS(status)) {
+            MODEM_DEVICE_CONTEXT *ctx = ModemContext(WdfIoQueueGetDevice(queue));
+            WdfWaitLockAcquire(ctx->InitLock, NULL);
             NTSTATUS tst = QcomModemTransportStart();
             if (!NT_SUCCESS(tst)) {
                 RtlZeroMemory(out_buf, sizeof(*out_buf));
@@ -33,6 +35,7 @@ static VOID ModemIoControl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, s
             } else {
                 (VOID)QcomMpssBootFromWindows(out_buf);
             }
+            WdfWaitLockRelease(ctx->InitLock);
             info = sizeof(*out_buf);
             status = STATUS_SUCCESS;
         }
@@ -42,7 +45,10 @@ static VOID ModemIoControl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, s
         QCOM_MODEM_BOOT_REPLY *out_buf = NULL;
         status = WdfRequestRetrieveOutputBuffer(request, sizeof(*out_buf), (PVOID *)&out_buf, NULL);
         if (NT_SUCCESS(status)) {
+            MODEM_DEVICE_CONTEXT *ctx = ModemContext(WdfIoQueueGetDevice(queue));
+            WdfWaitLockAcquire(ctx->InitLock, NULL);
             (VOID)QcomMpssShutdownFromWindows(out_buf);
+            WdfWaitLockRelease(ctx->InitLock);
             info = sizeof(*out_buf);
             status = STATUS_SUCCESS;
         }
@@ -129,9 +135,9 @@ static VOID ModemIoControl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, s
         status = WdfRequestRetrieveOutputBuffer(request, sizeof(*out_buf), (PVOID *)&out_buf, NULL);
         if (NT_SUCCESS(status)) {
             MODEM_DEVICE_CONTEXT *ctx = ModemContext(WdfIoQueueGetDevice(queue));
-            WdfWaitLockAcquire(ctx->IpaInitLock, NULL);
+            WdfWaitLockAcquire(ctx->InitLock, NULL);
             (VOID)QcomIpaStart(out_buf);
-            WdfWaitLockRelease(ctx->IpaInitLock);
+            WdfWaitLockRelease(ctx->InitLock);
             info = sizeof(*out_buf);
             status = STATUS_SUCCESS;
         }
@@ -142,9 +148,9 @@ static VOID ModemIoControl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, s
         status = WdfRequestRetrieveOutputBuffer(request, sizeof(*out_buf), (PVOID *)&out_buf, NULL);
         if (NT_SUCCESS(status)) {
             MODEM_DEVICE_CONTEXT *ctx = ModemContext(WdfIoQueueGetDevice(queue));
-            WdfWaitLockAcquire(ctx->IpaInitLock, NULL);
+            WdfWaitLockAcquire(ctx->InitLock, NULL);
             (VOID)QcomIpaEnableData(out_buf);
-            WdfWaitLockRelease(ctx->IpaInitLock);
+            WdfWaitLockRelease(ctx->InitLock);
             info = sizeof(*out_buf);
             status = STATUS_SUCCESS;
         }
@@ -355,7 +361,7 @@ static NTSTATUS ModemDeviceAdd(WDFDRIVER driver, PWDFDEVICE_INIT init) {
     WDF_OBJECT_ATTRIBUTES lock_attrs;
     WDF_OBJECT_ATTRIBUTES_INIT(&lock_attrs);
     lock_attrs.ParentObject = device;
-    st = WdfWaitLockCreate(&lock_attrs, &ModemContext(device)->IpaInitLock);
+    st = WdfWaitLockCreate(&lock_attrs, &ModemContext(device)->InitLock);
     if (!NT_SUCCESS(st)) return st;
 
     WDF_IO_QUEUE_CONFIG qcfg;

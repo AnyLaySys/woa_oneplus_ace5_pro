@@ -82,6 +82,7 @@ class Decoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
  bool presentationStarted_=false;
  std::vector<ULONG_PTR> markers_;
  DecodeStream stream_;
+ std::vector<BYTE> decode_input_;
  GPU_DECODE_CONFIG config_{};
  HANDLE gpu_=INVALID_HANDLE_VALUE,done_=nullptr;
  DWORD queue_=0;
@@ -206,11 +207,11 @@ class Decoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   while(times_.size()>=256)times_.erase(times_.begin());
   ComPtr<IMFMediaBuffer> buffer;HRESULT hr=sample->ConvertToContiguousBuffer(&buffer);if(FAILED(hr))return hr;
   DWORD length=0;BYTE *p=nullptr;hr=buffer->Lock(&p,nullptr,&length);if(FAILED(hr))return hr;
-  std::vector<BYTE> data(sizeof(GPU_DECODE_INPUT)),frame;
-  bool valid=false;try{valid=stream_.Frame(p,length,first_,frame);}catch(...){buffer->Unlock();throw;}
+  auto &data=decode_input_;
+  bool valid=false;try{valid=stream_.Frame(p,length,first_,data,sizeof(GPU_DECODE_INPUT));}catch(...){buffer->Unlock();throw;}
   buffer->Unlock();if(!valid)return MF_E_INVALID_STREAM_DATA;
-  first_=false;data.insert(data.end(),frame.begin(),frame.end());
-  auto *input=(GPU_DECODE_INPUT *)data.data();input->Time=++token_;input->Bytes=(DWORD)frame.size();
+  first_=false;
+  auto *input=(GPU_DECODE_INPUT *)data.data();input->Time=++token_;input->Bytes=(DWORD)(data.size()-sizeof(GPU_DECODE_INPUT));
   Timing timing{};sample->GetSampleTime(&timing.Time);sample->GetSampleDuration(&timing.Duration);
   if(timing.Duration<=0){UINT32 n=30,d=1;MFGetAttributeRatio(input_.Get(),MF_MT_FRAME_RATE,&n,&d);timing.Duration=n&&d?10000000LL*d/n:333333;}
   times_.emplace(token_,timing);

@@ -160,7 +160,7 @@ static const DPU_PIPE_DESCRIPTION PipeDescriptions[]={
     {0x28000,1u<<24,1u<<2},{0x2a000,1u<<25,1u<<3},
     {0x2c000,1u<<13,1u<<4},{0x2e000,1u<<14,1u<<5}
 };
-typedef struct { ULONG Base,OriginalAddress,OriginalStride,Offset,OriginalFormat,OriginalUnpack,OriginalColor[11],Format;BOOLEAN Hdr; } DPU_PIPE;
+typedef struct { ULONG Base,OriginalAddress,OriginalStride,Row,Column,OffsetPitch,Offset,OriginalFormat,OriginalUnpack,OriginalColor[11],Format;BOOLEAN Hdr; } DPU_PIPE;
 typedef struct { ULONG Base,Mask; } DPU_CTL;
 typedef struct {
     A830_ADAPTER *Adapter;
@@ -216,7 +216,7 @@ VOID A830DpuWork(A830_ADAPTER *a) {
     if(d && d->Enabled && !d->Stopping && d->TransactionState!=4 && InterlockedExchange(&d->Kick,0)) {
         BOOLEAN result=FALSE;
         NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,AdvanceTransaction,d,0,&result);
-        if(!NT_SUCCESS(status))InterlockedExchange(&a->Failed,status);
+        if(!NT_SUCCESS(status))A830SetFailure(a,status);
         if(d->Vsync || d->TransactionState || ReadAcquire64(&d->Queued)>ReadAcquire64(&d->Applied))
             SetPoll(d,PreciseTime()+2000);
     }
@@ -340,7 +340,7 @@ NTSTATUS A830DpuSetRefresh(PVOID context,ULONG hz) {
                 status=A830PanelRefresh(hz);
                 if(!NT_SUCCESS(status)) {
                     NTSTATUS restored=A830PanelRefresh(previous);
-                    if(!NT_SUCCESS(restored)){InterlockedExchange(&a->Failed,restored);status=restored;}
+                    if(!NT_SUCCESS(restored)){A830SetFailure(a,restored);status=restored;}
                 }
             }
             r.Status=status;r.Resume=TRUE;
@@ -402,7 +402,7 @@ static VOID CompleteTransaction(A830_DPU *d) {
 }
 static VOID FailTransaction(A830_DPU *d,NTSTATUS status) {
     RestoreTransaction(d);d->TransactionState=4;
-    InterlockedExchange(&d->Adapter->Failed,status);InterlockedExchange(&d->WakeNeeded,1);
+    A830SetFailure(d->Adapter,status);InterlockedExchange(&d->WakeNeeded,1);
 }
 
 static BOOLEAN AdvanceTransaction(PVOID context) {
@@ -458,8 +458,8 @@ static BOOLEAN AdvanceTransaction(PVOID context) {
 
         for(ULONG i=0;i<d->PipeCount;i++) {
             DPU_PIPE *p=d->Pipes+i;
-            ULONG row=p->Offset/d->Adapter->DisplayInfo.Pitch,column=p->Offset%d->Adapter->DisplayInfo.Pitch;
-            Write(d,p->Base+0x14,(ULONG)physical+row*d->TransactionPitch+column);
+            if(p->OffsetPitch!=d->Adapter->DisplayInfo.Pitch){p->OffsetPitch=d->Adapter->DisplayInfo.Pitch;p->Row=p->Offset/p->OffsetPitch;p->Column=p->Offset%p->OffsetPitch;}
+            Write(d,p->Base+0x14,(ULONG)physical+p->Row*d->TransactionPitch+p->Column);
             Write(d,p->Base+0x24,(p->OriginalStride&0xffff0000u)|d->TransactionPitch);
             if(p->Format!=d->TransactionFormat) {
                 ULONG format=d->TransactionFormat,source=0x236ffu,unpack=0x03020001u;
@@ -503,7 +503,7 @@ static VOID Poll(PEX_TIMER timer,PVOID context) {
     if(d->TransactionState || ReadAcquire64(&d->Queued)>ReadAcquire64(&d->Applied)) {
         BOOLEAN advanced=FALSE;
         NTSTATUS transaction=d->Adapter->Dxgk.DxgkCbSynchronizeExecution(d->Adapter->Dxgk.DeviceHandle,AdvanceTransaction,d,0,&advanced);
-        if(!NT_SUCCESS(transaction))InterlockedExchange(&d->Adapter->Failed,transaction);
+        if(!NT_SUCCESS(transaction))A830SetFailure(d->Adapter,transaction);
     }
     if(InterlockedExchange(&d->WakeNeeded,0))KeSetEvent(&d->Adapter->Wake,IO_NO_INCREMENT,FALSE);
     if(d->TransactionState==4)return;
@@ -522,7 +522,7 @@ static VOID Poll(PEX_TIMER timer,PVOID context) {
         BOOLEAN result=FALSE;
         NTSTATUS status=d->Adapter->Dxgk.DxgkCbSynchronizeExecution(
             d->Adapter->Dxgk.DeviceHandle,A830NotifyVsync,d->Adapter,0,&result);
-        if(!NT_SUCCESS(status))InterlockedExchange(&d->Adapter->Failed,status);
+        if(!NT_SUCCESS(status))A830SetFailure(d->Adapter,status);
     }
 
     now=PreciseTime();ULONGLONG step=PollStep(d),guard=step*2,wait=d->LastEdge?step:2000;
@@ -591,6 +591,7 @@ static NTSTATUS Start(A830_ADAPTER *a) {
         pipe->Format=a->DisplayInfo.ColorFormat;
         for(ULONG j=0;j<RTL_NUMBER_OF(pipe->OriginalColor);j++)pipe->OriginalColor[j]=Read(d,base+0x700+j*4);
         pipe->Offset=(ULONG)((ULONGLONG)address-firmware);
+        pipe->OffsetPitch=a->DisplayInfo.Pitch;pipe->Row=pipe->Offset/pipe->OffsetPitch;pipe->Column=pipe->Offset%pipe->OffsetPitch;
         active|=PipeDescriptions[i].Active;flush|=PipeDescriptions[i].Flush;
     }
     if(!d->PipeCount){status=STATUS_NOT_SUPPORTED;goto failed;}

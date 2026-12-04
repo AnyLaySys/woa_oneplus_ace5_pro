@@ -148,6 +148,7 @@ static NTSTATUS AuRecordPoll(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
 }
 
 static VOID AuRecordStop(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
+    InterlockedExchange(&Dev->RecordRequested, 0);
     BOOLEAN Cleanup = Au->Cleanup;
     Au->Cleanup = TRUE;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -162,7 +163,6 @@ static VOID AuRecordStop(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
     Au->RecordStarted = Au->RecordOpened = FALSE;
     Au->Cleanup = Cleanup;
     InterlockedExchange(&Dev->RecordActive, 0);
-    InterlockedExchange(&Dev->RecordRequested, 0);
     if (Dev->RecordStatus >= 0) Dev->RecordStatus = Status;
     KeSetEvent(&Dev->RecordDone, IO_NO_INCREMENT, FALSE);
 }

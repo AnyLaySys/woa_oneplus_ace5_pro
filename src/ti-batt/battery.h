@@ -7,14 +7,15 @@
 #include "power.h"
 
 #define BAT_GAUGE_ADDRESS       0x55u
-#define BAT_GPIO_SDA            66u
-#define BAT_GPIO_SCL            67u
 
 #define BAT_TLMM_PHYS           0x0F142000ull
 #define BAT_TLMM_SIZE           0x00002000u
+#define BAT_SE_PHYS             0x00984000ull
+#define BAT_SE_SIZE             0x00004000u
+#define BAT_CLOCK_PHYS          0x00117020ull
+#define BAT_CLOCK_SIZE          0x0000001Cu
 
 #define BAT_TLMM_STRIDE         0x1000u
-#define BAT_TLMM_FUNC_GPIO      0u
 
 #define BQ_REG_TEMP             0x06u
 #define BQ_REG_VOLT             0x08u
@@ -55,8 +56,14 @@ typedef struct _BAT_DEVICE
     BATTERY_MINIPORT_INFO_V1_1 Info;
     WMILIB_CONTEXT             Wmi;
     BOOLEAN                    WmiRegistered;
-    PUCHAR                     Tlmm;
-    PHYSICAL_ADDRESS          Registers;
+    PUCHAR                     Tlmm,Se,Clock;
+    CM_PARTIAL_RESOURCE_DESCRIPTOR Irq;
+    PKINTERRUPT                Interrupt;
+    KDPC                       Dpc;
+    KEVENT                     TransferDone;
+    volatile NTSTATUS          TransferStatus;
+    UCHAR                      *Rx;
+    ULONG                      RxLength,RxRead;
     HANDLE                     Thread;
     KEVENT                     StopEvent;
     volatile LONG              Stopping;
@@ -82,13 +89,8 @@ BatI2cInit (
     _In_ PBAT_DEVICE Dev
     );
 
-NTSTATUS
-BatI2cReadWord (
-    _In_ PBAT_DEVICE Dev,
-    _In_ UCHAR Address,
-    _In_ UCHAR Reg,
-    _Out_ PUSHORT Value
-    );
+VOID BatI2cStop(PBAT_DEVICE Dev);
+NTSTATUS BatI2cTransfer(PBAT_DEVICE Dev,ULONG Opcode,ULONG Tx,UCHAR *Data,ULONG Length,BOOLEAN Stop);
 
 NTSTATUS
 BatMiniportInit (

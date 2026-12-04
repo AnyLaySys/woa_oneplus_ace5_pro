@@ -37,6 +37,12 @@ SiaAmpsProbe (PSIA_DEVICE Dev)
     return STATUS_SUCCESS;
 }
 
+static VOID SiaRpcPollTimer(PEX_TIMER Timer, PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Timer);
+    KeSetEvent((PKEVENT)Context, IO_NO_INCREMENT, FALSE);
+}
+
 static VOID
 SiaWorker (PVOID Context)
 {
@@ -44,12 +50,17 @@ SiaWorker (PVOID Context)
     BOOLEAN LinkReady = FALSE, TimerHeld = FALSE;
     NTSTATUS Status;
     LARGE_INTEGER Wait;
+    PEX_TIMER RpcTimer = ExAllocateTimer(SiaRpcPollTimer, &Dev->WorkEvent, EX_TIMER_HIGH_RESOLUTION);
     for (;;) {
-        BOOLEAN Fast=Dev->Link && (QCH_FAST_POLL(&Dev->Link->Charge) || QcomRpcFast());
+        BOOLEAN RpcFast = Dev->Link && QcomRpcFast();
+        BOOLEAN Fast=Dev->Link && (QCH_FAST_POLL(&Dev->Link->Charge) || RpcFast);
         if(Fast && !TimerHeld){ExSetTimerResolution(10000,TRUE);TimerHeld=TRUE;}
         if(!Fast && TimerHeld){ExSetTimerResolution(0,FALSE);TimerHeld=FALSE;}
         Wait.QuadPart = Fast?-10000LL:-200000LL;
-        KeWaitForSingleObject (&Dev->WorkEvent, Executive, KernelMode, FALSE, &Wait);
+        if (RpcFast && RpcTimer) ExSetTimer(RpcTimer, -5000LL, 0, NULL);
+        KeWaitForSingleObject (&Dev->WorkEvent, Executive, KernelMode, FALSE,
+            RpcFast && RpcTimer ? NULL : &Wait);
+        if (RpcFast && RpcTimer) ExCancelTimer(RpcTimer, NULL);
         if (Dev->Stopping) break;
         if(!TimerHeld)ExSetTimerResolution (10000, TRUE);
         Status = STATUS_SUCCESS;
@@ -73,6 +84,7 @@ SiaWorker (PVOID Context)
         }
         if(!TimerHeld)ExSetTimerResolution (0, FALSE);
     }
+    if (RpcTimer) ExDeleteTimer(RpcTimer, TRUE, TRUE, NULL);
     if(TimerHeld)ExSetTimerResolution(0,FALSE);
     SiaLinkStop (Dev);
     for (ULONG Index = 0; Index < 2; Index++) {
@@ -91,7 +103,7 @@ SiaHardwareStart (PSIA_DEVICE Dev,PDEVICE_OBJECT Device,PCM_PARTIAL_RESOURCE_DES
     Dev->Pdo=IoGetDeviceAttachmentBaseRef(Device);
     Dev->Gain[0]=Dev->Gain[1]=SIA_GAIN_ONE;
     Dev->MicVolume=SIA_MIC_VOLUME_DEFAULT;
-    KeInitializeEvent (&Dev->WorkEvent, SynchronizationEvent, FALSE);
+    KeInitializeEvent (&Dev->WorkEvent, SynchronizationEvent, TRUE);
     KeInitializeEvent (&Dev->VoiceDone, NotificationEvent, FALSE);
     KeInitializeEvent (&Dev->RecordDone, NotificationEvent, FALSE);
     KeInitializeSpinLock (&Dev->RecordLock);

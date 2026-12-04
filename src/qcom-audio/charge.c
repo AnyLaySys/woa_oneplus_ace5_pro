@@ -109,6 +109,8 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT Device,PIRP Irp)
     if(S->MajorFunction==IRP_MJ_CLEANUP){QcomRpcDetach(S->FileObject);SiaRecordDetach(S->FileObject);}
     NTSTATUS Status=STATUS_INVALID_DEVICE_REQUEST;ULONG Bytes=0;
     if(S->MajorFunction==IRP_MJ_CREATE||S->MajorFunction==IRP_MJ_CLOSE||S->MajorFunction==IRP_MJ_CLEANUP)Status=STATUS_SUCCESS;
+    if(S->MajorFunction==IRP_MJ_CREATE)Status=QcomRpcOpen(S->FileObject);
+    if(S->MajorFunction==IRP_MJ_CLOSE)QcomRpcClose(S->FileObject);
     else if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==ALS_CHARGE_STATUS){
         if(S->Parameters.DeviceIoControl.InputBufferLength)Status=STATUS_INVALID_PARAMETER;
         else if(S->Parameters.DeviceIoControl.OutputBufferLength<ALS_CHARGE_STATUS_BASE_SIZE)Status=STATUS_BUFFER_TOO_SMALL;
@@ -126,6 +128,10 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT Device,PIRP Irp)
         else {*(ULONG*)Irp->AssociatedIrp.SystemBuffer=SiaVolumeLimits();Bytes=sizeof(ULONG);Status=STATUS_SUCCESS;}
     }
     if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==QCOM_RPC_INVOKE)Status=QcomRpcInvoke(Irp,&Bytes);
+    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && !S->Parameters.DeviceIoControl.InputBufferLength && !S->Parameters.DeviceIoControl.OutputBufferLength) {
+        if(S->Parameters.DeviceIoControl.IoControlCode==QCOM_RPC_READY)Status=QcomRpcReady(S->FileObject);
+        if(S->Parameters.DeviceIoControl.IoControlCode==QCOM_RPC_CANCEL){QcomRpcDetach(S->FileObject);Status=STATUS_SUCCESS;}
+    }
     if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==SIA_VOICE_IOCTL)Status=SiaVoiceControl(Irp,&Bytes);
     if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==0x002260dcu)Status=SiaDspDiagnostics(Irp,&Bytes);
     if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==SIA_RECORD_DIAGNOSTICS_IOCTL)Status=SiaRecordDiagnostics(Irp,&Bytes);

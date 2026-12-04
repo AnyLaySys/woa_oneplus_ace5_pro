@@ -21,7 +21,7 @@ NTSTATUS CamSensorInit(CAM *c) {
     if(!NT_SUCCESS(status))return status;
     c->Info.SensorId=((ULONG)id[0]<<8)|id[1];
     if(c->Info.SensorId!=0x0906)return STATUS_NO_SUCH_DEVICE;
-    c->Info.Stage=4;
+
     status=Set(c,0x0100,0);
     if(NT_SUCCESS(status))status=Table(c,Imx906Init,RTL_NUMBER_OF(Imx906Init));
     if(!NT_SUCCESS(status))return status;
@@ -37,7 +37,7 @@ NTSTATUS CamSensorInit(CAM *c) {
     if(NT_SUCCESS(status))for(ULONG offset=0;offset<sizeof(c->MainQsc)&&NT_SUCCESS(status);offset+=8)
         status=CamCciWrite(c,0x1a,(USHORT)(0x1000+offset),c->MainQsc+offset,8);
     if(!NT_SUCCESS(status))return status;
-    c->Info.Flags|=QCAM_CALIBRATED;c->Info.Stage=5;
+    c->Info.Flags|=QCAM_CALIBRATED;
     status=Table(c,Imx906Mode,RTL_NUMBER_OF(Imx906Mode));
     if(NT_SUCCESS(status)) {
         UCHAR geometry[4];status=CamCciRead(c,0x1a,0x034c,geometry,4);
@@ -46,7 +46,7 @@ NTSTATUS CamSensorInit(CAM *c) {
     }
     if(NT_SUCCESS(status)) {
         c->Info.Flags|=QCAM_INITIALIZED;c->Configured=TRUE;
-        c->Info.Exposure=0x0e1c;c->Info.Gain=0x3f00;c->Info.FrameLength=0x0eb4;c->Info.Stage=6;
+        c->Info.Exposure=0x0e1c;c->Info.Gain=0x3f00;c->Info.FrameLength=0x0eb4;
     }
     if(NT_SUCCESS(status))status=CamFocusInit(c);
     return status;
@@ -61,26 +61,6 @@ NTSTATUS CamSensorStream(CAM *c,BOOLEAN on) {
         if(NT_SUCCESS(status)&&value!=(on?1:0))status=STATUS_IO_DEVICE_ERROR;
     }
     return status;
-}
-
-/* Keep the OEM line/PLL/C-PHY timing; add vertical blanking for slower
-   ISP output modes. Configure only while the sensor and DMA are stopped. */
-NTSTATUS CamSensorFrameRate(CAM *c,ULONG fps) {
-    if(c->Sensor||!c->Configured||c->DmaActive||c->RxActive)return STATUS_INVALID_DEVICE_STATE;
-    if(fps!=15&&fps!=30&&fps!=60)return STATUS_INVALID_PARAMETER;
-    USHORT length=(USHORT)(0x0eb4u*(60u/fps));
-    NTSTATUS status=Set16(c,0x0340,length);
-    if(NT_SUCCESS(status)) {
-        UCHAR bytes[2];status=CamCciRead(c,0x1a,0x0340,bytes,2);
-        if(NT_SUCCESS(status)&&(((ULONG)bytes[0]<<8)|bytes[1])!=length)status=STATUS_DATA_ERROR;
-    }
-    if(NT_SUCCESS(status))c->Info.FrameLength=length;
-    return status;
-}
-
-ULONGLONG CamSensorFramePeriod(CAM *c) {
-    if(c->Sensor)return QCAM_SENSOR_CLOCK/(c->Sensor==1||c->Sensor==2?30:60);
-    return QCAM_SENSOR_CLOCK*(ULONGLONG)c->Info.FrameLength/(0x0eb4u*60u);
 }
 
 NTSTATUS CamSensorExposure(CAM *c,ULONG lines,ULONG gain) {

@@ -21,7 +21,7 @@
   <PropertyGroup>
     <TargetName>qcom_cam</TargetName>
     <CamVersionDate Condition="'$(CamVersionDate)' == ''">$([System.DateTime]::Now.ToString('yyyy-MM-dd'))</CamVersionDate>
-    <CamRevision Condition="'$(CamRevision)' == ''">643</CamRevision>
+    <CamRevision Condition="'$(CamRevision)' == ''">697</CamRevision>
     <CamDriverDate>$([System.DateTime]::Parse('$(CamVersionDate)').ToString('MM/dd/yyyy'))</CamDriverDate>
     <CamDriverVersion>$([System.DateTime]::Parse('$(CamVersionDate)').ToString('yy.M.d')).$(CamRevision)</CamDriverVersion>
     <CamDriverVersionComma>$([System.String]::Copy('$(CamDriverVersion)').Replace('.', ','))</CamDriverVersionComma>
@@ -36,7 +36,7 @@
     <ResourceCompile><PreprocessorDefinitions>ALS_DRIVER_VERSION=$(CamDriverVersionComma);ALS_DRIVER_VERSION_TEXT=$(CamDriverVersion);%(PreprocessorDefinitions)</PreprocessorDefinitions></ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\driver.c" /><ClCompile Include="..\video\raw-row.cpp" />
+    <ClCompile Include="..\driver.c" />
     <ClCompile Include="..\cci.c" />
     <ClCompile Include="..\imx906.c" /><ClCompile Include="..\sensors.c" />
     <ClCompile Include="..\focus.c" />
@@ -44,10 +44,6 @@
     <ClCompile Include="..\platform.c" />
     <ClCompile Include="..\rpmh.c" />
     <ClCompile Include="..\capture.c" />
-    <ClCompile Include="..\isp-capture.c" />
-    <ClCompile Include="..\jpeg-dma.c" />
-    <ClCompile Include="..\cdm.c" />
-    <ClCompile Include="..\clock-measure.c" />
     <ClCompile Include="..\cpas.c" />
     <ClCompile Include="..\scm.c" />
     <MARMASM Include="..\scm-slow.asm" />
@@ -56,16 +52,18 @@
     <ClInclude Include="..\uapi.h" />
     <ClInclude Include="..\imx906-regs.h" />
     <ClInclude Include="..\csiphy-regs.h" />
-    <ClInclude Include="..\dma-table.h" />
     <ClInclude Include="..\dma-address.h" />
     <ClInclude Include="..\rpmh-message.h" />
     <ClInclude Include="..\wait.h" />
     <ClInclude Include="..\rcg-restore.h" />
     <ResourceCompile Include="qcom_cam.rc" /><Inf Include="qcom_cam.inx" /><FilesToPackage Include="$(TargetPath)" />
+    <FilesToPackage Include="$(OutDir)qcom_cam_gpu.exe" />
     <FilesToPackage Include="$(OutDir)qcom_cam_video.sys" />
     <FilesToPackage Include="$(OutDir)qcom_cam_video.inf" />
   </ItemGroup>
   <Target Name="BuildVideoDriver" BeforeTargets="PrepareForBuild">
+    <Exec Command="cmd.exe /d /c &quot;$(MSBuildThisFileDirectory)..\gpu\build.cmd&quot;" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\..\out\qcom-cam\gpu\qcom_cam_gpu.exe" DestinationFolder="$(OutDir)" />
     <MSBuild Projects="$(MSBuildThisFileDirectory)..\video\qcom_cam_video.vcxproj" Targets="Build" Properties="Configuration=$(Configuration);Platform=$(Platform);OutDir=$(OutDir);IntDir=$(IntDir)video\;CamDriverDate=$(CamDriverDate);CamDriverVersion=$(CamDriverVersion);CamDriverVersionComma=$(CamDriverVersionComma)" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

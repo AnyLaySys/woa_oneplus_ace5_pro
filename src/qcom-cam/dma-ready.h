@@ -9,13 +9,3 @@ static BOOLEAN CamControlDmaReady(CAM *c) {
         (CamRead(c->Base[CamCrm],0x2a8c)&7)&&(CamRead(c->Base[CamCrm],0x32cc)&7)&&
         (CamRead(c->Base[CamCrm],0x34dc)&7);
 }
-
-static BOOLEAN CamDiagnosticDmaReady(CAM *c) {
-    return c->ReceiverVerified&&CamControlDmaReady(c);
-}
-
-static inline BOOLEAN CamIspPixelDmaReady(CAM *c) {
-    return CamDiagnosticDmaReady(c)&&
-        (CamRead(c->Base[CamCc],0x1112c)&0x80000001u)==1&&
-        (CamRead(c->Base[CamCc],0x1113c)&0x80000001u)==1;
-}

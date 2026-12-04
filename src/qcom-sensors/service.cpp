@@ -17,6 +17,7 @@
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include "abi.h"
+#include "../qcom-keys/haptics.h"
 namespace fs = std::filesystem;
 using Bytes = std::vector<UCHAR>;
 struct Span {
@@ -24,6 +25,7 @@ struct Span {
     ULONG Size;
 };
 static HANDLE Stop, Devices[2] = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE };
+static SRWLOCK DevicesLock = SRWLOCK_INIT;
 static SERVICE_STATUS_HANDLE ServiceHandle;
 static SERVICE_STATUS ServiceStatus = { SERVICE_WIN32_OWN_PROCESS };
 static fs::path Root;
@@ -86,36 +88,63 @@ static void Provision() {
     }
     fs::create_directories(Path("/mnt/vendor/persist/sensors/registry/registry"));
 }
+struct RpcInvocation {
+    Bytes Packet;
+    HANDLE Event = nullptr;
+    ~RpcInvocation() { if (Event) CloseHandle(Event); }
+};
 static LONG Invoke(HANDLE device, ULONG handle, ULONG scalar, std::initializer_list<Span> args) {
+    if (WaitForSingleObject(Stop, 0) == WAIT_OBJECT_0) return ERROR_OPERATION_ABORTED;
+    if (args.size() > 16 || args.size() != ((scalar >> 16) & 255) + ((scalar >> 8) & 255) ||
+        (scalar & 255)) return EINVAL;
+    static thread_local RpcInvocation invocation;
     ULONG input = (scalar >> 16) & 255, base = FIELD_OFFSET(QCOM_RPC_PACKET, Data), size = base;
-    for (auto a : args) size += a.Size;
-    Bytes packet(size);
+    for (auto a : args) {
+        if (a.Size > MAXDWORD - size) return EINVAL;
+        size += a.Size;
+    }
+    Bytes &packet = invocation.Packet;
+    packet.resize(size);
+    memset(packet.data(), 0, base);
     auto q = (QCOM_RPC_PACKET *)packet.data();
     q->Handle = handle;
     q->Scalar = scalar;
     q->Count = (ULONG)args.size();
-    ULONG offset = base, i = 0;
-    if (q->Count > 16) return EINVAL;
+    ULONG offset = base, i = 0, inputSize = base;
     for (auto a : args) {
         q->Arg[i] = { offset, a.Size };
         if (i < input && a.Size) memcpy(packet.data() + offset, a.Data, a.Size);
         offset += a.Size;
+        if (i < input) inputSize = offset;
         ++i;
     }
     OVERLAPPED operation{};
-    operation.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!operation.hEvent) return (LONG)GetLastError();
+    if (!invocation.Event) invocation.Event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!invocation.Event || !ResetEvent(invocation.Event)) return (LONG)GetLastError();
+    operation.hEvent = invocation.Event;
     DWORD returned = 0;
-    bool ok = DeviceIoControl(device, QCOM_RPC_INVOKE, packet.data(), size, packet.data(), size, &returned,
+    bool ok = DeviceIoControl(device, QCOM_RPC_INVOKE, packet.data(), inputSize, packet.data(), size, &returned,
                   &operation) != FALSE;
     if (!ok && GetLastError() == ERROR_IO_PENDING)
         ok = GetOverlappedResult(device, &operation, &returned, TRUE) != FALSE;
     LONG result = ok ? (LONG)q->Result : (LONG)GetLastError();
-    CloseHandle(operation.hEvent);
     if (!result) {
+        bool listenerNext = handle == 7 && scalar == 0x06020200 && q->Count == 4 &&
+            q->Arg[0].Length == 16 && q->Arg[2].Length == 16;
+        ULONG payload = 0;
+        if (listenerNext) {
+            ULONG control = q->Arg[2].Offset;
+            if (returned < base || control > returned || 16 > returned - control) return EINVAL;
+            memcpy(&payload, packet.data() + control + 12, sizeof(payload));
+        }
         i = 0;
         for (auto a : args) {
-            if (i >= input && a.Size) memcpy(a.Data, packet.data() + q->Arg[i].Offset, a.Size);
+            if (i >= input) {
+                ULONG length = listenerNext && i == 3 ? (payload <= a.Size ? payload : 0) : a.Size;
+                ULONG start = q->Arg[i].Offset;
+                if (length && (start > returned || length > returned - start)) return EINVAL;
+                if (length) memcpy(a.Data, packet.data() + start, length);
+            }
             ++i;
         }
     }
@@ -418,57 +447,62 @@ static DWORD WINAPI Listener(PVOID context) {
     return 0;
 }
 static void Work(bool audio) {
-    while (WaitForSingleObject(Stop, 0) != WAIT_OBJECT_0) {
-        HANDLE device = CreateFileW(L"\\\\.\\AlsCharge", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-            nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-        Devices[audio] = device;
-        if (device == INVALID_HANDLE_VALUE) {
-            WaitForSingleObject(Stop, 1000);
-            continue;
-        }
-        ULONG pid = GetCurrentProcessId();
-        LONG error;
-        if (audio) {
-            static const char name[] = "audiopd";
-            ULONG input[] = { pid + 0x20000, sizeof(name), 0 };
-            ULONGLONG pages[2] = {};
-            error = Invoke(device, 1, 0x08030000,
-                { { (PUCHAR)input, sizeof(input) }, { (PUCHAR)name, sizeof(name) }, { (PUCHAR)pages, sizeof(pages) } });
-        } else error = Invoke(device, 1, 0x00010000, { { (PUCHAR)&pid, sizeof(pid) } });
-        HANDLE thread = nullptr;
-        ListenerState state{ device, CreateEventW(nullptr, TRUE, FALSE, nullptr), 0 };
-        if (!error && state.Ready) {
-            thread = CreateThread(nullptr, 0, Listener, &state, 0, nullptr);
-            if (thread) {
-                HANDLE events[] = { Stop, state.Ready };
-                DWORD wait = WaitForMultipleObjects(2, events, FALSE, 30000);
-                if (wait == WAIT_OBJECT_0 + 1 && !state.Error) {
-                    static const char module[] = "file:///"
-                                                 "libadsp_default_listener1_skel.so?adsp_default_listener1_"
-                                                 "skel_handle_invoke&_modver=1.0";
-                    ULONG input[] = { sizeof(module), 128 }, output[2] = { 0 };
-                    UCHAR text[128] = { 0 };
-                    error = Invoke(device, 0, 0x00020200,
-                        { { (PUCHAR)input, sizeof(input) }, { (PUCHAR)module, sizeof(module) },
-                            { (PUCHAR)output, sizeof(output) }, { text, sizeof(text) } });
-                    if (!error && !output[1]) error = Invoke(device, output[0], 0x02000000, {});
-                    if (!error && !output[1]) {
-                        HANDLE live[] = { Stop, thread };
-                        WaitForMultipleObjects(2, live, FALSE, INFINITE);
-                    }
+    HANDLE device = CreateFileW(L"\\\\.\\AlsCharge", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    if (device == INVALID_HANDLE_VALUE) return;
+    AcquireSRWLockExclusive(&DevicesLock);
+    if (WaitForSingleObject(Stop, 0) == WAIT_OBJECT_0) {
+        ReleaseSRWLockExclusive(&DevicesLock);
+        CloseHandle(device);
+        return;
+    }
+    Devices[audio] = device;
+    ReleaseSRWLockExclusive(&DevicesLock);
+    DWORD bytes = 0;
+    bool ready = DeviceIoControl(device, QCOM_RPC_READY, nullptr, 0, nullptr, 0, &bytes, nullptr) != FALSE;
+    ULONG pid = GetCurrentProcessId();
+    LONG error = ERROR_OPERATION_ABORTED;
+    if (ready && audio) {
+        static const char name[] = "audiopd";
+        ULONG input[] = { pid + 0x20000, sizeof(name), 0 };
+        ULONGLONG pages[2] = {};
+        error = Invoke(device, 1, 0x08030000,
+            { { (PUCHAR)input, sizeof(input) }, { (PUCHAR)name, sizeof(name) }, { (PUCHAR)pages, sizeof(pages) } });
+    } else if (ready) error = Invoke(device, 1, 0x00010000, { { (PUCHAR)&pid, sizeof(pid) } });
+    HANDLE thread = nullptr;
+    ListenerState state{ device, CreateEventW(nullptr, TRUE, FALSE, nullptr), 0 };
+    if (!error && state.Ready) {
+        thread = CreateThread(nullptr, 0, Listener, &state, 0, nullptr);
+        if (thread) {
+            HANDLE events[] = { Stop, state.Ready };
+            DWORD wait = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+            if (wait == WAIT_OBJECT_0 + 1 && !state.Error) {
+                static const char module[] = "file:///"
+                                             "libadsp_default_listener1_skel.so?adsp_default_listener1_"
+                                             "skel_handle_invoke&_modver=1.0";
+                ULONG input[] = { sizeof(module), 128 }, output[2] = { 0 };
+                UCHAR text[128] = { 0 };
+                error = Invoke(device, 0, 0x00020200,
+                    { { (PUCHAR)input, sizeof(input) }, { (PUCHAR)module, sizeof(module) },
+                        { (PUCHAR)output, sizeof(output) }, { text, sizeof(text) } });
+                if (!error && !output[1]) error = Invoke(device, output[0], 0x02000000, {});
+                if (!error && !output[1]) {
+                    HANDLE live[] = { Stop, thread };
+                    WaitForMultipleObjects(2, live, FALSE, INFINITE);
                 }
             }
         }
-        CancelIoEx(device, nullptr);
-        if (thread) {
-            WaitForSingleObject(thread, INFINITE);
-            CloseHandle(thread);
-        }
-        if (state.Ready) CloseHandle(state.Ready);
-        CloseHandle(device);
-        Devices[audio] = INVALID_HANDLE_VALUE;
-        WaitForSingleObject(Stop, 1000);
     }
+    DeviceIoControl(device, QCOM_RPC_CANCEL, nullptr, 0, nullptr, 0, &bytes, nullptr);
+    if (thread) {
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
+    }
+    if (state.Ready) CloseHandle(state.Ready);
+    AcquireSRWLockExclusive(&DevicesLock);
+    Devices[audio] = INVALID_HANDLE_VALUE;
+    ReleaseSRWLockExclusive(&DevicesLock);
+    CloseHandle(device);
 }
 static DWORD WINAPI AudioWorker(PVOID) {
     try { Work(true); } catch (...) { return 1; }
@@ -477,6 +511,41 @@ static DWORD WINAPI AudioWorker(PVOID) {
 #define SENSOR_SERVICE
 #include "hall.inc"
 #undef SENSOR_SERVICE
+static DWORD WINAPI PowerWorker(PVOID) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) return 1;
+    TOKEN_PRIVILEGES privilege{};
+    privilege.PrivilegeCount = 1;
+    privilege.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    bool enabled = LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME, &privilege.Privileges[0].Luid) &&
+        AdjustTokenPrivileges(token, FALSE, &privilege, 0, nullptr, nullptr) && GetLastError() == ERROR_SUCCESS;
+    CloseHandle(token);
+    if (!enabled) return 1;
+    HANDLE device = CreateFileW(L"\\\\.\\QcomHaptics", GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    if (device == INVALID_HANDLE_VALUE) return 1;
+    OVERLAPPED operation{};
+    operation.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (operation.hEvent) {
+        while (WaitForSingleObject(Stop, 0) != WAIT_OBJECT_0) {
+            ResetEvent(operation.hEvent);
+            DWORD bytes = 0;
+            ULONG reboot = 0;
+            BOOL ok = DeviceIoControl(device, QH_POWER_WAIT, nullptr, 0, &reboot, sizeof(reboot), &bytes, &operation);
+            if (!ok && GetLastError() != ERROR_IO_PENDING) break;
+            HANDLE events[] = { Stop, operation.hEvent };
+            DWORD wait = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+            if (wait != WAIT_OBJECT_0 + 1) CancelIoEx(device, &operation);
+            ok = GetOverlappedResult(device, &operation, &bytes, TRUE);
+            if (wait != WAIT_OBJECT_0 + 1 || !ok || bytes != sizeof(reboot)) break;
+            if (!InitiateSystemShutdownExW(nullptr, nullptr, 0, FALSE, reboot != 0,
+                    SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER)) break;
+        }
+        CloseHandle(operation.hEvent);
+    }
+    CloseHandle(device);
+    return 0;
+}
 static void Status(DWORD state, DWORD error = 0) {
     ServiceStatus.dwCurrentState = state;
     ServiceStatus.dwControlsAccepted =
@@ -484,11 +553,19 @@ static void Status(DWORD state, DWORD error = 0) {
     ServiceStatus.dwWin32ExitCode = error;
     if (ServiceHandle) SetServiceStatus(ServiceHandle, &ServiceStatus);
 }
+static void Cancel() {
+    AcquireSRWLockShared(&DevicesLock);
+    for (auto device : Devices) if (device != INVALID_HANDLE_VALUE) {
+        DWORD bytes = 0;
+        DeviceIoControl(device, QCOM_RPC_CANCEL, nullptr, 0, nullptr, 0, &bytes, nullptr);
+    }
+    ReleaseSRWLockShared(&DevicesLock);
+}
 static void WINAPI Control(DWORD code) {
     if (code == SERVICE_CONTROL_STOP || code == SERVICE_CONTROL_SHUTDOWN) {
         Status(SERVICE_STOP_PENDING);
         SetEvent(Stop);
-        for (auto device : Devices) if (device != INVALID_HANDLE_VALUE) CancelIoEx(device, nullptr);
+        Cancel();
     }
 }
 static void WINAPI Main(DWORD argc, LPWSTR *argv) {
@@ -498,10 +575,12 @@ static void WINAPI Main(DWORD argc, LPWSTR *argv) {
     if (!ServiceHandle) return;
     Stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!Stop) {
-        Status(SERVICE_STOPPED, GetLastError());
+        DWORD error = GetLastError();
+        Status(SERVICE_STOPPED, error);
         return;
     }
     HANDLE hall = CreateThread(nullptr, 0, HallWorker, nullptr, 0, nullptr);
+    HANDLE power = CreateThread(nullptr, 0, PowerWorker, nullptr, 0, nullptr);
     Status(SERVICE_RUNNING);
     DWORD error = 0;
     HANDLE audio = nullptr;
@@ -513,12 +592,13 @@ static void WINAPI Main(DWORD argc, LPWSTR *argv) {
         error = ERROR_GEN_FAILURE;
     }
     SetEvent(Stop);
-    for (auto device : Devices) if (device != INVALID_HANDLE_VALUE) CancelIoEx(device, nullptr);
+    Cancel();
     if (audio) { WaitForSingleObject(audio, INFINITE); CloseHandle(audio); }
     if (hall) {
         WaitForSingleObject(hall, INFINITE);
         CloseHandle(hall);
     }
+    if (power) { WaitForSingleObject(power, INFINITE); CloseHandle(power); }
     Status(SERVICE_STOPPED, error);
     CloseHandle(Stop);
 }

@@ -12,49 +12,143 @@ static thread_local windows_context **context_sink;
 void tu_windows_capture_context(windows_context **sink){context_sink=sink;}
 extern "C" __declspec(dllexport) void WINAPI A830SetHost(const A830_HOST *host){current_host=host;}
 
-struct windows_sync { vk_sync base; HANDLE event; SRWLOCK lock; windows_context *ctx; uint64_t fence; };
+struct windows_waiter { windows_waiter *next; HANDLE event; };
+struct windows_sync { vk_sync base; SRWLOCK lock; CONDITION_VARIABLE changed; windows_context *ctx; uint64_t fence; bool signaled; windows_waiter *waiters; };
+/* Called under the sync lock. Multi-waits create one event only after their
+   shared-context and already-complete fast paths have failed. */
+static void sync_notify(windows_sync *s) {
+   WakeAllConditionVariable(&s->changed);
+   for(auto waiter=s->waiters;waiter;waiter=waiter->next)SetEvent(waiter->event);
+}
 static VkResult sync_init(vk_device *,vk_sync *sync,uint64_t value) {
    auto s=(windows_sync *)sync;s->ctx=nullptr;s->fence=0;InitializeSRWLock(&s->lock);
-   s->event=CreateEventW(nullptr,TRUE,value!=0,nullptr);
-   return s->event?VK_SUCCESS:VK_ERROR_OUT_OF_HOST_MEMORY;
+   InitializeConditionVariable(&s->changed);s->signaled=value!=0;s->waiters=nullptr;
+   return VK_SUCCESS;
 }
-static void sync_finish(vk_device *,vk_sync *sync) {CloseHandle(((windows_sync *)sync)->event);}
+static void sync_finish(vk_device *,vk_sync *) {}
 static VkResult sync_signal(vk_device *,vk_sync *sync,uint64_t) {
    auto s=(windows_sync *)sync;AcquireSRWLockExclusive(&s->lock);s->ctx=nullptr;s->fence=0;
-   BOOL ok=SetEvent(s->event);ReleaseSRWLockExclusive(&s->lock);return ok?VK_SUCCESS:VK_ERROR_DEVICE_LOST;
+   s->signaled=true;sync_notify(s);ReleaseSRWLockExclusive(&s->lock);return VK_SUCCESS;
 }
 static VkResult sync_reset(vk_device *,vk_sync *sync) {
    auto s=(windows_sync *)sync;AcquireSRWLockExclusive(&s->lock);s->ctx=nullptr;s->fence=0;
-   BOOL ok=ResetEvent(s->event);ReleaseSRWLockExclusive(&s->lock);return ok?VK_SUCCESS:VK_ERROR_DEVICE_LOST;
+   s->signaled=false;ReleaseSRWLockExclusive(&s->lock);return VK_SUCCESS;
 }
 static VkResult sync_move(vk_device *,vk_sync *dst,vk_sync *src) {
    auto d=(windows_sync *)dst;auto s=(windows_sync *)src;
    if(d==s)return VK_SUCCESS;
    auto first=(uintptr_t)d<(uintptr_t)s?d:s;auto second=first==d?s:d;
    AcquireSRWLockExclusive(&first->lock);AcquireSRWLockExclusive(&second->lock);
-   HANDLE fresh=d->event;ResetEvent(fresh);d->event=s->event;d->ctx=s->ctx;d->fence=s->fence;
-   s->event=fresh;s->ctx=nullptr;s->fence=0;
+   d->ctx=s->ctx;d->fence=s->fence;d->signaled=s->signaled;
+   s->ctx=nullptr;s->fence=0;s->signaled=false;
+   sync_notify(d);
    ReleaseSRWLockExclusive(&second->lock);ReleaseSRWLockExclusive(&first->lock);return VK_SUCCESS;
 }
 static VkResult sync_wait(vk_device *,vk_sync *sync,uint64_t,vk_sync_wait_flags flags,uint64_t deadline) {
    auto s=(windows_sync *)sync;
    for(;;) {
       AcquireSRWLockShared(&s->lock);auto ctx=s->ctx;uint64_t fence=s->fence;
-      bool signaled=ctx || WaitForSingleObject(s->event,0)==WAIT_OBJECT_0;ReleaseSRWLockShared(&s->lock);
-      if(ctx)return flags&VK_SYNC_WAIT_PENDING?VK_SUCCESS:(VkResult)a830_context_wait(ctx,fence,deadline);
-      if(signaled)return VK_SUCCESS;
-      uint64_t now=os_time_get_nano();if(now>=deadline)return VK_TIMEOUT;
-      DWORD ms=deadline==UINT64_MAX?10:(DWORD)MIN2((deadline-now+999999)/1000000,10);
-      if(WaitForSingleObject(s->event,ms)==WAIT_FAILED)return VK_ERROR_DEVICE_LOST;
+      if(ctx || s->signaled) {
+         ReleaseSRWLockShared(&s->lock);
+         return ctx && !(flags&VK_SYNC_WAIT_PENDING)?(VkResult)a830_context_wait(ctx,fence,deadline):VK_SUCCESS;
+      }
+      if(!deadline){ReleaseSRWLockShared(&s->lock);return VK_TIMEOUT;}
+      DWORD ms=INFINITE;
+      if(deadline!=UINT64_MAX) {
+         uint64_t now=os_time_get_nano();
+         if(now>=deadline){ReleaseSRWLockShared(&s->lock);return VK_TIMEOUT;}
+         ms=(DWORD)MIN2((deadline-now+999999)/1000000,(uint64_t)INFINITE-1);
+      }
+      BOOL ok=SleepConditionVariableSRW(&s->changed,&s->lock,ms,CONDITION_VARIABLE_LOCKMODE_SHARED);
+      DWORD error=ok?ERROR_SUCCESS:GetLastError();ReleaseSRWLockShared(&s->lock);
+      if(!ok && error!=ERROR_TIMEOUT)return VK_ERROR_DEVICE_LOST;
    }
 }
 static void sync_point(windows_sync *sync,windows_context *ctx,uint64_t fence) {
-   AcquireSRWLockExclusive(&sync->lock);sync->ctx=ctx;sync->fence=fence;SetEvent(sync->event);ReleaseSRWLockExclusive(&sync->lock);
+   AcquireSRWLockExclusive(&sync->lock);sync->ctx=ctx;sync->fence=fence;sync->signaled=false;
+   sync_notify(sync);ReleaseSRWLockExclusive(&sync->lock);
+}
+static VkResult sync_probe(vk_device *dev,uint32_t count,const struct vk_sync_wait *waits,vk_sync_wait_flags flags) {
+   struct snapshot { windows_context *ctx; uint64_t completed; int status; } local[16],*snapshots=local;
+   unsigned ready=0,contexts=0;
+   auto finish=[&](VkResult result){if(snapshots!=local)vk_free(&dev->alloc,snapshots);return result;};
+   for(unsigned i=0;i<count;i++) {
+      auto sync=(windows_sync *)waits[i].sync;
+      AcquireSRWLockShared(&sync->lock);auto ctx=sync->ctx;uint64_t fence=sync->fence;bool signaled=sync->signaled;ReleaseSRWLockShared(&sync->lock);
+      bool complete=signaled || (ctx && (flags&VK_SYNC_WAIT_PENDING));
+      if(ctx && !(flags&VK_SYNC_WAIT_PENDING)) {
+         unsigned at=0;while(at<contexts && snapshots[at].ctx!=ctx)at++;
+         if(at==contexts) {
+            if(contexts==ARRAY_SIZE(local) && snapshots==local) {
+               if(count>SIZE_MAX/sizeof(snapshot))return finish(VK_ERROR_OUT_OF_HOST_MEMORY);
+               auto allocated=(snapshot *)vk_alloc(&dev->alloc,(size_t)count*sizeof(snapshot),8,VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
+               if(!allocated)return finish(VK_ERROR_OUT_OF_HOST_MEMORY);
+               memcpy(allocated,local,sizeof(local));snapshots=allocated;
+            }
+            snapshots[at].ctx=ctx;snapshots[at].status=a830_context_completed(ctx,&snapshots[at].completed);contexts++;
+         }
+         if(snapshots[at].status)return finish((VkResult)snapshots[at].status);
+         complete=snapshots[at].completed>=fence;
+      }
+      if(complete){if(flags&VK_SYNC_WAIT_ANY)return finish(VK_SUCCESS);ready++;}
+   }
+   return finish(ready==count?VK_SUCCESS:VK_TIMEOUT);
+}
+static VkResult sync_wait_many(vk_device *dev,uint32_t count,const struct vk_sync_wait *waits,vk_sync_wait_flags flags,uint64_t deadline) {
+   VkResult result=sync_probe(dev,count,waits,flags);
+   if(result!=VK_TIMEOUT || !deadline)return result;
+   windows_context *common=nullptr;uint64_t value=(flags&VK_SYNC_WAIT_ANY)?UINT64_MAX:0;bool shared=true;
+   for(unsigned i=0;i<count;i++) {
+      auto s=(windows_sync *)waits[i].sync;AcquireSRWLockShared(&s->lock);
+      if(s->ctx) {
+         if(common && common!=s->ctx)shared=false;
+         common=s->ctx;value=(flags&VK_SYNC_WAIT_ANY)?MIN2(value,s->fence):MAX2(value,s->fence);
+      } else if(!s->signaled)shared=false;
+      else if(flags&VK_SYNC_WAIT_ANY){ReleaseSRWLockShared(&s->lock);return VK_SUCCESS;}
+      ReleaseSRWLockShared(&s->lock);
+   }
+   if(shared && common && !(flags&VK_SYNC_WAIT_PENDING))return (VkResult)a830_context_wait(common,value,deadline);
+   windows_waiter local[16],*registrations=local;
+   if(count>ARRAY_SIZE(local)){
+      if(count>SIZE_MAX/sizeof(windows_waiter))return VK_ERROR_OUT_OF_HOST_MEMORY;
+      registrations=(windows_waiter *)vk_alloc(&dev->alloc,(size_t)count*sizeof(windows_waiter),8,VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
+      if(!registrations)return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
+   HANDLE changed=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+   if(!changed){if(registrations!=local)vk_free(&dev->alloc,registrations);return VK_ERROR_OUT_OF_HOST_MEMORY;}
+   for(unsigned i=0;i<count;i++) {
+      auto s=(windows_sync *)waits[i].sync;AcquireSRWLockExclusive(&s->lock);
+      registrations[i]={s->waiters,changed};s->waiters=&registrations[i];ReleaseSRWLockExclusive(&s->lock);
+   }
+   for(;;) {
+      HANDLE events[MAXIMUM_WAIT_OBJECTS];events[0]=changed;DWORD event_count=1;
+      ResetEvent(changed);
+      if(!(flags&VK_SYNC_WAIT_PENDING))for(unsigned i=0;i<count;i++) {
+         auto s=(windows_sync *)waits[i].sync;AcquireSRWLockShared(&s->lock);auto ctx=s->ctx;ReleaseSRWLockShared(&s->lock);
+         if(!ctx)continue;
+         DWORD at=1;while(at<event_count && events[at]!=ctx->completion)at++;
+         if(at==event_count && event_count<MAXIMUM_WAIT_OBJECTS){events[event_count++]=ctx->completion;ResetEvent(ctx->completion);}
+      }
+      result=sync_probe(dev,count,waits,flags);if(result!=VK_TIMEOUT)break;
+      DWORD ms=event_count>1?10:INFINITE;
+      if(deadline!=UINT64_MAX) {
+         uint64_t now=os_time_get_nano();if(now>=deadline)break;
+         ms=(DWORD)MIN2((deadline-now+999999)/1000000,(uint64_t)ms);
+      }
+      DWORD status=WaitForMultipleObjects(event_count,events,FALSE,ms);
+      if(status==WAIT_FAILED){result=VK_ERROR_DEVICE_LOST;break;}
+   }
+   for(unsigned i=0;i<count;i++) {
+      auto s=(windows_sync *)waits[i].sync;AcquireSRWLockExclusive(&s->lock);
+      auto link=&s->waiters;while(*link && *link!=&registrations[i])link=&(*link)->next;
+      if(*link)*link=(*link)->next;ReleaseSRWLockExclusive(&s->lock);
+   }
+   CloseHandle(changed);if(registrations!=local)vk_free(&dev->alloc,registrations);return result;
 }
 static const vk_sync_type windows_sync_type={
    .size=sizeof(windows_sync),
-   .features=(vk_sync_features)(VK_SYNC_FEATURE_BINARY|VK_SYNC_FEATURE_GPU_WAIT|VK_SYNC_FEATURE_GPU_MULTI_WAIT|VK_SYNC_FEATURE_CPU_WAIT|VK_SYNC_FEATURE_CPU_RESET|VK_SYNC_FEATURE_CPU_SIGNAL|VK_SYNC_FEATURE_WAIT_PENDING),
-   .init=sync_init,.finish=sync_finish,.signal=sync_signal,.reset=sync_reset,.move=sync_move,.wait=sync_wait,
+   .features=(vk_sync_features)(VK_SYNC_FEATURE_BINARY|VK_SYNC_FEATURE_GPU_WAIT|VK_SYNC_FEATURE_GPU_MULTI_WAIT|VK_SYNC_FEATURE_CPU_WAIT|VK_SYNC_FEATURE_CPU_RESET|VK_SYNC_FEATURE_CPU_SIGNAL|VK_SYNC_FEATURE_WAIT_PENDING|VK_SYNC_FEATURE_WAIT_ANY),
+   .init=sync_init,.finish=sync_finish,.signal=sync_signal,.reset=sync_reset,.move=sync_move,.wait=sync_wait,.wait_many=sync_wait_many,
 };
 
 static VkResult acquire_sync(tu_device *dev,VkFence previous,vk_sync *out) {
@@ -63,7 +157,7 @@ static VkResult acquire_sync(tu_device *dev,VkFence previous,vk_sync *out) {
    auto source=(windows_sync *)vk_fence_get_active_sync(fence);
    AcquireSRWLockShared(&source->lock);
    auto ctx=source->ctx;uint64_t value=source->fence;
-   bool signaled=WaitForSingleObject(source->event,0)==WAIT_OBJECT_0;
+   bool signaled=source->signaled;
    ReleaseSRWLockShared(&source->lock);
    if(ctx){sync_point((windows_sync *)out,ctx,value);return VK_SUCCESS;}
    return signaled?sync_signal(&dev->vk,out,0):VK_ERROR_DEVICE_LOST;
@@ -96,8 +190,7 @@ static void device_finish(tu_device *dev);
 static int gpu_timestamp(tu_device *,uint64_t *) { return -1; }
 static int suspend_count(tu_device *,uint64_t *value) { *value=0;return 0; }
 static VkResult check_status(tu_device *dev) {
-   GPU_INFO info;
-   return a830_ioctl(dev->windows_handle,GPU_IOCTL_QUERY,nullptr,0,&info,sizeof(info)) && !info.Status?VK_SUCCESS:vk_device_set_lost(&dev->vk,nullptr);
+   return a830_context_status((windows_context *)dev->windows_context,0)==0?VK_SUCCESS:vk_device_set_lost(&dev->vk,nullptr);
 }
 static int queue_new(tu_device *,tu_queue *queue) { queue->msm_queue_id=1;return 0; }
 
@@ -140,7 +233,7 @@ static int bo_export(tu_device *,tu_bo *) { return -1; }
 static VkResult bo_lazy(tu_device *,tu_bo *) { return VK_ERROR_FEATURE_NOT_PRESENT; }
 static int metadata_get(tu_device *,tu_bo *,void *,uint32_t) { return -1; }
 
-struct windows_submit { util_dynarray entries,binds; windows_submit *next; };
+struct windows_submit { util_dynarray entries,binds; windows_submit *next; bool failed; };
 static void *submit_create(tu_device *dev) {
    auto ctx=(windows_context *)dev->windows_context;
    AcquireSRWLockExclusive(&ctx->submit_lock);
@@ -151,7 +244,7 @@ static void *submit_create(tu_device *dev) {
       data=new(std::nothrow) windows_submit;
       if(data){util_dynarray_init(&data->entries,nullptr);util_dynarray_init(&data->binds,nullptr);}
    }
-   return data;
+   if(data)data->failed=false;return data;
 }
 static void submit_finish(tu_device *dev,void *data) {
    auto ctx=(windows_context *)dev->windows_context;auto submit=(windows_submit *)data;
@@ -169,14 +262,19 @@ static void device_finish(tu_device *dev) {
    a830_context_finish(ctx);CloseHandle(dev->windows_handle);
 }
 static void submit_entries(tu_device *,void *data,tu_cs_entry *entries,unsigned count) {
+   auto submit=(windows_submit *)data;
+   if(!count || submit->failed)return;
+   auto output=(GPU_SUBMIT *)util_dynarray_grow(&submit->entries,GPU_SUBMIT,count);
+   if(!output){submit->failed=true;return;}
    for(unsigned i=0;i<count;i++) {
-      GPU_SUBMIT entry={entries[i].bo->gem_handle,entries[i].offset,entries[i].size/4,0};
-      util_dynarray_append(&((windows_submit *)data)->entries,entry);
+      output[i]={entries[i].bo->gem_handle,entries[i].offset,entries[i].size/4,0};
    }
 }
 static void submit_bind(tu_device *,void *data,tu_sparse_vma *vma,uint64_t offset,tu_bo *bo,uint64_t bo_offset,uint64_t size) {
-   GPU_VA_BIND bind={vma->kgsl.virtual_bo->gem_handle,bo?bo->gem_handle:0,offset,bo_offset,size};
-   util_dynarray_append(&((windows_submit *)data)->binds,bind);
+   auto submit=(windows_submit *)data;if(submit->failed)return;
+   auto bind=(GPU_VA_BIND *)util_dynarray_grow(&submit->binds,GPU_VA_BIND,1);
+   if(!bind){submit->failed=true;return;}
+   *bind={vma->kgsl.virtual_bo->gem_handle,bo?bo->gem_handle:0,offset,bo_offset,size};
 }
 static VkResult sparse_init(tu_device *dev,vk_object_base *base,tu_sparse_vma *vma,uint64_t *iova,tu_sparse_vma_flags flags,uint64_t size,uint64_t address) {
    auto bo=(tu_bo *)vk_zalloc(&dev->vk.alloc,sizeof(tu_bo),8,VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);if(!bo)return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -198,7 +296,8 @@ static VkResult queue_wait(tu_queue *queue,uint32_t fence,uint64_t timeout) {
 }
 static VkResult queue_submit(tu_queue *queue,void *data,struct vk_sync_wait *waits,uint32_t wait_count,struct vk_sync_signal *signals,uint32_t signal_count,tu_u_trace_submission_data *) {
    auto dev=queue->device;auto ctx=(windows_context *)dev->windows_context;
-   auto submit=(windows_submit *)data;unsigned bind_count=util_dynarray_num_elements(&submit->binds,GPU_VA_BIND);
+   auto submit=(windows_submit *)data;if(submit->failed)return VK_ERROR_OUT_OF_HOST_MEMORY;
+   unsigned bind_count=util_dynarray_num_elements(&submit->binds,GPU_VA_BIND);
    for(unsigned i=0;i<wait_count;i++) {
       bool ordered=false;
       if(!bind_count && ctx && waits[i].sync->type==&windows_sync_type) {

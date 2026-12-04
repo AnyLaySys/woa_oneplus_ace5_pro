@@ -1,12 +1,6 @@
 #include "gpu.h"
 #include "regs.h"
 
-VOID GpuInitialize(GPU *g,GPU_SYNCHRONIZE synchronize,PVOID host) {
-    RtlZeroMemory(g,sizeof(*g));g->Synchronize=synchronize;g->Host=host;
-    KeInitializeEvent(&g->Event,SynchronizationEvent,FALSE);KeInitializeSpinLock(&g->RingLock);
-    KeInitializeMutex(&g->MappingLock,0);
-    KeInitializeMutex(&g->PowerLock,0);
-}
 ULONG GpuRead(PUCHAR base,ULONG offset) {
     return READ_REGISTER_ULONG((PULONG)(base+offset));
 }
@@ -22,6 +16,7 @@ NTSTATUS GpuPoll(PUCHAR base,ULONG offset,ULONG mask,ULONG value,ULONG timeout) 
     return STATUS_IO_TIMEOUT;
 }
 VOID GpuUnbind(GPU *g) {
+    GpuFree(&g->StatusBuffer);
     for(ULONG i=0;i<RTL_NUMBER_OF(g->Vm);i++){GpuFree(&g->Vm[i].Tables);g->Vm[i].Used=0;}
     if(g->Registers)MmUnmapIoSpace(g->Registers,GPU_WINDOW);
     if(g->Gcc)MmUnmapIoSpace(g->Gcc,0x72000);
@@ -44,6 +39,8 @@ NTSTATUS GpuBind(GPU *g,PHYSICAL_ADDRESS registers,ULONG length) {
     if(!g->Registers || !g->Gcc || !g->Rsc || !g->Db || !g->Thermal){GpuUnbind(g);return STATUS_INSUFFICIENT_RESOURCES;}
     p.QuadPart=0x26800000;g->LlcBcast=MmMapIoSpaceEx(p,0x10000,PAGE_READWRITE|PAGE_NOCACHE);
     p.QuadPart=0x26C00000;g->LlcBcastAnd=MmMapIoSpaceEx(p,0x10000,PAGE_READONLY|PAGE_NOCACHE);
+    NTSTATUS status=GpuAllocateCached(&g->StatusBuffer,PAGE_SIZE);
+    if(!NT_SUCCESS(status)){GpuUnbind(g);return status;}
     g->Stage=1;return STATUS_SUCCESS;
 }
 BOOLEAN GpuInterrupt(GPU *g,ULONG index) {
@@ -63,7 +60,7 @@ BOOLEAN GpuInterrupt(GPU *g,ULONG index) {
         value=Gr(g,REG_A6XX_GMU_AO_HOST_INTERRUPT_STATUS)&GMU_AO_INTERRUPT_STATUS_BITS;
         if(value) {
             Gw(g,REG_A6XX_GMU_AO_HOST_INTERRUPT_CLR,value);
-            if(value&GMU_AO_FAULT_BITS)g->Fault=(ULONG)STATUS_DEVICE_HARDWARE_ERROR;
+            if(value&GMU_AO_FAULT_BITS)GpuSetFault(g,(ULONG)STATUS_DEVICE_HARDWARE_ERROR);
         }
     } else {
         if(g->Stage<3)return FALSE;
@@ -77,7 +74,7 @@ BOOLEAN GpuInterrupt(GPU *g,ULONG index) {
                 GpuWrite(m,offset-0x58,GpuRead(m,offset-0x58)&~0x40u);
 
             } else GpuWrite(m,0,GpuRead(m,0)&~0x24u);
-            GpuWrite(m,offset,value);g->Fault=(ULONG)STATUS_DEVICE_HARDWARE_ERROR;
+            GpuWrite(m,offset,value);GpuSetFault(g,(ULONG)STATUS_DEVICE_HARDWARE_ERROR);
             if(index>3 && (value&0x40000000))GpuWrite(m,offset-0x50,1);
         }
     }

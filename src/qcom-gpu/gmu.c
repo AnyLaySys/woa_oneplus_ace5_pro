@@ -2,6 +2,7 @@
 #include "regs.h"
 #include "perf-table.h"
 #include "policy.h"
+#include "../platform/lock.h"
 
 typedef struct { ULONG Status,Address,Type,Size,MessageSize,Dropped,RxWatermark,TxWatermark,RxRequest,TxRequest,Read,Write; } HFI_QUEUE;
 typedef struct { ULONG Version,Size,Offset,Stride,Count,Active; HFI_QUEUE Queue[3]; } HFI_TABLE;
@@ -15,7 +16,7 @@ NTSTATUS GpuFirmware(HANDLE directory,PCWSTR name,ULONG maximum,PUCHAR *data,PUL
     status=ZwQueryInformationFile(file,&io,&info,sizeof(info),FileStandardInformation);
     if(NT_SUCCESS(status) && (info.EndOfFile.QuadPart<=0 || info.EndOfFile.QuadPart>maximum))status=STATUS_INVALID_IMAGE_FORMAT;
     if(NT_SUCCESS(status)) {
-        *size=(ULONG)info.EndOfFile.QuadPart;*data=ExAllocatePool2(POOL_FLAG_NON_PAGED,*size,GPU_TAG);
+        *size=(ULONG)info.EndOfFile.QuadPart;*data=ExAllocatePool2(POOL_FLAG_NON_PAGED|POOL_FLAG_UNINITIALIZED,*size,GPU_TAG);
         if(!*data)status=STATUS_INSUFFICIENT_RESOURCES;
         else {
             status=ZwReadFile(file,NULL,NULL,NULL,&io,*data,*size,NULL,NULL);
@@ -117,11 +118,13 @@ static NTSTATUS Bandwidth(GPU *g,PULONG bw) {
     return STATUS_SUCCESS;
 }
 static NTSTATUS AcdPower(VOID) {
+    PLATFORM_LOCK_GUARD guard={0};NTSTATUS status=PlatformLockAcquire(&guard,FALSE);
+    if(!NT_SUCCESS(status))return status;
     PHYSICAL_ADDRESS address;address.QuadPart=0x0C300000;
     PUCHAR qmp=MmMapIoSpaceEx(address,0x400,PAGE_READWRITE|PAGE_NOCACHE);
     address.QuadPart=0x00406000;
     PUCHAR ipcc=MmMapIoSpaceEx(address,4096,PAGE_READWRITE|PAGE_NOCACHE);
-    NTSTATUS status=STATUS_INSUFFICIENT_RESOURCES;
+    status=STATUS_INSUFFICIENT_RESOURCES;
     if(!qmp || !ipcc)goto done;
     status=STATUS_DEVICE_CONFIGURATION_ERROR;
     ULONG mailbox=GpuRead(qmp,0x38);
@@ -140,7 +143,7 @@ static NTSTATUS AcdPower(VOID) {
 done:
     if(ipcc)MmUnmapIoSpace(ipcc,4096);
     if(qmp)MmUnmapIoSpace(qmp,0x400);
-    return status;
+    NTSTATUS released=PlatformLockRelease(&guard);return NT_SUCCESS(status)?released:status;
 }
 static NTSTATUS Configure(GPU *g) {
     PHYSICAL_ADDRESS fuseAddress;fuseAddress.QuadPart=0x221c8000;
@@ -245,7 +248,7 @@ static VOID GovernLocked(GPU *g) {
     if(target!=g->PerfIndex) {
         ULONG previous=g->PerfIndex;
         NTSTATUS status=GpuSetFrequency(g,target);
-        if(!NT_SUCCESS(status))g->Fault=(ULONG)status;
+        if(!NT_SUCCESS(status))GpuSetFault(g,(ULONG)status);
         else if(target>previous)g->RaisedAt=now;
     }
 }

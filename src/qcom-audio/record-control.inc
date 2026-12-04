@@ -46,8 +46,9 @@ NTSTATUS SiaRecordControl(PIRP Irp, PULONG Bytes) {
         Status = STATUS_SHARING_VIOLATION; goto done;
     }
     if (Input) {
+        BOOLEAN Wait = Request || Dev->RecordRequested || Dev->RecordActive;
         if (Request && !(Dev->VoiceApplied & SIA_VOICE_ACTIVE)) { Status = STATUS_DEVICE_NOT_READY; goto done; }
-        if (Request && Dev->RecordRequested) { Status = STATUS_DEVICE_BUSY; goto done; }
+        if (Request && (Dev->RecordRequested || Dev->RecordActive)) { Status = STATUS_DEVICE_BUSY; goto done; }
         if (Request) {
             KIRQL Irql; KeAcquireSpinLock(&Dev->RecordLock, &Irql);
             Dev->RecordHead = Dev->RecordTail = Dev->RecordCount = 0;
@@ -59,12 +60,22 @@ NTSTATUS SiaRecordControl(PIRP Irp, PULONG Bytes) {
         KeClearEvent(&Dev->RecordDone);
         InterlockedExchange(&Dev->RecordRequested, (LONG)Request);
         KeSetEvent(&Dev->WorkEvent, IO_NO_INCREMENT, FALSE);
-        if (Request || Dev->RecordActive) {
-            LARGE_INTEGER Timeout; Timeout.QuadPart = -100000000LL;
-            if (KeWaitForSingleObject(&Dev->RecordDone, Executive, KernelMode, FALSE, &Timeout) != STATUS_SUCCESS) {
-                InterlockedExchange(&Dev->RecordRequested, 0);
-                Status = STATUS_IO_TIMEOUT; goto done;
+        if (Dev->Stopping) { Status = STATUS_DEVICE_NOT_READY; goto done; }
+        if (Wait) {
+            ULONGLONG Due = KeQueryInterruptTime() + 100000000;
+            while ((Dev->RecordStatus == STATUS_PENDING || Request != (ULONG)Dev->RecordActive) &&
+                NT_SUCCESS(Dev->RecordStatus) && !Dev->Stopping) {
+                KeClearEvent(&Dev->RecordDone);
+                if ((Dev->RecordStatus != STATUS_PENDING && Request == (ULONG)Dev->RecordActive) ||
+                    !NT_SUCCESS(Dev->RecordStatus) || Dev->Stopping) break;
+                ULONGLONG Now = KeQueryInterruptTime();
+                LARGE_INTEGER Timeout; Timeout.QuadPart = -(LONGLONG)(Due > Now ? Due - Now : 1);
+                if (Now >= Due || KeWaitForSingleObject(&Dev->RecordDone, Executive, KernelMode, FALSE, &Timeout) != STATUS_SUCCESS) {
+                    InterlockedExchange(&Dev->RecordRequested, 0);
+                    Status = STATUS_IO_TIMEOUT; goto done;
+                }
             }
+            if (Dev->Stopping) { Status = STATUS_DEVICE_NOT_READY; goto done; }
         } else Dev->RecordStatus = STATUS_SUCCESS;
     }
     ULONG Count = 0;

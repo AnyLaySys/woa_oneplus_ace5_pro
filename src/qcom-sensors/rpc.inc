@@ -1,6 +1,7 @@
 #define RPC_CID 7u
 #define RPC_SIZE 0x10000u
 #define RPC_MAX 0x500000u
+#include "../platform/lock.h"
 typedef struct {
     ULONG Pid, Tid;
     ULONGLONG Context;
@@ -24,11 +25,12 @@ typedef struct {
     PHYSICAL_ADDRESS Physical;
     RPC_MESSAGE Message;
     ULONG Offset[16], Result, Pid, Pd, DataSize;
-    BOOLEAN Sent, ReleaseSent;
+    BOOLEAN Sent, ReleaseSent, Detached;
     ULONGLONG Release;
 } RPC_CALL;
 static struct {
     KMUTEX Lock;
+    KEVENT Ready;
     PSIA_LINK Link;
     PKEVENT Work;
     volatile LONG64 FastUntil;
@@ -41,7 +43,9 @@ static struct {
     BOOLEAN AudioHeapSent;
 } Rpc;
 VOID QcomRpcInit(VOID) {
+    KeInitializeSpinLock(&SeeLock);
     KeInitializeMutex(&Rpc.Lock, 0);
+    KeInitializeEvent(&Rpc.Ready, NotificationEvent, FALSE);
     for (ULONG i = 0; i < RTL_NUMBER_OF(Rpc.Call); i++)
         KeInitializeEvent(&Rpc.Call[i].Event, NotificationEvent, FALSE);
 }
@@ -60,10 +64,23 @@ static VOID RpcCancel(PDEVICE_OBJECT device, PIRP irp) {
     IoReleaseCancelSpinLock(irp->CancelIrql);
 }
 VOID QcomSmc(ULONGLONG *Registers);
-
-/* The static audio PD owns this heap until ADSP resets at reboot. */
+NTSTATUS QcomRpcOpen(PFILE_OBJECT file) {
+    file->FsContext2 = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(KEVENT), 'fRpQ');
+    if (!file->FsContext2) return STATUS_INSUFFICIENT_RESOURCES;
+    KeInitializeEvent(file->FsContext2, NotificationEvent, FALSE);
+    return STATUS_SUCCESS;
+}
+VOID QcomRpcClose(PFILE_OBJECT file) {
+    if (file->FsContext2) ExFreePoolWithTag(file->FsContext2, 'fRpQ');
+    file->FsContext2 = NULL;
+}
+NTSTATUS QcomRpcReady(PFILE_OBJECT file) {
+    PVOID events[] = { file->FsContext2, &Rpc.Ready };
+    NTSTATUS status = KeWaitForMultipleObjects(2, events, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
+    return status == STATUS_WAIT_1 ? STATUS_SUCCESS : STATUS_CANCELLED;
+}
 static NTSTATUS RpcAudioHeap(VOID) {
-    if (Rpc.AudioHeap) return STATUS_SUCCESS;
+    if (Rpc.AudioHeap) return Rpc.AudioHeapPhys ? STATUS_SUCCESS : STATUS_IO_TIMEOUT;
     PHYSICAL_ADDRESS Low = {0}, High, Boundary = {0}; High.QuadPart = 0xffffffffULL;
     PUCHAR Heap = MmAllocateContiguousMemorySpecifyCache(0x1000000, Low, High, Boundary, MmNonCached);
     PUCHAR Page = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, Low, High, Boundary, MmNonCached);
@@ -84,24 +101,34 @@ static NTSTATUS RpcAudioHeap(VOID) {
     *(ULONG *)(Page + 0x98) = 0x25; *(ULONG *)(Page + 0x9c) = 7;
     ULONGLONG *Extra = (ULONGLONG *)(Page + 0x100);
     Extra[0] = 4; Extra[1] = Physical + 0x80; Extra[2] = 48;
+    PLATFORM_LOCK_GUARD Guard = {0};
+    NTSTATUS Status = PlatformLockAcquireNamed(&Guard, L"\\Device\\AnyLaySys.Scm.Serialization.v1", 30000);
+    if (!NT_SUCCESS(Status)) {
+        MmFreeContiguousMemorySpecifyCache(Page, PAGE_SIZE, MmNonCached);
+        MmFreeContiguousMemorySpecifyCache(Heap, 0x1000000, MmNonCached);
+        return Status;
+    }
     ULONGLONG R[8] = {0};
-    for (ULONG Busy = 0; Busy < 20; Busy++) {
+    LONG Result = 0;
+    __try {
         R[0] = 0x42000c16; R[1] = 0x1117; R[2] = Physical + 0x40;
         R[3] = 16; R[4] = Physical; R[5] = Physical + 0x100; R[6] = 0;
         for (ULONG I = 0; I < 500; I++) {
             ULONGLONG Resume[8]; RtlCopyMemory(Resume, R, sizeof(R));
             QcomSmc(R);
-            if ((LONG)R[0] == 1) { Resume[0] = 1; Resume[6] = R[6]; RtlCopyMemory(R, Resume, sizeof(R)); continue; }
-            if ((LONG)R[0] != 2) break;
+            Result = (LONG)R[0];
+            if (Result == 1) { Resume[0] = 1; Resume[6] = R[6]; RtlCopyMemory(R, Resume, sizeof(R)); continue; }
+            if (Result != 2) break;
+            if (I + 1 == 500) break;
             ULONG Context = (ULONG)R[2];
             ULONGLONG Wake[8] = {0xc2002403}; QcomSmc(Wake);
             SiaSleep(2);
             RtlZeroMemory(R, sizeof(R)); R[0] = 0x42002402; R[1] = 1; R[2] = Context;
         }
-        if ((LONG)R[0] != -12) break;
-        SiaSleep(30);
+    } __finally {
+        PlatformLockRelease(&Guard);
     }
-    if ((LONG)R[0] == 1 || (LONG)R[0] == 2) return STATUS_IO_TIMEOUT;
+    if (Result == 1 || Result == 2) { Rpc.AudioHeap = Heap; return STATUS_IO_TIMEOUT; }
     MmFreeContiguousMemorySpecifyCache(Page, PAGE_SIZE, MmNonCached);
     if ((LONG)R[0] || R[1]) {
         MmFreeContiguousMemorySpecifyCache(Heap, 0x1000000, MmNonCached);
@@ -121,6 +148,8 @@ NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
         q->Count != ((q->Scalar >> 16) & 255) + ((q->Scalar >> 8) & 255) || (q->Scalar & 255))
         return STATUS_INVALID_PARAMETER;
     ULONG in = (q->Scalar >> 16) & 255, used = (40 * q->Count + 388 + 127) & ~127u;
+    BOOLEAN ListenerNext = q->Handle == 7 && q->Scalar == 0x06020200 && q->Count == 4 &&
+        q->Arg[0].Length == 16 && q->Arg[2].Length == 16;
     for (ULONG i = 0; i < q->Count; i++) {
         ULONG limit = i < in ? input : output;
         QCOM_RPC_ARGUMENT *a = &q->Arg[i];
@@ -133,6 +162,10 @@ NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
     KeWaitForSingleObject(&Rpc.Lock, Executive, KernelMode, FALSE, NULL);
     RPC_CALL *c = NULL;
     NTSTATUS status = STATUS_DEVICE_BUSY;
+    if (KeReadStateEvent(p->FileObject->FsContext2)) {
+        status = STATUS_CANCELLED;
+        goto done;
+    }
     if (!Rpc.Link || Rpc.Closing) {
         status = STATUS_DEVICE_NOT_CONNECTED;
         goto done;
@@ -154,11 +187,13 @@ NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
         high.QuadPart = 0xffffffffULL;
         PUCHAR Data = MmAllocateContiguousMemorySpecifyCache(Need, low, high, boundary, MmNonCached);
         if (!Data) { status = STATUS_INSUFFICIENT_RESOURCES; goto reset; }
+        RtlZeroMemory(Data, Need);
         if (c->Data) MmFreeContiguousMemorySpecifyCache(c->Data, c->DataSize, MmNonCached);
         c->Data = Data; c->DataSize = Need;
         c->Physical = MmGetPhysicalAddress(c->Data);
+    } else {
+        RtlZeroMemory(c->Data, ListenerNext && c->File == p->FileObject ? used - q->Arg[3].Length : used);
     }
-    RtlZeroMemory(c->Data, used);
     RPC_ARGUMENT *args = (RPC_ARGUMENT *)c->Data;
     RPC_BUFFER *bufs = (RPC_BUFFER *)(args + q->Count);
     RPC_PAGE *pages = (RPC_PAGE *)(bufs + q->Count);
@@ -196,9 +231,11 @@ NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
     c->Message = (RPC_MESSAGE){ q->Handle == 1 ? 0 : Pid, HandleToUlong(PsGetCurrentThreadId()),
         (++Rpc.Sequence << 16) | ((ULONGLONG)(c - Rpc.Call + 1) << 8) | Pd, q->Handle, q->Scalar,
         (ULONGLONG)c->Physical.QuadPart | 0x100000000ULL, (used + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u) };
+    if (!c->File) ObReferenceObject(p->FileObject);
     c->File = p->FileObject; c->Pid = Pid; c->Pd = Pd;
     c->Result = 0;
     c->Sent = FALSE;
+    c->Detached = FALSE;
     KeClearEvent(&c->Event);
     irp->Tail.Overlay.DriverContext[0] = c;
     KIRQL level;
@@ -220,15 +257,23 @@ NTSTATUS QcomRpcInvoke(PIRP irp, PULONG bytes) {
     IoReleaseCancelSpinLock(level);
     KeWaitForSingleObject(&Rpc.Lock, Executive, KernelMode, FALSE, NULL);
     status = Rpc.Closing || !Rpc.Link ? STATUS_DEVICE_NOT_CONNECTED
-             : irp->Cancel            ? STATUS_CANCELLED
+             : irp->Cancel || c->Detached ? STATUS_CANCELLED
                                       : STATUS_SUCCESS;
     if (NT_SUCCESS(status) && InterlockedCompareExchange(&c->State, 0, 0) == 3) {
         q->Result = c->Result;
         if (AudioInit && !c->Result) Rpc.AudioHeapSent = TRUE;
         *bytes = base;
         for (ULONG i = in; i < q->Count; i++) {
-            RtlCopyMemory((PUCHAR)q + q->Arg[i].Offset, c->Data + c->Offset[i], q->Arg[i].Length);
-            *bytes = max(*bytes, q->Arg[i].Offset + q->Arg[i].Length);
+            ULONG length = q->Arg[i].Length;
+            if (ListenerNext && i == 3) {
+                ULONG actual = 0;
+                if (!c->Result) RtlCopyMemory(&actual, c->Data + c->Offset[2] + 12, sizeof(actual));
+                length = actual <= length ? actual : 0;
+            }
+            if (length) {
+                RtlCopyMemory((PUCHAR)q + q->Arg[i].Offset, c->Data + c->Offset[i], length);
+                *bytes = max(*bytes, q->Arg[i].Offset + length);
+            }
         }
         InterlockedExchange(&c->State, 0);
     } else {
@@ -262,9 +307,12 @@ static VOID RpcRelease(RPC_CALL *c) {
     c->Release = (++Rpc.Sequence << 16) | ((ULONGLONG)(c - Rpc.Call + 5) << 8) | c->Pd;
 }
 VOID QcomRpcDetach(PFILE_OBJECT file) {
+    if (!file->FsContext2) return;
     KeWaitForSingleObject(&Rpc.Lock, Executive, KernelMode, FALSE, NULL);
+    KeSetEvent(file->FsContext2, IO_NO_INCREMENT, FALSE);
     for (ULONG i = 0; i < RTL_NUMBER_OF(Rpc.Call); i++)
         if (Rpc.Call[i].File == file) {
+            Rpc.Call[i].Detached = TRUE;
             RpcRelease(&Rpc.Call[i]);
             KeSetEvent(&Rpc.Call[i].Event, IO_NO_INCREMENT, FALSE);
         }
@@ -287,7 +335,7 @@ static BOOLEAN RpcSend(PSIA_LINK l, const RPC_MESSAGE *message) {
     Rpc.Free[i] = FALSE;
     return TRUE;
 }
-static VOID RpcPoll(PSIA_LINK l) {
+static VOID RpcPollLocked(PSIA_LINK l) {
     if (Rpc.Link != l || !l->VersionReady) return;
     BOOLEAN pending = FALSE;
     for (ULONG i = 0; i < RTL_NUMBER_OF(Rpc.Call); i++)
@@ -310,6 +358,7 @@ static VOID RpcPoll(PSIA_LINK l) {
     if (Rpc.Closing) return;
     for (ULONG i = 0; i < RTL_NUMBER_OF(Rpc.Call); i++) {
         RPC_CALL *c = &Rpc.Call[i];
+        if (c->Detached) continue;
         if (InterlockedCompareExchange(&c->State, 2, 1) != 1) continue;
         c->Sent = TRUE;
         KeMemoryBarrier();
@@ -319,7 +368,12 @@ static VOID RpcPoll(PSIA_LINK l) {
         }
     }
 }
-static BOOLEAN RpcHandle(PSIA_LINK l, USHORT cmd, USHORT p1, ULONG p2, ULONG tail, const ULONG *frame) {
+static VOID RpcPoll(PSIA_LINK l) {
+    KeWaitForSingleObject(&Rpc.Lock, Executive, KernelMode, FALSE, NULL);
+    RpcPollLocked(l);
+    KeReleaseMutex(&Rpc.Lock, FALSE);
+}
+static BOOLEAN RpcHandleLocked(PSIA_LINK l, USHORT cmd, USHORT p1, ULONG p2, ULONG tail, const ULONG *frame) {
     if (cmd == GLINK_CMD_OPEN) {
         CHAR name[32] = { 0 };
         SiaFifoRead(l, tail + 8, (PUCHAR)name, min(p2 & 0xffff, 31u));
@@ -394,6 +448,7 @@ static BOOLEAN RpcHandle(PSIA_LINK l, USHORT cmd, USHORT p1, ULONG p2, ULONG tai
                 RPC_CALL *c = &Rpc.Call[i];
                 if (c->Release && (c->Release >> 8) == (context >> 8)) {
                     c->Release = 0;
+                    if (c->File) ObDereferenceObject(c->File);
                     c->File = NULL;
                     continue;
                 }
@@ -420,6 +475,12 @@ static BOOLEAN RpcHandle(PSIA_LINK l, USHORT cmd, USHORT p1, ULONG p2, ULONG tai
     }
     return FALSE;
 }
+static BOOLEAN RpcHandle(PSIA_LINK l, USHORT cmd, USHORT p1, ULONG p2, ULONG tail, const ULONG *frame) {
+    KeWaitForSingleObject(&Rpc.Lock, Executive, KernelMode, FALSE, NULL);
+    BOOLEAN handled = RpcHandleLocked(l, cmd, p1, p2, tail, frame);
+    KeReleaseMutex(&Rpc.Lock, FALSE);
+    return handled;
+}
 static VOID RpcStart(PSIA_DEVICE d) {
     KeWaitForSingleObject(&Rpc.Lock, Executive, KernelMode, FALSE, NULL);
     Rpc.Link = d->Link;
@@ -430,12 +491,14 @@ static VOID RpcStart(PSIA_DEVICE d) {
     Rpc.Acked = FALSE;
     Rpc.Rcid = Rpc.Count = 0;
     Rpc.Requested = FALSE;
+    KeSetEvent(&Rpc.Ready, IO_NO_INCREMENT, FALSE);
     KeReleaseMutex(&Rpc.Lock, FALSE);
 }
 static VOID RpcStop(PSIA_DEVICE d) {
     PSIA_LINK l = d->Link;
     KeWaitForSingleObject(&Rpc.Lock, Executive, KernelMode, FALSE, NULL);
     Rpc.Closing = TRUE;
+    KeClearEvent(&Rpc.Ready);
     for (ULONG i = 0; i < RTL_NUMBER_OF(Rpc.Call); i++) {
         RPC_CALL *c = &Rpc.Call[i];
         KeSetEvent(&c->Event, IO_NO_INCREMENT, FALSE);
@@ -445,8 +508,10 @@ static VOID RpcStop(PSIA_DEVICE d) {
     KeReleaseMutex(&Rpc.Lock, FALSE);
     for (ULONG tick = 0; tick < 1000; tick++) {
         BOOLEAN busy = FALSE;
+        KeWaitForSingleObject(&Rpc.Lock, Executive, KernelMode, FALSE, NULL);
         for (ULONG i = 0; i < RTL_NUMBER_OF(Rpc.Call); i++)
             busy |= Rpc.Call[i].Sent || Rpc.Call[i].Release != 0;
+        KeReleaseMutex(&Rpc.Lock, FALSE);
         if (!busy) break;
         RpcPoll(l);
         SiaLinkPoll(d);
@@ -459,11 +524,12 @@ static VOID RpcStop(PSIA_DEVICE d) {
     for (ULONG i = 0; i < RTL_NUMBER_OF(Rpc.Call); i++) {
         RPC_CALL *c = &Rpc.Call[i];
         if (!c->Data) continue;
-        if (!c->Sent && !c->Release) {
+        if (!c->Sent && !c->Release && !c->State) {
+            if (c->File) ObDereferenceObject(c->File);
             c->File = NULL;
             MmFreeContiguousMemorySpecifyCache(c->Data, c->DataSize, MmNonCached);
             c->Data = NULL;
-        } else d->RetainedDma = TRUE;
+        } else if (c->Sent || c->Release) d->RetainedDma = TRUE;
     }
     KeReleaseMutex(&Rpc.Lock, FALSE);
 }

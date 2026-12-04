@@ -1,4 +1,5 @@
 #include "modem.h"
+#include "../platform/smem.h"
 
 #define MODEM_QRTR_RX_SLOTS         64u
 #define MODEM_CLIENT_QRTR_RX_SLOTS  16u
@@ -28,7 +29,7 @@ typedef struct {
     ULONG MaxIntentSize;
     BOOLEAN Opening;
     BOOLEAN Acked;
-    BOOLEAN IntentsAdvertised;
+    ULONG AdvertisedIntents;
     BOOLEAN Requested;
     ULONG Rcid;
     ULONG RemoteCount;
@@ -43,6 +44,7 @@ typedef struct {
 
 static struct {
     KSPIN_LOCK TxLock;
+    KMUTEX SendLock;
     KSPIN_LOCK RxLock;
     KSPIN_LOCK StateLock;
     BOOLEAN Initialized;
@@ -114,22 +116,6 @@ static VOID KickIpcc(ULONG signal) {
     }
 }
 
-static BOOLEAN SmemLock(VOID) {
-    if (!gModem.Mutex) return FALSE;
-    for (ULONG retry = 0; retry < 100000u; retry++) {
-        Wr32(gModem.Mutex, 0, 1u);
-        KeMemoryBarrier();
-        if (Rd32(gModem.Mutex, 0) == 1u) return TRUE;
-        KeStallExecutionProcessor(1);
-    }
-    return FALSE;
-}
-
-static VOID SmemUnlock(VOID) {
-    KeMemoryBarrier();
-    if (gModem.Mutex) Wr32(gModem.Mutex, 0, 0u);
-}
-
 static PUCHAR SmemFind(ULONG wanted, ULONG *size_out) {
     ULONG part_off = gModem.Partition, part_size = gModem.PartitionSize, cacheline = gModem.Cacheline;
     if (!gModem.Smem || !part_off || part_size < 32u) return NULL;
@@ -171,7 +157,8 @@ static PUCHAR SmemFind(ULONG wanted, ULONG *size_out) {
 static PUCHAR SmemAlloc(ULONG item, ULONG size, ULONG *size_out) {
     PUCHAR found = NULL;
     ULONG aligned = (size + 7u) & ~7u;
-    if (!SmemLock()) return NULL;
+    PLATFORM_LOCK_GUARD guard = { 0 };
+    if (!PlatformSmemLock(gModem.Mutex, &guard, 100000u)) return NULL;
     found = SmemFind(item, size_out);
     if (!found) {
         ULONG free_off = Rd32(gModem.Smem, gModem.Partition + 12u);
@@ -192,7 +179,7 @@ static PUCHAR SmemAlloc(ULONG item, ULONG size, ULONG *size_out) {
             if (size_out) *size_out = size;
         }
     }
-    SmemUnlock();
+    PlatformSmemUnlock(gModem.Mutex, &guard);
     return found;
 }
 
@@ -337,14 +324,17 @@ static VOID QrtrClearNodeServers(ULONG node) {
     KeReleaseSpinLock(&gModem.StateLock, irql);
 }
 
-static NTSTATUS GlinkChanSend(GLINK_CHAN *ch, const UCHAR *data, ULONG len) {
-    if (!gModem.VersionReady || !ch->Acked || !ch->Rcid) return STATUS_DEVICE_NOT_READY;
+static NTSTATUS GlinkChanSendLocked(GLINK_CHAN *ch, const UCHAR *data, ULONG len) {
     if (len == 0 || len > ch->MaxIntentSize) return STATUS_INVALID_PARAMETER;
 
     ULONG chosen = MODEM_GLINK_INTENT_SLOTS;
     ULONG best_sz = MAXULONG;
     KIRQL irql;
     KeAcquireSpinLock(&gModem.StateLock, &irql);
+    if (!gModem.VersionReady || !ch->Acked || !ch->Rcid) {
+        KeReleaseSpinLock(&gModem.StateLock, irql);
+        return STATUS_DEVICE_NOT_READY;
+    }
     for (ULONG i = 0; i < ch->RemoteCount; i++) {
         if (ch->RemoteFree[i] && ch->RemoteSize[i] >= len && ch->RemoteSize[i] < best_sz) {
             best_sz = ch->RemoteSize[i];
@@ -360,7 +350,11 @@ static NTSTATUS GlinkChanSend(GLINK_CHAN *ch, const UCHAR *data, ULONG len) {
     KeReleaseSpinLock(&gModem.StateLock, irql);
 
     if (chosen == MODEM_GLINK_INTENT_SLOTS) {
-        if (need_req) GlinkCmd(GLINK_CMD_RX_INTENT_REQ, (USHORT)ch->Cid, len);
+        if (need_req && !GlinkCmd(GLINK_CMD_RX_INTENT_REQ, (USHORT)ch->Cid, len)) {
+            KeAcquireSpinLock(&gModem.StateLock, &irql);
+            ch->Requested = FALSE;
+            KeReleaseSpinLock(&gModem.StateLock, irql);
+        }
         return STATUS_DEVICE_BUSY;
     }
 
@@ -380,9 +374,13 @@ static NTSTATUS GlinkChanSend(GLINK_CHAN *ch, const UCHAR *data, ULONG len) {
             if (!ok) KeStallExecutionProcessor(50);
         }
         if (!ok) {
+            if (sent) return STATUS_IO_DEVICE_ERROR;
             KeAcquireSpinLock(&gModem.StateLock, &irql);
-            if (chosen < ch->RemoteCount && ch->RemoteIid[chosen] == riid) {
-                ch->RemoteFree[chosen] = TRUE;
+            for (ULONG i = 0; i < ch->RemoteCount; i++) {
+                if (ch->RemoteIid[i] == riid) {
+                    ch->RemoteFree[i] = TRUE;
+                    break;
+                }
             }
             KeReleaseSpinLock(&gModem.StateLock, irql);
             return STATUS_DEVICE_BUSY;
@@ -390,6 +388,15 @@ static NTSTATUS GlinkChanSend(GLINK_CHAN *ch, const UCHAR *data, ULONG len) {
         sent += chunk;
     }
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS GlinkChanSend(GLINK_CHAN *ch, const UCHAR *data, ULONG len) {
+    KeWaitForSingleObject(&gModem.SendLock, Executive, KernelMode, FALSE, NULL);
+    __try {
+        return GlinkChanSendLocked(ch, data, len);
+    } __finally {
+        KeReleaseMutex(&gModem.SendLock, FALSE);
+    }
 }
 
 static VOID SendQrtrHello(ULONG dst_node) {
@@ -509,14 +516,14 @@ static VOID ChanPollOpen(GLINK_CHAN *ch) {
 }
 
 static VOID ChanMaybeAdvertiseIntents(GLINK_CHAN *ch) {
-    if (!ch->Acked || !ch->Rcid || ch->IntentsAdvertised) return;
+    if (!ch->Acked || !ch->Rcid) return;
     static const ULONG kSizes[] = { 2048u, 2048u, 2048u, 2048u, 8192u, 8192u, 16384u, 16384u };
-    for (ULONG k = 0; k < RTL_NUMBER_OF(kSizes); k++) {
+    while (ch->AdvertisedIntents < RTL_NUMBER_OF(kSizes)) {
+        ULONG intent[4] = { GLINK_CMD_INTENT | (ch->Cid << 16), 1u, kSizes[ch->AdvertisedIntents], ch->LocalIid + 1u };
+        if (!GlinkSend((const UCHAR *)intent, sizeof(intent))) return;
         ch->LocalIid++;
-        ULONG intent[4] = { GLINK_CMD_INTENT | (ch->Cid << 16), 1u, kSizes[k], ch->LocalIid };
-        GlinkSend((const UCHAR *)intent, sizeof(intent));
+        ch->AdvertisedIntents++;
     }
-    ch->IntentsAdvertised = TRUE;
 }
 
 static BOOLEAN ChanHandleGlink(GLINK_CHAN *ch, USHORT cmd, USHORT p1, ULONG p2, ULONG tail, const ULONG *frame) {
@@ -531,7 +538,8 @@ static BOOLEAN ChanHandleGlink(GLINK_CHAN *ch, USHORT cmd, USHORT p1, ULONG p2, 
         ch->Rcid = p1;
         ch->RemoteCount = 0;
         ch->LocalIid = 0;
-        ch->IntentsAdvertised = FALSE;
+        ch->AdvertisedIntents = 0;
+        ch->Requested = FALSE;
         ch->ReasmLen = 0;
         ch->ReasmLiid = 0;
         KeReleaseSpinLock(&gModem.StateLock, irql);
@@ -542,14 +550,22 @@ static BOOLEAN ChanHandleGlink(GLINK_CHAN *ch, USHORT cmd, USHORT p1, ULONG p2, 
         return TRUE;
     }
     if (cmd == GLINK_CMD_OPEN_ACK && p1 == ch->Cid) {
+        KIRQL irql;
+        KeAcquireSpinLock(&gModem.StateLock, &irql);
         ch->Acked = TRUE;
+        KeReleaseSpinLock(&gModem.StateLock, irql);
         ChanMaybeAdvertiseIntents(ch);
         return TRUE;
     }
     if (cmd == GLINK_CMD_CLOSE_ACK && p1 == ch->Cid) {
+        KIRQL irql;
+        KeAcquireSpinLock(&gModem.StateLock, &irql);
         ch->Acked = FALSE;
         ch->Opening = FALSE;
-        ch->IntentsAdvertised = FALSE;
+        ch->AdvertisedIntents = 0;
+        ch->Requested = FALSE;
+        gModem.QrtrHelloSent = FALSE;
+        KeReleaseSpinLock(&gModem.StateLock, irql);
         return TRUE;
     }
     if (!ch->Rcid || p1 != ch->Rcid) return FALSE;
@@ -574,7 +590,12 @@ static BOOLEAN ChanHandleGlink(GLINK_CHAN *ch, USHORT cmd, USHORT p1, ULONG p2, 
         return TRUE;
     }
     if (cmd == GLINK_CMD_INTENT_REQ_ACK) {
-        if (!p2) ch->Requested = FALSE;
+        if (!p2) {
+            KIRQL irql;
+            KeAcquireSpinLock(&gModem.StateLock, &irql);
+            ch->Requested = FALSE;
+            KeReleaseSpinLock(&gModem.StateLock, irql);
+        }
         return TRUE;
     }
     if (cmd == GLINK_CMD_RX_DONE || cmd == GLINK_CMD_RX_DONE_REUSE) {
@@ -636,6 +657,9 @@ static BOOLEAN ChanHandleGlink(GLINK_CHAN *ch, USHORT cmd, USHORT p1, ULONG p2, 
         ch->Rcid = 0;
         ch->Acked = FALSE;
         ch->Opening = FALSE;
+        ch->AdvertisedIntents = 0;
+        ch->Requested = FALSE;
+        gModem.QrtrHelloSent = FALSE;
         ch->RemoteCount = 0;
         ch->ReasmLen = 0;
         KeReleaseSpinLock(&gModem.StateLock, irql);
@@ -695,7 +719,7 @@ static BOOLEAN EnsureOutItems(BOOLEAN reset) {
     if (reset || !gModem.Smp2pOut) {
         ULONG out_sz = 0;
         PUCHAR out = SmemAlloc(QCOM_MPSS_SMP2P_OUT_ITEM, QCOM_SMP2P_ITEM_SIZE, &out_sz);
-        if (!out || out_sz < 40u) {
+        if (!out || out_sz < QCOM_SMP2P_ITEM_SIZE) {
             gModem.Smp2pOut = NULL;
             return FALSE;
         }
@@ -776,6 +800,7 @@ static VOID PollGlinkOnce(VOID) {
     if (!EnsureSmemAndGlinkReady()) return;
     if (!gModem.Stopping && gModem.VersionReady) {
         ChanPollOpen(&gModem.Ipcrtr);
+        ChanMaybeAdvertiseIntents(&gModem.Ipcrtr);
         if (!gModem.QrtrHelloSent && gModem.Ipcrtr.Acked && gModem.Ipcrtr.Rcid && gModem.Ipcrtr.RemoteCount > 0) {
             SendQrtrHello(0xFFFFFFFFu);
         }
@@ -851,6 +876,7 @@ NTSTATUS QcomModemTransportStart(VOID) {
     if (gModem.Initialized) return STATUS_SUCCESS;
     RtlZeroMemory(&gModem, sizeof(gModem));
     KeInitializeSpinLock(&gModem.TxLock);
+    KeInitializeMutex(&gModem.SendLock, 0);
     KeInitializeSpinLock(&gModem.RxLock);
     KeInitializeSpinLock(&gModem.StateLock);
     KeInitializeEvent(&gModem.WakeEvent, SynchronizationEvent, FALSE);
@@ -944,9 +970,9 @@ VOID QcomModemFillSnapshot(QCOM_MODEM_SNAPSHOT *snap) {
     RtlZeroMemory(snap, sizeof(*snap));
     if (!gModem.Initialized) return;
     snap->MpssAlive = QcomModemTransportIsAlive() ? 1u : 0u;
-    snap->IpcrtrOpen = (gModem.Ipcrtr.Acked && gModem.Ipcrtr.Rcid) ? 1u : 0u;
     KIRQL irql;
     KeAcquireSpinLock(&gModem.StateLock, &irql);
+    snap->IpcrtrOpen = (gModem.Ipcrtr.Acked && gModem.Ipcrtr.Rcid) ? 1u : 0u;
     snap->ServerCount = min(gModem.ServerCount, QCOM_MODEM_MAX_QRTR_SERVERS);
     RtlCopyMemory(snap->Servers, gModem.Servers, snap->ServerCount * sizeof(snap->Servers[0]));
     KeReleaseSpinLock(&gModem.StateLock, irql);

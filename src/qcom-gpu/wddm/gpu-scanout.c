@@ -230,13 +230,13 @@ BOOLEAN QcomGpuScanoutPump(PVOID context) {
     if(s->Pending) {
         NTSTATUS retired=QcomGpuScanoutRetire(a);
         if(retired==STATUS_PENDING)return TRUE;
-        if(!NT_SUCCESS(retired)){InterlockedExchange(&a->Failed,retired);return TRUE;}
+        if(!NT_SUCCESS(retired)){A830SetFailure(a,retired);return TRUE;}
         DropRequest(&s->Active);
     }
     if(!s->Active.Valid) {
         REQUEST_ACCESS access={0};access.Adapter=a;access.Take=TRUE;
         NTSTATUS status=SynchronizeRequest(&access);
-        if(!NT_SUCCESS(status)){InterlockedExchange(&a->Failed,status);return TRUE;}
+        if(!NT_SUCCESS(status)){A830SetFailure(a,status);return TRUE;}
         s->Active=access.Request;
         s->BlankDeadline=s->Active.Source==s->Blank.Address?KeQueryInterruptTime()+3000000:0;
     }
@@ -245,12 +245,12 @@ BOOLEAN QcomGpuScanoutPump(PVOID context) {
         s->BlankDeadline=0;
         NTSTATUS status=Issue(a);
         if(status==STATUS_DEVICE_BUSY)return TRUE;
-        if(!NT_SUCCESS(status)){InterlockedExchange(&a->Failed,status);return TRUE;}
+        if(!NT_SUCCESS(status)){A830SetFailure(a,status);return TRUE;}
         return TRUE;
     }
     REQUEST_ACCESS access={0};access.Adapter=a;access.Release=TRUE;
     NTSTATUS status=SynchronizeRequest(&access);
-    if(!NT_SUCCESS(status)){InterlockedExchange(&a->Failed,status);return TRUE;}
+    if(!NT_SUCCESS(status)){A830SetFailure(a,status);return TRUE;}
     return InterlockedCompareExchange(&s->Barrier,0,0)!=0;
 }
 NTSTATUS QcomGpuScanoutStop(PVOID context) {

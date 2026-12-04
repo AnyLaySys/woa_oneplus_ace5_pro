@@ -7,6 +7,7 @@ static __forceinline PULONGLONG Entry(GPU_VM *vm,ULONGLONG address,BOOLEAN creat
         if(!*p) {
             if(!create || vm->Used>=vm->Tables.Size/4096)return NULL;
             *p=(vm->Tables.Physical+((ULONGLONG)vm->Used++<<12))|3;
+            if(shift==30)vm->RootGeneration++;
         }
         ULONGLONG offset=(*p&0xFFFFFFFFF000ULL)-vm->Tables.Physical;
         if(offset>=vm->Tables.Size)return NULL;

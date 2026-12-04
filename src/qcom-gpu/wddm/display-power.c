@@ -71,7 +71,7 @@ static USHORT Target(A830_ADAPTER *a) {return ReadAcquire(&a->DisplayBlanked) ||
 static NTSTATUS Adjust(A830_ADAPTER *a,BOOLEAN off) {
     LONGLONG position=0,origin=0;ULONGLONG tick=0;ULONG elapsed=0,failures=0;USHORT previous=MAXUSHORT;
     NTSTATUS status=STATUS_SUCCESS;
-    PEX_TIMER timer=ExAllocateTimer(NULL,NULL,EX_TIMER_HIGH_RESOLUTION);
+    PEX_TIMER timer=NULL;BOOLEAN timerAttempted=FALSE;
     for(;;) {
         USHORT target=off?0:Target(a);
         if(!a->PanelOn || (!off && (a->Stopping || !a->AdapterOn || !a->MonitorOn)) || a->PanelBrightness==target)break;
@@ -91,6 +91,7 @@ static NTSTATUS Adjust(A830_ADAPTER *a,BOOLEAN off) {
                 position=(LONGLONG)a->PanelBrightness*65536;previous=MAXUSHORT;
             }
         }
+        if(!timerAttempted){timer=ExAllocateTimer(NULL,NULL,EX_TIMER_HIGH_RESOLUTION);timerAttempted=TRUE;}
         if(!off)KeReleaseMutex(&a->DisplayPowerLock,FALSE);
         if(timer){ExSetTimer(timer,-(LONGLONG)A830_BRIGHTNESS_INTERVAL_MS*10000,0,NULL);KeWaitForSingleObject(timer,Executive,KernelMode,FALSE,NULL);}
         else {LARGE_INTEGER pause;pause.QuadPart=-(LONGLONG)A830_BRIGHTNESS_INTERVAL_MS*10000;KeDelayExecutionThread(KernelMode,FALSE,&pause);}

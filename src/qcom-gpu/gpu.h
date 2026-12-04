@@ -11,14 +11,14 @@
 #define GPU_PERF_LEVELS 16
 typedef struct GPU_BO GPU_BO;
 struct GPU_BO { PMDL Mdl; PUCHAR Cpu; ULONGLONG Physical,Address; ULONG Size; BOOLEAN Contiguous,Cached; };
-typedef struct { GPU_BO Tables; ULONG Used,Bank; } GPU_VM;
+typedef struct { GPU_BO Tables; ULONG Used,Bank; ULONGLONG RootGeneration; } GPU_VM;
 typedef struct { GPU_BO *Buffer; ULONG Offset,Words; } GPU_COMMAND;
 typedef struct { ULONGLONG Address; ULONG Words; } GPU_IB;
 typedef VOID (*GPU_SYNCHRONIZE)(PVOID context);
 typedef struct {
     PUCHAR Registers,Gcc,Rsc,Db,Thermal,LlcBcast,LlcBcastAnd;
     GPU_VM Vm[2];
-    GPU_BO Cache,Dummy,Debug,Log,Hfi,Sqe,Aqe,Ring,Memory,Prr;
+    GPU_BO Cache,Dummy,Debug,Log,Hfi,Sqe,Aqe,Ring,Memory,Prr,StatusBuffer;
     KEVENT Event;
     GPU_SYNCHRONIZE Synchronize;
     PVOID Host;
@@ -40,7 +40,10 @@ typedef struct {
     ULONGLONG LastSubmitTime,PendingSince,PendingCompleted,RaisedAt;
     GPU_MULTIMEDIA_RAIL MultimediaRails[2];
 } GPU;
-VOID GpuInitialize(GPU *gpu,GPU_SYNCHRONIZE synchronize,PVOID host);
+static __forceinline VOID GpuSetFault(GPU *g,ULONG fault) {
+    g->Fault=fault;
+    if(g->StatusBuffer.Cpu)InterlockedExchange((volatile LONG *)&((GPU_STATUS *)g->StatusBuffer.Cpu)->Fault,(LONG)fault);
+}
 NTSTATUS GpuBind(GPU *gpu,PHYSICAL_ADDRESS registers,ULONG length);
 VOID GpuUnbind(GPU *gpu);
 BOOLEAN GpuInterrupt(GPU *gpu,ULONG index);
@@ -55,6 +58,7 @@ NTSTATUS GpuAllocateContiguous(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache,U
 VOID GpuFree(GPU_BO *bo);
 NTSTATUS GpuMap(GPU *gpu,ULONG vm,GPU_BO *bo,ULONGLONG address);
 VOID GpuUnmap(GPU *gpu,ULONG vm,GPU_BO *bo);
+VOID GpuUnmapBatch(GPU *gpu,ULONG vm,GPU_BO *const *buffers,ULONG count);
 NTSTATUS GpuMapRange(GPU *gpu,ULONG vm,ULONGLONG address,ULONGLONG size,GPU_BO *bo,ULONGLONG offset,BOOLEAN zero,BOOLEAN flush);
 NTSTATUS GpuFlushMappings(GPU *gpu,ULONG vm);
 NTSTATUS GpuMmuStart(GPU *gpu);
@@ -72,6 +76,7 @@ NTSTATUS GpuSubmit(GPU *gpu,GPU_BO *bo,ULONG offset,ULONG words);
 NTSTATUS GpuSubmitBatch(GPU *gpu,const GPU_COMMAND *entries,ULONG count);
 NTSTATUS GpuSubmitContextBatch(GPU *gpu,const GPU_COMMAND *entries,ULONG count,ULONGLONG cookie);
 NTSTATUS GpuSubmitRootBatch(GPU *gpu,const GPU_IB *entries,ULONG count,ULONGLONG root,ULONGLONG cookie);
+NTSTATUS GpuSubmitPreparedBatch(GPU *gpu,const GPU_IB *entries,ULONG count,ULONGLONG root,ULONGLONG cookie);
 NTSTATUS GpuWait(GPU *gpu,ULONGLONG fence,ULONGLONG timeout);
 VOID GpuSmc(ULONGLONG *registers);
 NTSTATUS GpuGmuStart(GPU *gpu);
