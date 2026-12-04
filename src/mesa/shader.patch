@@ -1,0 +1,185 @@
+
+--- a/libs/vkd3d-shader/vkd3d_shader_main.c
++++ b/libs/vkd3d-shader/vkd3d_shader_main.c
+@@ -443,135 +443,6 @@
+ void set_string(struct vkd3d_bytecode_buffer *buffer, size_t offset, const char *string, size_t length)
+ {
+     bytecode_set_bytes(buffer, offset, string, length);
+-}
+-
+-struct shader_dump_data
+-{
+-    uint8_t checksum[16];
+-    const char *path;
+-    const char *profile;
+-    const char *source_suffix;
+-    const char *target_suffix;
+-};
+-
+-static void vkd3d_shader_dump_shader(const struct shader_dump_data *dump_data,
+-        const void *data, size_t size, bool source)
+-{
+-    static const char hexadecimal_digits[] = "0123456789abcdef";
+-    const uint8_t *checksum = dump_data->checksum;
+-    char str_checksum[33];
+-    unsigned int pos = 0;
+-    char filename[1024];
+-    unsigned int i;
+-    FILE *f;
+-
+-    if (!dump_data->path)
+-        return;
+-
+-    for (i = 0; i < ARRAY_SIZE(dump_data->checksum); ++i)
+-    {
+-        str_checksum[2 * i] = hexadecimal_digits[checksum[i] >> 4];
+-        str_checksum[2 * i + 1] = hexadecimal_digits[checksum[i] & 0xf];
+-    }
+-    str_checksum[32] = '\0';
+-
+-    pos = snprintf(filename, ARRAY_SIZE(filename), "%s/vkd3d-shader-%s", dump_data->path, str_checksum);
+-
+-    if (dump_data->profile)
+-        pos += snprintf(filename + pos, ARRAY_SIZE(filename) - pos, "-%s", dump_data->profile);
+-
+-    if (source)
+-        pos += snprintf(filename + pos, ARRAY_SIZE(filename) - pos, "-source.%s", dump_data->source_suffix);
+-    else
+-        pos += snprintf(filename + pos, ARRAY_SIZE(filename) - pos, "-target.%s", dump_data->target_suffix);
+-
+-    TRACE("Dumping shader to \"%s\".\n", filename);
+-    if ((f = fopen(filename, "wb")))
+-    {
+-        if (fwrite(data, 1, size, f) != size)
+-            WARN("Failed to write shader to %s.\n", filename);
+-        if (fclose(f))
+-            WARN("Failed to close stream %s.\n", filename);
+-    }
+-    else
+-    {
+-        WARN("Failed to open %s for dumping shader.\n", filename);
+-    }
+-}
+-
+-static const char *shader_get_source_type_suffix(enum vkd3d_shader_source_type type)
+-{
+-    switch (type)
+-    {
+-        case VKD3D_SHADER_SOURCE_DXBC_TPF:
+-            return "dxbc";
+-        case VKD3D_SHADER_SOURCE_HLSL:
+-            return "hlsl";
+-        case VKD3D_SHADER_SOURCE_D3D_BYTECODE:
+-            return "d3dbc";
+-        case VKD3D_SHADER_SOURCE_DXBC_DXIL:
+-            return "dxil";
+-        default:
+-            FIXME("Unhandled source type %#x.\n", type);
+-            return "bin";
+-    }
+-}
+-
+-static const char *shader_get_target_type_suffix(enum vkd3d_shader_target_type type)
+-{
+-    switch (type)
+-    {
+-        case VKD3D_SHADER_TARGET_SPIRV_BINARY:
+-            return "spv";
+-        case VKD3D_SHADER_TARGET_SPIRV_TEXT:
+-            return "spv.s";
+-        case VKD3D_SHADER_TARGET_D3D_ASM:
+-            return "d3d.s";
+-        case VKD3D_SHADER_TARGET_D3D_BYTECODE:
+-            return "d3dbc";
+-        case VKD3D_SHADER_TARGET_DXBC_TPF:
+-            return "dxbc";
+-        case VKD3D_SHADER_TARGET_GLSL:
+-            return "glsl";
+-        case VKD3D_SHADER_TARGET_FX:
+-            return "fx";
+-        case VKD3D_SHADER_TARGET_MSL:
+-            return "msl";
+-        default:
+-            FIXME("Unhandled target type %#x.\n", type);
+-            return "bin";
+-    }
+-}
+-
+-static void fill_shader_dump_data(const struct vkd3d_shader_compile_info *compile_info,
+-        struct shader_dump_data *data)
+-{
+-    static bool enabled = true;
+-
+-    data->path = NULL;
+-
+-    if (!enabled)
+-        return;
+-
+-    if (!(data->path = getenv("VKD3D_SHADER_DUMP_PATH")))
+-    {
+-        enabled = false;
+-        return;
+-    }
+-
+-    data->profile = NULL;
+-    if (compile_info->source_type == VKD3D_SHADER_SOURCE_HLSL)
+-    {
+-        const struct vkd3d_shader_hlsl_source_info *hlsl_source_info;
+-
+-        if ((hlsl_source_info = vkd3d_find_struct(compile_info->next, HLSL_SOURCE_INFO)))
+-            data->profile = hlsl_source_info->profile;
+-    }
+-
+-    vkd3d_compute_md5(compile_info->source.code, compile_info->source.size,
+-            (uint32_t *)data->checksum, VKD3D_MD5_STANDARD);
+-    data->source_suffix = shader_get_source_type_suffix(compile_info->source_type);
+-    data->target_suffix = shader_get_target_type_suffix(compile_info->target_type);
+ }
+ 
+ static void init_scan_signature_info(const struct vkd3d_shader_compile_info *info)
+@@ -1597,7 +1468,6 @@
+ int vkd3d_shader_scan(const struct vkd3d_shader_compile_info *compile_info, char **messages)
+ {
+     struct vkd3d_shader_message_context message_context;
+-    struct shader_dump_data dump_data;
+     int ret;
+ 
+     TRACE("compile_info %p, messages %p.\n", compile_info, messages);
+@@ -1611,9 +1481,6 @@
+     init_scan_signature_info(compile_info);
+ 
+     vkd3d_shader_message_context_init(&message_context, compile_info->log_level);
+-
+-    fill_shader_dump_data(compile_info, &dump_data);
+-    vkd3d_shader_dump_shader(&dump_data, compile_info->source.code, compile_info->source.size, true);
+ 
+     if (compile_info->source_type == VKD3D_SHADER_SOURCE_HLSL)
+     {
+@@ -1711,7 +1578,6 @@
+         struct vkd3d_shader_code *out, char **messages)
+ {
+     struct vkd3d_shader_message_context message_context;
+-    struct shader_dump_data dump_data;
+     int ret;
+ 
+     TRACE("compile_info %p, out %p, messages %p.\n", compile_info, out, messages);
+@@ -1725,9 +1591,6 @@
+     init_scan_signature_info(compile_info);
+ 
+     vkd3d_shader_message_context_init(&message_context, compile_info->log_level);
+-
+-    fill_shader_dump_data(compile_info, &dump_data);
+-    vkd3d_shader_dump_shader(&dump_data, compile_info->source.code, compile_info->source.size, true);
+ 
+     if (compile_info->source_type == VKD3D_SHADER_SOURCE_HLSL)
+     {
+@@ -1748,9 +1611,6 @@
+             vsir_program_cleanup(&program);
+         }
+     }
+-
+-    if (ret >= 0)
+-        vkd3d_shader_dump_shader(&dump_data, out->code, out->size, false);
+ 
+     vkd3d_shader_message_context_trace_messages(&message_context);
+     if (!vkd3d_shader_message_context_copy_messages(&message_context, messages))

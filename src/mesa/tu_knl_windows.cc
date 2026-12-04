@@ -80,7 +80,6 @@ static VkResult sync_probe(vk_device *dev,uint32_t count,const struct vk_sync_wa
          unsigned at=0;while(at<contexts && snapshots[at].ctx!=ctx)at++;
          if(at==contexts) {
             if(contexts==ARRAY_SIZE(local) && snapshots==local) {
-               if(count>SIZE_MAX/sizeof(snapshot))return finish(VK_ERROR_OUT_OF_HOST_MEMORY);
                auto allocated=(snapshot *)vk_alloc(&dev->alloc,(size_t)count*sizeof(snapshot),8,VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
                if(!allocated)return finish(VK_ERROR_OUT_OF_HOST_MEMORY);
                memcpy(allocated,local,sizeof(local));snapshots=allocated;
@@ -110,7 +109,6 @@ static VkResult sync_wait_many(vk_device *dev,uint32_t count,const struct vk_syn
    if(shared && common && !(flags&VK_SYNC_WAIT_PENDING))return (VkResult)a830_context_wait(common,value,deadline);
    windows_waiter local[16],*registrations=local;
    if(count>ARRAY_SIZE(local)){
-      if(count>SIZE_MAX/sizeof(windows_waiter))return VK_ERROR_OUT_OF_HOST_MEMORY;
       registrations=(windows_waiter *)vk_alloc(&dev->alloc,(size_t)count*sizeof(windows_waiter),8,VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
       if(!registrations)return VK_ERROR_OUT_OF_HOST_MEMORY;
    }
@@ -151,26 +149,17 @@ static const vk_sync_type windows_sync_type={
    .init=sync_init,.finish=sync_finish,.signal=sync_signal,.reset=sync_reset,.move=sync_move,.wait=sync_wait,.wait_many=sync_wait_many,
 };
 
-static VkResult acquire_sync(tu_device *dev,VkFence previous,vk_sync *out) {
-   if(!previous)return sync_signal(&dev->vk,out,0);
-   VK_FROM_HANDLE(vk_fence, fence, previous);
-   auto source=(windows_sync *)vk_fence_get_active_sync(fence);
-   AcquireSRWLockShared(&source->lock);
-   auto ctx=source->ctx;uint64_t value=source->fence;
-   bool signaled=source->signaled;
-   ReleaseSRWLockShared(&source->lock);
-   if(ctx){sync_point((windows_sync *)out,ctx,value);return VK_SUCCESS;}
-   return signaled?sync_signal(&dev->vk,out,0):VK_ERROR_DEVICE_LOST;
-}
-VkResult tu_windows_wsi_signal_acquire(VkDevice handle,VkFence previous,VkSemaphore semaphore,VkFence ready) {
+VkResult tu_windows_wsi_signal_acquire(VkDevice handle,uint64_t acquired,VkSemaphore semaphore,VkFence ready) {
    VK_FROM_HANDLE(tu_device, dev, handle);
+   auto ctx=(windows_context *)dev->windows_context;
+   if(!ctx || !acquired)return vk_device_set_lost(&dev->vk,nullptr);
    if(semaphore) {
       VK_FROM_HANDLE(vk_semaphore, sem, semaphore);vk_semaphore_reset_temporary(&dev->vk,sem);
-      VkResult result=acquire_sync(dev,previous,&sem->permanent);if(result!=VK_SUCCESS)return result;
+      sync_point((windows_sync *)&sem->permanent,ctx,acquired);
    }
    if(ready) {
       VK_FROM_HANDLE(vk_fence, fence, ready);vk_fence_reset_temporary(&dev->vk,fence);
-      return acquire_sync(dev,previous,&fence->permanent);
+      sync_point((windows_sync *)&fence->permanent,ctx,acquired);
    }
    return VK_SUCCESS;
 }

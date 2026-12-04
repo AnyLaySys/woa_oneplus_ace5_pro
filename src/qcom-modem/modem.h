@@ -83,7 +83,7 @@
 NTSTATUS QcomModemValidateMemory(VOID);
 NTSTATUS QcomModemTransportStart(VOID);
 VOID QcomModemTransportStop(VOID);
-VOID QcomModemTransportPrepareBoot(VOID);
+NTSTATUS QcomModemTransportPrepareBoot(VOID);
 VOID QcomModemTransportWake(VOID);
 BOOLEAN QcomModemTransportIsAlive(VOID);
 VOID QcomModemFillSnapshot(QCOM_MODEM_SNAPSHOT *snap);

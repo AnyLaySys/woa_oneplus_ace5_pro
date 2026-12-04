@@ -1,5 +1,5 @@
 #pragma once
-#define DXGKDDI_INTERFACE_VERSION 0xF003
+#define DXGKDDI_INTERFACE_VERSION 0x10004
 #include "../gpu.h"
 #include <dispmprt.h>
 #include <ntstrsafe.h>

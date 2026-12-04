@@ -72,7 +72,7 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
         c->MaxQueuedFlipOnVSync=1;
         c->MaxAllocationListSlotId=127;c->SchedulingCaps.MultiEngineAware=1;
         c->SchedulingCaps.PreemptionAware=1;c->SchedulingCaps.CancelCommandAware=1;
-        c->GpuEngineTopology.NbAsymetricProcessingNodes=A830_NODE_COUNT;c->WDDMVersion=DXGKDDI_WDDMv3_0;
+        c->GpuEngineTopology.NbAsymetricProcessingNodes=A830_NODE_COUNT;c->WDDMVersion=DXGKDDI_WDDMv3_1;
         c->PreemptionCaps.GraphicsPreemptionGranularity=D3DKMDT_GRAPHICS_PREEMPTION_DMA_BUFFER_BOUNDARY;
         c->PreemptionCaps.ComputePreemptionGranularity=D3DKMDT_COMPUTE_PREEMPTION_DMA_BUFFER_BOUNDARY;
         c->SupportNonVGA=TRUE;c->SupportPerEngineTDR=TRUE;c->SupportSmoothRotation=TRUE;return STATUS_SUCCESS;
@@ -96,7 +96,7 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
     }
     if(q->Type==DXGKQAITYPE_WDDMDEVICECAPS) {
         if(q->OutputDataSize<sizeof(DXGK_WDDMDEVICECAPS))return STATUS_BUFFER_TOO_SMALL;
-        DXGK_WDDMDEVICECAPS *c=q->pOutputData;RtlZeroMemory(c,sizeof(*c));c->WDDMVersion=DXGKDDI_WDDMv3_0;return STATUS_SUCCESS;
+        DXGK_WDDMDEVICECAPS *c=q->pOutputData;RtlZeroMemory(c,sizeof(*c));c->WDDMVersion=DXGKDDI_WDDMv3_1;return STATUS_SUCCESS;
     }
     if(q->Type==DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION) {
         if(q->OutputDataSize<sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION))return STATUS_BUFFER_TOO_SMALL;

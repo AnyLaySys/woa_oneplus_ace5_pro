@@ -145,6 +145,7 @@ void buffer_recycle(Device *d,Storage &s) {
 void storage_recycle(Device *d,Storage &s) {
  if(s.used>d->completed && begin(d)){d->temporary.push_back(std::move(s));s={};return;}
  if(s.image && !s.external && s.memory && s.size<=33554432 && d->image_cache_bytes+s.size<=100663296 && d->image_cache.size()<64) {
+   if(s.map){d->vk.UnmapMemory(d->device,s.memory);s.map=nullptr;}
    d->vk.DestroyImage(d->device,s.image,nullptr);s.image=VK_NULL_HANDLE;s.initialized=false;s.used=0;s.subresources=std::vector<AccessState>{};s.discarded=0;
    d->image_cache_bytes+=s.size;d->image_cache.push_back(std::move(s));s={};
  } else buffer_recycle(d,s);
@@ -206,18 +207,18 @@ void end_pass(Device *d) {
 void access(Device *d,Storage &s,VkPipelineStageFlags stages,VkAccessFlags mask,bool attachment,UINT level,UINT levels,UINT layer,UINT layers) {
  if(!begin(d))return;
  if(stages&VK_PIPELINE_STAGE_TRANSFER_BIT)end_pass(d);
- const VkAccessFlags writes=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+ const VkAccessFlags writes=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT;
  auto &barriers=d->image_barriers;barriers.clear();VkPipelineStageFlags sources=0;
  auto barrier=[&](AccessState &state,const VkImageSubresourceRange &range,bool external) {
    VkPipelineStageFlags source=state.stages;VkAccessFlags previous=state.mask;
-   if(external){source|=VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_HOST_BIT;previous|=writes|VK_ACCESS_HOST_WRITE_BIT;}
+   if(external){source|=VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_HOST_BIT;previous|=writes;}
    bool transition=s.image && !state.initialized;
    bool hazard=external || ((previous && ((previous|mask)&writes)) && !(attachment && d->render_pass && previous==mask && source==stages));
    if(transition || hazard) {
      end_pass(d);
      if(s.image) {
        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};b.srcAccessMask=previous;b.dstAccessMask=mask;
-       b.oldLayout=transition?(s.address?VK_IMAGE_LAYOUT_PREINITIALIZED:VK_IMAGE_LAYOUT_UNDEFINED):VK_IMAGE_LAYOUT_GENERAL;b.newLayout=VK_IMAGE_LAYOUT_GENERAL;
+       b.oldLayout=transition?(s.address || s.map?VK_IMAGE_LAYOUT_PREINITIALIZED:VK_IMAGE_LAYOUT_UNDEFINED):VK_IMAGE_LAYOUT_GENERAL;b.newLayout=VK_IMAGE_LAYOUT_GENERAL;
        b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;b.image=s.image;b.subresourceRange=range;
        barriers.push_back(b);sources|=source?source:VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;state.initialized=true;
      } else {
@@ -303,9 +304,17 @@ bool image_layout(Device *d,Resource *r,UINT *pitch,UINT *size) {
 bool image_create(Device *d,Resource *r,uint64_t address,unsigned size) {
  bool decoder=(r->bind&D3D11_DDI_BIND_DECODER)!=0;
  auto ci=image_info(r,address!=0 || decoder);
+ bool mapped=false;
+ if(!address && r->cpu_access && r->dimension==D3D10DDIRESOURCE_TEXTURE2D && r->levels==1 && r->layers==1 && !planar(r->format) && aspects(r->format)==VK_IMAGE_ASPECT_COLOR_BIT && r->vkformat!=VK_FORMAT_UNDEFINED) {
+   VkImageFormatProperties props{};
+   mapped=d->vk.GetPhysicalDeviceImageFormatProperties(d->physical,ci.format,ci.imageType,VK_IMAGE_TILING_LINEAR,ci.usage,ci.flags,&props)==VK_SUCCESS && r->width<=props.maxExtent.width && r->height<=props.maxExtent.height;
+   if(mapped){ci.tiling=VK_IMAGE_TILING_LINEAR;ci.initialLayout=VK_IMAGE_LAYOUT_PREINITIALIZED;}
+ }
  if(!check(d,d->vk.CreateImage(d->device,&ci,nullptr,&r->storage.image)))return false;
  VkMemoryRequirements req;d->vk.GetImageMemoryRequirements(d->device,r->storage.image,&req);
- UINT type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);if(type==~0u)type=memory_type(d,req.memoryTypeBits,0);
+ bool readback=mapped && (r->cpu_access&D3D10_DDI_CPU_ACCESS_READ);
+ UINT type=memory_type(d,req.memoryTypeBits,mapped?VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|(readback?VK_MEMORY_PROPERTY_HOST_CACHED_BIT:VK_MEMORY_PROPERTY_HOST_COHERENT_BIT):VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+ if(type==~0u)type=memory_type(d,req.memoryTypeBits,mapped?VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT:0);
  if(type==~0u || (address && req.size>size)){error(d,E_OUTOFMEMORY);return false;}
  VkMemoryOpaqueCaptureAddressAllocateInfo replay{VK_STRUCTURE_TYPE_MEMORY_OPAQUE_CAPTURE_ADDRESS_ALLOCATE_INFO};replay.opaqueCaptureAddress=address;
  VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};dedicated.image=r->storage.image;dedicated.pNext=address?&replay:nullptr;
@@ -322,6 +331,10 @@ bool image_create(Device *d,Resource *r,uint64_t address,unsigned size) {
  }
  if(!r->storage.memory && !check(d,d->vk.AllocateMemory(d->device,&ai,nullptr,&r->storage.memory)))return false;
  if(!check(d,d->vk.BindImageMemory(d->device,r->storage.image,r->storage.memory,0)))return false;
+ if(mapped) {
+   r->storage.coherent=!!(d->memory.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+   if(!check(d,d->vk.MapMemory(d->device,r->storage.memory,0,VK_WHOLE_SIZE,0,&r->storage.map)))return false;
+ }
  if(decoder && !address) {
    VkDeviceMemoryOpaqueCaptureAddressInfo info{VK_STRUCTURE_TYPE_DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO};info.memory=r->storage.memory;
    r->storage.address=d->vk.GetDeviceMemoryOpaqueCaptureAddress(d->device,&info);

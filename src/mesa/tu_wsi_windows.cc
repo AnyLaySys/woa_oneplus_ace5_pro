@@ -2,6 +2,7 @@
 #include "tu_device.h"
 #include "tu_wsi_windows.h"
 #include "vk_fence.h"
+#include "freedreno_pm4.h"
 #include <d3d11.h>
 #include <dxgi1_4.h>
 #include <new>
@@ -15,9 +16,13 @@ struct windows_wsi {
    CRITICAL_SECTION lock;
    D3DKMT_HANDLE ready,available,present_ready,present_available;
    uint64_t ready_serial,available_serial;
+   HANDLE render_handle;
+   ULONG acquire_buffer;
 };
 
 static void destroy_state(windows_wsi *state) {
+   if(state->acquire_buffer)a830_ioctl(state->render_handle,GPU_IOCTL_FREE,
+      &state->acquire_buffer,sizeof(state->acquire_buffer),nullptr,0);
    for(auto object:{state->ready,state->available,state->present_ready,state->present_available})if(object) {
       D3DKMT_DESTROYSYNCHRONIZATIONOBJECT drop={object};D3DKMTDestroySynchronizationObject(&drop);
    }
@@ -45,6 +50,7 @@ static void *get_device(VkDevice handle) {
    if(!state) {
       state=new(std::nothrow) windows_wsi{};
       if(state) {
+         state->render_handle=dev->windows_handle;
          InitializeCriticalSection(&state->lock);
          state->d3d11=LoadLibraryExW(L"d3d11.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
          auto create=state->d3d11?(decltype(&D3D11CreateDevice))GetProcAddress(state->d3d11,"D3D11CreateDevice"):nullptr;
@@ -118,18 +124,21 @@ static VkResult create_image(VkDevice handle,void *resource,VkImage vk_image,
    if(result!=VK_SUCCESS){destroy_image(handle,image);return result;}
    *out=image;return VK_SUCCESS;
 }
-static VkResult prepare_image(VkDevice handle,void *const *buffers,uint32_t count,uint32_t *selected) {
-   VK_FROM_HANDLE(tu_device, dev, handle);auto ctx=(windows_context *)dev->windows_context;
-   auto state=(windows_wsi *)dev->windows_wsi;
-   if(!buffers || !count)return VK_ERROR_OUT_OF_DATE_KHR;
+/* The resource behind GetBuffer(0) rotates at Present1, while the imported
+ * Vulkan images retain their original allocations. Caller holds state->lock. */
+static VkResult select_image(windows_wsi *state,void *const *buffers,uint32_t count,uint32_t *selected) {
+   if(!buffers || !count || !buffers[0])return VK_ERROR_OUT_OF_DATE_KHR;
    auto first=(A830_IMAGE *)buffers[0];
-   EnterCriticalSection(&state->lock);
    A830_IMAGE current=*first;
    HRESULT hr=state->context->host.QueryImage(state->context->host.User,&current);
    uint32_t match=count;
-   if(SUCCEEDED(hr))for(uint32_t i=0;i<count;i++)if(((A830_IMAGE *)buffers[i])->Address==current.Address){match=i;break;}
-   if(match==count){LeaveCriticalSection(&state->lock);return VK_ERROR_OUT_OF_DATE_KHR;}
+   if(SUCCEEDED(hr))for(uint32_t i=0;i<count;i++)if(buffers[i] && ((A830_IMAGE *)buffers[i])->Address==current.Address){match=i;break;}
+   if(match==count)return VK_ERROR_OUT_OF_DATE_KHR;
    *selected=match;
+   return VK_SUCCESS;
+}
+static VkResult handoff_image(tu_device *dev,windows_wsi *state) {
+   auto ctx=(windows_context *)dev->windows_context;
    state->immediate->Flush();
    NTSTATUS status=fence_signal(state->context,state->present_available,++state->available_serial);
    if(status>=0) {
@@ -137,11 +146,57 @@ static VkResult prepare_image(VkDevice handle,void *const *buffers,uint32_t coun
       status=fence_wait(ctx,state->available,state->available_serial);
       ReleaseSRWLockExclusive(&ctx->submit_lock);
    }
-   if(status<0) {
-      LeaveCriticalSection(&state->lock);
-      return vk_device_set_lost(&dev->vk,nullptr);
+   return status>=0?VK_SUCCESS:vk_device_set_lost(&dev->vk,nullptr);
+}
+static VkResult prepare_image(VkDevice handle,void *const *buffers,uint32_t count,uint32_t *selected) {
+   VK_FROM_HANDLE(tu_device, dev, handle);auto state=(windows_wsi *)dev->windows_wsi;
+   EnterCriticalSection(&state->lock);
+   VkResult result=select_image(state,buffers,count,selected);
+   if(result==VK_SUCCESS)result=handoff_image(dev,state);
+   if(result!=VK_SUCCESS)LeaveCriticalSection(&state->lock);
+   return result;
+}
+static VkResult acquire_image(VkDevice handle,void *const *buffers,uint32_t count,
+                             uint32_t acquired,uint32_t *selected,uint64_t *fence) {
+   VK_FROM_HANDLE(tu_device, dev, handle);auto state=(windows_wsi *)dev->windows_wsi;
+   EnterCriticalSection(&state->lock);
+   VkResult result=select_image(state,buffers,count,selected);
+   if(result==VK_SUCCESS && (acquired&(1u<<*selected)))result=VK_NOT_READY;
+   if(result==VK_SUCCESS && !state->acquire_buffer) {
+      uint32_t bytes=4;GPU_ALLOCATION allocation;
+      if(!a830_ioctl(dev->windows_handle,GPU_IOCTL_ALLOC,&bytes,sizeof(bytes),&allocation,sizeof(allocation)))
+         result=VK_ERROR_OUT_OF_DEVICE_MEMORY;
+      else {
+         state->acquire_buffer=allocation.Handle;
+         if(!allocation.Map) {
+            a830_ioctl(dev->windows_handle,GPU_IOCTL_FREE,&state->acquire_buffer,sizeof(state->acquire_buffer),nullptr,0);
+            state->acquire_buffer=0;result=VK_ERROR_MEMORY_MAP_FAILED;
+         }
+         else {
+            *(uint32_t *)(uintptr_t)allocation.Map=pm4_pkt7_hdr(CP_NOP,0);
+            MemoryBarrier();
+         }
+      }
    }
-   return VK_SUCCESS;
+   if(result==VK_SUCCESS)result=handoff_image(dev,state);
+   if(result==VK_SUCCESS) {
+      /* Publish a real completion after the native-context wait. A previous
+       * render fence alone does not cover display ownership of this image. */
+      GPU_SUBMIT marker={state->acquire_buffer,0,1,0};
+      result=(VkResult)a830_context_submit((windows_context *)dev->windows_context,&marker,1,fence);
+      if(result!=VK_SUCCESS)result=vk_device_set_lost(&dev->vk,nullptr);
+   }
+   LeaveCriticalSection(&state->lock);
+   return result;
+}
+static VkResult prepare_direct_present(VkDevice handle,void *const *buffers,uint32_t count,uint32_t index) {
+   VK_FROM_HANDLE(tu_device, dev, handle);auto state=(windows_wsi *)dev->windows_wsi;
+   EnterCriticalSection(&state->lock);
+   uint32_t selected;
+   VkResult result=select_image(state,buffers,count,&selected);
+   if(result==VK_SUCCESS && selected!=index)result=VK_ERROR_OUT_OF_DATE_KHR;
+   if(result!=VK_SUCCESS)LeaveCriticalSection(&state->lock);
+   return result;
 }
 static void finish_present(VkDevice handle) {
    VK_FROM_HANDLE(tu_device, dev, handle);auto state=(windows_wsi *)dev->windows_wsi;
@@ -167,11 +222,11 @@ void tu_windows_wsi_init(wsi_device *wsi) {
    wsi->win32.get_d3d11_device=get_device;
    wsi->win32.create_d3d11_image=create_image;
    wsi->win32.destroy_d3d11_image=destroy_image;
-   wsi->win32.prepare_d3d11_image=prepare_image;
+   wsi->win32.acquire_d3d11_image=acquire_image;
+   wsi->win32.prepare_d3d11_present=prepare_direct_present;
    wsi->win32.finish_d3d11_present=finish_present;
    wsi->win32.present_d3d11_image=present_image;
    wsi->win32.signal_d3d11_acquire=tu_windows_wsi_signal_acquire;
-   wsi->win32.requires_blits=[](VkDevice){return true;};
    wsi->disable_unordered_submits=true;
 }
 void tu_windows_wsi_finish(tu_device *dev) {

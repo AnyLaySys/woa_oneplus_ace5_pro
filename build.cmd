@@ -1110,6 +1110,12 @@ download('https://dl.winehq.org/vkd3d/source/' + archive.name, archive, vkd3d_sh
 if not shader_source.exists():
     with tarfile.open(archive) as archive_file:
         archive_file.extractall(output, filter='data')
+if not (shader_source / '.git').exists():
+    run('git', '-C', shader_source, 'init', '--quiet')
+shader_patch = local / 'shader.patch'
+if subprocess.run(['git', '-C', str(shader_source), 'apply', '--reverse', '--check', str(shader_patch)], capture_output=True).returncode:
+    run('git', '-C', shader_source, 'apply', '--check', shader_patch)
+    run('git', '-C', shader_source, 'apply', shader_patch)
 umd = local / 'umd'
 def build_forwarder(directory, target, definitions, native=None):
     directory.mkdir(parents=True, exist_ok=True)
@@ -1163,17 +1169,18 @@ def build_umd(arch, compiler, link):
     includes = [umd_build, shader_source / 'include', shader_source / 'include/private', shader,
                 source / 'include', local, root / 'src/qcom-gpu/wddm', umd]
     args = ['/nologo', '/O2', '/MT' if arch == 'x64' else '/MD', '/DNDEBUG', '/D_CRT_SECURE_NO_WARNINGS', '/D_USE_MATH_DEFINES',
-            '/DLIBVKD3D_SHADER_SOURCE', '/DVKD3D_NO_TRACE_MESSAGES', '/DVKD3D_NO_DEBUG_MESSAGES', '/DUSE_GCC_ATOMIC_BUILTINS', '/w']
+            '/DLIBVKD3D_SHADER_SOURCE', '/DVKD3D_NO_TRACE_MESSAGES', '/DVKD3D_NO_DEBUG_MESSAGES', '/DVKD3D_NO_ERROR_MESSAGES', '/DUSE_GCC_ATOMIC_BUILTINS', '/w']
     args += ['/I' + str(path) for path in includes]
     files = list(shader.glob('*.c'))
     files += [umd_build / (name + suffix) for name in ['hlsl', 'preproc'] for suffix in ['.tab.c', '.yy.c']]
     files += [shader_source / 'libs/vkd3d-common' / (name + '.c') for name in ['debug', 'memory', 'error', 'utf8']]
-
+    build_inputs = [local / 'shader.patch', root / 'build.cmd'] + list((shader_source / 'include').rglob('*.h'))
+    input_time = max(path.stat().st_mtime for path in build_inputs)
 
     def compile_file(path):
         obj = umd_build / (path.stem + '.obj')
         cpp = path.suffix == '.cpp'
-        if cpp or not obj.exists() or obj.stat().st_mtime < path.stat().st_mtime:
+        if cpp or not obj.exists() or obj.stat().st_mtime < max(path.stat().st_mtime, input_time):
             flags = ['/clang:-ferror-limit=8', '/std:c++20', '/EHa'] if cpp else ['/std:c11']
             options = [arg for arg in args if arg != '/w'] + ['/W4', '/WX', '/clang:-Wno-unused-parameter', '/clang:-Wno-missing-field-initializers'] if cpp else args
             result = subprocess.run(compiler + options + flags + ['/c', str(path), '/Fo' + str(obj)], capture_output=True, text=True)

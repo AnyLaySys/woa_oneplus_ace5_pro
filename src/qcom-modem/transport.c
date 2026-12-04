@@ -736,7 +736,8 @@ static BOOLEAN EnsureOutItems(BOOLEAN reset) {
             return FALSE;
         }
         if (reset) {
-            for (ULONG i = 0; i < 16u; i += 4u) Wr32(desc, i, 0u);
+            Wr32(desc, 4u, 0u);
+            Wr32(desc, 8u, 0u);
             KeMemoryBarrier();
         }
         gModem.Desc = desc;
@@ -745,8 +746,9 @@ static BOOLEAN EnsureOutItems(BOOLEAN reset) {
     return TRUE;
 }
 
-VOID QcomModemTransportPrepareBoot(VOID) {
-    if (!gModem.Initialized || !EnsureSmemPartition()) return;
+NTSTATUS QcomModemTransportPrepareBoot(VOID) {
+    if (!gModem.Initialized || !EnsureSmemPartition()) return STATUS_DEVICE_NOT_READY;
+    KeWaitForSingleObject(&gModem.SendLock, Executive, KernelMode, FALSE, NULL);
     KIRQL irql;
     KeAcquireSpinLock(&gModem.StateLock, &irql);
     PUCHAR buf = gModem.Ipcrtr.ReasmBuf;
@@ -762,14 +764,9 @@ VOID QcomModemTransportPrepareBoot(VOID) {
     gModem.VersionKickTicks = gModem.Smp2pInSize = gModem.Smp2pInValid = gModem.Smp2pSlaveBits = gModem.RxLength = 0;
     gModem.Smp2pIn = gModem.RxFifo = NULL;
 
-    ULONG old_in_sz = 0;
-    PUCHAR old_in = SmemFind(QCOM_MPSS_SMP2P_IN_ITEM, &old_in_sz);
-    if (old_in && old_in_sz >= 20u) {
-        ULONG clr = min(old_in_sz, QCOM_SMP2P_ITEM_SIZE);
-        for (ULONG i = 0; i < clr; i += 4u) Wr32(old_in, i, 0u);
-        KeMemoryBarrier();
-    }
-    (VOID)EnsureOutItems(TRUE);
+    NTSTATUS status = EnsureOutItems(TRUE) ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
+    KeReleaseMutex(&gModem.SendLock, FALSE);
+    return status;
 }
 
 static BOOLEAN EnsureSmemAndGlinkReady(VOID) {
@@ -864,7 +861,9 @@ static VOID PollGlinkOnce(VOID) {
 static VOID TransportThread(PVOID ctx) {
     UNREFERENCED_PARAMETER(ctx);
     while (!InterlockedCompareExchange(&gModem.Stopping, 0, 0)) {
+        KeWaitForSingleObject(&gModem.SendLock, Executive, KernelMode, FALSE, NULL);
         PollGlinkOnce();
+        KeReleaseMutex(&gModem.SendLock, FALSE);
         LARGE_INTEGER timeout;
         timeout.QuadPart = gModem.VersionReady ? -20000LL : -500000LL;
         KeWaitForSingleObject(&gModem.WakeEvent, Executive, KernelMode, FALSE, &timeout);

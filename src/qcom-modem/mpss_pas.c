@@ -313,8 +313,11 @@ static NTSTATUS MpssScmCall4(
     ULONGLONG arg3,
     QCOM_MODEM_BOOT_REPLY *reply)
 {
-    return ScmCall4(fn_id, arginfo, arg0, arg1, arg2, arg3,
-                    NULL, reply ? &reply->ScmRes0 : NULL, NULL, NULL, 3000u, MAXULONG);
+    ULONGLONG result = 0;
+    NTSTATUS status = ScmCall4(fn_id, arginfo, arg0, arg1, arg2, arg3,
+                              NULL, &result, NULL, NULL, 3000u, MAXULONG);
+    if (reply) reply->ScmRes0 = result;
+    return NT_SUCCESS(status) && result != 0 ? STATUS_UNSUCCESSFUL : status;
 }
 
 static NTSTATUS QcomScmAssignMem(
@@ -367,10 +370,6 @@ static NTSTATUS QcomScmAssignMem(
         page_phys + off_src,
         page_phys + off_ext,
         reply);
-    if (NT_SUCCESS(st) && reply && reply->ScmRes0 != 0) {
-        st = STATUS_UNSUCCESSFUL;
-    }
-
     MmFreeContiguousMemorySpecifyCache(page, PAGE_SIZE, MmNonCached);
     return st;
 }
@@ -1063,6 +1062,11 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     st = QmpSendModemLoadState(&hw, TRUE);
     if (!NT_SUCCESS(st)) goto cleanup;
 
+    ULONG xo_addr = CmdDbAddr(hw.CmdDb, "xo.lvl");
+    if (!xo_addr) { st = STATUS_NOT_FOUND; goto cleanup; }
+    st = RpmhWriteSingle(&hw, xo_addr, 3u);
+    if (!NT_SUCCESS(st)) goto cleanup;
+
     st = VoteArcRail(&hw, "cx.lvl");
     if (!NT_SUCCESS(st)) goto cleanup;
 
@@ -1081,7 +1085,8 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     }
     if (!NT_SUCCESS(st)) goto cleanup;
 
-    QcomModemTransportPrepareBoot();
+    st = QcomModemTransportPrepareBoot();
+    if (!NT_SUCCESS(st)) goto cleanup;
 
     st = PilLoadAndAuth(chosen_dir, L"modem_dtb", MPSS_DTB_PAS_ID, MPSS_DTB_MEM_PHYS, MPSS_DTB_MEM_SIZE, &dtb_meta, &dtb_meta_sz, reply);
     if (!NT_SUCCESS(st)) goto cleanup;

@@ -39,10 +39,6 @@ static __inline NTSTATUS A830ResolveGpuAddressWalk(A830_ADAPTER *a,ULONGLONG roo
     if(NT_SUCCESS(status))*physical=(entry&0xFFFFFFFF000ULL)+(address&4095);
     return status;
 }
-static __inline NTSTATUS A830ResolveGpuAddress(A830_ADAPTER *a,ULONGLONG root,ULONGLONG address,PULONGLONG physical) {
-    A830_GPUVA_WALK walk={0};return A830ResolveGpuAddressWalk(a,root,address,physical,&walk);
-}
-
 /* WDDM level 0 is the leaf; SMMU stage-1 uses 4K, 512-entry tables. */
 static __inline BOOLEAN A830GpuPte(const DXGK_PTE *p,ULONG level,ULONGLONG physical,PULONGLONG out) {
     if(level>2 || p->Zero || p->LargePage || p->PhysicalAdapterIndex ||

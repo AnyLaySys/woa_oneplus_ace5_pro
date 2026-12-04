@@ -29,7 +29,7 @@
 #define VK_FUNCTIONS(X) \
  X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) \
  X(GetPhysicalDeviceFeatures2) X(GetPhysicalDeviceMemoryProperties) X(GetPhysicalDeviceQueueFamilyProperties) \
- X(GetPhysicalDeviceFormatProperties) X(CreateDevice) X(GetDeviceProcAddr) \
+ X(GetPhysicalDeviceFormatProperties) X(GetPhysicalDeviceImageFormatProperties) X(CreateDevice) X(GetDeviceProcAddr) \
  X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) \
  X(CreateCommandPool) X(DestroyCommandPool) X(ResetCommandPool) X(AllocateCommandBuffers) \
  X(BeginCommandBuffer) X(EndCommandBuffer) X(CreateFence) X(DestroyFence) X(ResetFences) X(WaitForFences) X(GetFenceStatus) \
@@ -88,7 +88,7 @@ struct Resource {
  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
  VkFormat vkformat = VK_FORMAT_UNDEFINED;
  UINT width = 0, height = 1, depth = 1, levels = 1, layers = 1;
- UINT bind = 0, dimension = 0, pitch = 0;
+ UINT bind = 0, dimension = 0, pitch = 0, cpu_access = 0;
  D3DKMT_HANDLE allocation = 0, kmresource = 0;
  HANDLE runtime = nullptr;
  uint64_t generation = 1;
@@ -434,7 +434,7 @@ bool shader_create(Device *, Shader *, const UINT *, const D3D11_1DDIARG_STAGE_I
 void shader_release(Device *,Shader *);
 bool initialize(Device *);
 void destroy(Device *);
-void capture_present_image(Device *,Resource *);
+bool capture_present_image(Device *,Resource *);
 HRESULT WINAPI open_present_image(void *,void *,A830_IMAGE *);
 HRESULT WINAPI query_present_image(void *,A830_IMAGE *);
 void WINAPI close_present_image(void *,A830_IMAGE *);

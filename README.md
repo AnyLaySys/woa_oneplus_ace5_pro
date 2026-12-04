@@ -179,6 +179,10 @@ GPU INF 同时注册 Iris H.264 硬件编码器，并在用户登录时自动设
 
 OpenGL 使用 Zink 与 Turnip，复用 Vulkan 的 GPU 呈现路径。ARM64/x64 OpenGL 后端随 GPU 驱动安装到 DriverStore，无需向应用目录复制 DLL。
 
+Turnip 的 Windows Vulkan swapchain 直接导入 DXGI 后缓冲区的线性共享内存，应用渲染后直接呈现，不再复制整帧。swapchain 固定为三张图像，仅获取当前原生后缓冲区；再次获取已持有的当前图像时遵守超时，呈现或释放后唤醒等待者。获取信号量和 fence 覆盖原生上下文的可用性等待及一个无像素操作的 GPU 完成标记。命令参数复制、应用主动请求的资源传输和 Windows 桌面合成仍按各自语义执行。
+
+Windows 交付构建排除内部日志输出、GPU 跟踪、命令流导出、RMV、Gallium 调试包装器、HUD 和着色器文件导出；应用错误回调与主动请求的着色器内存表示保留。构建不生成 PDB/MAP，固件使用的固定地址内存区及必要同步保留。
+
 D3D12 使用 VKD3D-Proton 与 Turnip，构建时直接合并到 `out/drv/qcom-gpu`。重装 Windows 后，通过 DISM 或 PnPUtil 安装 GPU 驱动，再运行 `build.cmd install-fw` 将配套运行库复制到目标 Windows；无需单独的安装脚本。该命令备份并替换 Windows 的 D3D12 入口，保留原文件权限。
 
 ## 许可
