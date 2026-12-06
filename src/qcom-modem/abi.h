@@ -21,6 +21,7 @@ typedef int64_t dm_i64;
 
 #define QCOM_MODEM_MAX_QRTR_PKT         16384u
 #define QCOM_MODEM_MAX_QRTR_SERVERS     64u
+#define QCOM_MODEM_PORT_GNSS            0x402Cu
 #define QCOM_MODEM_MAX_RMTFS_IO         65536u
 
 #define QCOM_MODEM_SNAPSHOT_IOCTL       0x80022004u

@@ -189,7 +189,7 @@ static VOID QchLoadPoll(PSIA_LINK L,ULONGLONG Now)
         ULONG I=C->Phase-70;
         if(I && (!C->ReplyReady || C->ReplyOp!=P[I-1][0] || C->ReplyProp!=P[I-1][1] ||
            (I==3 && C->ReplyValue))){
-            C->BypassError=(C->Phase<<16)|38;C->BypassResult=C->ReplyResult?C->ReplyResult:C->ReplyValue;C->Fault=38;QchOff(L);return;
+            C->Fault=38;QchOff(L);return;
         }
         if(I==ARRAYSIZE(P)){if(QchRequest(L,0x33,39,1))C->Phase=48;return;}
         if(QchRequest(L,P[I][0],P[I][1],P[I][2]))C->Phase++;
@@ -211,6 +211,6 @@ static VOID QchLoadPoll(PSIA_LINK L,ULONGLONG Now)
             if(QchRequest(L,0x33,39,1))C->Phase=62;
             return;
         }
-        if(Now-C->Last>=30){static const ULONG P[][2]={{0x32,5},{0x30,24},{0x30,34},{0x32,20},{0x32,0},{0x32,1},{0x32,39},{0x32,24},{0x32,22},{0x32,9},{0x32,62},{0x30,8},{0x30,10},{0x30,11}};ULONG Q=C->LoadQuery%ARRAYSIZE(P);if(QchRequest(L,P[Q][0],P[Q][1],0)){C->LoadQuery++;C->Phase=61;}}
+        if(Now-C->Last>=30){static const ULONG P[][2]={{0x32,5},{0x30,24},{0x30,34},{0x32,0},{0x32,1},{0x32,39},{0x32,24},{0x32,22},{0x32,9},{0x30,8},{0x30,10},{0x30,11}};ULONG Q=C->LoadQuery%ARRAYSIZE(P);if(QchRequest(L,P[Q][0],P[Q][1],0)){C->LoadQuery++;C->Phase=61;}}
     }
 }

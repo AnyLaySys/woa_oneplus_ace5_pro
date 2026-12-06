@@ -1,16 +1,22 @@
 #pragma once
 #include "charge-api.h"
+#include "vooc.h"
 #define QCH_UFCS_CAP_COUNT 7u
 enum {QchBypassExit=6,QchBypassReady,QchBypassSupply};
-enum {ChargeNone,ChargeStop,ChargeAcquire,ChargeRelease,ChargeStart,ChargeNormal,ChargeKey,ChargeBypass};
+enum {ChargeNone,ChargeStop,ChargeAcquire,ChargeRelease,ChargeStart,ChargeNormal,ChargeKey,ChargeBypass,ChargeVooc};
 
 typedef struct {
-    ULONG Attempts,Hold,Active,Normal;
+    ULONG Attempts,Hold,Active,Normal,VoocTried;
     ULONGLONG StableAt,OfflineAt,RetryAt,AcquireAt,PollAt;
 } QCH_POLICY;
 typedef struct {ULONGLONG Pdo[QCH_UFCS_CAP_COUNT];ULONG Count;} QCH_UFCS_CAPS;
 typedef struct _QCH_LINK {
     QCH_POLICY Policy;
+    QCH_VOOC Vooc;
+    PVOID Device;
+    ULONG VoocReady;
+    ULONG UsbTemperature,UsbTemperatureValid;
+    ULONGLONG UsbTemperatureAt;
     ULONG Command;
     BOOLEAN Closing;
     BOOLEAN Waiting;
@@ -26,14 +32,15 @@ typedef struct _QCH_LINK {
     ULONGLONG OnlineAt,VoltageAt,GuardAt,Deadline;
     ULONGLONG Last,SampleTimeMs,ExitAt;
     QCH_UFCS_CAPS Caps;
-    ULONG AdapterType,SourceLo;
+    ULONG AdapterType;
+    ULONGLONG AdapterAt;
     ULONG BypassMa;
     ULONGLONG BypassSampleTime;
-    ULONG Normal,UsbLimitUa,BypassState,BypassError,BypassResult,CableOrientation;
-    ULONGLONG InputAt,BypassDeadline,CableAt;
+    ULONG Normal,UsbLimitUa,BypassState;
+    ULONGLONG InputAt,BypassDeadline;
     ULONG OffCheck,PdoRequests,VoocEnable;
     ULONG AuthVerified,AuthResult,AuthReplyValid;
-    ULONG CpError,CpPrepared,CpActive,CpTouched,CpOffVerified;
+    ULONG CpPrepared,CpActive,CpTouched,CpOffVerified;
     ULONG CellValid,Cell1Mv,Cell2Mv,BatteryStatus,GaugeCvMv,GaugeCcMa;
     ULONG LoadStopReason;
     ULONG LoadFvUv,LoadFvLimitMv,LoadReqMv,LoadReqMa,LoadMos,LoadReturn,LoadQuery,LoadBuckOff;
@@ -43,7 +50,7 @@ typedef struct _QCH_LINK {
     ULONG NotifyFlags,CapResponse,Fault,OffRetries,Soc;
     BOOLEAN NotifyAcked,UfcsStarted;
     ULONG PortOnline,PortVoltage,PortRole,PortMoisture,PeerRunning;
-    ULONGLONG PortAt,InfoAt;
+    ULONGLONG PortAt;
 } QCH_LINK;
 static __inline BOOLEAN QchBatteryFresh(const QCH_LINK *C,ULONGLONG Now)
 {

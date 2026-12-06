@@ -39,7 +39,7 @@ struct A830_CLIENT {
     IRIS *Decoder;
     ULONG DecodeReferences[GPU_MAX_BUFFERS];
     A830_DECODE_REFERENCE DecodeSources[20];
-    A830_ALLOCATION *DecodeShared[4];
+    A830_ALLOCATION *DecodeShared[6];
 };
 typedef struct {
     PDEVICE_OBJECT Device;
@@ -79,7 +79,7 @@ static VOID CollectSparse(A830_BRIDGE *g,A830_CLIENT *c);
 static VOID CleanupSparse(A830_BRIDGE *g,A830_CLIENT *c);
 static NTSTATUS ResetSparse(A830_BRIDGE *g,A830_CLIENT *c);
 static VOID CollectSharedPending(VOID);
-/* All queue and address-index changes are protected by Bridge.Lock. */
+
 static VOID QueueClientDeferred(A830_BRIDGE *g,A830_CLIENT *c) {
     if(!c->DeferredQueued){InsertTailList(&g->DeferredClients,&c->DeferredEntry);c->DeferredQueued=TRUE;}
 }
@@ -133,7 +133,7 @@ NTSTATUS A830SharedCreate(A830_ALLOCATION *allocation) {
         if(!NT_SUCCESS(status) && allocation->Resource.Format!=A830_FORMAT_NV12)status=GpuAllocate(&allocation->Buffer,size);
         if(!NT_SUCCESS(status))goto done;
         size=allocation->Buffer.Size;
-        /* The address-ordered list exposes each free interval once. */
+
         ULONGLONG address=A830_SHARED_BASE;PLIST_ENTRY position=Bridge.Shared.Flink;
         for(;position!=&Bridge.Shared;position=position->Flink) {
             GPU_BO *bo=&CONTAINING_RECORD(position,A830_ALLOCATION,Entry)->Buffer;
@@ -196,7 +196,7 @@ static VOID CollectSharedPending(VOID) {
             allocations[count]=allocation;buffers[count]=&allocation->Buffer;count++;
         }
         if(!count)continue;
-        /* Recycle physical pages only after one TLB sync for the whole group. */
+
         if(Bridge.Hardware && Bridge.Hardware->Online)GpuUnmapBatch(Bridge.Hardware,0,buffers,count);
         for(ULONG i=0;i<count;i++) {
             if(!A830ScanoutFree(Bridge.Adapter,buffers[i]))GpuFree(buffers[i]);
@@ -252,7 +252,7 @@ static VOID ReleaseClientBuffers(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN deferredO
     RTL_BITMAP selected;
     RtlInitializeBitMap(&selected,deferredOnly?c->Deferred.Buffers:c->BufferBits,GPU_MAX_BUFFERS);
     for(ULONG at=0;at<GPU_MAX_BUFFERS;) {
-        /* Bounded scratch space keeps the kernel stack small. One TLB sync per group. */
+
         GPU_BO *buffers[64];ULONGLONG addresses[64];ULONG slots[64],count=0;
         while(at<GPU_MAX_BUFFERS && count<RTL_NUMBER_OF(buffers)) {
             ULONG i=RtlFindSetBits(&selected,1,at);
@@ -416,7 +416,7 @@ NTSTATUS A830Prepare(PEPROCESS process,ULONGLONG lease,const GPU_SUBMIT *entries
     *out=p;return STATUS_SUCCESS;
 }
 NTSTATUS A830Issue(A830_PREPARED *p,PULONGLONG fence) {
-    /* PendingRefs pins every BO and VA from validation until retirement. */
+
     NTSTATUS status=GpuSubmitPreparedBatch(Bridge.Hardware,p->Commands,p->Count,0,p->Client->Lease);
     if(NT_SUCCESS(status))*fence=Bridge.Hardware->Submitted;
     return status;
@@ -638,8 +638,11 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
             if(!NT_SUCCESS(status)){NTSTATUS closed=CloseDecoder(c);if(!NT_SUCCESS(closed))status=closed;}
             KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
         }
-    } else if(c->Decoder && code==GPU_IOCTL_DECODE_SURFACE && data && inLength==sizeof(GPU_DECODE_SURFACE) && !outLength) {
-        GPU_DECODE_SURFACE surface=*(GPU_DECODE_SURFACE *)data;
+    } else if(c->Decoder && data &&
+              ((code==GPU_IOCTL_DECODE_SURFACE && inLength==sizeof(GPU_DECODE_SURFACE) && !outLength) ||
+               (code==GPU_IOCTL_DECODE_FRAME && inLength>sizeof(GPU_DECODE_FRAME) && outLength==sizeof(GPU_DECODE_OUTPUT) &&
+                !((GPU_DECODE_FRAME *)data)->Input.Reserved && ((GPU_DECODE_FRAME *)data)->Input.Bytes==inLength-sizeof(GPU_DECODE_FRAME)))) {
+        GPU_DECODE_SURFACE surface=*(GPU_DECODE_SURFACE *)data;GPU_BO *source=NULL;
         status=STATUS_INVALID_ADDRESS;
         for(ULONG at=0;at<GPU_MAX_BUFFERS;) {
             ULONG i=RtlFindSetBits(&c->ImportSlots,1,at);if(i==MAXULONG || i<at)break;at=i+1;
@@ -652,8 +655,7 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
             if(!c->DecodeShared[ref]){c->DecodeShared[ref]=shared;SharedRetain(shared);}
             status=GpuWait(Bridge.Hardware,Bridge.Hardware->Submitted,10000000);
             if(!NT_SUCCESS(status))goto surfaceDone;
-            KeReleaseMutex(&Bridge.Lock,FALSE);status=IrisDecodeSurface(c->Decoder,&shared->Buffer,&surface);
-            KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);goto surfaceDone;
+            source=&shared->Buffer;goto surfaceDone;
         }
         for(PLIST_ENTRY e=Bridge.Clients.Flink;e!=&Bridge.Clients;e=e->Flink) {
             A830_CLIENT *owner=CONTAINING_RECORD(e,A830_CLIENT,Entry);
@@ -668,13 +670,21 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
                      !(c->DecodeSources[ref].Owner==owner && c->DecodeSources[ref].Slot==slot))ref++;
                 if(ref==RTL_NUMBER_OF(c->DecodeSources)){status=STATUS_INSUFFICIENT_RESOURCES;goto surfaceDone;}
                 if(!c->DecodeSources[ref].Owner){c->DecodeSources[ref].Owner=owner;c->DecodeSources[ref].Slot=slot;owner->DecodeReferences[slot]++;}
-                KeReleaseMutex(&Bridge.Lock,FALSE);
-                status=IrisDecodeSurface(c->Decoder,bo,&surface);
-                KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
-                goto surfaceDone;
+                source=bo;goto surfaceDone;
             }
         }
-surfaceDone:;
+surfaceDone:
+        if(source) {
+            KeReleaseMutex(&Bridge.Lock,FALSE);
+            status=IrisDecodeSurface(c->Decoder,source,&surface);
+            if(code==GPU_IOCTL_DECODE_FRAME && NT_SUCCESS(status)) {
+                GPU_DECODE_FRAME *frame=data;
+                status=IrisDecodeInput(c->Decoder,(PUCHAR)(frame+1),frame->Input.Bytes,frame->Input.Time);
+                if(NT_SUCCESS(status))status=IrisDecodeComplete(c->Decoder,data);
+                if(NT_SUCCESS(status))request->IoStatus.Information=sizeof(GPU_DECODE_OUTPUT);
+            }
+            KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+        }
     } else if(c->Decoder) {
         KeReleaseMutex(&Bridge.Lock,FALSE);
         if(code==GPU_IOCTL_VIDEO_CLOSE && !inLength && !outLength)status=CloseDecoder(c);
@@ -686,8 +696,6 @@ surfaceDone:;
             GPU_DECODE_OUTPUT *output=MmGetSystemAddressForMdlSafe(request->MdlAddress,NormalPagePriority|MdlMappingNoExecute);
             if(output){ULONG bytes=0;status=IrisDecodeOutput(c->Decoder,output,outLength,&bytes);if(NT_SUCCESS(status))request->IoStatus.Information=bytes;}
             else status=STATUS_INSUFFICIENT_RESOURCES;
-        } else if(code==GPU_IOCTL_DECODE_COMPLETE && !inLength && data && outLength==sizeof(GPU_DECODE_OUTPUT)) {
-            status=IrisDecodeComplete(c->Decoder,data);if(NT_SUCCESS(status))request->IoStatus.Information=sizeof(GPU_DECODE_OUTPUT);
         } else if(code==GPU_IOCTL_DECODE_DEQUEUE && !inLength && data && outLength==sizeof(GPU_DECODE_COMPLETION)) {
             status=IrisDecodeDequeue(c->Decoder,data);if(NT_SUCCESS(status))request->IoStatus.Information=sizeof(GPU_DECODE_COMPLETION);
         } else if(code==GPU_IOCTL_DECODE_DRAIN && !inLength && !outLength)status=IrisDecodeDrain(c->Decoder);
@@ -818,7 +826,7 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
                 status=STATUS_DEVICE_NOT_READY;
             else {
                 status=code==GPU_IOCTL_VIDEO_OPEN || code==GPU_IOCTL_VIDEO_CLOSE || code==GPU_IOCTL_VIDEO_ENCODE ||
-                    code==GPU_IOCTL_DECODE_OPEN || code==GPU_IOCTL_DECODE_INPUT || code==GPU_IOCTL_DECODE_OUTPUT || code==GPU_IOCTL_DECODE_DRAIN || code==GPU_IOCTL_DECODE_SURFACE || code==GPU_IOCTL_DECODE_COMPLETE || code==GPU_IOCTL_DECODE_DEQUEUE?
+                    code==GPU_IOCTL_DECODE_FRAME || code==GPU_IOCTL_DECODE_OPEN || code==GPU_IOCTL_DECODE_INPUT || code==GPU_IOCTL_DECODE_OUTPUT || code==GPU_IOCTL_DECODE_DRAIN || code==GPU_IOCTL_DECODE_SURFACE || code==GPU_IOCTL_DECODE_DEQUEUE?
                     VideoIo(c,request,code,stack->Parameters.DeviceIoControl.InputBufferLength,stack->Parameters.DeviceIoControl.OutputBufferLength):
                     Io(&Bridge,c,request,code,stack->Parameters.DeviceIoControl.InputBufferLength,stack->Parameters.DeviceIoControl.OutputBufferLength);
             }

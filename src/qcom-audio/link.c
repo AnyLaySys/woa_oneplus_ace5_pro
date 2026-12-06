@@ -383,6 +383,7 @@ SiaLinkPoll (
     if (Link == NULL || Link->Desc == NULL) {
         return;
     }
+    QchVoocIrq(Dev);
     if (Link->RxFifo == NULL) {
         Link->RxFifo = SiaSmemFind (Link, GLINK_RX_ITEM, &Link->RxLength);
         if (Link->RxFifo == NULL || Link->RxLength < 32) {
@@ -627,7 +628,7 @@ SiaLinkStart (
     if (Link == NULL) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    Dev->Link = Link;RpcStart(Dev);
+    Dev->Link = Link;Link->Charge.Device=Dev;Link->Charge.VoocReady=Dev->VoocInterrupt!=NULL;RpcStart(Dev);
     Physical.QuadPart = SMEM_PHYS;
     Link->Smem = (PUCHAR)MmMapIoSpaceEx (Physical, SMEM_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     Physical.QuadPart = TCSR_MUTEX_PHYS;
@@ -713,7 +714,7 @@ SiaLinkStop (
     )
 {
     PSIA_LINK Link = Dev->Link;
-    if(Link){Link->Charge.Closing=TRUE;Link->Charge.Command=ChargeNone;QchScRelease(Link);}
+    if(Link){Link->Charge.Closing=TRUE;Link->Charge.Command=ChargeNone;QchVoocStop(Link);QchScRelease(Link);}
 
     if (Link == NULL) {
         return;

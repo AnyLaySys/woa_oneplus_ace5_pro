@@ -120,7 +120,6 @@ HRESULT blit(Device *d,View *target,const std::array<View *,2> &inputs,Shader *p
  }
  d->constants_offset=offset+128;
  memcpy((char *)d->blit_constants.storage.map+offset,values,size);if(!sync_memory(d,d->blit_constants.storage,false,offset,size))return d->failure;
- /* Reserve a distinct pipeline identity for the internal no-cull blit state. */
  Raster raster{};raster.id=UINT64_MAX;raster.desc.FillMode=D3D10_DDI_FILL_SOLID;raster.desc.CullMode=D3D10_DDI_CULL_NONE;raster.desc.DepthClipEnable=TRUE;
  auto shaders=d->shaders;
  Resource *cb[2]={d->cb[0][0],d->cb[1][0]};UINT cb_first[2]={d->cb_first[0][0],d->cb_first[1][0]},cb_count[2]={d->cb_count[0][0],d->cb_count[1][0]};

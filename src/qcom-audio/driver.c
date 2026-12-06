@@ -1,6 +1,7 @@
 #include <ntifs.h>
 #include "sia9177.h"
 #include "usb-phy.inc"
+#include "vooc-irq.inc"
 static const ULONG PinFirst[]={2,72,101,121,164};
 static const ULONG PinSizes[]={0x1000,0x2000,0x1000,0x4000,0x1000};
 PUCHAR SiaPin(PSIA_DEVICE Dev,ULONG pin){for(ULONG i=0;i<RTL_NUMBER_OF(PinFirst);i++)if(pin>=PinFirst[i]&&pin<PinFirst[i]+PinSizes[i]/0x1000)return Dev->Pins[i]+(pin-PinFirst[i])*0x1000;return NULL;}
@@ -48,10 +49,14 @@ SiaWorker (PVOID Context)
 {
     PSIA_DEVICE Dev = Context;
     BOOLEAN LinkReady = FALSE, TimerHeld = FALSE;
+    BOOLEAN VoocPriority=FALSE;KPRIORITY Priority=0;
     NTSTATUS Status;
     LARGE_INTEGER Wait;
     PEX_TIMER RpcTimer = ExAllocateTimer(SiaRpcPollTimer, &Dev->WorkEvent, EX_TIMER_HIGH_RESOLUTION);
     for (;;) {
+        BOOLEAN Vooc=Dev->Link && Dev->Link->Charge.Running && Dev->Link->Charge.Normal==2;
+        if(Vooc && !VoocPriority){Priority=KeSetPriorityThread(KeGetCurrentThread(),LOW_REALTIME_PRIORITY+1);VoocPriority=TRUE;}
+        if(!Vooc && VoocPriority){KeSetPriorityThread(KeGetCurrentThread(),Priority);VoocPriority=FALSE;}
         BOOLEAN RpcFast = Dev->Link && QcomRpcFast();
         BOOLEAN Fast=Dev->Link && (QCH_FAST_POLL(&Dev->Link->Charge) || RpcFast);
         if(Fast && !TimerHeld){ExSetTimerResolution(10000,TRUE);TimerHeld=TRUE;}
@@ -85,6 +90,7 @@ SiaWorker (PVOID Context)
         if(!TimerHeld)ExSetTimerResolution (0, FALSE);
     }
     if (RpcTimer) ExDeleteTimer(RpcTimer, TRUE, TRUE, NULL);
+    if(VoocPriority)KeSetPriorityThread(KeGetCurrentThread(),Priority);
     if(TimerHeld)ExSetTimerResolution(0,FALSE);
     SiaLinkStop (Dev);
     for (ULONG Index = 0; Index < 2; Index++) {
@@ -95,7 +101,7 @@ SiaWorker (PVOID Context)
 }
 
 NTSTATUS
-SiaHardwareStart (PSIA_DEVICE Dev,PDEVICE_OBJECT Device,PCM_PARTIAL_RESOURCE_DESCRIPTOR Resource)
+SiaHardwareStart (PSIA_DEVICE Dev,PDEVICE_OBJECT Device,PCM_PARTIAL_RESOURCE_DESCRIPTOR Resource,PCM_PARTIAL_RESOURCE_DESCRIPTOR Irq)
 {
     PHYSICAL_ADDRESS Physical;
     OBJECT_ATTRIBUTES Attributes;
@@ -122,8 +128,10 @@ SiaHardwareStart (PSIA_DEVICE Dev,PDEVICE_OBJECT Device,PCM_PARTIAL_RESOURCE_DES
         if(!Dev->Pins[i])return STATUS_INSUFFICIENT_RESOURCES;
     }
     if (!Dev->Se || !Dev->Gcc) return STATUS_INSUFFICIENT_RESOURCES;
+    NTSTATUS Status=SiaVoocStart(Dev,Irq);
+    if(!NT_SUCCESS(Status))return Status;
     InitializeObjectAttributes (&Attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
-    NTSTATUS Status = PsCreateSystemThread (&Dev->Thread, THREAD_ALL_ACCESS, &Attributes, NULL, NULL, SiaWorker, Dev);
+    Status = PsCreateSystemThread (&Dev->Thread, THREAD_ALL_ACCESS, &Attributes, NULL, NULL, SiaWorker, Dev);
     if (NT_SUCCESS(Status)) SiaVoiceBind(Dev);
     return Status;
 }
@@ -179,6 +187,7 @@ SiaHardwareStop (PSIA_DEVICE Dev)
         Dev->Thread = NULL;
     }
     UsbClockStop(Dev);
+    SiaVoocStop(Dev);
     if (Dev->Se) MmUnmapIoSpace (Dev->Se, Dev->SeSize);
     if (Dev->Gcc) MmUnmapIoSpace (Dev->Gcc, SIA_GCC_SIZE);
     for(ULONG i=0;i<RTL_NUMBER_OF(PinSizes);i++)if(Dev->Pins[i]){MmUnmapIoSpace(Dev->Pins[i],PinSizes[i]);Dev->Pins[i]=NULL;}

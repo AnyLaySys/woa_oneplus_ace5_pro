@@ -29,7 +29,8 @@ struct IRIS {
     IRIS_MEMORY Memory[2];
     GPU_BO Internal[6];
     IRIS_OUTPUT Output[20];
-    GPU_BO DecodeInput;
+    GPU_BO DecodeInput[2];
+    ULONG InputSlot,PendingInputs;
     GPU_BO Dpb[20];
     ULONGLONG InputAddress;
     ULONG Width,Height,Bitrate,MaxBitrate,Session,Started,Picture;
@@ -67,7 +68,7 @@ static NTSTATUS Branch(IRIS *v,ULONG index) {
     return GpuPoll(v->Clocks,offset,0x80000000,0,2000);
 }
 static NTSTATUS Power(IRIS *v) {
-    /* Also clean up a partially acquired pair if the second vote fails. */
+
     v->VoteMask=3;
     NTSTATUS status=GpuMultimediaPower(v->Gpu,GPU_MULTIMEDIA_VIDEO,TRUE);
     if(!NT_SUCCESS(status))return status;
@@ -174,7 +175,8 @@ static NTSTATUS WriteCommand(IRIS *v,IRIS_HEADER *header) {
     ULONG available=(read+IRIS_QUEUE_WORDS-write-1)%IRIS_QUEUE_WORDS;
     if(words>available)return STATUS_DEVICE_BUSY;
     PULONG buffer=(PULONG)(v->Queues.Cpu+sizeof(IRIS_QUEUES));q->TxRequest=0;
-    for(ULONG i=0;i<words;i++)buffer[(write+i)%IRIS_QUEUE_WORDS]=((PULONG)header)[i];
+    ULONG first=min(words,IRIS_QUEUE_WORDS-write);RtlCopyMemory(buffer+write,header,first*4);
+    if(words>first)RtlCopyMemory(buffer,(PULONG)header+first,(words-first)*4);
     KeMemoryBarrier();q->Write=(write+words)%IRIS_QUEUE_WORDS;KeMemoryBarrier();GpuWrite(v->Registers,0xa0150,1);
     return STATUS_SUCCESS;
 }
@@ -196,12 +198,12 @@ static NTSTATUS Response(IRIS *v,ULONG id) {
     IRIS *core=v->Core;
     IRIS_QUEUE *q=&((IRIS_QUEUES *)core->Queues.Cpu)->Queue[1];
     PULONG buffer=(PULONG)(core->Queues.Cpu+sizeof(IRIS_QUEUES)+IRIS_QUEUE_BYTES);
-    ULONGLONG deadline=KeQueryInterruptTime()+10000000;
+    ULONGLONG wait=id==IRIS_WAIT_OUTPUT?100000000:10000000,deadline=KeQueryInterruptTime()+wait;
     while(KeQueryInterruptTime()<deadline) {
         if(!NT_SUCCESS(core->Error))return core->Error;
         if(!NT_SUCCESS(v->Error))return v->Error;
-        if(id==IRIS_WAIT_INPUT && v->InputDone)return STATUS_SUCCESS;
-        if((!id && v->InputDone) || id==IRIS_WAIT_OUTPUT)
+        if(id==IRIS_WAIT_INPUT && !(v->PendingInputs&(1u<<v->InputSlot)))return STATUS_SUCCESS;
+        if(v->InputDone && (!id || id==IRIS_WAIT_OUTPUT))
             for(ULONG i=0;i<v->OutputCount;i++)if(v->Output[i].Ready)return STATUS_SUCCESS;
         if(id==IRIS_WAIT_OUTPUT && v->DecodeDrained)return STATUS_NO_MORE_ENTRIES;
         if(GpuRead(core->Registers,0xb000c)&8){core->Error=STATUS_DEVICE_HARDWARE_ERROR;return core->Error;}
@@ -210,7 +212,8 @@ static NTSTATUS Response(IRIS *v,ULONG id) {
         if(read!=write) {
             ULONG packet[1024],bytes=buffer[read],available=(write+IRIS_QUEUE_WORDS-read)%IRIS_QUEUE_WORDS;
             if((bytes&3) || bytes<sizeof(IRIS_HEADER) || bytes>sizeof(packet) || bytes/4>available)return STATUS_DEVICE_DATA_ERROR;
-            for(ULONG i=0;i<bytes/4;i++)packet[i]=buffer[(read+i)%IRIS_QUEUE_WORDS];
+            ULONG first=min(bytes/4,IRIS_QUEUE_WORDS-read);RtlCopyMemory(packet,buffer+read,first*4);
+            if(bytes/4>first)RtlCopyMemory(packet+first,buffer,bytes-first*4);
             KeMemoryBarrier();q->Read=(read+bytes/4)%IRIS_QUEUE_WORDS;q->RxRequest=1;KeMemoryBarrier();
             GpuWrite(core->Registers,0xa001c,1);
             IRIS_HEADER *header=(IRIS_HEADER *)packet;ULONG offset=sizeof(*header),outputs=0;BOOLEAN matched=FALSE;
@@ -244,7 +247,11 @@ static NTSTATUS Response(IRIS *v,ULONG id) {
                 if(session && p->Type==0x01000009 && !(p->Flags&4)) {
                     if(p->Size<sizeof(*p)+sizeof(IRIS_BUFFER))return STATUS_DEVICE_DATA_ERROR;
                     IRIS_BUFFER *b=(IRIS_BUFFER *)(p+1);
-                    if(b->Type==(session->Codec?1u:2u) && b->Address==session->InputAddress)session->InputDone=TRUE;
+                    if(b->Type==(session->Codec?1u:2u)) {
+                        if(b->Address==session->InputAddress)session->InputDone=TRUE;
+                        if(session->Codec && b->Index<RTL_NUMBER_OF(session->DecodeInput) &&
+                           b->Address==session->DecodeInput[b->Index].Address)session->PendingInputs&=~(1u<<b->Index);
+                    }
                     if(b->Type==(session->Codec?2u:1u)) {
                         if(b->Index>=session->OutputCount)return STATUS_DEVICE_DATA_ERROR;
                         IRIS_OUTPUT *o=session->Output+b->Index;
@@ -259,7 +266,7 @@ static NTSTATUS Response(IRIS *v,ULONG id) {
             if(offset!=bytes)return STATUS_DEVICE_DATA_ERROR;
             if(session)for(ULONG i=0;i<session->OutputCount;i++)if(outputs&(1u<<i)) {
                 IRIS_OUTPUT *o=session->Output+i;o->Picture=session->Picture;
-                if(session->QueuedSurfaces && !o->Size && !session->DecodeDrained) {
+                if((session->QueuedSurfaces || session->Codec==5) && !o->Size && !session->DecodeDrained) {
                     o->Ready=FALSE;NTSTATUS status=Buffer(session,2,i,&o->Buffer,2,0,0);
                     if(!NT_SUCCESS(status))session->Error=status;
                 }
@@ -270,8 +277,8 @@ static NTSTATUS Response(IRIS *v,ULONG id) {
                 ULONG reason=0x0100000c;
                 if(NT_SUCCESS(status))status=Send(session,0x01000008,3,1,session->Session,1,&reason,4,NULL);
                 if(!NT_SUCCESS(status))session->Error=status;
-                /* Host allocation time is not part of the resumed firmware wait. */
-                deadline=KeQueryInterruptTime()+10000000;
+
+                deadline=KeQueryInterruptTime()+wait;
             }
             if(matched)return session?session->Error:core->Error;
             continue;
@@ -343,8 +350,7 @@ NTSTATUS IrisStart(IRIS *v,const GPU_VIDEO_CONFIG *config) {
     for(ULONG i=0;i<RTL_NUMBER_OF(inputValues);i++)Packet(v,header,inputValues[i][0],0,inputValues[i][1],2,inputValues[i]+2,4);
     ULONG lines[]={stride<<16|scanline,stride<<16|(scanline/2)},crop[]={0,0};
     Packet(v,header,0x03000104,0,13,2,lines,sizeof(lines));Packet(v,header,0x03000105,0,13,2,crop,sizeof(crop));
-    /* Initialise RAW-port rate controls before starting that port. Firmware
-       must not start with its default bitrate/peak and GOP values. */
+
     ULONG gop=config->Gop?config->Gop:rate*2;
     Packet(v,header,0x0300013b,0,1,2,&bitrate,4);
     Packet(v,header,0x0300017c,0,1,2,&bitrate,4);
@@ -361,16 +367,12 @@ NTSTATUS IrisStart(IRIS *v,const GPU_VIDEO_CONFIG *config) {
         {0x03000147,1,0},{0x03000148,9,2},{0x03000149,9,4}
     };
     for(ULONG i=0;i<RTL_NUMBER_OF(values);i++)Packet(v,header,values[i][0],0,values[i][1],1,values[i]+2,4);
-    /* High-bitrate capture must retain fine detail. Without an explicit bound,
-       firmware can raise the slice QP to 51 despite a generous rate budget.
-       Keep low-bitrate clients unrestricted; enable the I/P/B QP cap only when
-       the request provides at least 0.1 bit per pixel per frame. */
+
     if((ULONGLONG)bitrate*10>=(ULONGLONG)width*height*rate) {
-        ULONG maximumQp=0x07202020; /* I/P/B <= 32, all three enable bits set. */
+        ULONG maximumQp=0x07202020;
         Packet(v,header,0x03000130,0,10,1,&maximumQp,sizeof(maximumQp));
     }
-    /* Gen2 bitrate and GOP controls belong to the raw input port, even though
-       they describe the compressed output. The bitstream port ignores them. */
+
     Packet(v,header,0x0300013b,0,1,2,&bitrate,4);
     Packet(v,header,0x0300017c,0,1,2,&bitrate,4);
     Packet(v,header,0x03000146,0,1,2,&gop,4);
@@ -480,9 +482,8 @@ static NTSTATUS DecodeClock(IRIS *v) {
 NTSTATUS IrisDecodeStart(IRIS *v,const GPU_DECODE_CONFIG *config) {
     if(!v || v->Session || !v->Core->FirmwareReady || !NT_SUCCESS(v->Core->Error))return STATUS_INVALID_DEVICE_STATE;
     if(!config)return STATUS_INVALID_PARAMETER;
-    ULONG dimension=config->Codec==3?8192:4096,pixels=config->Codec==3?8192*4320:4096*2160;
-    if(config->Width<64 || config->Height<64 || config->Width>dimension || config->Height>dimension ||
-       config->Width*config->Height>pixels || ((config->Width|config->Height)&1) ||
+    if(config->Width<64 || config->Height<64 || config->Width>8192 || config->Height>8192 ||
+       config->Width*config->Height>8192*4320 || ((config->Width|config->Height)&1) ||
        (config->Codec!=1 && config->Codec!=3 && config->Codec!=5 && config->Codec!=7) ||
        (config->BitDepth!=8 && config->BitDepth!=10) || (config->Codec==1 && config->BitDepth!=8) ||
        (config->Flags&~(GPU_DECODE_ORDER|GPU_DECODE_SURFACES|GPU_DECODE_QUEUED_SURFACES)) ||
@@ -491,9 +492,9 @@ NTSTATUS IrisDecodeStart(IRIS *v,const GPU_DECODE_CONFIG *config) {
     v->Codec=config->Codec;v->BitDepth=config->BitDepth;v->Width=config->Width;v->Height=config->Height;
     v->Surfaces=(config->Flags&GPU_DECODE_SURFACES)!=0;
     v->QueuedSurfaces=(config->Flags&GPU_DECODE_QUEUED_SURFACES)!=0;
-    v->OutputCount=20;v->DpbCount=v->Codec==7?11:20;
+    v->OutputCount=v->Surfaces?(v->QueuedSurfaces?6:v->Codec==1?12:6):20;v->DpbCount=v->Codec==7?11:20;
     if(v->Codec==3) {
-        /* HEVC level 6.2 DPB limits, with four slots for the VPP pipeline. */
+
         ULONG area=v->Width*v->Height;
         v->DpbCount=4+(area<=35651584/4?16:area<=35651584/2?12:area<=35651584*3/4?8:6);
     }
@@ -536,7 +537,10 @@ NTSTATUS IrisDecodeStart(IRIS *v,const GPU_DECODE_CONFIG *config) {
         status=IrisMemoryAllocate(&v->Core->Memory[0],v->Internal+i,sizes[i],FALSE);
         if(NT_SUCCESS(status))status=Buffer(v,types[i],0,v->Internal+i,i==4?0:1,0,0);
     }
-    if(NT_SUCCESS(status))status=IrisMemoryAllocate(&v->Core->Memory[0],&v->DecodeInput,Align(max(v->Width*v->Height*3/2,4*1024*1024u),4096),FALSE);
+    ULONG bytes=Align(max(v->Width*v->Height*3/2,4*1024*1024u),4096);
+    if(NT_SUCCESS(status))status=IrisMemoryAllocate(&v->Core->Memory[0],v->DecodeInput,bytes,FALSE);
+    if(NT_SUCCESS(status) && v->QueuedSurfaces && (v->Codec==1 || v->Codec==7) && v->Width*v->Height>4096u*2160)
+        status=IrisMemoryAllocate(&v->Core->Memory[0],v->DecodeInput+1,4*1024*1024u,FALSE);
     if(NT_SUCCESS(status)){status=Command(v,0x01000005,1);if(NT_SUCCESS(status))v->Started=1;}
     v->Error=status;return status;
 }
@@ -549,7 +553,7 @@ static NTSTATUS DecodeOutputStart(IRIS *v) {
        width-(crop>>16)!=v->Width || height-(crop&65535)!=v->Height ||
        depth!=(v->BitDepth<<16|v->BitDepth) || !v->Settings[3][0] || v->Settings[3][0]>v->DpbCount)return STATUS_NOT_SUPPORTED;
     v->DpbCount=v->Codec==7?11:v->Settings[3][0];
-    v->OutputCount=v->Surfaces?4:min(4u,v->DpbCount);
+    if(!v->Surfaces)v->OutputCount=min(4u,v->DpbCount);
     ULONG session=v->Session,id=0,subscription[13]={1},count=1;
     for(ULONG n=0;n<RTL_NUMBER_OF(DecodeProperties);n++)if(v->SettingsMask&(1u<<n))subscription[count++]=DecodeProperties[n];
     NTSTATUS status=Send(v,0x0100000b,3,11,session,2,subscription,count*4,&id);
@@ -566,7 +570,8 @@ static NTSTATUS DecodeOutputStart(IRIS *v) {
     if(NT_SUCCESS(status))status=Send(v,0x03000104,0,13,session,2,lines,sizeof(lines),NULL);
     ULONG dpbSize=v->BitDepth==10?IrisDecode_size_av1d_ibc_tp10_ubwc(v->Width,v->Height):IrisDecode_size_av1d_ibc_nv12_ubwc(v->Width,v->Height);
     for(ULONG i=0;NT_SUCCESS(status) && i<v->DpbCount;i++) {
-        status=IrisMemoryAllocate(&v->Core->Memory[1],v->Dpb+i,dpbSize,FALSE);
+        status=IrisMemoryAllocate(&v->Core->Memory[1],v->Dpb+i,dpbSize,
+            (v->Codec==1 || v->Codec==7) && v->Width*v->Height>4096u*2160);
     }
     for(ULONG i=0;!v->Surfaces && NT_SUCCESS(status) && i<v->OutputCount;i++)
         status=IrisMemoryAllocate(&v->Core->Memory[1],&v->Output[i].Buffer,Align(v->Stride*v->Scanline*3/2,4096),TRUE);
@@ -579,7 +584,12 @@ static NTSTATUS DecodeOutputStart(IRIS *v) {
 }
 NTSTATUS IrisDecodeInput(IRIS *v,const UCHAR *data,ULONG bytes,ULONGLONG time) {
     if(!v || !v->Codec || !(v->Started&1) || !NT_SUCCESS(v->Error))return STATUS_INVALID_DEVICE_STATE;
-    if(!data || !bytes || bytes>v->DecodeInput.Size)return STATUS_INVALID_BUFFER_SIZE;
+    if(!data || !bytes || bytes>v->DecodeInput[0].Size)return STATUS_INVALID_BUFFER_SIZE;
+    v->InputSlot=v->InputAddress==v->DecodeInput[0].Address && bytes<=v->DecodeInput[1].Size;
+    GPU_BO *input=v->DecodeInput+v->InputSlot;
+    if(v->PendingInputs&(1u<<v->InputSlot)) {
+        NTSTATUS status=Response(v,IRIS_WAIT_INPUT);if(!NT_SUCCESS(status)){v->Error=status;return status;}
+    }
     if(v->DecodeDrained) {
         for(ULONG i=0;i<v->OutputCount;i++)if(v->Output[i].Ready)return STATUS_DEVICE_BUSY;
         ULONG reason=0x01000007,id=0;NTSTATUS status=STATUS_SUCCESS;
@@ -592,10 +602,10 @@ NTSTATUS IrisDecodeInput(IRIS *v,const UCHAR *data,ULONG bytes,ULONGLONG time) {
         if(!NT_SUCCESS(status)){v->Error=status;return status;}
         v->DecodeDrained=FALSE;
     }
-    RtlCopyMemory(v->DecodeInput.Cpu,data,bytes);KeMemoryBarrier();
-    v->InputAddress=v->DecodeInput.Address;v->InputDone=FALSE;
-    NTSTATUS status=Buffer(v,1,0,&v->DecodeInput,1,bytes,time);
-    if(NT_SUCCESS(status))status=Response(v,IRIS_WAIT_INPUT);
+    RtlCopyMemory(input->Cpu,data,bytes);KeMemoryBarrier();
+    v->InputAddress=input->Address;v->InputDone=FALSE;v->PendingInputs|=1u<<v->InputSlot;
+    NTSTATUS status=Buffer(v,1,v->InputSlot,input,1,bytes,time);
+    if(NT_SUCCESS(status) && (!v->Surfaces || (v->QueuedSurfaces && !v->DecodeInput[1].Mdl)))status=Response(v,IRIS_WAIT_INPUT);
     v->Error=status;return status;
 }
 NTSTATUS IrisDecodeOutput(IRIS *v,GPU_DECODE_OUTPUT *output,ULONG capacity,PULONG bytes) {
@@ -642,17 +652,19 @@ NTSTATUS IrisDecodeSurface(IRIS *v,GPU_BO *source,const GPU_DECODE_SURFACE *surf
        (ULONGLONG)pitch*(lines+lines/2)!=surface->Size || ((surface->Size|surface->Offset|surface->ChromaOffset)&4095))return STATUS_INVALID_PARAMETER;
     if((v->Started&2) && (pitch!=v->Stride || lines!=v->Scanline))return STATUS_NOT_SUPPORTED;
     v->Stride=pitch;v->Scanline=lines;
-    ULONGLONG address=source->Address+surface->Offset;ULONG selected=4;
-    for(ULONG i=0;i<4;i++)if(v->Output[i].Source==address && v->Output[i].Buffer.Size==surface->Size){selected=i;break;}
-    if(selected<4 && (v->Output[selected].Ready || v->Output[selected].Queued))return STATUS_DEVICE_BUSY;
-    if(selected==4) {
+    ULONGLONG address=source->Address+surface->Offset;ULONG selected=v->OutputCount;
+    for(ULONG i=0;i<v->OutputCount;i++)if(v->Output[i].Source==address && v->Output[i].Buffer.Size==surface->Size){selected=i;break;}
+    if(selected<v->OutputCount && (v->Output[selected].Ready || v->Output[selected].Queued))return STATUS_DEVICE_BUSY;
+    if(selected==v->OutputCount) {
         ULONGLONG oldest=MAXULONGLONG;
-        for(ULONG i=0;i<4;i++)if(!v->Output[i].Ready && !v->Output[i].Queued) {
+        for(ULONG i=0;i<v->OutputCount;i++)if(!v->Output[i].Ready && !v->Output[i].Queued) {
             if(!v->Output[i].Buffer.Mdl){selected=i;break;}
             if(v->Output[i].Order<oldest){oldest=v->Output[i].Order;selected=i;}
         }
-        if(selected==4)return STATUS_DEVICE_BUSY;
-        NTSTATUS status=IrisMemoryReturn(&v->Core->Memory[1],&v->Output[selected].Buffer);if(!NT_SUCCESS(status))return status;
+        if(selected==v->OutputCount)return STATUS_DEVICE_BUSY;
+        NTSTATUS status=STATUS_SUCCESS;
+        if(v->Output[selected].Buffer.Size!=surface->Size)status=IrisMemoryReturn(&v->Core->Memory[1],&v->Output[selected].Buffer);
+        if(!NT_SUCCESS(status))return status;
         status=IrisMemoryBorrow(&v->Core->Memory[1],&v->Output[selected].Buffer,source,(ULONG)surface->Offset,(ULONG)surface->ChromaOffset,pitch*lines,surface->Size);
         if(!NT_SUCCESS(status)){v->Error=status;return status;}
         v->Output[selected].Source=address;
@@ -663,7 +675,7 @@ NTSTATUS IrisDecodeSurface(IRIS *v,GPU_BO *source,const GPU_DECODE_SURFACE *surf
 }
 NTSTATUS IrisDecodeComplete(IRIS *v,GPU_DECODE_OUTPUT *output) {
     if(!v || !v->Surfaces || v->QueuedSurfaces || !output || !NT_SUCCESS(v->Error))return STATUS_INVALID_DEVICE_STATE;
-    NTSTATUS status=Response(v,IRIS_POLL_OUTPUT);
+    NTSTATUS status=Response(v,IRIS_WAIT_OUTPUT);
     if(status!=STATUS_NO_MORE_ENTRIES && !NT_SUCCESS(status))return status;
     IRIS_OUTPUT *o=&v->Output[v->Selected];if(!o->Ready)return STATUS_NO_MORE_ENTRIES;
     if(!o->Size || o->Offset)return STATUS_DEVICE_DATA_ERROR;
@@ -837,14 +849,13 @@ NTSTATUS IrisDelete(IRIS *v) {
         }
         if(NT_SUCCESS(status))status=Command(v,0x01000004,0);
         if(!NT_SUCCESS(status)) {
-            /* A failed session must not leave DMA running while its owner exits.
-               Shut down the shared firmware; other sessions observe device loss. */
+
             status=CoreShutdown(core);if(!NT_SUCCESS(status))return status;
             core->Error=STATUS_DEVICE_NOT_READY;
         }
     }
     v->Session=0;
-    /* Free mappings only after close or PAS shutdown has stopped session DMA. */
+
     for(ULONG i=0;i<RTL_NUMBER_OF(v->Internal);i++) {
         NTSTATUS status=IrisMemoryFree(&core->Memory[0],v->Internal+i);if(!NT_SUCCESS(status))return status;
     }
@@ -854,7 +865,9 @@ NTSTATUS IrisDelete(IRIS *v) {
     for(ULONG i=0;i<v->DpbCount;i++) {
         NTSTATUS status=IrisMemoryFree(&core->Memory[1],v->Dpb+i);if(!NT_SUCCESS(status))return status;
     }
-    NTSTATUS freed=IrisMemoryFree(&core->Memory[0],&v->DecodeInput);if(!NT_SUCCESS(freed))return freed;
+    for(ULONG i=0;i<RTL_NUMBER_OF(v->DecodeInput);i++) {
+        NTSTATUS status=IrisMemoryFree(&core->Memory[0],v->DecodeInput+i);if(!NT_SUCCESS(status))return status;
+    }
     GpuFree(&v->Arp);
     if(core->Next==v && !v->Next) {
         NTSTATUS status=CoreDelete(core);if(!NT_SUCCESS(status))return status;

@@ -3,26 +3,33 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 
-/* Convert DXVA's picture parameters and slice NALs to the Annex B stream
-   consumed by Iris. References use explicit RPS; CABAC bytes stay intact. */
 class HevcStream {
  struct Invalid {};
  struct Bits {
   std::vector<uint8_t> data;size_t pos=0;
-  uint32_t Read(unsigned n) {
-   if(n>32 || pos>data.size()*8 || n>data.size()*8-pos)throw Invalid{};
-   uint32_t value=0;while(n--){value=(value<<1)|((data[pos/8]>>(7-pos%8))&1);pos++;}return value;
-  }
-  void Skip(size_t n){if(pos>data.size()*8 || n>data.size()*8-pos)throw Invalid{};pos+=n;}
-  uint32_t Ue(){unsigned n=0;while(!Read(1))if(++n>31)throw Invalid{};return ((1u<<n)-1)+Read(n);}
-  void Se(){Ue();}
-  void Put(uint64_t value,unsigned n){if(n>64)throw Invalid{};while(n--){if(!(pos%8))data.push_back(0);data[pos/8]|=((value>>n)&1)<<(7-pos%8);pos++;}}
+  void Put(uint64_t value,unsigned n){if(n>64)throw Invalid{};while(n){unsigned offset=(unsigned)(pos%8),take=std::min(n,8-offset);if(!offset)data.push_back(0);n-=take;data[pos/8]|=((value>>n)&((1u<<take)-1))<<(8-offset-take);pos+=take;}}
   void Ue(uint32_t value){uint64_t v=(uint64_t)value+1;unsigned n=0;for(uint64_t t=v;t>>=1;)n++;Put(0,n);Put(v,n+1);}
   void Se(int32_t value){int64_t v=value;uint64_t code=v<=0?-v*2:v*2-1;if(code>UINT32_MAX)throw Invalid{};Ue((uint32_t)code);}
-  void Align(){Put(1,1);while(pos%8)Put(0,1);}
-  void Copy(const Bits &source,size_t begin,size_t end){if(end<begin || end>source.data.size()*8)throw Invalid{};for(size_t i=begin;i<end;i++)Put((source.data[i/8]>>(7-i%8))&1,1);}
+  void Align(){Put(1,1);Put(0,(8-pos%8)%8);}
+  void Copy(const Bits &source,size_t begin,size_t end){if(end<begin || end>source.data.size()*8)throw Invalid{};while(begin<end){unsigned offset=(unsigned)(begin%8),take=(unsigned)std::min<size_t>(end-begin,8-offset);Put((source.data[begin/8]>>(8-offset-take))&((1u<<take)-1),take);begin+=take;}}
+ };
+ struct Reader : Bits {
+  const uint8_t *source;size_t size,at=0;unsigned zeros=0;
+  Reader(const uint8_t *source,size_t size):source(source),size(size){}
+  void Need(size_t n) {
+   if(pos>size*8 || n>size*8-pos)throw Invalid{};
+   while(data.size()*8<pos+n){
+    if(at==size)throw Invalid{};
+    uint8_t v=source[at++];
+    if(zeros==2 && v==3){if(at==size || source[at]>3)throw Invalid{};zeros=0;continue;}
+    data.push_back(v);zeros=v?0:zeros+1;
+   }
+  }
+  uint32_t Read(unsigned n){if(n>32)throw Invalid{};Need(n);uint32_t value=0;while(n){unsigned offset=(unsigned)(pos%8),take=std::min(n,8-offset);value=(value<<take)|((data[pos/8]>>(8-offset-take))&((1u<<take)-1));pos+=take;n-=take;}return value;}
+  void Skip(size_t n){Need(n);pos+=n;}
+  uint32_t Ue(){unsigned n=0;while(!Read(1))if(++n>31)throw Invalid{};return ((1u<<n)-1)+Read(n);}
+  void Se(){Ue();}
  };
  struct Ref {int poc;bool used;};
  static unsigned Log2(unsigned n){unsigned bits=0;for(unsigned t=n?n-1:0;t;t>>=1)bits++;return bits;}
@@ -39,22 +46,11 @@ class HevcStream {
    uint8_t byte=bits.data[i];if(zeros==2 && byte<=3){out.push_back(3);zeros=0;}out.push_back(byte);zeros=byte?0:zeros+1;
   }
  }
- static Bits Rbsp(const uint8_t *data,size_t size) {
-  Bits b;b.data.resize(size);size_t used=0;unsigned zeros=0;
-  for(size_t i=0;i<size;i++){
-   if(!zeros){
-    auto *zero=(const uint8_t *)memchr(data+i,0,size-i);size_t end=zero?(size_t)(zero-data):size;
-    memcpy(b.data.data()+used,data+i,end-i);used+=end-i;i=end;if(i==size)break;
-   }
-   uint8_t v=data[i];if(zeros==2 && v==3){if(i+1>=size || data[i+1]>3)throw Invalid{};zeros=0;continue;}
-   b.data[used++]=v;zeros=v?0:zeros+1;
-  }b.data.resize(used);return b;
- }
  static void Profile(Bits &b,bool ten) {
   unsigned profile=ten?2:1;
   b.Put(0,2);b.Put(1,1);b.Put(profile,5);b.Put(1u<<(31-profile),32);
   b.Put(1,1);b.Put(0,1);b.Put(0,1);b.Put(1,1);b.Put(0,44);b.Put(186,8);
-  for(unsigned i=0;i<6;i++){b.Put(0,1);b.Put(0,1);}for(unsigned i=6;i<8;i++)b.Put(0,2);
+  b.Put(0,16);
  }
  static void Order(Bits &b,const DXVA_PicParams_HEVC &p){b.Put(0,1);b.Ue(p.sps_max_dec_pic_buffering_minus1);b.Ue(p.NoPicReorderingFlag?0:p.sps_max_dec_pic_buffering_minus1);b.Ue(0);}
  static void Scaling(Bits &b,const DXVA_Qmatrix_HEVC &q) {
@@ -88,29 +84,30 @@ class HevcStream {
   b.Put(0,1);b.Put(p.lists_modification_present_flag,1);b.Ue(p.log2_parallel_merge_level_minus2);b.Put(p.slice_segment_header_extension_present_flag,1);b.Put(0,1);b.Align();Nal(out,34,b);
  }
  static void ShortRefs(Bits &b,const DXVA_PicParams_HEVC &p) {
-  std::vector<Ref> negative,positive;
+  Ref negative[15],positive[15];unsigned nn=0,np=0;
   for(unsigned i=0;i<15;i++)if(p.RefPicList[i].bPicEntry!=0xff && !p.RefPicList[i].AssociatedFlag){
    int64_t delta=(int64_t)p.PicOrderCntValList[i]-p.CurrPicOrderCntVal;if(!delta || delta<INT32_MIN || delta>INT32_MAX)throw Invalid{};
-   (delta<0?negative:positive).push_back({(int)delta,Used(p.RefPicSetStCurrBefore,i)||Used(p.RefPicSetStCurrAfter,i)});
+   (delta<0?negative[nn++]:positive[np++])={(int)delta,Used(p.RefPicSetStCurrBefore,i)||Used(p.RefPicSetStCurrAfter,i)};
   }
-  std::sort(negative.begin(),negative.end(),[](auto a,auto c){return a.poc>c.poc;});std::sort(positive.begin(),positive.end(),[](auto a,auto c){return a.poc<c.poc;});
-  b.Ue((uint32_t)negative.size());b.Ue((uint32_t)positive.size());
-  int64_t prev=0;for(auto r:negative){b.Ue((uint32_t)(prev-r.poc-1));b.Put(r.used,1);prev=r.poc;}
-  prev=0;for(auto r:positive){b.Ue((uint32_t)(r.poc-prev-1));b.Put(r.used,1);prev=r.poc;}
+  std::sort(negative,negative+nn,[](auto a,auto c){return a.poc>c.poc;});std::sort(positive,positive+np,[](auto a,auto c){return a.poc<c.poc;});
+  b.Ue(nn);b.Ue(np);
+  int64_t prev=0;for(unsigned i=0;i<nn;i++){auto r=negative[i];b.Ue((uint32_t)(prev-r.poc-1));b.Put(r.used,1);prev=r.poc;}
+  prev=0;for(unsigned i=0;i<np;i++){auto r=positive[i];b.Ue((uint32_t)(r.poc-prev-1));b.Put(r.used,1);prev=r.poc;}
  }
  static void LongRefs(Bits &b,const DXVA_PicParams_HEVC &p) {
   unsigned bits=p.log2_max_pic_order_cnt_lsb_minus4+4,mask=(1u<<bits)-1;
-  struct Long{int poc;unsigned cycle;bool used;};std::vector<Long> refs;
+  struct Long{int poc;unsigned cycle;bool used;};Long refs[15];unsigned count=0;
   for(unsigned i=0;i<15;i++)if(p.RefPicList[i].bPicEntry!=0xff && p.RefPicList[i].AssociatedFlag){
    int64_t delta=((int64_t)p.CurrPicOrderCntVal-(p.CurrPicOrderCntVal&mask))-((int64_t)p.PicOrderCntValList[i]-(p.PicOrderCntValList[i]&mask));
    if(delta<0 || delta>>bits>UINT32_MAX)throw Invalid{};
-   refs.push_back({p.PicOrderCntValList[i],(unsigned)(delta>>bits),Used(p.RefPicSetLtCurr,i)});
+   Long r={p.PicOrderCntValList[i],(unsigned)(delta>>bits),Used(p.RefPicSetLtCurr,i)};unsigned n=count++;
+   while(n && refs[n-1].cycle>r.cycle){refs[n]=refs[n-1];n--;}refs[n]=r;
   }
-  std::stable_sort(refs.begin(),refs.end(),[](auto a,auto c){return a.cycle<c.cycle;});b.Ue((uint32_t)refs.size());
-  unsigned prev=0;for(auto r:refs){b.Put(r.poc&mask,bits);b.Put(r.used,1);b.Put(1,1);b.Ue(r.cycle-prev);prev=r.cycle;}
+  b.Ue(count);
+  unsigned prev=0;for(unsigned i=0;i<count;i++){auto r=refs[i];b.Put(r.poc&mask,bits);b.Put(r.used,1);b.Put(1,1);b.Ue(r.cycle-prev);prev=r.cycle;}
  }
  static unsigned CurrentRefs(const DXVA_PicParams_HEVC &p){unsigned count=0;for(unsigned i=0;i<8;i++){count+=p.RefPicSetStCurrBefore[i]!=0xff;count+=p.RefPicSetStCurrAfter[i]!=0xff;count+=p.RefPicSetLtCurr[i]!=0xff;}return count;}
- static void Weights(Bits &b,unsigned l0,unsigned l1,bool bi) {
+ static void Weights(Reader &b,unsigned l0,unsigned l1,bool bi) {
   b.Ue();b.Se();
   for(unsigned list=0;list<(bi?2u:1u);list++){
    unsigned n=list?l1:l0;bool luma[16]{},chroma[16]{};if(n>16)throw Invalid{};
@@ -122,7 +119,7 @@ class HevcStream {
  static void Slice(std::vector<uint8_t> &out,const DXVA_PicParams_HEVC &p,const DXVA_Qmatrix_HEVC &q,const uint8_t *data,size_t size,unsigned width,unsigned height,bool first) {
   if(size<3 || size>33554432 || (data[0]&0x81) || (data[1]&0xf8) || !(data[1]&7))throw Invalid{};
   unsigned nal=data[0]>>1;if(nal>31)throw Invalid{};
-  Bits b=Rbsp(data+2,size-2);bool start=b.Read(1)!=0;if(nal>=16 && nal<=23)b.Skip(1);unsigned id=b.Ue();if(id>63)throw Invalid{};
+  Reader b(data+2,size-2);bool start=b.Read(1)!=0;if(nal>=16 && nal<=23)b.Skip(1);unsigned id=b.Ue();if(id>63)throw Invalid{};
   if(first){if(!start)throw Invalid{};Headers(out,p,q,id,width,height);}
   bool dependent=false;
   if(!start){if(p.dependent_slice_segments_enabled_flag)dependent=b.Read(1)!=0;unsigned shift=p.log2_min_luma_coding_block_size_minus3+3+p.log2_diff_max_min_luma_coding_block_size;
@@ -159,7 +156,9 @@ class HevcStream {
   if(p.slice_segment_header_extension_present_flag)b.Skip((size_t)b.Ue()*8);
   size_t header=b.pos;if(!b.Read(1))throw Invalid{};while(b.pos%8)if(b.Read(1))throw Invalid{};
   Bits changed;changed.Copy(b,0,begin);changed.Put(0,1);ShortRefs(changed,p);if(p.long_term_ref_pics_present_flag)LongRefs(changed,p);
-  changed.Copy(b,end,header);changed.Align();changed.data.insert(changed.data.end(),b.data.begin()+b.pos/8,b.data.end());Nal(out,nal,changed,data[1]&7);
+  changed.Copy(b,end,header);changed.Align();Nal(out,nal,changed,data[1]&7);
+
+  out.insert(out.end(),b.source+b.at,b.source+b.size);
  }
 public:
  static bool Append(std::vector<uint8_t> &out,const DXVA_PicParams_HEVC &p,const DXVA_Qmatrix_HEVC &q,const uint8_t *data,size_t size,unsigned width,unsigned height,bool first) {

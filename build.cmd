@@ -20,6 +20,7 @@ if /i "%NAME%"=="qcom-wlan" (set "NAME=qcom-wlan"& set "TARGET=qcom_wlan")
 if /i "%NAME%"=="qcom-charge" (set "NAME=qcom-audio"& set "TARGET=sia9177")
 if /i "%NAME%"=="ti-batt" (set "NAME=ti-batt"& set "TARGET=ti_batt")
 if /i "%NAME%"=="qcom-cpupwr" (set "NAME=qcom-cpupwr"& set "TARGET=qcom_cpupwr")
+if /i "%NAME%"=="qcom-ddrpwr" (set "NAME=qcom-ddrpwr"& set "TARGET=qcom_ddrpwr")
 if /i "%NAME%"=="qcom-keys" (set "NAME=qcom-keys"& set "TARGET=qcom_keys")
 if /i "%NAME%"=="qcom-sensors" (set "NAME=qcom-sensors"& set "TARGET=qcom_sensors")
 if /i "%NAME%"=="nxp-nfc" (set "NAME=nxp-nfc"& set "TARGET=nxp_nfc")
@@ -31,11 +32,13 @@ if /i "%NAME%"=="qcom-gpu" (set "NAME=qcom-gpu"& set "TARGET=qcom_gpu")
 if /i "%NAME%"=="qcom-npu" (set "NAME=qcom-npu"& set "TARGET=qcom_npu")
 if /i "%NAME%"=="qcom-modem" (set "NAME=qcom-modem"& set "TARGET=qcom_modem")
 if /i "%NAME%"=="qcom-wwan" (set "NAME=qcom-wwan"& set "TARGET=qcom_wwan")
+if /i "%NAME%"=="qcom-gnss" (set "NAME=qcom-gnss"& set "TARGET=qcom_gnss")
 if not defined TARGET goto invalid
 set "APP_PACKAGE="
 if /i "%NAME%"=="ir-remote" set "APP_PACKAGE=1"
 set "DRIVER_EXT=sys"
 if /i "%NAME%"=="nxp-nfc" set "DRIVER_EXT=dll"
+if /i "%NAME%"=="qcom-gnss" set "DRIVER_EXT=dll"
 if defined APP_PACKAGE set "DRIVER_EXT=exe"
 set "CREDENTIAL="
 if /i "%NAME%"=="qcom-audio" (
@@ -299,7 +302,7 @@ dotnet publish "%ROOT%\src\qcom-modem\app\app.csproj" -c Release -r win-arm64 -p
 exit /b %errorlevel%
 
 :build_all
-for %%D in (qcom-smmu syna-touch qcom-audio qcom-bt qcom-wlan ti-batt qcom-cpupwr qcom-keys qcom-sensors nxp-nfc jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-modem qcom-wwan) do (
+for %%D in (qcom-smmu syna-touch qcom-audio qcom-bt qcom-wlan ti-batt qcom-cpupwr qcom-ddrpwr qcom-keys qcom-sensors nxp-nfc jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-modem qcom-wwan qcom-gnss) do (
   echo.
   echo Building %%D...
   call "%~f0" %%D
@@ -458,6 +461,8 @@ echo        build.cmd qcom-wlan
 echo        build.cmd qcom-charge
 echo        build.cmd ti-batt
 echo        build.cmd qcom-cpupwr
+echo        build.cmd qcom-ddrpwr
+echo        build.cmd qcom-gnss
 echo        build.cmd qcom-keys
 echo        build.cmd qcom-sensors
 echo        build.cmd nxp-nfc

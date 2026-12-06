@@ -1,0 +1,3 @@
+LIBRARY qcom_gnss
+EXPORTS
+    DriverEntry

@@ -65,20 +65,22 @@ static NTSTATUS IrisMemoryAllocate(IRIS_MEMORY *m,GPU_BO *bo,ULONG bytes,BOOLEAN
     return IrisMemorySync(m);
 }
 static NTSTATUS IrisMemoryBorrow(IRIS_MEMORY *m,GPU_BO *target,GPU_BO *source,ULONG offset,ULONG chroma,ULONG luma,ULONG bytes) {
-    if(!m->Owned || !m->Route || !NT_SUCCESS(m->Error) || !source->Mdl || target->Mdl ||
+    if(!m->Owned || !m->Route || !NT_SUCCESS(m->Error) || !source->Mdl || (target->Mdl && target->Size!=bytes) ||
        !bytes || ((offset|chroma|luma|bytes)&4095) || luma>bytes || offset>source->Size || luma>source->Size-offset ||
        chroma>source->Size || bytes-luma>source->Size-chroma)return STATUS_INVALID_PARAMETER;
-    ULONG pages=bytes/4096,run=0,address=0;
-    for(ULONG at=IRIS_IOVA_START;at<IRIS_IOVA_END;at+=4096) {
+    ULONG pages=bytes/4096,run=0,address=(ULONG)target->Address;
+    for(ULONG at=IRIS_IOVA_START;!address && at<IRIS_IOVA_END;at+=4096) {
         run=*IrisMemoryLeaf(m,at)?0:run+1;
         if(run==pages){address=at+4096-bytes;break;}
     }
     if(!address)return STATUS_INSUFFICIENT_RESOURCES;
     PVOID virtualAddress=(PVOID)((ULONG_PTR)MmGetMdlVirtualAddress(source->Mdl)+offset);
-    PMDL mdl=IoAllocateMdl(virtualAddress,bytes,FALSE,FALSE,NULL);
+    if(target->Mdl) {
+        for(ULONG i=0;i<bytes;i+=4096)*IrisMemoryLeaf(m,address+i)=0;
+        NTSTATUS status=IrisMemorySync(m);if(!NT_SUCCESS(status))return status;
+    }
+    PMDL mdl=target->Mdl?target->Mdl:IoAllocateMdl(virtualAddress,bytes,FALSE,FALSE,NULL);
     if(!mdl)return STATUS_INSUFFICIENT_RESOURCES;
-    /* GPU arrays may group all luma layers before all chroma layers. Present
-       their two page runs as one contiguous Iris IOVA without copying pixels. */
     mdl->MdlFlags|=MDL_PARTIAL;
     PPFN_NUMBER original=MmGetMdlPfnArray(source->Mdl),pfns=MmGetMdlPfnArray(mdl);
     for(ULONG i=0;i<pages;i++)pfns[i]=original[i<luma/4096?offset/4096+i:chroma/4096+i-luma/4096];

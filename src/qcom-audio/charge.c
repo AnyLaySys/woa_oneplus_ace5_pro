@@ -62,6 +62,8 @@ BOOLEAN QchBatteryGuard(QCH_LINK *C)
     C->CellValid=P.CellValid==1 && P.Cell1Mv>=2500 && P.Cell1Mv<=5000 && P.Cell2Mv>=2500 && P.Cell2Mv<=5000 &&
         P.Cell1Mv+P.Cell2Mv+100>=P.VoltageMv && P.Cell1Mv+P.Cell2Mv<=P.VoltageMv+100;C->Cell1Mv=P.Cell1Mv;C->Cell2Mv=P.Cell2Mv;
     C->BatteryStatus=P.BatteryStatus;C->GaugeCvMv=P.ChargingVoltageMv;C->GaugeCcMa=P.ChargingCurrentMa;
+    // The exchange can return a gauge sample produced while the IO is in flight.
+    Now=KeQueryInterruptTime()/10000;
     C->GuardAt=Now;
     if(NT_SUCCESS(Status)) {
         C->SampleTimeMs=P.SampleTimeMs;C->Temperature=P.TemperatureDeciK;C->PackVoltage=P.VoltageMv;
@@ -117,8 +119,8 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT Device,PIRP Irp)
         else{
             KIRQL I;KeAcquireSpinLock(&Lock,&I);QCH_LINK C=Snapshot;BOOLEAN Ready=AuthReady;KeReleaseSpinLock(&Lock,I);
             ULONGLONG Now=KeQueryInterruptTime()/10000;
-            ALS_CHARGE_STATUS_DATA V={ALS_CHARGE_ABI,15,C.Bridge,C.Phase,C.Running && C.BypassState!=QchBypassSupply,C.Fault,C.Command||C.Bridge==1||C.Waiting||(C.BypassState&&C.BypassState!=QchBypassReady&&C.BypassState!=QchBypassSupply),Ready,C.AuthVerified,C.UsbOnline,C.UsbVoltage/1000,C.SourceEnabled,C.SourceRole,C.Moisture,C.AdapterType,Age(Now,C.OnlineAt),Age(Now,C.VoltageAt),Age(Now,C.SourceAt),Age(Now,C.RoleAt),Age(Now,C.MoistureAt),Age(Now,C.SampleTimeMs),C.GuardGood,C.CellValid,C.Temperature,C.PackVoltage,C.PackCurrent,C.Soc,C.Remaining,C.Cell1Mv,C.Cell2Mv,C.BatteryStatus,C.LoadMos,C.CpActive,C.CpOffVerified,C.CpTouched,C.CpError,0,C.LoadStopReason,C.LoadFvLimitMv,C.LoadReqMv,C.LoadReqMa,C.PortOnline,C.PortVoltage/1000,C.PortRole,C.PortMoisture,Age(Now,C.PortAt),C.OtgPhase,C.OtgFault,C.UfcsStarted,C.PeerRunning,C.SourceLo,Age(Now,C.InfoAt),C.BypassState,C.BypassError,C.BypassResult,C.UsbLimitUa,Age(Now,C.InputAt),C.CableOrientation,Age(Now,C.CableAt)};
-            Bytes=S->Parameters.DeviceIoControl.OutputBufferLength>=sizeof(V)?sizeof(V):ALS_CHARGE_STATUS_BASE_SIZE;
+            ALS_CHARGE_STATUS_DATA V={ALS_CHARGE_ABI,26,C.Bridge,C.Phase,C.Running && C.BypassState!=QchBypassSupply,C.Fault,C.Command||C.Bridge==1||C.Waiting||(C.BypassState&&C.BypassState!=QchBypassReady&&C.BypassState!=QchBypassSupply),Ready,C.AuthVerified,C.UsbOnline,C.UsbVoltage/1000,C.SourceEnabled,C.SourceRole,C.Moisture,C.AdapterType,Age(Now,C.OnlineAt),Age(Now,C.VoltageAt),Age(Now,C.SourceAt),Age(Now,C.RoleAt),Age(Now,C.MoistureAt),Age(Now,C.SampleTimeMs),C.GuardGood,C.CellValid,C.Temperature,C.PackVoltage,C.PackCurrent,C.Soc,C.Remaining,C.Cell1Mv,C.Cell2Mv,C.BatteryStatus,C.LoadMos,C.CpActive,C.CpOffVerified,C.CpTouched,0,0,C.LoadStopReason,C.LoadFvLimitMv,C.LoadReqMv,C.LoadReqMa,C.PortOnline,C.PortVoltage/1000,C.PortRole,C.PortMoisture,Age(Now,C.PortAt),C.OtgPhase,C.OtgFault,C.UfcsStarted,C.PeerRunning,{0,MAXULONG},C.BypassState,{0},C.UsbLimitUa,Age(Now,C.InputAt),{0,MAXULONG},C.Normal==2?2u:C.Normal?1u:3u,C.Vooc.Model};
+            Bytes=min(S->Parameters.DeviceIoControl.OutputBufferLength,sizeof(V))&~3u;
             RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer,&V,Bytes);Status=STATUS_SUCCESS;
         }
     }

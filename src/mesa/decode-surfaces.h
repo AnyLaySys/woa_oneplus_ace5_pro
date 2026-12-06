@@ -5,8 +5,6 @@
 #include <memory>
 #include "../qcom-gpu/wddm/abi.h"
 
-/* Native MF output pool, shared by every codec. Tracked samples retain their
-   texture and return a slot only when the downstream consumer releases it. */
 class DecodeSurfaces {
  struct Slot {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> Texture;
@@ -29,7 +27,7 @@ class DecodeSurfaces {
  HANDLE deviceHandle_=nullptr;
  HANDLE gpu_=INVALID_HANDLE_VALUE;
  D3DKMT_HANDLE adapter_=0,deviceHandleKernel_=0;
- std::shared_ptr<Slot> slots_[4];
+ std::shared_ptr<Slot> slots_[6];
  static HRESULT Kernel(NTSTATUS status){return status<0?HRESULT_FROM_NT(status):S_OK;}
  HRESULT Share(Slot &slot,UINT height) {
   Microsoft::WRL::ComPtr<IDXGIResource> shared;HANDLE handle=nullptr;
@@ -84,7 +82,8 @@ public:
   hr=Kernel(D3DKMTCreateDevice(&create));if(FAILED(hr))return hr;deviceHandleKernel_=create.hDevice;
   D3D11_TEXTURE2D_DESC td{};td.Width=width;td.Height=height;td.MipLevels=td.ArraySize=td.SampleDesc.Count=1;
   td.Format=depth==10?DXGI_FORMAT_P010:DXGI_FORMAT_NV12;td.BindFlags=D3D11_BIND_DECODER|D3D11_BIND_SHADER_RESOURCE;td.MiscFlags=D3D11_RESOURCE_MISC_SHARED;
-  for(auto &slot:slots_) {
+  for(unsigned i=0;i<(width*height>4096u*2160?6u:4u);i++) {
+   auto &slot=slots_[i];
    slot=std::make_shared<Slot>();hr=device_->CreateTexture2D(&td,nullptr,&slot->Texture);if(FAILED(hr))return hr;
    hr=Share(*slot,height);if(FAILED(hr))return hr;
   }

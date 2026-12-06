@@ -1,0 +1,42 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=12/05/2026,26.12.5.4
+CatalogFile=qcom_ddrpwr.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir=13
+[SourceDisksNames]
+1=%Disk%,,,
+[SourceDisksFiles]
+qcom_ddrpwr.sys=1
+
+[Manufacturer]
+%Provider%=Qualcomm,NT$ARCH$.10.0...22000
+[Qualcomm.NT$ARCH$.10.0...22000]
+%Service%=DdrPower,ACPI\HMRD8750
+
+[DdrPower.NT]
+CopyFiles=CopyDriver
+[CopyDriver]
+qcom_ddrpwr.sys
+[DdrPower.NT.Services]
+AddService=qcom_ddrpwr,0x00000002,DdrPowerService
+[DdrPowerService]
+DisplayName=%Service%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\qcom_ddrpwr.sys
+[DdrPower.NT.Wdf]
+KmdfService=qcom_ddrpwr,DdrPowerWdf
+[DdrPowerWdf]
+KmdfLibraryVersion=$KMDFVERSION$
+
+[Strings]
+Provider="AnyLaySys"
+Disk="Qualcomm SM8750 DDR Power Driver"
+Service="Qualcomm SM8750 DDR Power Management"

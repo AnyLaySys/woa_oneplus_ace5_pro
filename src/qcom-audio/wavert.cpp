@@ -399,7 +399,9 @@ static NTSTATUS StartDevice(PDEVICE_OBJECT Device, PIRP Irp, PRESOURCELIST Resou
         Resources->FindTranslatedEntry(CmResourceTypeMemory, 0) : nullptr;
     if (!Memory) return STATUS_DEVICE_CONFIGURATION_ERROR;
     auto Dev = DeviceContext(Device);
-    NTSTATUS Status = SiaHardwareStart(Dev,Device,Memory);
+    auto Irq=Resources->NumberOfEntriesOfType(CmResourceTypeInterrupt)?
+        Resources->FindTranslatedEntry(CmResourceTypeInterrupt,0):nullptr;
+    NTSTATUS Status = SiaHardwareStart(Dev,Device,Memory,Irq);
     if (!NT_SUCCESS(Status)) { SiaHardwareStop(Dev); return Status; }
     InterlockedExchange(&AudioLimits,QH_VOLUME_READY|QH_VOLUME_MAX);
     for (ULONG Index = 0; Index < 2 && NT_SUCCESS(Status); Index++) {

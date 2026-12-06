@@ -28,10 +28,11 @@ class H264Stream {
  }
  static void Scaling(Bits &b,const uint8_t *list,unsigned count){int last=8;for(unsigned i=0;i<count;i++){int delta=(list[i]-last+256)%256;if(delta>127)delta-=256;b.Se(delta);last=list[i];}}
 public:
- static bool Append(std::vector<uint8_t> &out,const DXVA_PicParams_H264 &p,const DXVA_Qmatrix_H264 &q,const uint8_t *data,size_t size,unsigned width,unsigned height,bool first){
+ static bool Append(std::vector<uint8_t> &out,const DXVA_PicParams_H264 &p,const DXVA_Qmatrix_H264 &q,const uint8_t *data,size_t size,unsigned width,unsigned height,bool first,std::vector<uint8_t> &parameters){
   if(!data || !size || (data[0]&0x80) || ((data[0]&31)!=1 && (data[0]&31)!=5) || p.chroma_format_idc!=1 || p.bit_depth_luma_minus8 || p.bit_depth_chroma_minus8 || p.num_slice_groups_minus1 || p.log2_max_frame_num_minus4>12 || p.log2_max_pic_order_cnt_lsb_minus4>12 || p.pic_order_cnt_type>2)return false;
   unsigned id=0;if(!Pps(data,size,id))return false;
   if(first){
+   size_t start=out.size();
    unsigned cw=(p.wFrameWidthInMbsMinus1+1u)*16,ch=(p.wFrameHeightInMbsMinus1+1u)*16,unit=2*(2-p.frame_mbs_only_flag);
    if(width>cw || height>ch || (cw-width)%2 || (ch-height)%unit)return false;
    Bits s;s.Put(100,8);s.Put(0,8);s.Put(62,8);s.Ue(0);s.Ue(1);s.Ue(0);s.Ue(0);s.Put(0,1);s.Put(0,1);s.Ue(p.log2_max_frame_num_minus4);s.Ue(p.pic_order_cnt_type);
@@ -41,6 +42,8 @@ public:
    bool crop=cw!=width || ch!=height;s.Put(crop,1);if(crop){s.Ue(0);s.Ue((cw-width)/2);s.Ue(0);s.Ue((ch-height)/unit);}s.Put(0,1);Nal(out,0x67,s);
    Bits b;b.Ue(id);b.Ue(0);b.Put(p.entropy_coding_mode_flag,1);b.Put(p.pic_order_present_flag,1);b.Ue(0);b.Ue(p.num_ref_idx_l0_active_minus1);b.Ue(p.num_ref_idx_l1_active_minus1);b.Put(p.weighted_pred_flag,1);b.Put(p.weighted_bipred_idc,2);b.Se(p.pic_init_qp_minus26);b.Se(p.pic_init_qs_minus26);b.Se(p.chroma_qp_index_offset);b.Put(p.deblocking_filter_control_present_flag,1);b.Put(p.constrained_intra_pred_flag,1);b.Put(p.redundant_pic_cnt_present_flag,1);b.Put(p.transform_8x8_mode_flag,1);b.Put(1,1);
    for(unsigned i=0;i<6;i++){b.Put(1,1);Scaling(b,q.bScalingLists4x4[i],16);}if(p.transform_8x8_mode_flag)for(unsigned i=0;i<2;i++){b.Put(1,1);Scaling(b,q.bScalingLists8x8[i],64);}b.Se(p.second_chroma_qp_index_offset);Nal(out,0x68,b);
+   if(out.size()-start==parameters.size() && std::equal(parameters.begin(),parameters.end(),out.begin()+start))out.resize(start);
+   else parameters.assign(out.begin()+start,out.end());
   }
   out.insert(out.end(),{0,0,0,1});out.insert(out.end(),data,data+size);return true;
  }

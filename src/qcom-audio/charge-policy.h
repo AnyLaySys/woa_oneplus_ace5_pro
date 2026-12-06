@@ -2,13 +2,38 @@
 #include "usb.h"
 #include "charge.h"
 
+static BOOLEAN QchVoocRetry(const QCH_LINK *C)
+{
+    return C->Policy.VoocTried==1 && C->Phase==91 && C->Vooc.Retry &&
+        (C->Fault==46 || (C->Fault==41 && !C->AuthVerified && !C->CpActive && C->CpOffVerified));
+}
+
 static ULONG QchPolicyNext(QCH_LINK *C,ULONGLONG Now)
 {
     QCH_POLICY *P=&C->Policy;
     if(C->Closing || Now<P->PollAt)return ChargeNone;
     P->PollAt=Now+300;
     if(C->Bridge==3 || C->Phase==92)return ChargeNone;
-    if(C->Running || C->Phase==90){P->Active=1;return ChargeNone;}
+    if(C->Bridge==2 && C->OnlineAt && Now-C->OnlineAt<=3000){
+        if(!C->UsbOnline && C->VoltageAt && Now-C->VoltageAt<=3000 && C->UsbVoltage<1000000){
+            if(!P->OfflineAt)P->OfflineAt=Now;
+            if(Now-P->OfflineAt<900)return ChargeNone;
+            P->Normal=P->VoocTried=P->Attempts=0;P->RetryAt=0;P->AcquireAt=Now;
+            return ChargeRelease;
+        }
+        P->OfflineAt=0;
+    }
+    if(C->Running || C->Phase==90){
+        P->Active=1;
+        // Initial USB classification can settle after ordinary charging starts.
+        // Leave that path through its verified shutdown before trying fast charge.
+        if(C->Running && C->Normal==1 && C->Phase==120 && !P->Normal && !P->VoocTried &&
+           C->VoocReady && C->AdapterType==2 && C->AdapterAt && Now-C->AdapterAt<=3000 &&
+           C->UsbOnline && C->UsbVoltage>=4500000 && C->UsbVoltage<=5500000 && C->GuardGood &&
+           QchSupplySafe(C,Now) && !C->SourceEnabled && !C->SourceRole && !C->Moisture)
+            return ChargeStop;
+        return ChargeNone;
+    }
     if(C->Command || C->Waiting || (C->BypassState && C->BypassState!=QchBypassReady) || C->Bridge==1)return ChargeNone;
     if(C->Bridge==2 && QchThermalHeld())P->Hold=3;
     if(QchBatteryFresh(C,Now)){
@@ -16,17 +41,12 @@ static ULONG QchPolicyNext(QCH_LINK *C,ULONGLONG Now)
            (P->Hold==3 && C->Temperature<=ALS_CHARGE_TEMP_RESUME_DK)){P->Hold=0;P->AcquireAt=Now;}
     }
     if(C->Bridge==2){
-        if(C->OnlineAt && Now-C->OnlineAt<=3000){
-            if(!C->UsbOnline && C->VoltageAt && Now-C->VoltageAt<=3000 && C->UsbVoltage<1000000){
-                if(!P->OfflineAt)P->OfflineAt=Now;
-                return Now-P->OfflineAt>=900?ChargeRelease:ChargeNone;
-            }
-            P->OfflineAt=0;
-        }
         if(P->Active && (C->Phase==91 || C->Phase==99)){
             P->Active=0;
             if(C->LoadStopReason==1){P->Hold=2;P->Attempts=0;}
             else if(C->LoadStopReason==ALS_CHARGE_STOP_TEMPERATURE){P->Hold=3;P->Attempts=0;P->RetryAt=0;}
+            else if(C->Normal==1 && !C->Fault && !C->LoadStopReason &&
+                    C->AdapterType==2 && !P->Normal && !P->VoocTried)P->RetryAt=0;
             else if(!C->BypassMa)P->RetryAt=Now+(P->Attempts>=2?9000:3000);
             if(!P->Normal && !C->AuthVerified && !C->LoadReqMv &&
                ((C->Fault>=2 && C->Fault<=5) || C->Fault==18 || C->Fault==21 || (C->Fault>=23 && C->Fault<=26))){
@@ -35,6 +55,9 @@ static ULONG QchPolicyNext(QCH_LINK *C,ULONGLONG Now)
             P->AcquireAt=Now;return ChargeNone;
         }
         if(P->Hold || Now<P->RetryAt){
+            // Preserve the one startup retry: an interim UFCS bypass session
+            // otherwise takes over DP/DM before the retry delay has elapsed.
+            if(!P->Hold && QchVoocRetry(C))return ChargeNone;
             if(C->BypassState!=QchBypassReady || C->AdapterType!=2 || !QchSupplySafe(C,Now) || C->Moisture || C->SourceRole || C->SourceEnabled ||
                !C->InputAt || Now-C->InputAt>3000 || (LONG)C->UsbLimitUa<500000)return ChargeNone;
             if(!QchAuthAvailable())return ChargeKey;
@@ -54,6 +77,9 @@ static ULONG QchPolicyNext(QCH_LINK *C,ULONGLONG Now)
         if(!C->UsbOnline || C->UsbVoltage<4500000 || C->UsbVoltage>5500000 || C->SourceEnabled || C->SourceRole || C->Moisture)return ChargeNone;
         if(C->AdapterType<1 || C->AdapterType>3)return ChargeNone;
         if(C->LoadMos || C->PeerRunning)return ChargeStop;
+        if(C->VoocReady && C->AdapterType==2 && (!P->VoocTried || QchVoocRetry(C)) && !P->Normal){
+            P->VoocTried++;P->Attempts++;P->Active=1;return ChargeVooc;
+        }
         if(P->Normal || C->AdapterType!=2){P->Attempts++;P->Active=1;return ChargeNormal;}
         if(!QchAuthAvailable())return ChargeKey;
         P->Attempts++;P->Active=1;return ChargeStart;
@@ -62,7 +88,7 @@ static ULONG QchPolicyNext(QCH_LINK *C,ULONGLONG Now)
     if(!C->PortOnline){
         P->StableAt=0;
         if(!P->OfflineAt)P->OfflineAt=Now;
-        if(Now-P->OfflineAt>=900){P->Hold=P->Attempts=P->Active=P->Normal=0;P->RetryAt=0;}
+        if(Now-P->OfflineAt>=900){P->Hold=P->Attempts=P->Active=P->Normal=P->VoocTried=0;P->RetryAt=0;}
         return ChargeNone;
     }
     P->OfflineAt=0;

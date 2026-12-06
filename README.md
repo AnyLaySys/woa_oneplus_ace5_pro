@@ -25,7 +25,7 @@ Windows 驱动配合 `uefi_oneplus_ace5_pro` 的 UEFI/ACPI 使用；Linux 适配
 | --- | --- |
 | `qcom-smmu` | Apps SMMU 流表、翻译上下文及 TLB 同步 |
 | `syna-touch` | Synaptics S3910 多点触控 |
-| `qcom-audio` | Qualcomm ADSP 音频、SIA9177 功放、WCD9395 编解码器、普通及 UFCS 充电、USB 2.0 Host/OTG |
+| `qcom-audio` | Qualcomm ADSP 音频、SIA9177 功放、WCD9395 编解码器、普通充电、UFCS、100 W 型号的 SUPERVOOC、USB 2.0 Host/OTG |
 | `qcom-wlan` | Qualcomm WCN7861 Wi-Fi |
 | `qcom-bt` | Qualcomm WCN7861 蓝牙、配对、键鼠、A2DP、LE 与 GATT |
 | `ti-batt` | Texas Instruments BQ28Z610 双电芯电量计、电池电量显示 |
@@ -37,6 +37,7 @@ Windows 驱动配合 `uefi_oneplus_ace5_pro` 的 UEFI/ACPI 使用；Linux 适配
 | `qcom-ir` | 红外发射及 Samsung M5 电源遥控 App |
 | `qcom-cam` | Sony IMX906 主摄控制与 AVStream 视频接口 |
 | `qcom-modem` | MPSS、QTEE、QRTR、RMTFS、运营商配置、双卡与短信控制 |
+| `qcom-gnss` | 高通卫星定位、Windows 原生定位接口与 NMEA 串口 |
 | `qcom-wwan` | MBBCx / NetAdapterCx 原生蜂窝网络与 IPA / QMAP 数据通道 |
 | `qcom-npu` | Qualcomm Hexagon NPU 的 CDSP、FastRPC、Windows MCDM 调度、ONNX Runtime 执行提供程序与 GGML 聊天后端 |
 | `qcom-gpu` / `mesa` | Adreno 830 硬件桌面、D3D10/11、D3D12、OpenGL 与 Vulkan，GPU 调频及温控 |
@@ -97,6 +98,7 @@ GPU INF 同时注册 Iris H.264 硬件编码器，并在用户登录时自动设
 | `qcom-gpu` | WDDM 驱动、ARM64/x64 用户态后端、D3D12 运行库及固件，全部位于 `out/drv/qcom-gpu` |
 | `ir-remote` | `out/app/ir-remote` |
 | `modem-app` | `out/app/modem` |
+| `qcom-gnss` | `out/drv/qcom-gnss` |
 | `ollama` | `out/qcom-npu/ollama/package` |
 | `sdcpp` | `out/qcom-npu/sdcpp/package` |
 
@@ -211,3 +213,13 @@ IPA 的私有映射包括 SM8750 原厂 `sun-ipa.dtsi` 指定的 `0x14683000..0x
 
 
 `src/qcom-modem/app` 是配套的 WinUI 通信应用，运行 `build.cmd modem-app` 构建 ARM64 自包含产物到 `out/app/modem`，以登录用户运行产物中的 `Telephony.exe`。应用连接 `Telephony` 管道，提供双卡状态、拨号、短信、联系人与通话记录，支持竖屏布局及托盘常驻。基带服务根据通话状态自动启停音频，支持听筒、免提、静音及双卡 VSID。厂商语音图和配套算法已通过设备通话试听验证，固件来源与校验值见 `fw/sia9177` 和 `fw/manifest.sha256`。
+
+## 卫星定位
+
+`build.cmd qcom-gnss` 构建 UMDF 定位驱动，依赖基带驱动枚举的 `QCOM\GNSS8750` 子设备及已运行的 `qcom_modem_service`。首次更新基带驱动后需重启设备完成枚举，再安装完整的 `out/drv/qcom-gnss` 驱动包。定位驱动同时提供 Windows 原生 GNSS 接口和 NMEA COM 串口；串口号可在设备管理器的“端口”中查看，当前实机为 `COM3`。
+
+在 Windows 设置中启用定位并允许应用访问位置后，使用 Windows 定位 API 的应用可通过系统定位服务获取位置。系统可能选择 Wi-Fi 等其他位置来源；验证卫星定位需检查 GNSS 原生会话结果。支持 NMEA 的软件可连接对应 COM 端口，设置 `115200`、`8N1`、无流控，读取 GGA、RMC、VTG、GSA 和各星座 GSV。驱动适配高通的新旧卫星报告格式，合并同一卫星的多个频点并保留最强信号，由真实的位置和卫星报告生成标准 NMEA。
+
+没有有效卫星定位时，NMEA 输出 GGA 定位质量 `0` 和 RMC 状态 `V`。卫星列表可能包含星历预测的卫星；是否收到信号需看 GSV 信号强度，是否参与定位需看 GSA 卫星列表。首次定位应在天空无遮挡处实测。
+
+解析和 NMEA 检查通过 `src/qcom-gnss/tests/build.cmd` 在开发机运行。

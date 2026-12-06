@@ -3,6 +3,7 @@
 
 #define MODEM_QRTR_RX_SLOTS         64u
 #define MODEM_CLIENT_QRTR_RX_SLOTS  16u
+#define MODEM_GNSS_QRTR_RX_SLOTS    16u
 #define MODEM_GLINK_INTENT_SLOTS    64u
 #define MODEM_IPCRTR_INTENT_SIZE    QCOM_MODEM_MAX_QRTR_PKT
 
@@ -52,6 +53,7 @@ static struct {
     KEVENT WakeEvent;
     KEVENT QrtrRxEvent;
     KEVENT ClientQrtrRxEvent;
+    KEVENT GnssQrtrRxEvent;
     PKTHREAD Thread;
 
     PUCHAR Smem;
@@ -91,6 +93,11 @@ static struct {
     ULONG ClientQrtrRxTail;
     ULONG ClientQrtrRxCount;
     QRTR_RX_SLOT *ClientQrtrRxRing;
+
+    ULONG GnssQrtrRxHead;
+    ULONG GnssQrtrRxTail;
+    ULONG GnssQrtrRxCount;
+    QRTR_RX_SLOT *GnssQrtrRxRing;
 
     ULONG ServerCount;
     QCOM_MODEM_QRTR_SERVER Servers[QCOM_MODEM_MAX_QRTR_SERVERS];
@@ -324,7 +331,7 @@ static VOID QrtrClearNodeServers(ULONG node) {
     KeReleaseSpinLock(&gModem.StateLock, irql);
 }
 
-static NTSTATUS GlinkChanSendLocked(GLINK_CHAN *ch, const UCHAR *data, ULONG len) {
+static NTSTATUS GlinkChanSend(GLINK_CHAN *ch, const UCHAR *data, ULONG len) {
     if (len == 0 || len > ch->MaxIntentSize) return STATUS_INVALID_PARAMETER;
 
     ULONG chosen = MODEM_GLINK_INTENT_SLOTS;
@@ -388,15 +395,6 @@ static NTSTATUS GlinkChanSendLocked(GLINK_CHAN *ch, const UCHAR *data, ULONG len
         sent += chunk;
     }
     return STATUS_SUCCESS;
-}
-
-static NTSTATUS GlinkChanSend(GLINK_CHAN *ch, const UCHAR *data, ULONG len) {
-    KeWaitForSingleObject(&gModem.SendLock, Executive, KernelMode, FALSE, NULL);
-    __try {
-        return GlinkChanSendLocked(ch, data, len);
-    } __finally {
-        KeReleaseMutex(&gModem.SendLock, FALSE);
-    }
 }
 
 static VOID SendQrtrHello(ULONG dst_node) {
@@ -477,24 +475,20 @@ static VOID InspectAndEnqueueQrtr(const UCHAR *pkt, ULONG len) {
     KIRQL irql;
     KeAcquireSpinLock(&gModem.RxLock, &irql);
     gModem.QrtrRxPackets++;
-    if (type == QRTR_TYPE_DATA && dst_port == QRTR_PORT_QMI_CLIENT) {
-        if (gModem.ClientQrtrRxRing && gModem.ClientQrtrRxCount < MODEM_CLIENT_QRTR_RX_SLOTS) {
-            QRTR_RX_SLOT *slot = &gModem.ClientQrtrRxRing[gModem.ClientQrtrRxTail];
-            slot->Length = len;
-            RtlCopyMemory(slot->Data, pkt, len);
-            gModem.ClientQrtrRxTail = (gModem.ClientQrtrRxTail + 1u) % MODEM_CLIENT_QRTR_RX_SLOTS;
-            gModem.ClientQrtrRxCount++;
-            KeSetEvent(&gModem.ClientQrtrRxEvent, IO_NO_INCREMENT, FALSE);
-        } else {
-            gModem.QrtrRxDropped++;
-        }
-    } else if (gModem.QrtrRxRing && gModem.QrtrRxCount < MODEM_QRTR_RX_SLOTS) {
-        QRTR_RX_SLOT *slot = &gModem.QrtrRxRing[gModem.QrtrRxTail];
+    BOOLEAN client = type == QRTR_TYPE_DATA && dst_port == QRTR_PORT_QMI_CLIENT;
+    BOOLEAN gnss = type == QRTR_TYPE_DATA && dst_port == QCOM_MODEM_PORT_GNSS;
+    QRTR_RX_SLOT *ring = gnss ? gModem.GnssQrtrRxRing : client ? gModem.ClientQrtrRxRing : gModem.QrtrRxRing;
+    ULONG *tail = gnss ? &gModem.GnssQrtrRxTail : client ? &gModem.ClientQrtrRxTail : &gModem.QrtrRxTail;
+    ULONG *count = gnss ? &gModem.GnssQrtrRxCount : client ? &gModem.ClientQrtrRxCount : &gModem.QrtrRxCount;
+    ULONG cap = gnss ? MODEM_GNSS_QRTR_RX_SLOTS : client ? MODEM_CLIENT_QRTR_RX_SLOTS : MODEM_QRTR_RX_SLOTS;
+    PKEVENT event = gnss ? &gModem.GnssQrtrRxEvent : client ? &gModem.ClientQrtrRxEvent : &gModem.QrtrRxEvent;
+    if (ring && *count < cap) {
+        QRTR_RX_SLOT *slot = &ring[*tail];
         slot->Length = len;
         RtlCopyMemory(slot->Data, pkt, len);
-        gModem.QrtrRxTail = (gModem.QrtrRxTail + 1u) % MODEM_QRTR_RX_SLOTS;
-        gModem.QrtrRxCount++;
-        KeSetEvent(&gModem.QrtrRxEvent, IO_NO_INCREMENT, FALSE);
+        *tail = (*tail + 1u) % cap;
+        (*count)++;
+        KeSetEvent(event, IO_NO_INCREMENT, FALSE);
     } else {
         gModem.QrtrRxDropped++;
     }
@@ -881,6 +875,7 @@ NTSTATUS QcomModemTransportStart(VOID) {
     KeInitializeEvent(&gModem.WakeEvent, SynchronizationEvent, FALSE);
     KeInitializeEvent(&gModem.QrtrRxEvent, SynchronizationEvent, FALSE);
     KeInitializeEvent(&gModem.ClientQrtrRxEvent, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&gModem.GnssQrtrRxEvent, SynchronizationEvent, FALSE);
 
     gModem.Ipcrtr.Cid = QCOM_MODEM_IPCRTR_CID;
     gModem.Ipcrtr.Name = "IPCRTR";
@@ -889,7 +884,8 @@ NTSTATUS QcomModemTransportStart(VOID) {
     gModem.Ipcrtr.ReasmBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, MODEM_IPCRTR_INTENT_SIZE, 'MdaD');
     gModem.QrtrRxRing = (QRTR_RX_SLOT *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(QRTR_RX_SLOT) * MODEM_QRTR_RX_SLOTS, 'MdaD');
     gModem.ClientQrtrRxRing = (QRTR_RX_SLOT *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(QRTR_RX_SLOT) * MODEM_CLIENT_QRTR_RX_SLOTS, 'MdaD');
-    if (!gModem.Ipcrtr.ReasmBuf || !gModem.QrtrRxRing || !gModem.ClientQrtrRxRing) {
+    gModem.GnssQrtrRxRing = (QRTR_RX_SLOT *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(QRTR_RX_SLOT) * MODEM_GNSS_QRTR_RX_SLOTS, 'MdaD');
+    if (!gModem.Ipcrtr.ReasmBuf || !gModem.QrtrRxRing || !gModem.ClientQrtrRxRing || !gModem.GnssQrtrRxRing) {
         QcomModemTransportStop();
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -921,7 +917,7 @@ NTSTATUS QcomModemTransportStart(VOID) {
 
 VOID QcomModemTransportStop(VOID) {
     if (!gModem.Initialized && !gModem.Thread && !gModem.Smem && !gModem.Mutex && !gModem.Ipcc &&
-        !gModem.QrtrRxRing && !gModem.ClientQrtrRxRing &&
+        !gModem.QrtrRxRing && !gModem.ClientQrtrRxRing && !gModem.GnssQrtrRxRing &&
         !gModem.Ipcrtr.ReasmBuf) {
         return;
     }
@@ -930,6 +926,7 @@ VOID QcomModemTransportStop(VOID) {
         KeSetEvent(&gModem.WakeEvent, IO_NO_INCREMENT, FALSE);
         KeSetEvent(&gModem.QrtrRxEvent, IO_NO_INCREMENT, FALSE);
         KeSetEvent(&gModem.ClientQrtrRxEvent, IO_NO_INCREMENT, FALSE);
+        KeSetEvent(&gModem.GnssQrtrRxEvent, IO_NO_INCREMENT, FALSE);
     }
     if (gModem.Thread) {
         KeWaitForSingleObject(gModem.Thread, Executive, KernelMode, FALSE, NULL);
@@ -942,6 +939,7 @@ VOID QcomModemTransportStop(VOID) {
     if (gModem.Ipcrtr.ReasmBuf) { ExFreePoolWithTag(gModem.Ipcrtr.ReasmBuf, 'MdaD'); gModem.Ipcrtr.ReasmBuf = NULL; }
     if (gModem.QrtrRxRing) { ExFreePoolWithTag(gModem.QrtrRxRing, 'MdaD'); gModem.QrtrRxRing = NULL; }
     if (gModem.ClientQrtrRxRing) { ExFreePoolWithTag(gModem.ClientQrtrRxRing, 'MdaD'); gModem.ClientQrtrRxRing = NULL; }
+    if (gModem.GnssQrtrRxRing) { ExFreePoolWithTag(gModem.GnssQrtrRxRing, 'MdaD'); gModem.GnssQrtrRxRing = NULL; }
     gModem.Initialized = FALSE;
 }
 
@@ -981,7 +979,9 @@ NTSTATUS QcomModemQrtrSend(const UCHAR *data, ULONG len) {
     if (!gModem.Initialized) return STATUS_DEVICE_NOT_READY;
     NTSTATUS st = STATUS_DEVICE_BUSY;
     for (ULONG tries = 0; tries < 50u; tries++) {
+        KeWaitForSingleObject(&gModem.SendLock, Executive, KernelMode, FALSE, NULL);
         st = GlinkChanSend(&gModem.Ipcrtr, data, len);
+        KeReleaseMutex(&gModem.SendLock, FALSE);
         if (st != STATUS_DEVICE_BUSY) break;
         QcomModemTransportWake();
         LARGE_INTEGER delay;
@@ -996,14 +996,15 @@ NTSTATUS QcomModemQrtrRecv(ULONG timeout_ms, ULONG filter_port, QCOM_MODEM_QRTR_
     RtlZeroMemory(rep, sizeof(*rep));
     if (!gModem.Initialized) return STATUS_DEVICE_NOT_READY;
     BOOLEAN client_q = (filter_port == QRTR_PORT_QMI_CLIENT);
-    PKEVENT evt = client_q ? &gModem.ClientQrtrRxEvent : &gModem.QrtrRxEvent;
+    BOOLEAN gnss_q = (filter_port == QCOM_MODEM_PORT_GNSS);
+    PKEVENT evt = gnss_q ? &gModem.GnssQrtrRxEvent : client_q ? &gModem.ClientQrtrRxEvent : &gModem.QrtrRxEvent;
     for (ULONG pass = 0; pass < 2u; pass++) {
         KIRQL irql;
         KeAcquireSpinLock(&gModem.RxLock, &irql);
-        QRTR_RX_SLOT *ring = client_q ? gModem.ClientQrtrRxRing : gModem.QrtrRxRing;
-        ULONG *head = client_q ? &gModem.ClientQrtrRxHead : &gModem.QrtrRxHead;
-        ULONG *count = client_q ? &gModem.ClientQrtrRxCount : &gModem.QrtrRxCount;
-        ULONG cap = client_q ? MODEM_CLIENT_QRTR_RX_SLOTS : MODEM_QRTR_RX_SLOTS;
+        QRTR_RX_SLOT *ring = gnss_q ? gModem.GnssQrtrRxRing : client_q ? gModem.ClientQrtrRxRing : gModem.QrtrRxRing;
+        ULONG *head = gnss_q ? &gModem.GnssQrtrRxHead : client_q ? &gModem.ClientQrtrRxHead : &gModem.QrtrRxHead;
+        ULONG *count = gnss_q ? &gModem.GnssQrtrRxCount : client_q ? &gModem.ClientQrtrRxCount : &gModem.QrtrRxCount;
+        ULONG cap = gnss_q ? MODEM_GNSS_QRTR_RX_SLOTS : client_q ? MODEM_CLIENT_QRTR_RX_SLOTS : MODEM_QRTR_RX_SLOTS;
         if (ring && *count > 0) {
             QRTR_RX_SLOT *slot = &ring[*head];
             rep->Bytes = slot->Length;

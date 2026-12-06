@@ -16,7 +16,7 @@ static NTSTATUS PlatformLockAcquireNamed(PLATFORM_LOCK_GUARD *guard,PCWSTR path,
     guard->Event=IoCreateSynchronizationEvent(&name,&guard->Handle);
     if(!guard->Event){guard->Handle=NULL;KeLeaveCriticalRegion();return STATUS_INSUFFICIENT_RESOURCES;}
     LARGE_INTEGER timeout;timeout.QuadPart=-(LONGLONG)timeoutMs*10000;
-    NTSTATUS status=KeWaitForSingleObject(guard->Event,Executive,KernelMode,FALSE,&timeout);
+    NTSTATUS status=KeWaitForSingleObject(guard->Event,Executive,KernelMode,FALSE,timeoutMs?&timeout:NULL);
     if(status!=STATUS_SUCCESS) {
         ZwClose(guard->Handle);guard->Handle=NULL;guard->Event=NULL;
         KeLeaveCriticalRegion();return status==STATUS_TIMEOUT?STATUS_IO_TIMEOUT:status;

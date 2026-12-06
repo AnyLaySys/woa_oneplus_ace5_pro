@@ -4,13 +4,16 @@ static BOOLEAN QchSharedPoll(PSIA_LINK L,ULONGLONG Now)
     QCH_LINK *C=&L->Charge;SIA_USB *U=&L->Usb;
     C->PortOnline=U->Otg.Live[1];C->PortVoltage=U->Otg.Live[2];C->PortRole=U->Otg.Live[0];C->PortMoisture=U->Otg.Live[3];C->PortAt=U->OnlineAt;
     if(C->Bridge==0){C->UsbOnline=C->PortOnline;C->UsbVoltage=C->PortVoltage;C->OnlineAt=U->OnlineAt;}
-    if(Now-C->GuardAt>=300)QchBatteryGuard(C);
+    if(Now-C->GuardAt>=300){
+        QchBatteryGuard(C);
+        Now=KeQueryInterruptTime()/10000;
+    }
     C->OtgPhase=U->Otg.Phase;C->OtgFault=U->Otg.Fault;
     ULONG Action=QchPolicyNext(C,Now);
     if(Action==ChargeKey && !QchLoadAuth()){
         C->Policy.Normal=1;C->Policy.Attempts=0;C->Policy.RetryAt=Now+900;
     }
-    if(Action==ChargeStop || Action==ChargeStart || Action==ChargeNormal || Action==ChargeBypass)C->Command=Action;
+    if(Action==ChargeStop || Action==ChargeStart || Action==ChargeNormal || Action==ChargeBypass || Action==ChargeVooc)C->Command=Action;
     if((Action==ChargeAcquire && C->Bridge==0) || (C->Bridge==3 && !C->Closing && Now>=C->Deadline+9000)){
         C->Bridge=1;C->Deadline=Now+3000;OtgShutdown(&U->Otg,Now);
     }
@@ -18,7 +21,7 @@ static BOOLEAN QchSharedPoll(PSIA_LINK L,ULONGLONG Now)
         QchDiscardAuth();RtlZeroMemory(&U->Otg,sizeof(U->Otg));RtlZeroMemory(&C->Policy,sizeof(C->Policy));C->Bridge=0;
     }
     if(C->Bridge==1){
-        if(!U->Otg.Touched&&!U->Otg.Pending&&U->Otg.Phase==OtgDone){C->Bridge=2;C->Waiting=FALSE;C->Last=0;C->Query=0;C->SourceAt=C->RoleAt=C->MoistureAt=C->OnlineAt=C->VoltageAt=0;C->AdapterType=0xffffffffu;C->CableOrientation=0xffffffffu;C->CableAt=0;}
+        if(!U->Otg.Touched&&!U->Otg.Pending&&U->Otg.Phase==OtgDone){C->Bridge=2;C->Waiting=FALSE;C->Last=0;C->Query=0;C->SourceAt=C->RoleAt=C->MoistureAt=C->OnlineAt=C->VoltageAt=0;C->AdapterType=0xffffffffu;}
         else if(Now>=C->Deadline){C->Bridge=3;}
     }
     C->OtgPhase=U->Otg.Phase;C->OtgFault=U->Otg.Fault;

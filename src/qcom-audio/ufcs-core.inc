@@ -10,8 +10,6 @@ static VOID QchReceive(PSIA_LINK L,const UCHAR *Data,ULONG Length)
                     ULONG N=QchLe32(Data+12);
                     if(N==0x71)C->NotifyFlags|=1;
                     if(N==0x70)C->NotifyFlags|=2;
-                    if(N==0x74)C->NotifyFlags|=4;
-                    if(N==0x7e)C->NotifyFlags|=8;
                     if(N==0x73)C->NotifyFlags|=16;
                     if(N==0x75)C->NotifyFlags|=32;
                 }
@@ -42,14 +40,13 @@ static VOID QchReceive(PSIA_LINK L,const UCHAR *Data,ULONG Length)
                     }
                     if(Prop==1) {C->UsbVoltage=Value;C->VoltageAt=Now;}
                     if(Prop==5){C->UsbLimitUa=Value;C->InputAt=Now;}
-                    if(Prop==20){C->CableOrientation=Value;C->CableAt=Value<=2?Now:0;}
                     if(Prop==16)C->VoocEnable=Value;
                     if(Prop==39)C->LoadMos=Value;
                     if(Prop==24){C->SourceEnabled=Value;C->SourceAt=Value<=1?Now:0;}
                     if(Prop==22){C->SourceRole=Value;C->RoleAt=Value<=1?Now:0;}
                     if(Prop==9){C->Moisture=Value;C->MoistureAt=Now;}
-                    if(Prop==7) C->AdapterType=Value;
-                    if(Prop==62){C->SourceLo=Value;C->InfoAt=Now;}
+                    if(Prop==10){C->UsbTemperature=Value;C->UsbTemperatureValid=(LONG)Value>=0 && Value<=10000;C->UsbTemperatureAt=Now;}
+                    if(Prop==7){C->AdapterType=Value;C->AdapterAt=Now;}
                 }
                 if(Op==0x30 && Result==0) {if(Prop==8){C->LoadFvUv=Value;C->LoadFvAt=KeQueryInterruptTime()/10000;}if(Prop==10){C->LoadFccUa=Value;C->LoadFccAt=KeQueryInterruptTime()/10000;}if(Prop==11){C->LoadFccMaxUa=Value;C->LoadFccMaxAt=KeQueryInterruptTime()/10000;}if(Prop==56)C->PeerRunning=Value;}
                 if(C->Waiting && Op==C->ExpectedOp && Prop==C->ExpectedProp && Op!=0x10005) {
@@ -71,6 +68,7 @@ static VOID QchReceive(PSIA_LINK L,const UCHAR *Data,ULONG Length)
                     }
                     if(Op==0x33 && Result==0 && Prop==39 && C->ExpectedValue==0)C->OffMask&=~8u;
                     if(Op==0x33 && Result==0 && Prop==61 && C->ExpectedValue==1) C->OffMask&=~4u;
+                    if(Op==0x33 && Result==0 && Prop==5 && C->ExpectedValue==MAXULONG)C->OffMask&=~16u;
                 }
             }
 }
@@ -111,32 +109,42 @@ static BOOLEAN QchAuthRequest(PSIA_LINK L,BOOLEAN Provision)
     return TRUE;
 }
 #include "sc8517.inc"
+#include "wcd-usbss.inc"
+static BOOLEAN QchVoocStop(PSIA_LINK L);
+static BOOLEAN QchVoocSafe(const QCH_LINK *C,ULONGLONG Now);
 static VOID QchOff(PSIA_LINK L)
 {
     QCH_LINK *C=&L->Charge;
-    if(C->CpTouched)QchScStop(L);
+    if(C->Normal==2 && C->Vooc.Retry)
+        C->Vooc.Retry=C->Running && C->Phase==220 && QchVoocSafe(C,KeQueryInterruptTime()/10000);
+    BOOLEAN CpStopped=!C->CpTouched || QchScStop(L);
+    BOOLEAN VoocStopped=QchVoocStop(L);
     QchDiscardAuth();
     if(C->BypassState==QchBypassSupply){C->BypassState=QchBypassExit;C->BypassDeadline=0;C->Policy.Normal=0;}
-    C->Running=FALSE;C->Phase=90;C->OffMask=11|((C->UfcsStarted||C->PeerRunning)?4:0);
+    C->Running=FALSE;C->Phase=90;C->OffMask=11|((C->UfcsStarted||C->PeerRunning)?4:0)|(C->Normal==2?16:0);
     C->Waiting=FALSE;C->ReplyReady=FALSE;C->OffRetries=C->OffCheck=0;C->ExitAt=KeQueryInterruptTime()/10000;
+    if(!VoocStopped || (C->Normal==2 && !CpStopped)){C->Fault=49;C->Phase=92;}
 }
 #include "ufcs-load.inc"
 #include "normal-charge.inc"
 #include "bypass-power.inc"
+#include "vooc.inc"
 static VOID QchPoll(PSIA_LINK L)
 {
-    static const ULONG Queries[][2]={{0x32,20},{0x32,5},{0x32,0},{0x32,1},{0x32,24},{0x32,22},{0x32,9},{0x32,7},{0x32,39},{0x30,24},{0x30,34},{0x30,56}};
+    static const ULONG Queries[][2]={{0x32,5},{0x32,0},{0x32,1},{0x32,24},{0x32,22},{0x32,9},{0x32,7},{0x32,39},{0x30,24},{0x30,34},{0x30,56},{0x32,10}};
     QCH_LINK *C=&L->Charge;SIA_USB *U=&L->Usb;ULONGLONG Now=KeQueryInterruptTime()/10000;
     if(!U->Acked||!U->Rcid)return;
-    if(C->Phase==92 && C->Fault!=39 && !C->Closing && Now-C->ExitAt>=9000){QchOff(L);return;}
+    if(C->Phase==92 && C->Fault!=39 && C->Fault!=49 && !C->Closing && Now-C->ExitAt>=9000){QchOff(L);return;}
     if(!C->Running && !C->OffMask && C->Phase!=90 && (C->Phase!=92 || C->Fault==39) && QchBypassPoll(L,Now))return;
     ULONG Action=C->Command;C->Command=ChargeNone;
-    if((Action==ChargeStart||Action==ChargeNormal||Action==ChargeBypass) && C->Waiting && !C->Running && !C->OffMask && !C->UfcsStarted && C->Phase!=92){C->Command=Action;Action=ChargeNone;}
     if(Action==ChargeStop){QchOff(L);return;}
-    if((Action==ChargeStart||Action==ChargeNormal||Action==ChargeBypass) && C->BypassState){C->Command=Action;Action=ChargeNone;}
-    if(Action==ChargeStart||Action==ChargeNormal||Action==ChargeBypass){
+    BOOLEAN Start=Action==ChargeStart || Action==ChargeNormal || Action==ChargeBypass || Action==ChargeVooc;
+    if(Start && (C->BypassState || (C->Waiting && !C->Running && !C->OffMask && !C->UfcsStarted && C->Phase!=92))){
+        C->Command=Action;Start=FALSE;
+    }
+    if(Start){
         if(C->Running||C->OffMask){C->Fault=6;QchOff(L);return;}
-        if(Action!=ChargeNormal && !QchAuthAvailable()){C->Fault=23;return;}
+        if((Action==ChargeStart || Action==ChargeBypass) && !QchAuthAvailable()){C->Fault=23;return;}
         if(C->UfcsStarted||C->PeerRunning||C->Phase==92){QchDiscardAuth();C->Fault=11;return;}
         if(C->Waiting||!C->SourceAt||Now-C->SourceAt>3000||C->SourceEnabled||
            !C->RoleAt||Now-C->RoleAt>3000||C->SourceRole||!C->MoistureAt||Now-C->MoistureAt>3000||C->Moisture||
@@ -145,30 +153,33 @@ static VOID QchPoll(PSIA_LINK L)
            (Action==ChargeBypass?!QchSupplySafe(C,Now):!QchBatteryGuard(C))||!C->CellValid){
             QchDiscardAuth();C->Phase=99;C->Fault=1;return;
         }
-        C->Normal=Action==ChargeNormal;C->BypassState=Action==ChargeBypass?QchBypassSupply:0;
+        C->Normal=Action==ChargeVooc?2:Action==ChargeNormal;C->BypassState=Action==ChargeBypass?QchBypassSupply:0;
         C->BypassMa=Action==ChargeBypass?min(C->UsbLimitUa/1000,1500u):0;C->BypassSampleTime=0;
         if(Action!=ChargeBypass){C->UsbLimitUa=0;C->InputAt=0;}
         if(C->Normal)QchDiscardAuth();
-        C->Running=TRUE;C->Phase=C->Normal?100:10;C->Deadline=Now+9000;C->PdoRequests=0;
+        C->Running=TRUE;C->Phase=C->Normal==2?196:C->Normal?100:10;C->Deadline=Now+9000;C->PdoRequests=0;
+        RtlZeroMemory(&C->Vooc,sizeof(C->Vooc));
         C->SessionValid=C->SessionDevHi=C->SessionRunning=C->SessionStatus=0;
         C->AuthVerified=C->AuthResult=C->AuthReplyValid=0;
         C->LoadStopReason=C->LoadFvUv=C->LoadFvLimitMv=C->LoadReqMv=C->LoadReqMa=C->LoadMos=C->LoadReturn=C->LoadQuery=C->LoadBuckOff=0;
         if(Action==ChargeBypass)C->LoadStopReason=C->Policy.Hold==2?1:C->Policy.Hold==3?ALS_CHARGE_STOP_TEMPERATURE:2;
         C->LoadFccUa=C->LoadFccMaxUa=0;C->LoadStartAt=C->LoadAt=C->LoadNextAt=C->LoadFvAt=C->LoadFccAt=C->LoadFccMaxAt=0;
-        C->CpError=C->CpPrepared=C->CpActive=C->CpTouched=C->CpOffVerified=0;
+        C->CpPrepared=C->CpActive=C->CpTouched=C->CpOffVerified=0;
         C->NotifyFlags=0;C->NotifyAcked=FALSE;C->UfcsStarted=FALSE;C->ReplyReady=FALSE;C->Fault=0;C->CapResponse=0;RtlZeroMemory(&C->Caps,sizeof(C->Caps));
     }
     if(C->OffMask){
         if(C->Waiting && Now-C->Last<300)return;
-        if(++C->OffRetries>30){C->Fault=9;C->Phase=92;C->OffMask=0;return;}
+        if(++C->OffRetries>30){if(C->Fault!=49)C->Fault=9;C->Phase=92;C->OffMask=0;return;}
         if(C->OffMask&8)QchRequest(L,0x33,39,0);
         else if(C->OffMask&1)QchRequest(L,0x31,24,0);
         else if(C->OffMask&2)QchRequest(L,0x31,34,0);
+        else if(C->OffMask&16)QchRequest(L,0x33,5,MAXULONG);
         else QchRequest(L,0x33,61,1);
         return;
     }
-    if(C->Phase==90){if(C->Normal)QchNormalExit(L,Now);else QchLoadExit(L,Now);return;}
-    if(C->Running && C->Normal){QchNormalPoll(L,Now);return;}
+    if(C->Phase==90){if(C->Normal==1)QchNormalExit(L,Now);else QchLoadExit(L,Now);return;}
+    if(C->Running && C->Normal==2){QchVoocPoll(L,Now);return;}
+    if(C->Running && C->Normal==1){QchNormalPoll(L,Now);return;}
     if(C->Running && C->Phase>=40){QchLoadPoll(L,Now);return;}
     if(C->Running) {
         if(C->UfcsStarted && (C->NotifyFlags&16)){C->Fault=18;QchOff(L);return;}

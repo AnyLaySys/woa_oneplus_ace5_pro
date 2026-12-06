@@ -16,7 +16,7 @@ static const ProfileInfo Profiles[]={
 static const GUID NoEncrypt={0x1b81bed0,0xa0c7,0x11d3,{0xb9,0x84,0x00,0xc0,0x4f,0x2e,0x73,0xc5}};
 static UINT Codec(const GUID &guid){for(const auto &p:Profiles)if(p.guid==guid)return p.codec;return 0;}
 static bool Supported(const GUID &guid,DXGI_FORMAT format){for(const auto &p:Profiles)if(p.guid==guid)return format==p.format;return false;}
-static bool Supported(const D3D11_1DDI_VIDEO_DECODER_DESC &p){bool hevc=Codec(p.Guid)==3;UINT dimension=hevc?8192:4096,pixels=hevc?8192*4320:4096*2160;return Supported(p.Guid,p.OutputFormat) && p.SampleWidth>=64 && p.SampleHeight>=64 && p.SampleWidth<=dimension && p.SampleHeight<=dimension && (uint64_t)p.SampleWidth*p.SampleHeight<=pixels && !((p.SampleWidth|p.SampleHeight)&1);}
+static bool Supported(const D3D11_1DDI_VIDEO_DECODER_DESC &p){bool large=Codec(p.Guid)==1 || Codec(p.Guid)==3 || Codec(p.Guid)==5;UINT dimension=large?8192:4096,pixels=large?8192*4320:4096*2160;return Supported(p.Guid,p.OutputFormat) && p.SampleWidth>=64 && p.SampleHeight>=64 && p.SampleWidth<=dimension && p.SampleHeight<=dimension && (uint64_t)p.SampleWidth*p.SampleHeight<=pixels && !((p.SampleWidth|p.SampleHeight)&1);}
 static UINT PictureSize(const GUID &guid){switch(Codec(guid)){case 1:return sizeof(DXVA_PicParams_H264);case 3:return sizeof(DXVA_PicParams_HEVC);case 5:return sizeof(DXVA_PicParams_VP9);default:return 0;}}
 static UINT MatrixSize(const GUID &guid){return Codec(guid)==1?sizeof(DXVA_Qmatrix_H264):sizeof(DXVA_Qmatrix_HEVC);}
 static HRESULT Io(HANDLE gpu,DWORD code,const void *data=nullptr,DWORD bytes=0,void *output=nullptr,DWORD capacity=0){DWORD used=0;return DeviceIoControl(gpu,code,const_cast<void *>(data),bytes,output,capacity,&used,nullptr)?S_OK:HRESULT_FROM_WIN32(GetLastError());}
@@ -28,8 +28,10 @@ struct Decoder {
  Output *target=nullptr;
  union {DXVA_PicParams_HEVC picture{};DXVA_PicParams_H264 avc;DXVA_PicParams_VP9 vp9;};
  union {DXVA_Qmatrix_HEVC matrix{};DXVA_Qmatrix_H264 avcMatrix;};
- std::vector<uint8_t> bitstream,control,input;
+ std::vector<uint8_t> bitstream,control,input,avcParameters;
  uint64_t sequence=0;
+ DXVA_Status_H264 status[512]{};
+ UINT statusRead=0,statusCount=0;
  bool opened=false,hasPicture=false,hasMatrix=false;
  ~Decoder(){if(gpu!=INVALID_HANDLE_VALUE){if(opened)Io(gpu,GPU_IOCTL_VIDEO_CLOSE);CloseHandle(gpu);}}
  HRESULT Frame(Device *d) {
@@ -40,17 +42,31 @@ struct Decoder {
    width=std::min(width,(UINT)picture.PicWidthInMinCbsY<<(picture.log2_min_luma_coding_block_size_minus3+3));height=std::min(height,(UINT)picture.PicHeightInMinCbsY<<(picture.log2_min_luma_coding_block_size_minus3+3));
   }else if(codec==5){if(vp9.width!=width || vp9.height!=height || vp9.BitDepthMinus8Luma!=(desc.OutputFormat==DXGI_FORMAT_P010?2:0) || vp9.BitDepthMinus8Chroma!=vp9.BitDepthMinus8Luma || vp9.profile!=(desc.OutputFormat==DXGI_FORMAT_P010?2:0) || !vp9.subsampling_x || !vp9.subsampling_y)return E_INVALIDARG;}
   if(opened && (config.Width!=width || config.Height!=height))return DXGI_ERROR_UNSUPPORTED;
-  input.resize(sizeof(GPU_DECODE_INPUT));
+  input.resize(sizeof(GPU_DECODE_FRAME));
+  input.reserve(sizeof(GPU_DECODE_FRAME)+bitstream.size()+4096);
   if(control.size()%sizeof(DXVA_Slice_H264_Short))return E_INVALIDARG;
   for(size_t i=0;i<control.size()/sizeof(DXVA_Slice_H264_Short);i++){
    DXVA_Slice_H264_Short slice{};memcpy(&slice,control.data()+i*sizeof(slice),sizeof(slice));
    if(slice.wBadSliceChopping || slice.BSNALunitDataLocation>bitstream.size() || !slice.SliceBytesInBuffer || slice.SliceBytesInBuffer>bitstream.size()-slice.BSNALunitDataLocation)return E_INVALIDARG;
    const uint8_t *data=bitstream.data()+slice.BSNALunitDataLocation;size_t bytes=slice.SliceBytesInBuffer;
-   if(codec==5){input.insert(input.end(),data,data+bytes);continue;}
+   if(codec==5){
+    if(control.size()!=sizeof(slice))return E_INVALIDARG;
+    input.insert(input.end(),data,data+bytes);
+    if(!vp9.show_frame){
+     unsigned bit=9+(vp9.error_resilient_mode?0:2),mask=255,index=0;
+     if(vp9.intra_only)bit+=24+(vp9.profile==2?5:0);
+     if(vp9.frame_type){if(bit/8+1>=bytes)return E_INVALIDARG;mask=((data[bit/8]<<8)|data[bit/8+1])>>(8-bit%8)&255;}
+     while(mask && !(mask&(1u<<index)))index++;
+     input.push_back((data[0]&0xf0)|8|index);input.push_back(0xd9);
+     for(unsigned n=0;n<4;n++)input.push_back((uint8_t)(bytes>>(n*8)));
+     input.insert(input.end(),{1,0,0,0,0xd9});
+    }
+    continue;
+   }
    if(bytes>=4 && !data[0] && !data[1] && !data[2] && data[3]==1){data+=4;bytes-=4;}
    else if(bytes>=3 && !data[0] && !data[1] && data[2]==1){data+=3;bytes-=3;}
    else return E_INVALIDARG;
-   bool valid=codec==1?H264Stream::Append(input,avc,avcMatrix,data,bytes,width,height,i==0):HevcStream::Append(input,picture,matrix,data,bytes,width,height,i==0);
+   bool valid=codec==1?H264Stream::Append(input,avc,avcMatrix,data,bytes,width,height,i==0,avcParameters):HevcStream::Append(input,picture,matrix,data,bytes,width,height,i==0);
    if(!valid)return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
   }
   if(!opened){config={};config.Width=width;config.Height=height;config.Codec=codec;config.BitDepth=desc.OutputFormat==DXGI_FORMAT_P010?10:8;config.Flags=GPU_DECODE_ORDER|GPU_DECODE_SURFACES;
@@ -68,16 +84,16 @@ struct Decoder {
   AccessState *state=storage.subresources.empty()?nullptr:&storage.subresources[target->sub];
   if(!(state?state->initialized:storage.initialized))access(d,storage,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_WRITE_BIT,false,0,1,target->sub,1);
   if(!wait_for(d,state?state->used:storage.used,true))return d->failure;
-  HRESULT hr=Io(gpu,GPU_IOCTL_DECODE_SURFACE,&surface,sizeof(surface));if(FAILED(hr))return hr;
-  auto *header=(GPU_DECODE_INPUT *)input.data();header->Time=++sequence;header->Bytes=(UINT)input.size()-sizeof(*header);
-  hr=Io(gpu,GPU_IOCTL_DECODE_INPUT,input.data(),(DWORD)input.size());if(FAILED(hr))return hr;
+  auto *header=(GPU_DECODE_FRAME *)input.data();header->Surface=surface;header->Input={++sequence,(UINT)(input.size()-sizeof(*header)),0};
   UINT bytes=width*height*3/2*(config.BitDepth==10?2:1);GPU_DECODE_OUTPUT frame{};
-  ULONGLONG deadline=GetTickCount64()+10000;
-  do {hr=Io(gpu,GPU_IOCTL_DECODE_COMPLETE,nullptr,0,&frame,sizeof(frame));if(hr!=HRESULT_FROM_WIN32(ERROR_NO_MORE_ITEMS))break;Sleep(1);}while(GetTickCount64()<deadline);
-  if(hr==HRESULT_FROM_WIN32(ERROR_NO_MORE_ITEMS))return HRESULT_FROM_WIN32(ERROR_TIMEOUT);if(FAILED(hr))return hr;
+  HRESULT hr=Io(gpu,GPU_IOCTL_DECODE_FRAME,input.data(),(DWORD)input.size(),&frame,sizeof(frame));if(FAILED(hr))return hr;
   if(frame.Time!=sequence || frame.Bytes!=bytes || frame.Width!=width || frame.Height!=height || frame.BitDepth!=config.BitDepth)return E_FAIL;
   if(state)*state={VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_WRITE_BIT,0,true};
   else {storage.stages=VK_PIPELINE_STAGE_HOST_BIT;storage.access=VK_ACCESS_HOST_WRITE_BIT;storage.used=0;storage.initialized=true;}
+  if(codec==1 && avc.StatusReportFeedbackNumber && SUCCEEDED(d->failure)){
+   if(statusCount==std::size(status)){statusRead=(statusRead+1)%std::size(status);statusCount--;}
+   status[(statusRead+statusCount++)%std::size(status)]={avc.StatusReportFeedbackNumber,avc.CurrPic,(UCHAR)avc.field_pic_flag,DXVA_PICTURE_DECODING_FUNCTION,0xff,0,0,0};
+  }
   return d->failure;
  }
 };
@@ -111,7 +127,7 @@ static void APIENTRY ViewDestroy(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEODECODEROUTPUT
 void Clear(Device *d,void *handle,const FLOAT *color,const D3D10_DDI_RECT *rects,UINT count){
  auto *view=(Output *)handle;if(!view || !view->resource)return;Resource *r=view->resource;
  bool ten=r->format==DXGI_FORMAT_P010;uint16_t value[3];
- // Video view colors are unsigned integers, including NV12 and P010 (ClearView DDI).
+
  for(UINT i=0;i<3;i++)value[i]=(uint16_t)(color[i]>0?std::min(color[i],ten?65535.0f:255.0f):0);
  try{for(UINT i=0;i<(count?count:1);i++){
   RECT rect=count?rects[i]:RECT{0,0,(LONG)r->width,(LONG)r->height};
@@ -143,7 +159,17 @@ static HRESULT APIENTRY Submit(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE decoderHand
 static void APIENTRY End(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE handle){
  auto *decoder=object<Decoder>(handle);HRESULT hr=E_FAIL;try{hr=decoder->Frame(dev(h));}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}decoder->target=nullptr;if(FAILED(hr))error(dev(h),hr);
 }
+static HRESULT APIENTRY Extension(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE h,const D3D11_1DDIARG_VIDEODECODEREXTENSION *p){
+ auto *decoder=object<Decoder>(h);
+ if(p->Function!=DXVA_STATUS_REPORTING_FUNCTION || Codec(decoder->desc.Guid)!=1)return DXGI_ERROR_UNSUPPORTED;
+ if(p->PrivateInputDataSize || p->ResourceCount || !p->pPrivateOutputData || p->PrivateOutputDataSize<sizeof(DXVA_Status_H264))return E_INVALIDARG;
+ memset(p->pPrivateOutputData,0,p->PrivateOutputDataSize);
+ UINT count=std::min(decoder->statusCount,p->PrivateOutputDataSize/(UINT)sizeof(DXVA_Status_H264));
+ for(UINT i=0;i<count;i++)((DXVA_Status_H264 *)p->pPrivateOutputData)[i]=decoder->status[(decoder->statusRead+i)%std::size(decoder->status)];
+ decoder->statusRead=(decoder->statusRead+count)%std::size(decoder->status);decoder->statusCount-=count;return S_OK;
+}
 static void Functions(D3D11_1DDI_VIDEODEVICEFUNCS *f){
+ f->pfnVideoDecoderExtension=Extension;
  f->pfnGetVideoDecoderProfileCount=ProfileCount;f->pfnGetVideoDecoderProfile=Profile;f->pfnCheckVideoDecoderFormat=Format;f->pfnGetVideoDecoderConfigCount=ConfigCount;f->pfnGetVideoDecoderConfig=Config;
  f->pfnGetVideoDecoderBufferTypeCount=BufferCount;f->pfnGetVideoDecoderBufferInfo=BufferInfo;f->pfnCalcPrivateVideoDecoderSize=Size;f->pfnCreateVideoDecoder=Create;f->pfnDestroyVideoDecoder=Destroy;
  f->pfnVideoDecoderBeginFrame=Begin;f->pfnVideoDecoderSubmitBuffers=Submit;f->pfnVideoDecoderEndFrame=End;f->pfnCalcPrivateVideoDecoderOutputViewSize=ViewSize;f->pfnCreateVideoDecoderOutputView=ViewCreate;f->pfnDestroyVideoDecoderOutputView=ViewDestroy;

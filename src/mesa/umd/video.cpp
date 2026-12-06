@@ -13,6 +13,7 @@ struct VideoProcessor {
  D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE input{},output{};
  D3D11_1DDI_VIDEO_COLOR background{};
  D3D11_1DDI_VIDEO_PROCESSOR_ROTATION rotation=D3D11_1DDI_VIDEO_PROCESSOR_ROTATION_IDENTITY;
+ D3D11_1DDI_VIDEO_FRAME_FORMAT frame=D3D11_1DDI_VIDEO_FRAME_FORMAT_PROGRESSIVE;
  bool background_yuv=false;
 };
 struct VideoView { View image,chroma; };
@@ -25,6 +26,11 @@ static bool video_shader(Device *d) {
 cbuffer Params : register(b0) { float4 row0,row1,destination,source,flags,input,output,background; };
 Texture2D<float4> image : register(t0);
 Texture2D<float2> chroma : register(t1);
+int2 field_rows(int y,int height) {
+ int parity=min((int)input.w-1,height-1);
+ int first=((y-parity)>>1)*2+parity;
+ return clamp(int2(first,first+2),parity,((height-1-parity)/2)*2+parity);
+}
 float3 yuv(float3 color,float2 space,bool ten) {
  if(ten) {
    color*=65535.0/64;
@@ -45,7 +51,18 @@ float3 color_at(float2 position) {
    float2 rotated=float2(dot(float3(uv,1),row0.xyz),dot(float3(uv,1),row1.xyz));
    int2 pixel=int2(source.xy+min(source.zw-1,floor(rotated*source.zw)));
    float4 texel=image.Load(int3(pixel,0));
-   if(flags.x)color=yuv(float3(texel.x,chroma.Load(int3(pixel>>1,0))),input.xy,flags.x>1);
+   if(input.w) {
+     int2 rows=field_rows(pixel.y,(int)row0.w);
+     texel=lerp(image.Load(int3(pixel.x,rows.x,0)),image.Load(int3(pixel.x,rows.y,0)),saturate((pixel.y-rows.x)*0.5));
+   }
+   if(flags.x) {
+     int2 position=pixel>>1;float2 uv=chroma.Load(int3(position,0));
+     if(input.w) {
+       int2 rows=field_rows(position.y,(int)row0.w/2);
+       uv=lerp(chroma.Load(int3(position.x,rows.x,0)),chroma.Load(int3(position.x,rows.y,0)),saturate((position.y-rows.x)*0.5));
+     }
+     color=yuv(float3(texel.x,uv),input.xy,flags.x>1);
+   }
    else color=input.z?(texel.xyz-16.0/255)*255/219:texel.xyz;
  }
  return color;
@@ -77,7 +94,7 @@ float4 main(float4 position : SV_Position) : SV_Target {
 }
 static SIZE_T APIENTRY CalcPrivateVideoProcessorEnumSize(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEOPROCESSORENUM *){return sizeof(D3D11_1DDI_VIDEO_PROCESSOR_CONTENT_DESC);}
 static HRESULT APIENTRY CreateVideoProcessorEnum(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEOPROCESSORENUM *p,D3D11_1DDI_HVIDEOPROCESSORENUM h,D3D11_1DDI_HRTVIDEOPROCESSORENUM) {
- if(p->Desc.InputFrameFormat!=D3D11_1DDI_VIDEO_FRAME_FORMAT_PROGRESSIVE)return DXGI_ERROR_UNSUPPORTED;
+ if(p->Desc.InputFrameFormat>D3D11_1DDI_VIDEO_FRAME_FORMAT_INTERLACED_BOTTOM_FIELD_FIRST)return E_INVALIDARG;
  if(!p->Desc.InputWidth || !p->Desc.InputHeight || !p->Desc.OutputWidth || !p->Desc.OutputHeight)return E_INVALIDARG;
  new(h.pDrvPrivate) D3D11_1DDI_VIDEO_PROCESSOR_CONTENT_DESC(p->Desc);return S_OK;
 }
@@ -87,7 +104,7 @@ static void APIENTRY GetVideoProcessorCaps(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPRO
  *p={};p->DeviceCaps=D3D11_1DDI_VIDEO_PROCESSOR_DEVICE_CAPS_YCbCr_MATRIX_CONVERSION|D3D11_1DDI_VIDEO_PROCESSOR_DEVICE_CAPS_NOMINAL_RANGE|D3D11_1DDI_VIDEO_PROCESSOR_DEVICE_CAPS_RGB_RANGE_CONVERSION;
  p->FeatureCaps=D3D11_1DDI_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION;p->RateConversionCapsCount=p->MaxInputStreams=p->MaxStreamStates=1;
 }
-static void APIENTRY GetVideoProcessorRateConversionCaps(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSORENUM,UINT index,D3D11_1DDI_VIDEO_PROCESSOR_RATE_CONVERSION_CAPS *p){*p={};if(index)error(dev(h),E_INVALIDARG);}
+static void APIENTRY GetVideoProcessorRateConversionCaps(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSORENUM,UINT index,D3D11_1DDI_VIDEO_PROCESSOR_RATE_CONVERSION_CAPS *p){*p={};if(index)error(dev(h),E_INVALIDARG);else p->ConversionCaps=D3D11_1DDI_VIDEO_PROCESSOR_CONVERSION_CAPS_DEINTERLACE_BOB;}
 static SIZE_T APIENTRY CalcPrivateVideoProcessorSize(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEOPROCESSOR *){return sizeof(VideoProcessor);}
 static HRESULT APIENTRY CreateVideoProcessor(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEOPROCESSOR *p,D3D11_1DDI_HVIDEOPROCESSOR h,D3D11_1DDI_HRTVIDEOPROCESSOR) {
  if(p->RateConversionCapsIndex)return E_INVALIDARG;new(h.pDrvPrivate) VideoProcessor{};return S_OK;
@@ -99,7 +116,7 @@ static void APIENTRY VideoProcessorSetOutputColorSpace(D3D10DDI_HDEVICE,D3D11_1D
 static void APIENTRY VideoProcessorSetOutputAlphaFillMode(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,D3D11_1DDI_VIDEO_PROCESSOR_ALPHA_FILL_MODE mode,UINT){if(mode!=D3D11_1DDI_VIDEO_PROCESSOR_ALPHA_FILL_MODE_OPAQUE)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
 static void APIENTRY VideoProcessorSetOutputConstriction(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,BOOL enabled,SIZE){if(enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
 static void APIENTRY VideoProcessorSetOutputStereoMode(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,BOOL enabled){if(enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
-static void APIENTRY VideoProcessorSetStreamFrameFormat(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,UINT stream,D3D11_1DDI_VIDEO_FRAME_FORMAT format){if(stream || format!=D3D11_1DDI_VIDEO_FRAME_FORMAT_PROGRESSIVE)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
+static void APIENTRY VideoProcessorSetStreamFrameFormat(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,D3D11_1DDI_VIDEO_FRAME_FORMAT format){if(stream || format>D3D11_1DDI_VIDEO_FRAME_FORMAT_INTERLACED_BOTTOM_FIELD_FIRST){error(dev(h),E_INVALIDARG);return;}object<VideoProcessor>(p)->frame=format;}
 static void APIENTRY VideoProcessorSetStreamColorSpace(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,const D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE *s){if(stream){error(dev(h),E_INVALIDARG);return;}object<VideoProcessor>(p)->input=*s;}
 static void APIENTRY VideoProcessorSetStreamOutputRate(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,UINT stream,D3D11_1DDI_VIDEO_PROCESSOR_OUTPUT_RATE rate,BOOL,const DXGI_RATIONAL *){if(stream || rate!=D3D11_1DDI_VIDEO_PROCESSOR_OUTPUT_RATE_NORMAL)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
 static void APIENTRY VideoProcessorSetStreamSourceRect(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,BOOL enabled,const RECT *r){if(stream){error(dev(h),E_INVALIDARG);return;}object<VideoProcessor>(p)->source=enabled?*r:RECT{};}
@@ -148,10 +165,12 @@ static HRESULT APIENTRY VideoProcessorBlt(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPR
  bool nv12=src && planar(src->resource->format);
  if(src && (!view_create(d,src,true,true) || (nv12 && !view_create(d,&input->chroma,true,true))))return d->failure;
  float values[32]{};memcpy(values,blit_matrices[p->rotation],32);
+ values[3]=src?(float)std::max(1u,src->resource->height>>src->level):0.0f;
  values[8]=(float)destination.left;values[9]=(float)destination.top;values[10]=(float)(destination.right-destination.left);values[11]=(float)(destination.bottom-destination.top);
  values[12]=(float)source.left;values[13]=(float)source.top;values[14]=(float)(source.right-source.left);values[15]=(float)(source.bottom-source.top);
  values[16]=nv12?(src->resource->format==DXGI_FORMAT_P010?2.0f:1.0f):0.0f;values[17]=(float)(src!=nullptr);values[18]=(float)p->background_yuv;values[19]=(float)p->output.RGB_Range;
  values[20]=(float)(p->input.Nominal_Range!=D3D11_1DDI_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255);values[21]=(float)p->input.YCbCr_Matrix;values[22]=(float)p->input.RGB_Range;
+ values[23]=stream && p->frame!=D3D11_1DDI_VIDEO_FRAME_FORMAT_PROGRESSIVE?1.0f+(float)((stream->OutputIndex+(p->frame==D3D11_1DDI_VIDEO_FRAME_FORMAT_INTERLACED_BOTTOM_FIELD_FIRST))&1):0.0f;
  values[24]=(float)(p->output.Nominal_Range!=D3D11_1DDI_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255);values[25]=(float)p->output.YCbCr_Matrix;memcpy(values+28,&p->background,16);
  if(dst->resource->format!=DXGI_FORMAT_NV12)return blit(d,dst,{src,nv12?&input->chroma:nullptr},&d->video_pixel,values,sizeof(values),target);
  if((target.left|target.top|target.right|target.bottom|destination.left|destination.top|destination.right|destination.bottom)&1)return E_INVALIDARG;
@@ -165,7 +184,6 @@ HRESULT APIENTRY retrieve_video(D3D10DDI_HDEVICE,UINT32 id,SIZE_T size,void *inp
  if(size!=sizeof(D3D11_1DDI_VIDEO_INPUT) || !input || output_size!=sizeof(D3D11_1DDI_VIDEO_OUTPUT) || !output)return E_INVALIDARG;
  auto *f=((D3D11_1DDI_VIDEO_INPUT *)input)->p11VideoDeviceFuncs;if(!f)return E_INVALIDARG;
  VideoDecode::Functions(f);
- f->pfnVideoDecoderExtension=Unsupported<decltype(f->pfnVideoDecoderExtension)>::call;
  f->pfnCalcPrivateVideoProcessorEnumSize=CalcPrivateVideoProcessorEnumSize;
  f->pfnCreateVideoProcessorEnum=CreateVideoProcessorEnum;
  f->pfnDestroyVideoProcessorEnum=DestroyVideoProcessorEnum;

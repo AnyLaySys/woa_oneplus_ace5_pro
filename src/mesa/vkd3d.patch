@@ -198,10 +198,7 @@ diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
 index e53970a..8f8f7c8 100644
 --- a/libs/vkd3d/swapchain.c
 +++ b/libs/vkd3d/swapchain.c
-@@ -1780,5 +1780,11 @@ static bool dxgi_vk_swap_chain_select_format(struct dxgi_vk_swap_chain *chain, V
-     VkFormat vk_format = vkd3d_get_format(chain->queue->device, chain->request.dxgi_format, false)->vk_format;
-     VkColorSpaceKHR vk_color_space = convert_color_space(chain->request.dxgi_color_space_type);
-
+@@ -1783,2 +1783,8 @@ static bool dxgi_vk_swap_chain_select_format(struct dxgi_vk_swap_chain *chain, V
 +#ifdef _WIN32
 +    if (chain->queue->device->device_info.vulkan_1_2_properties.driverID == VK_DRIVER_ID_MESA_TURNIP &&
 +            vk_format == VK_FORMAT_R8G8B8A8_UNORM)

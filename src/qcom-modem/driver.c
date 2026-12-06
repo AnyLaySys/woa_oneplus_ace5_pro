@@ -364,6 +364,24 @@ static NTSTATUS ModemDeviceAdd(WDFDRIVER driver, PWDFDEVICE_INIT init) {
     st = WdfWaitLockCreate(&lock_attrs, &ModemContext(device)->InitLock);
     if (!NT_SUCCESS(st)) return st;
 
+    PWDFDEVICE_INIT child_init = WdfPdoInitAllocate(device);
+    if (!child_init) return STATUS_INSUFFICIENT_RESOURCES;
+    DECLARE_CONST_UNICODE_STRING(child_id, L"QCOM\\GNSS8750");
+    DECLARE_CONST_UNICODE_STRING(child_instance, L"0");
+    DECLARE_CONST_UNICODE_STRING(child_text, L"Qualcomm SM8750 GNSS");
+    DECLARE_CONST_UNICODE_STRING(child_location, L"OnePlus Ace 5 Pro");
+    st = WdfPdoInitAssignDeviceID(child_init, &child_id);
+    if (NT_SUCCESS(st)) st = WdfPdoInitAddHardwareID(child_init, &child_id);
+    if (NT_SUCCESS(st)) st = WdfPdoInitAssignInstanceID(child_init, &child_instance);
+    if (NT_SUCCESS(st)) st = WdfPdoInitAddDeviceText(child_init, &child_text, &child_location, 0x409);
+    if (!NT_SUCCESS(st)) { WdfDeviceInitFree(child_init); return st; }
+    WdfPdoInitSetDefaultLocale(child_init, 0x409);
+    WDFDEVICE child;
+    st = WdfDeviceCreate(&child_init, WDF_NO_OBJECT_ATTRIBUTES, &child);
+    if (!NT_SUCCESS(st)) { if (child_init) WdfDeviceInitFree(child_init); return st; }
+    st = WdfFdoAddStaticChild(device, child);
+    if (!NT_SUCCESS(st)) { WdfObjectDelete(child); return st; }
+
     WDF_IO_QUEUE_CONFIG qcfg;
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&qcfg, WdfIoQueueDispatchParallel);
     qcfg.PowerManaged = WdfTrue;

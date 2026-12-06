@@ -63,7 +63,7 @@
     <SiaRevision Condition="'$(SiaRevision)' == '' and '$(SiaVersionDate)' == '2026-11-07'">37</SiaRevision>
     <SiaRevision Condition="'$(SiaRevision)' == '' and '$(SiaVersionDate)' == '2026-11-08'">10</SiaRevision>
     <SiaRevision Condition="'$(SiaRevision)' == '' and '$(SiaVersionDate)' == '2026-11-09'">2</SiaRevision>
-    <SiaRevision Condition="'$(SiaRevision)' == ''">126</SiaRevision>
+    <SiaRevision Condition="'$(SiaRevision)' == ''">157</SiaRevision>
 
     <SiaDriverDate>$([System.DateTime]::Parse('$(SiaVersionDate)').ToString('MM/dd/yyyy'))</SiaDriverDate>
 
@@ -147,6 +147,10 @@
     <ClInclude Include="..\charge.h" />
     <ClInclude Include="..\charge-policy.h" />
     <ClInclude Include="..\charge-api.h" />
+    <ClInclude Include="..\vooc.h" />
+    <ClInclude Include="..\vooc-curves.h" />
+    <ClInclude Include="..\vooc.inc" />
+    <ClInclude Include="..\vooc-irq.inc" />
     <ClInclude Include="..\usb.h" />
     <ClInclude Include="..\usb.inc" />
 

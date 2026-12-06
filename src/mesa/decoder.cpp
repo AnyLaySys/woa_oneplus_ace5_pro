@@ -111,12 +111,10 @@ class Decoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
  HRESULT Validate(IMFMediaType *type,bool output) {
   if(!type)return S_OK;
   GUID major{},sub{};UINT32 w=0,h=0;
-  bool hevc=Codec(output?input_.Get():type)==3;
-  UINT32 dimension=hevc?8192:4096,pixels=hevc?8192*4320:4096*2160;
   if(FAILED(type->GetGUID(MF_MT_MAJOR_TYPE,&major)) || major!=MFMediaType_Video || FAILED(type->GetGUID(MF_MT_SUBTYPE,&sub)) ||
      (output?(sub!=MFVideoFormat_NV12 && sub!=MFVideoFormat_P010):!Codec(type)) ||
-     FAILED(MFGetAttributeSize(type,MF_MT_FRAME_SIZE,&w,&h)) || w<64 || h<64 || w>dimension || h>dimension ||
-     w*h>pixels || ((w|h)&1))return MF_E_INVALIDMEDIATYPE;
+     FAILED(MFGetAttributeSize(type,MF_MT_FRAME_SIZE,&w,&h)) || w<64 || h<64 || w>8192 || h>8192 ||
+     w*h>8192*4320 || ((w|h)&1))return MF_E_INVALIDMEDIATYPE;
   if(output && input_) {
    UINT32 iw=0,ih=0;FrameSize(input_.Get(),&iw,&ih);
    if(iw!=w || ih!=h || sub!=(BitDepth(input_.Get())==10?MFVideoFormat_P010:MFVideoFormat_NV12))return MF_E_INVALIDMEDIATYPE;
