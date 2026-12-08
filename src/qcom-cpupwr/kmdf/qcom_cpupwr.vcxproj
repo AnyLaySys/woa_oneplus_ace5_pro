@@ -23,7 +23,7 @@
     <ClCompile><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><LanguageStandard_C>stdc17</LanguageStandard_C><DebugInformationFormat>None</DebugInformationFormat><Optimization>MinSpace</Optimization></ClCompile>
     <Link><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile><AdditionalOptions>/NOCOFFGRPINFO %(AdditionalOptions)</AdditionalOptions></Link>
     <DriverSign><FileDigestAlgorithm>sha256</FileDigestAlgorithm></DriverSign>
-    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/04/2026</DateStamp><TimeStamp>26.12.4.18</TimeStamp></Inf>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/08/2026</DateStamp><TimeStamp>26.12.8.0</TimeStamp></Inf>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\power.c"/><ClCompile Include="..\pep.c"/><ClCompile Include="..\scmi.c"/>

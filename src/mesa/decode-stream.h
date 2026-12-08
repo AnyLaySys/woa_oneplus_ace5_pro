@@ -3,8 +3,6 @@
 #include <cstdint>
 #include <cstring>
 
-/* Media Foundation carries AVC/HEVC as Annex B or length-prefixed NAL units.
-   Iris consumes Annex B; VP9 and AV1 samples already contain complete frames. */
 class DecodeStream {
  unsigned codec_=0,length_=0;
  std::vector<uint8_t> header_;

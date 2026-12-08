@@ -1655,7 +1655,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  };
  
  struct wsi_image {
-+   uint64_t acquire_fence; /* Native display-ownership handoff completion. */
++   uint64_t acquire_fence;
     VkImage image;
     VkDeviceMemory memory;
  
@@ -1730,23 +1730,19 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
     VkResult                     status;
     VkExtent2D                 extent;
     HWND wnd;
-@@ -185,7 +186,14 @@
+@@ -185,7 +186,10 @@
  
     caps->surfaceCapabilities.minImageCount = 1;
  
 -   if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
 +   if (!wsi_device->sw && wsi_device->win32.get_d3d11_device) {
-+      /* Direct imports follow DXGI's current allocation. Only that image can
-+       * be acquired, so min == max guarantees forward progress for the one
-+       * outstanding acquisition permitted with an infinite timeout.
-+       */
 +      caps->surfaceCapabilities.minImageCount = 3;
 +      caps->surfaceCapabilities.maxImageCount = 3;
 +   } else if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
        /* DXGI doesn't support random presenting order (images need to
         * be presented in the order they were acquired), so we can't
         * expose more than two image per swapchain.
-@@ -399,7 +407,7 @@
+@@ -399,7 +403,7 @@
  {
     const VkPresentModeKHR *array;
     size_t array_size;
@@ -1755,7 +1751,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
        array = present_modes_gdi;
        array_size = ARRAY_SIZE(present_modes_gdi);
     } else {
-@@ -452,16 +460,27 @@
+@@ -452,16 +456,25 @@
  
     struct wsi_win32_image *win32_image =
        container_of(image, struct wsi_win32_image, base);
@@ -1769,8 +1765,6 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +      if (FAILED(chain->dxgi->GetBuffer(index, __uuidof(ID3D11Texture2D),
 +                                       (void **)&win32_image->dxgi.resource)))
 +         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-+      /* The application's VkImage owns this import; there is no intermediate
-+       * render image, native blit target, or recorded transfer command. */
 +      return wsi->win32.create_d3d11_image(chain->base.device,
 +                                           win32_image->dxgi.resource, image->image,
 +                                           &chain->base.alloc, &image->memory,
@@ -1789,7 +1783,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
                                       &chain->base.alloc,
                                       chain->base.blit.type == WSI_SWAPCHAIN_NO_BLIT ?
                                       &image->memory : &image->blit.memory);
-@@ -511,6 +530,8 @@
+@@ -511,6 +524,8 @@
                            const struct wsi_dxgi_image_params *params,
                            VkDevice device)
  {
@@ -1798,13 +1792,11 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
     if (wsi->win32.requires_blits && wsi->win32.requires_blits(device))
        return WSI_SWAPCHAIN_IMAGE_BLIT;
     else if (params->storage_image)
-@@ -531,6 +552,13 @@
+@@ -531,6 +546,11 @@
  
     info->create_mem = wsi_create_dxgi_image_mem;
  
 +   if (chain->wsi->win32.get_d3d11_device) {
-+      /* Match the native linear allocation, keeping the requested format,
-+       * mutable view formats, usage, and sharing information intact. */
 +      info->create.tiling = VK_IMAGE_TILING_LINEAR;
 +      info->wsi.scanout = true;
 +   }
@@ -1812,7 +1804,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
     if (chain->blit.type != WSI_SWAPCHAIN_NO_BLIT) {
        wsi_configure_image_blit_image(chain, info);
        info->select_image_memory_type = wsi_select_device_memory_type;
-@@ -538,6 +566,18 @@
+@@ -538,6 +558,18 @@
     }
  
     return VK_SUCCESS;
@@ -1831,7 +1823,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  }
  
  static VkResult
-@@ -549,15 +589,18 @@
+@@ -549,15 +581,18 @@
  {
     VkResult result = wsi_create_image(&chain->base, &chain->base.image_info,
                                        &image->base);
@@ -1852,7 +1844,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  
     chain->chain_dc = GetDC(chain->wnd);
     image->sw.dc = CreateCompatibleDC(chain->chain_dc);
-@@ -590,14 +633,13 @@
+@@ -590,14 +625,13 @@
                         const VkAllocationCallbacks *allocator,
                         struct wsi_win32_image *image)
  {
@@ -1869,7 +1861,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  }
  
  static VkResult
-@@ -641,12 +683,13 @@
+@@ -641,12 +675,13 @@
  wsi_win32_set_image_idle(struct wsi_win32_swapchain *chain,
                           struct wsi_win32_image *image)
  {
@@ -1885,7 +1877,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
        u_cnd_monotonic_broadcast(&chain->acquire_cond);
        mtx_unlock(&chain->acquire_mutex);
     }
-@@ -725,6 +768,52 @@
+@@ -725,6 +760,52 @@
  }
  
  static VkResult
@@ -1938,7 +1930,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  wsi_win32_acquire_next_image(struct wsi_swapchain *drv_chain,
                               const VkAcquireNextImageInfoKHR *info,
                               uint32_t *image_index)
-@@ -739,6 +828,9 @@
+@@ -739,6 +820,9 @@
     /* acquire timeout has to be explicitly handled for sw wsi */
     if (!chain->dxgi)
        return wsi_win32_acquire_idle_cpu_image(chain, info, image_index);
@@ -1948,7 +1940,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  
     if (wsi_win32_find_idle_image(chain, image_index))
        return VK_SUCCESS;
-@@ -779,18 +871,46 @@
+@@ -779,18 +863,46 @@
        rects,
     };
  
@@ -1999,7 +1991,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
        break;
     }
  
-@@ -800,9 +920,9 @@
+@@ -800,9 +912,9 @@
        chain->surface->current_swapchain = chain;
     }
  
@@ -2011,7 +2003,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  }
  
  static VkResult
-@@ -845,8 +965,11 @@
+@@ -845,8 +957,11 @@
     struct wsi_win32_swapchain *chain)
  {
     IDXGIFactory4 *factory = wsi->dxgi.factory;
@@ -2025,7 +2017,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  
     DXGI_ALPHA_MODE alpha_mode;
     switch (create_info->compositeAlpha) {
-@@ -867,11 +990,14 @@
+@@ -867,11 +982,14 @@
     DXGI_SWAP_CHAIN_DESC1 desc = {
        create_info->imageExtent.width,
        create_info->imageExtent.height,
@@ -2042,7 +2034,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
        DXGI_SCALING_STRETCH,
        DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
        alpha_mode,
-@@ -884,7 +1010,7 @@
+@@ -884,7 +1002,7 @@
     if (image_usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
        desc.BufferUsage |= DXGI_USAGE_SHADER_INPUT;
  
@@ -2051,7 +2043,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
        desc.BufferUsage |= DXGI_USAGE_RENDER_TARGET_OUTPUT;
  
     IDXGISwapChain1 *swapchain1;
-@@ -961,7 +1087,8 @@
+@@ -961,7 +1079,8 @@
  
     bool supports_dxgi = wsi->dxgi.factory &&
                          wsi->dxgi.dcomp &&
@@ -2061,7 +2053,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
     struct wsi_base_image_params *image_params = supports_dxgi ?
        &dxgi_image_params.base : &cpu_image_params.base;
  
-@@ -1099,12 +1226,10 @@
+@@ -1099,12 +1218,6 @@
           goto fail;
        }
        wsi->dxgi.dcomp = dcomp_get_device();
@@ -2071,16 +2063,12 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 -         result = VK_ERROR_INITIALIZATION_FAILED;
 -         goto fail;
 -      }
-+      /* Service sessions may not provide DirectComposition. Rendering and
-+       * video encoding still work without a composition swapchain; the
-+       * swapchain path already checks both the factory and dcomp device.
-+       */
     }
  
     wsi->base.get_support = wsi_win32_surface_get_support;
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -3329,24 +3329,29 @@
+@@ -3329,24 +3329,26 @@
                          !tc->options.is_resource_busy(tc->pipe->screen, tres->latest, usage | unsync_usage);
  
        if (!can_unsync && resource->usage != PIPE_USAGE_STAGING &&
@@ -2092,9 +2080,6 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 -         pipe_resource_reference(&pres, NULL);
 +          tc->options.parse_renderpass_info && tc->in_renderpass &&
 +          size <= UINT_MAX) {
-+         /* The final row/layer padding need not exist in the client buffer.
-+          * Use the addressed byte range for both allocation and upload.
-+          */
 +         struct pipe_resource *pres = pipe_buffer_create(pipe->screen, 0, PIPE_USAGE_STREAM, size);
 +         if (pres) {
 +            pipe->buffer_subdata(pipe, pres, unsync_usage, 0, size, data);
@@ -2126,7 +2111,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
     }
  }
  
-@@ -5560,7 +5565,9 @@
+@@ -5560,7 +5562,9 @@
        tc->options = *options;
     }
  
@@ -2355,22 +2340,19 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  VkResult
  tu_insert_dynamic_cmdbufs(struct tu_device *dev,
                            struct tu_cmd_buffer ***cmds_ptr,
-@@ -133,6 +159,14 @@
+@@ -133,6 +159,11 @@
  
     struct util_dynarray cmds = {0};
     struct tu_cmd_buffer *cmd_buffer = NULL;
 +   uint32_t first_fence = dev->dynamic_rendering_fence;
 +
-+   /* Each input contributes itself and at most one generated command buffer.
-+    * Check capacity once so append cannot fail midway through the merge.
-+    */
 +   if (*size > UINT_MAX / (2 * sizeof(*old_cmds)) ||
 +       !util_dynarray_ensure_cap(&cmds, *size * 2 * sizeof(*old_cmds)))
 +      return VK_ERROR_OUT_OF_HOST_MEMORY;
  
     for (unsigned i = 0; i < *size; i++) {
        switch (old_cmds[i]->state.suspend_resume) {
-@@ -172,8 +206,11 @@
+@@ -172,8 +203,11 @@
        case SR_IN_CHAIN_AFTER_PRE_CHAIN: {
           assert(!cmd_buffer);
           VkResult result = get_cmd_buffer(dev, &cmd_buffer);
@@ -2383,7 +2365,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  
           const VkCommandBufferBeginInfo begin = {
              .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-@@ -205,8 +242,11 @@
+@@ -205,8 +239,11 @@
     struct tu_cmd_buffer **new_cmds = (struct tu_cmd_buffer **)
        vk_alloc(&dev->vk.alloc, cmds.size, alignof(struct tu_cmd_buffer *),
                 VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
@@ -3086,7 +3068,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  #define _MESA_TRACE_SCOPE_NAME(cond, name)
  
 -#endif /* __has_attribute(cleanup) && __has_attribute(unused) */
-+#endif /* Scoped tracing backend */
++#endif
  
  #define MESA_TRACE_SCOPE(format, ...) _MESA_TRACE_SCOPE(true, format, ##__VA_ARGS__)
  #define MESA_TRACE_SCOPE_FLOW(name, id) _MESA_TRACE_SCOPE_FLOW(true, name, id)

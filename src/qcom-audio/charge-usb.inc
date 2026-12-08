@@ -8,14 +8,14 @@ static BOOLEAN QchSharedPoll(PSIA_LINK L,ULONGLONG Now)
         QchBatteryGuard(C);
         Now=KeQueryInterruptTime()/10000;
     }
-    C->OtgPhase=U->Otg.Phase;C->OtgFault=U->Otg.Fault;
+    C->OtgPhase=U->Otg.Phase;
     QchProtocolUpdate(C,Now);
     ULONG Action=QchPolicyNext(C,Now);
     if(Action==ChargeKey && !QchLoadAuth()){
         if(QchTarget(C)==AlsChargeUfcs)QchProtocolFailed(C,AlsChargeUfcs,FALSE);
         C->Policy.Normal=1;C->Policy.Attempts=QchTarget(C)==AlsChargeBypass?1u:0u;C->Policy.RetryAt=0;
     }
-    if(Action==ChargeStop || Action==ChargeStart || Action==ChargeNormal || Action==ChargeBypass || Action==ChargeVooc || Action==ChargeQc || Action==ChargeLegacyVooc)C->Command=Action;
+    if(Action==ChargeStop || Action==ChargeStart || Action==ChargeNormal || Action==ChargeBypass || Action==ChargeVooc)C->Command=Action;
     if((Action==ChargeAcquire && C->Bridge==0) || (C->Bridge==3 && !C->Closing && Now>=C->Deadline+QchControlMs)){
         C->Bridge=1;C->Deadline=Now+QchControlMs;OtgShutdown(&U->Otg,Now);
     }
@@ -26,7 +26,7 @@ static BOOLEAN QchSharedPoll(PSIA_LINK L,ULONGLONG Now)
         if(!U->Otg.Touched&&!U->Otg.Pending&&U->Otg.Phase==OtgDone){C->Bridge=2;C->Waiting=FALSE;C->Last=0;C->Query=0;C->SourceAt=C->RoleAt=C->MoistureAt=C->OnlineAt=C->VoltageAt=0;C->AdapterType=0xffffffffu;}
         else if(Now>=C->Deadline){C->Bridge=3;}
     }
-    C->OtgPhase=U->Otg.Phase;C->OtgFault=U->Otg.Fault;
+    C->OtgPhase=U->Otg.Phase;
     if(C->Bridge==2)QchPoll(L);
     QchPublish(C);
     return C->Bridge>=2;

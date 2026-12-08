@@ -10,8 +10,6 @@ struct PresentImage {
 struct ImageCapture { Device *device;Resource *resource; };
 static thread_local ImageCapture *current_capture;
 
-/* The private initialization probe supplies the DDI identity without emitting
-   a GPU copy. Its retained texture owns that resource until CloseImage. */
 bool capture_present_image(Device *d,Resource *r) {
  if(!current_capture || current_capture->device!=d || current_capture->resource ||
     !r || !r->allocation || !r->storage.external)return false;
@@ -45,8 +43,6 @@ HRESULT WINAPI open_present_image(void *user,void *resource,A830_IMAGE *out) {
  ImageCapture capture{d,nullptr};
  if(SUCCEEDED(hr)) {
    ID3D11DeviceContext *context=nullptr;device->GetImmediateContext(&context);
-   /* Nonzero backbuffer interfaces reject RTV creation. The private copy
-      probe is intercepted at the DDI boundary; no pixel data is read. */
    context->Flush();ImageCapture *saved=current_capture;current_capture=&capture;
    const D3D11_BOX pixel={0,0,0,1,1,1};
    context->CopySubresourceRegion(probe,0,0,0,0,texture,0,&pixel);context->Flush();

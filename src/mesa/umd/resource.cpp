@@ -124,10 +124,6 @@ void create_resource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE *p,D3D1
      }
      UINT rows=data.Height+(planar(r->format)?data.Height/2:0);
      if(rows>(r->format==DXGI_FORMAT_P010?0x8000000u:0x4000000u)/data.Pitch){error(d,E_OUTOFMEMORY);return;}data.Size=data.Pitch*rows;
-     /* Every shared image must use the same layout as its Vulkan import.
-        In particular RGBA16F needs a 512-byte row alignment on this GPU;
-        rounding all RGB rows to 256 bytes underallocates virtual desktops
-        such as 2780x1264 when DWM recreates its composition resources. */
      if(!image_layout(d,r,&data.Pitch,&data.Size))return;
      UINT data_size=primary?sizeof(payload):sizeof(data);
      D3DDDI_ALLOCATIONINFO info{};info.pPrivateDriverData=&payload;info.PrivateDriverDataSize=data_size;

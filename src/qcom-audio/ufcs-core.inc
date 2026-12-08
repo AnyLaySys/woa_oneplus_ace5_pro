@@ -12,7 +12,6 @@ static VOID QchReceive(PSIA_LINK L,const UCHAR *Data,ULONG Length)
                     if(N==0x70)C->NotifyFlags|=2;
                     if(N==0x73)C->NotifyFlags|=16;
                     if(N==0x75)C->NotifyFlags|=32;
-                    if(N==0x54)C->NotifyFlags|=64;
                 }
                 if(Type==1 && Op==0x10005) {
                     if(Length>=152 && QchLe32(Data+148)==3) {
@@ -71,7 +70,6 @@ static VOID QchReceive(PSIA_LINK L,const UCHAR *Data,ULONG Length)
                     if(Op==0x33 && Result==0 && Prop==39 && C->ExpectedValue==0)C->OffMask&=~8u;
                     if(Op==0x33 && Result==0 && Prop==61 && C->ExpectedValue==1) C->OffMask&=~4u;
                     if(Op==0x33 && Result==0 && Prop==5 && C->ExpectedValue==MAXULONG)C->OffMask&=~16u;
-                    if(Op==0x31 && Result==0 && Prop==26 && C->ExpectedValue==5000)C->OffMask&=~32u;
                 }
             }
 }
@@ -90,7 +88,6 @@ static BOOLEAN QchCapsRequest(PSIA_LINK L)
     QCH_LINK *C=&L->Charge;SIA_USB *U=&L->Usb;ULONG Slot;
     for(Slot=0;Slot<U->Count && !(U->Free[Slot] && U->Size[Slot]>=20);Slot++);
     if(Slot==U->Count) return FALSE;
-    // Standard output-mode list only; no private VDM power table.
     ULONG M[]={GLINK_CMD_TX_DATA|(SIA_USB_LCID<<16),U->Iid[Slot],20,0,32778,1,0x10005,128,0};
     if(!SiaGlinkSend(L,(UCHAR*)M,sizeof(M)))return FALSE;
     U->Free[Slot]=FALSE;C->Waiting=TRUE;C->ReplyReady=FALSE;C->ExpectedOp=0x10005;C->ExpectedProp=0;
@@ -101,8 +98,6 @@ static BOOLEAN QchAuthRequest(PSIA_LINK L,BOOLEAN Provision)
     QCH_LINK *C=&L->Charge;SIA_USB *U=&L->Usb;ULONG Slot;
     for(Slot=0;Slot<U->Count && !(U->Free[Slot] && U->Size[Slot]>=44);Slot++);
     if(Slot==U->Count)return FALSE;
-    // Native44-byte UFCS_ADAPTER_VERIFY. Key index1,16 bytes only for provisioning.
-    // Once provisioned firmware ignores payload and returns the cached REAL result.
     ULONG M[]={GLINK_CMD_TX_DATA|(SIA_USB_LCID<<16),U->Iid[Slot],44,0,32778,1,0x10005,0,3,1,Provision?16u:0u,0,0,0,0};
     if(Provision && !QchTakeAuth((UCHAR*)(M+11)))return FALSE;
     BOOLEAN Sent=SiaGlinkSend(L,(UCHAR*)M,sizeof(M));RtlSecureZeroMemory(M,sizeof(M));
@@ -117,14 +112,14 @@ static BOOLEAN QchVoocStop(PSIA_LINK L);
 static VOID QchOff(PSIA_LINK L)
 {
     QCH_LINK *C=&L->Charge;
-    if((C->Normal==2 || C->Normal==4) && C->Running && !C->LoadAt && C->Fault && C->UsbOnline)C->SwitchUntil=KeQueryInterruptTime()/10000+QchResetMs;
+    if(C->Normal==2 && C->Running && !C->LoadAt && C->Fault && C->UsbOnline)C->SwitchUntil=KeQueryInterruptTime()/10000+QchResetMs;
     BOOLEAN CpStopped=!C->CpTouched || QchScStop(L);
     BOOLEAN VoocStopped=QchVoocStop(L);
     QchDiscardAuth();
     if(C->BypassState==QchBypassSupply){C->BypassState=QchBypassExit;C->BypassDeadline=0;C->Policy.Normal=0;}
-    C->Running=FALSE;C->Phase=90;C->OffMask=11|((C->UfcsStarted||C->PeerRunning)?4:0)|((C->Normal==2 || C->Normal==3 || C->Normal==4)?16:0)|(C->Normal==3?32:0);
+    C->Running=FALSE;C->Phase=90;C->OffMask=11|((C->UfcsStarted||C->PeerRunning)?4:0)|(C->Normal==2?16:0);
     C->Waiting=FALSE;C->ReplyReady=FALSE;C->OffRetries=C->OffCheck=0;C->ExitAt=KeQueryInterruptTime()/10000;
-    if(!VoocStopped || ((C->Normal==2 || C->Normal==4) && !CpStopped)){C->Fault=49;C->Phase=92;}
+    if(!VoocStopped || (C->Normal==2 && !CpStopped)){C->Fault=49;C->Phase=92;}
 }
 #include "ufcs-load.inc"
 #include "normal-charge.inc"
@@ -139,7 +134,7 @@ static VOID QchPoll(PSIA_LINK L)
     if(!C->Running && !C->OffMask && C->Phase!=90 && (C->Phase!=92 || C->Fault==39) && QchBypassPoll(L,Now))return;
     ULONG Action=C->Command;C->Command=ChargeNone;
     if(Action==ChargeStop){QchOff(L);return;}
-    BOOLEAN Start=Action==ChargeStart || Action==ChargeNormal || Action==ChargeBypass || Action==ChargeVooc || Action==ChargeQc || Action==ChargeLegacyVooc;
+    BOOLEAN Start=Action==ChargeStart || Action==ChargeNormal || Action==ChargeBypass || Action==ChargeVooc;
     if(Start && (C->BypassState || (C->Waiting && !C->Running && !C->OffMask && !C->UfcsStarted && C->Phase!=92))){
         C->Command=Action;Start=FALSE;
     }
@@ -147,11 +142,11 @@ static VOID QchPoll(PSIA_LINK L)
         if(C->Running||C->OffMask){C->Fault=6;QchOff(L);return;}
         if((Action==ChargeStart || Action==ChargeBypass) && !QchAuthAvailable()){C->Fault=23;return;}
         if(C->UfcsStarted||C->PeerRunning||C->Phase==92){QchDiscardAuth();C->Fault=11;return;}
-        C->Normal=Action==ChargeLegacyVooc?4:Action==ChargeQc?3:Action==ChargeVooc?2:Action==ChargeNormal;
+        C->Normal=Action==ChargeVooc?2:Action==ChargeNormal;
         if(C->Waiting||!C->SourceAt||Now-C->SourceAt>3000||C->SourceEnabled||
            !C->RoleAt||Now-C->RoleAt>3000||C->SourceRole||!C->MoistureAt||Now-C->MoistureAt>3000||C->Moisture||
            !C->UsbOnline||Now-C->OnlineAt>3000||C->UsbVoltage<4500000||C->UsbVoltage>5500000||Now-C->VoltageAt>3000||
-           ((Action==ChargeNormal || Action==ChargeQc)?
+           (Action==ChargeNormal?
             !((C->AdapterType>=1 && C->AdapterType<=3) || QchFastAdapter(C)):!QchFastAdapter(C))||
            (Action==ChargeBypass?!QchSupplySafe(C,Now):!QchBatteryGuard(C))||!C->CellValid){
             QchDiscardAuth();C->Phase=99;C->Fault=1;return;
@@ -160,10 +155,9 @@ static VOID QchPoll(PSIA_LINK L)
         C->BypassMa=Action==ChargeBypass?min(C->UsbLimitUa/1000,1500u):0;C->BypassSampleTime=0;
         if(Action!=ChargeBypass){C->UsbLimitUa=0;C->InputAt=0;}
         if(C->Normal)QchDiscardAuth();
-        C->Running=TRUE;C->Phase=(C->Normal==2 || C->Normal==4)?196:C->Normal?100:10;
-        C->Deadline=Now+((C->Normal==2 || C->Normal==4)?QchPrepareMs:C->Normal?QchNormalStartMs:QchUfcsHandshakeMs);C->PdoRequests=0;
+        C->Running=TRUE;C->Phase=C->Normal==2?196:C->Normal?100:10;
+        C->Deadline=Now+(C->Normal==2?QchPrepareMs:C->Normal?QchNormalStartMs:QchUfcsHandshakeMs);C->PdoRequests=0;
         RtlZeroMemory(&C->Vooc,sizeof(C->Vooc));
-        C->Vooc.Legacy=C->Normal==4;
         C->SessionValid=C->SessionDevHi=C->SessionRunning=C->SessionStatus=0;
         C->AuthVerified=C->AuthResult=C->AuthReplyValid=0;
         C->LoadStopReason=C->LoadFvUv=C->LoadFvLimitMv=C->LoadReqMv=C->LoadReqMa=C->LoadMos=C->LoadReturn=C->LoadQuery=C->LoadBuckOff=0;
@@ -178,14 +172,13 @@ static VOID QchPoll(PSIA_LINK L)
         if(C->OffMask&8)QchRequest(L,0x33,39,0);
         else if(C->OffMask&1)QchRequest(L,0x31,24,0);
         else if(C->OffMask&2)QchRequest(L,0x31,34,0);
-        else if(C->OffMask&32)QchRequest(L,0x31,26,5000);
         else if(C->OffMask&16)QchRequest(L,0x33,5,MAXULONG);
         else QchRequest(L,0x33,61,1);
         return;
     }
     if(C->Phase==90){if(C->Normal==1)QchNormalExit(L,Now);else QchLoadExit(L,Now);return;}
-    if(C->Running && (C->Normal==2 || C->Normal==4)){QchVoocPoll(L,Now);return;}
-    if(C->Running && (C->Normal==1 || C->Normal==3)){QchNormalPoll(L,Now);return;}
+    if(C->Running && C->Normal==2){QchVoocPoll(L,Now);return;}
+    if(C->Running && C->Normal==1){QchNormalPoll(L,Now);return;}
     if(C->Running && C->Phase>=40){QchLoadPoll(L,Now);return;}
     if(C->Running) {
         if(C->UfcsStarted && (C->NotifyFlags&16)){C->Fault=18;QchOff(L);return;}
@@ -197,8 +190,6 @@ static VOID QchPoll(PSIA_LINK L)
         if(C->Phase==10){if(QchRequest(L,0x32,0,0))C->Phase=11;return;}
         if(C->Phase==11){if(QchRequest(L,0x32,1,0))C->Phase=1;return;}
         if(C->Phase==1){if(QchRequest(L,0x31,24,0))C->Phase=12;return;}
-        // Match native DPDM_SWITCH_TO_UFCS: explicitly disable the competing VOOC PHY.
-        // This is not the SSDev setting performed internally by USB54.
         if(C->Phase==12){
             if(QchRequest(L,0x31,34,0))C->Phase=32;
             return;
@@ -221,7 +212,6 @@ static VOID QchPoll(PSIA_LINK L)
         }
         if(C->Phase==30){
             if(!C->AuthReplyValid){C->Fault=24;QchOff(L);return;}
-            // Before handshake cached result0 is normal, NOT authentication failure.
             C->Phase=3;
         }
         if(C->Phase==3){
@@ -234,18 +224,15 @@ static VOID QchPoll(PSIA_LINK L)
         }
         if(C->Phase==4){
             if(!C->NotifyAcked){if(Now-C->Last>900){C->Fault=5;QchOff(L);}return;}
-            C->NotifyFlags&=~16u; // Only pre-session notices, not active-session failures.
+            C->NotifyFlags&=~16u;
             if(QchRequest(L,0x33,54,1)){C->UfcsStarted=TRUE;C->NotifyFlags=0;C->Phase=5;}
             return;
         }
         if(C->Phase==5){
-            // Wait for fresh session handshake, then real identity/authentication/PDO.
             if(C->NotifyFlags&1){if(QchRequest(L,0x32,58,0))C->Phase=15;return;}
             if(Now-C->Last>=300)QchRequest(L,0x32,C->Query++%2,0);
             return;
         }
-        // Native host reads device info immediately after handshake; snapshot survives peer drop/cache clearing.
-        // These are fixed read-only fields, not VDM/authentication requests or protocol state overrides.
         if(C->Phase==15){if(QchRequest(L,0x32,59,0))C->Phase=16;return;}
         if(C->Phase==16){if(QchRequest(L,0x30,56,0))C->Phase=17;return;}
         if(C->Phase==17){if(QchRequest(L,0x32,57,0))C->Phase=18;return;}
@@ -266,7 +253,6 @@ static VOID QchPoll(PSIA_LINK L)
                 return;
             }
             if(C->CapResponse==2){C->Fault=21;QchOff(L);return;}
-            // A correctly framed empty cache is not evidence of absent adapter capability.
             if(C->PdoRequests<3 && Now-C->Last>=90)QchCapsRequest(L);
             else if(Now-C->Last>=300)QchRequest(L,0x32,C->Query++%2,0);
             return;

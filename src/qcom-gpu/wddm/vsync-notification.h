@@ -1,7 +1,5 @@
 #pragma once
 
-/* The caller holds the display interrupt lock. PresentId belongs to the
-   frame latched by the display, not the most recently queued primary. */
 static inline VOID A830BuildVsyncNotification(DXGK_INTERRUPT_TYPE type,ULONGLONG address,ULONGLONG presentId,
     DXGKARGCB_NOTIFY_INTERRUPT_DATA *n,DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO *legacy,
     DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO2 *modern) {

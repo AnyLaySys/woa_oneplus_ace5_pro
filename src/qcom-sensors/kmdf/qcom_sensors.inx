@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=HIDClass
 ClassGuid={745A17A0-74D3-11D0-B6FE-00A0C90F57DA}
 Provider=%ProviderString%
-DriverVer=11/16/2026,26.11.16.0
+DriverVer=12/08/2026,26.12.8.0
 CatalogFile=qcom_sensors.cat
 PnpLockdown=1
 

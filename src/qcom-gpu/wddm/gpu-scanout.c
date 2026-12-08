@@ -2,7 +2,6 @@
 #include "gpu-scanout.h"
 #include "gpu-scanout-builder.h"
 
-/* Scanout stays below the client BO range and the shared-memory range. */
 #define FRAME_ADDRESS 0x44000000ULL
 #define FRAME_LIMIT (64u*1024*1024)
 #define BLANK_ADDRESS 0x48000000ULL
@@ -36,8 +35,6 @@ static VOID DropRequest(COPY_REQUEST *r) {
     if(r->Valid && r->Allocation)InterlockedDecrement(&r->Allocation->ScanoutReferences);
     RtlZeroMemory(r,sizeof(*r));
 }
-/* Dxgkrnl calls MMIO flips under the display interrupt lock. All other
-   producer and consumer access uses SynchronizeExecution on that same lock. */
 static BOOLEAN AccessRequest(PVOID context) {
     REQUEST_ACCESS *access=context;A830_ADAPTER *a=access->Adapter;GPU_SCANOUT *s=a->GpuScanout;
     if(access->Take) {
@@ -116,8 +113,6 @@ NTSTATUS QcomGpuScanoutRemap(PVOID context) {
     A830_ADAPTER *a=context;GPU_SCANOUT *s=a->GpuScanout;
     if(!s)return STATUS_DEVICE_NOT_READY;
     if(s->Pending && a->Hardware.Submitted)return STATUS_DEVICE_BUSY;
-    /* Submitted==0 is established by a hardware reset, after old DMA has
-       stopped. Never carry an old-generation completion into a new ring. */
     if(!a->Hardware.Submitted){s->Pending=FALSE;s->Fence=0;}
     NTSTATUS status=GpuMap(&a->Hardware,0,&s->Frame,FRAME_ADDRESS);
     if(NT_SUCCESS(status))status=GpuMap(&a->Hardware,0,&s->Blank,BLANK_ADDRESS);
@@ -148,8 +143,6 @@ NTSTATUS QcomGpuScanoutStart(PVOID context) {
     GPU_SCANOUT *s=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*s),GPU_TAG);
     if(!s)return STATUS_INSUFFICIENT_RESOURCES;
     s->ByteOffset=offset;s->Frame.Size=bytes;s->Frame.Physical=physical-offset;
-    /* Construct only a PFN descriptor. These firmware pages are borrowed:
-       never map them a second time and never pass this BO to GpuFree. */
     s->Frame.Mdl=IoAllocateMdl(NULL,bytes,FALSE,FALSE,NULL);
     if(!s->Frame.Mdl){ExFreePoolWithTag(s,GPU_TAG);return STATUS_INSUFFICIENT_RESOURCES;}
     s->Frame.Mdl->MdlFlags|=MDL_PAGES_LOCKED;
@@ -175,14 +168,12 @@ static NTSTATUS Issue(A830_ADAPTER *a) {
     GPU_SCANOUT *s=a->GpuScanout;
     if(!a->Hardware.Online || !a->Hardware.Memory.Cpu)return STATUS_DEVICE_NOT_READY;
     if(a->Hardware.Fault)return (NTSTATUS)a->Hardware.Fault;
-    /* This is a display barrier, so the source has been rendered and cleaned.
-       Reject a misuse rather than add a blocking wait to the hot path. */
     if(a->Hardware.Submitted>(ULONGLONG)*(volatile ULONG *)a->Hardware.Memory.Cpu)return STATUS_DEVICE_BUSY;
     ULONGLONG destination=s->Frame.Address+s->ByteOffset;SIZE_T destinationBytes=a->FramebufferSize;ULONG destinationPitch=a->DisplayInfo.Pitch;
     if(A830DpuEnabled(a)) {
         if(!s->StagingMapped)return STATUS_DEVICE_NOT_READY;
         ULONG index=0;while(index<2 && A830DpuReferences(a,s->Staging[index].Physical))index++;
-        if(index==2)return STATUS_DEVICE_BUSY; /* TE completion wakes the worker. */
+        if(index==2)return STATUS_DEVICE_BUSY;
         s->StagingIndex=index;destination=s->Staging[index].Address;
         destinationBytes=s->Staging[index].Size;destinationPitch=(a->DisplayInfo.Width*4+255)&~255u;
     }
@@ -210,7 +201,6 @@ NTSTATUS QcomGpuScanoutRetire(PVOID context) {
         NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,QueueCopiedFrame,&access,0,&result);
         if(!NT_SUCCESS(status))return status;
         if(!NT_SUCCESS(access.Status))return access.Status;
-        /* WDDM scanout address is acknowledged only by DPU's TE callback. */
     } else {
         InterlockedExchange64((volatile LONG64 *)&a->ScanoutAddress,(LONG64)s->Active.Address);
         InterlockedExchange64((volatile LONG64 *)&a->ScanoutPresentId,(LONG64)s->Active.PresentId);
@@ -258,7 +248,7 @@ NTSTATUS QcomGpuScanoutStop(PVOID context) {
     if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_DEVICE_STATE;
     if(a->Hardware.Online) {
         NTSTATUS status=GpuWait(&a->Hardware,a->Hardware.Submitted,10000000);
-        if(!NT_SUCCESS(status))return status; /* keep borrowed mapping alive */
+        if(!NT_SUCCESS(status))return status;
         if(s->Commands.Address)GpuUnmap(&a->Hardware,0,&s->Commands);
         if(s->Frame.Address)GpuUnmap(&a->Hardware,0,&s->Frame);
         if(s->Blank.Address)GpuUnmap(&a->Hardware,0,&s->Blank);

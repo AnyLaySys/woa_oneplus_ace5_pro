@@ -203,7 +203,6 @@ static UINT pack_uav_clear(DXGI_FORMAT format,const VkClearColorValue &color,boo
 static Storage *upload_clear_pattern(Device *d,const void *element,UINT stride,UINT count,VkDeviceSize &offset) {
  const VkDeviceSize size=(VkDeviceSize)stride*count;
  Storage *upload=upload_space(d,size+stride-1,offset);if(!upload)return nullptr;
- // A buffer-to-image copy also requires a texel-aligned source offset.
  offset+=(stride-offset%stride)%stride;
  auto *dst=static_cast<char *>(upload->map)+offset;
  memcpy(dst,element,stride);

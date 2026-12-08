@@ -30,8 +30,6 @@ static ULONG SignalRate(A830_ADAPTER *a,const D3DKMDT_VIDEO_SIGNAL_INFO *s) {
 static BOOLEAN SourceModeValid(const A830_ADAPTER *a,const D3DKMDT_VIDPN_SOURCE_MODE *m) {
     if(m->Type!=D3DKMDT_RMT_GRAPHICS)return FALSE;
     const D3DKMDT_GRAPHICS_RENDERING_FORMAT *g=&m->Format.Graphics;
-    /* Virtual desktop resolution is handled by DWM. The allocation presented
-       to this physical source must still cover the native panel scanout. */
     return g->PrimSurfSize.cx==a->DisplayInfo.Width && g->PrimSurfSize.cy==a->DisplayInfo.Height &&
         g->VisibleRegionSize.cx==g->PrimSurfSize.cx && g->VisibleRegionSize.cy==g->PrimSurfSize.cy &&
         g->Stride>=a->DisplayInfo.Width*4 && g->Stride<=A830_SEGMENT_BYTES/a->DisplayInfo.Height &&

@@ -1,6 +1,3 @@
-// UFCS bypass charging. Native USB39 MOS; SC8517 and ADSP watchdogs remain active.
-// Request selection follows authenticated PDOs and fresh native battery FV/FCC/FCC_MAX.
-// Native limits apply; UFCS thermal derating bounds requested input power only.
 static BOOLEAN QchLoadPair(QCH_LINK *C,ULONG Mv,ULONG Ma)
 {
     if(!C->AuthVerified || !Mv || !Ma)return FALSE;
@@ -18,7 +15,6 @@ static ULONG QchLoadCurrent(const QCH_LINK *C)
     if((LONG)C->LoadFccUa<=0 || (LONG)C->LoadFccMaxUa<=0)return 0;
     ULONG Ma=min(C->LoadFccUa,C->LoadFccMaxUa)/1000;
     if(C->GaugeCcMa && C->GaugeCcMa!=65535)Ma=min(Ma,C->GaugeCcMa);
-    // SBS FullyDischarged: retain the established startup current until gauge recovery.
     return (C->BatteryStatus&0x10)?min(Ma,500u):Ma;
 }
 static BOOLEAN QchLoadSelect(QCH_LINK *C)
@@ -46,7 +42,6 @@ static BOOLEAN QchLoadSelect(QCH_LINK *C)
     if(!BestMa)return FALSE;
     C->LoadReqMv=BestMv;C->LoadReqMa=BestMa;return TRUE;
 }
-// Native PLC input ceiling; gauge feedback adjusts source voltage, never battery charge enable.
 static BOOLEAN QchBypassSelect(QCH_LINK *C)
 {
     ULONG Mv=C->LoadReqMv;
@@ -89,7 +84,6 @@ static VOID QchLoadExit(PSIA_LINK L,ULONGLONG Now)
         C->UfcsStarted=FALSE;C->Phase=91;return;
     }
     if(!C->Waiting || Now-C->Last>300)QchRequest(L,0x32,C->Query++%2,0);
-    // Source reads are not enable readbacks. Do not revalidate the previous enable GET.
     C->OffCheck=5;
 }
 static VOID QchLoadPoll(PSIA_LINK L,ULONGLONG Now)
@@ -103,7 +97,6 @@ static VOID QchLoadPoll(PSIA_LINK L,ULONGLONG Now)
     }
     ULONG Limit=C->LoadFvLimitMv?C->LoadFvLimitMv:9200;
     ULONG CellMax=max(C->Cell1Mv,C->Cell2Mv);
-    // The gauge owns calibrated full-charge detection. Never force SOC/FC or rewrite FV.
     BOOLEAN Supply=C->BypassState==QchBypassSupply;
     BOOLEAN Full=C->CellValid && C->Soc>=99 && (C->BatteryStatus&0x20);
     BOOLEAN Steady=C->LoadAt && Now-C->LoadAt>=3000;
@@ -162,15 +155,11 @@ static VOID QchLoadPoll(PSIA_LINK L,ULONGLONG Now)
     }
     if(C->Phase==47){
         ULONG Mv=C->UsbVoltage/1000;
-        // Firmware's implicit first request can consume the first PS_READY while
-        // ignoring an overlapping target. Finish5V initialization before precharge.
         if(C->LoadReqMv==5000){
             if(Mv<4500 || Mv>5500){C->Fault=31;QchOff(L);return;}
             C->LoadReqMv=QchLoadTarget(C);C->Phase=44;return;
         }
         if(Mv>C->LoadReqMv+200 || Mv>C->PackVoltage+850){C->Fault=31;QchOff(L);return;}
-        // PS_READY confirms the request, not a freshly settled PMIC ADC cache.
-        // Keep both switches OFF while reading actual voltage; startup deadline still applies.
         if(Mv+200<C->LoadReqMv || Mv<C->PackVoltage+350){if(Now-C->Last>=30)QchRequest(L,0x32,1,0);return;}
         if(Supply){C->Phase=70;return;}
         if(QchRequest(L,0x33,39,1))C->Phase=48;
@@ -204,7 +193,6 @@ static VOID QchLoadPoll(PSIA_LINK L,ULONGLONG Now)
             if(Supply){
                 if(!QchBypassSelect(C)){C->Fault=37;QchOff(L);return;}
             }else{
-                // Native battery FV bounds source CV; PDO steps and native FCC bound requests.
                 if(!QchLoadSelect(C)){C->Fault=37;QchOff(L);return;}
             }
             C->LoadReturn=1;

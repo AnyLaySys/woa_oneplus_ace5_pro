@@ -10,7 +10,6 @@ static NTSTATUS Allocate(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache) {
     bo->Cpu=MmMapLockedPagesSpecifyCache(bo->Mdl,KernelMode,cache,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute);
     if(!bo->Cpu){MmFreePagesFromMdl(bo->Mdl);ExFreePool(bo->Mdl);bo->Mdl=NULL;return STATUS_INSUFFICIENT_RESOURCES;}
     bo->Size=size;bo->Physical=(ULONGLONG)MmGetMdlPfnArray(bo->Mdl)[0]<<12;
-    /* MmAllocatePagesForMdlEx zeroes pages without MM_DONT_ZERO_ALLOCATION. */
     KeMemoryBarrier();
     bo->Cached=cache==MmCached;
     if(bo->Cached)KeFlushIoBuffers(bo->Mdl,TRUE,TRUE);
@@ -143,11 +142,6 @@ static VOID MmuStopLocked(GPU *g) {
     GpuFree(&g->Prr);
 }
 
-/* MappingLock is a recursive dispatcher mutex. GPU start/stop hold it for
-   their entire hardware transition, and every page-table access joins it.
-   Core initialization can map while Online=false once Tables exist. All
-   callers are PASSIVE/APC paths; ISR/DPC and Submit never acquire this mutex.
-   No function entered under MappingLock acquires the outer Bridge.Lock. */
 NTSTATUS GpuMapRange(GPU *g,ULONG vm,ULONGLONG address,ULONGLONG size,GPU_BO *bo,ULONGLONG offset,BOOLEAN zero,BOOLEAN flush) {
     if(KeGetCurrentIrql()>APC_LEVEL)return STATUS_INVALID_DEVICE_STATE;
     KeWaitForSingleObject(&g->MappingLock,Executive,KernelMode,FALSE,NULL);
@@ -183,7 +177,6 @@ VOID GpuUnmapBatch(GPU *g,ULONG vm,GPU_BO *const *buffers,ULONG count) {
         NTSTATUS status=Flush(g,vm);
         if(!NT_SUCCESS(status)){GpuSetFault(g,(ULONG)status);GpuStop(g);}
     }
-    /* Physical pages and VAs may be recycled only after the flush or quiesced stop. */
     for(ULONG i=0;i<count;i++)if(buffers[i])buffers[i]->Address=0;
     KeReleaseMutex(&g->MappingLock,FALSE);
 }

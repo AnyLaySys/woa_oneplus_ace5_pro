@@ -17,7 +17,6 @@ static VOID DropSparseRefs(A830_CLIENT *c,const ULONGLONG *pages,ULONG count) {
     }
 }
 static VOID FreeSparse(A830_BRIDGE *g,A830_CLIENT *c,A830_SPARSE *s) {
-    /* ClearSparseBatch has synchronized mappings or stopped the GPU. */
     DropSparseRefs(c,s->Pages,(ULONG)(s->Size>>PAGE_SHIFT));
     PSINGLE_LIST_ENTRY link=SparseBucket(c,s->Handle);
     while(link->Next!=&s->HashEntry)link=link->Next;

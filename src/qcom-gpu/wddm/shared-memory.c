@@ -65,7 +65,6 @@ NTSTATUS A830SharedStart(A830_ADAPTER *a) {
     ULONGLONG bytes=A830SharedBudget(total,A830_SEGMENT_BYTES);
     if(!bytes)return STATUS_INSUFFICIENT_RESOURCES;
     SIZE_T pages=(SIZE_T)(bytes/PAGE_SIZE);
-    /* Every PFN is filled with UNMAPPED_PFN before publishing this table. */
     PPFN_NUMBER pfns=ExAllocatePool2(POOL_FLAG_NON_PAGED|POOL_FLAG_UNINITIALIZED,pages*sizeof(*pfns),GPU_TAG);
     if(!pfns)return STATUS_INSUFFICIENT_RESOURCES;
     PMDL mapping=IoAllocateMdl(NULL,(ULONG)min(bytes,(ULONGLONG)GPU_BUFFER_LIMIT),FALSE,FALSE,NULL);

@@ -9,8 +9,6 @@ typedef struct {
 } GPU_MULTIMEDIA_RAIL;
 typedef int (*GPU_RAIL_TRANSFER)(void *context,unsigned address,int write,unsigned *value);
 
-/* Apps DRV2 has one vote per resource, shared by display and video. The
-   inherited vote is a floor, not an encoder-owned vote to switch off. */
 static inline int GpuMultimediaRailChange(GPU_MULTIMEDIA_RAIL *rail,unsigned owner,int enable,
     unsigned minimum,void *context,GPU_RAIL_TRANSFER transfer) {
     unsigned owners=enable?rail->Owners|owner:rail->Owners&~owner;
@@ -22,7 +20,6 @@ static inline int GpuMultimediaRailChange(GPU_MULTIMEDIA_RAIL *rail,unsigned own
     unsigned target=owners?minimum:0;
     if(target<rail->Original)target=rail->Original;
     if(target<rail->ExternalFloor)target=rail->ExternalFloor;
-    /* A larger vote written by another driver must survive our release. */
     if((current>rail->Applied || enable) && current>target)target=current;
     if(enable)rail->Owners=owners;
     if(current!=target) {

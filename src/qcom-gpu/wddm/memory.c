@@ -24,7 +24,6 @@ VOID A830MemoryStop(A830_ADAPTER *a) {
 
     A830SharedStop(a);GpuFree(&a->Memory.Commands);GpuFree(&a->Memory.Segment);
 }
-/* Caller holds process->Lock. Root updates, rebinding and adapter reset invalidate the snapshot. */
 static NTSTATUS SyncKernelMappingsLocked(A830_ADAPTER *a,A830_PROCESS *process,ULONGLONG physical,BOOLEAN force) {
     if(!physical)return STATUS_DEVICE_NOT_READY;
     if((physical&4095) || physical>>44)return STATUS_INVALID_ADDRESS;
@@ -206,8 +205,6 @@ static NTSTATUS ResolvePageTableEntries(A830_ADAPTER *a,const DXGK_BUILDPAGINGBU
             if(entry->PageAddress>>32){status=STATUS_NOT_SUPPORTED;break;}
             if(entry->Segment==2) {
                 ULONGLONG offset=entry->PageAddress<<12;
-                /* Hold the shared PFN table once for this complete update.
-                   Release it before acquiring the hardware mapping lock. */
                 if(!sharedLocked) {
                     if(!shared->Pfns || offset>=shared->Bytes){status=STATUS_INVALID_PARAMETER;break;}
                     KeWaitForSingleObject(&shared->Lock,Executive,KernelMode,FALSE,NULL);sharedLocked=TRUE;
@@ -238,7 +235,6 @@ static NTSTATUS UpdatePageTableLocked(A830_ADAPTER *a,const DXGK_BUILDPAGINGBUFF
     BOOLEAN root=process && !process->System && p->PageTableLevel==2 && process->Root &&
         (ULONGLONG)MmGetPhysicalAddress(p->PageTableAddress.CpuVirtual).QuadPart==process->Root;
     NTSTATUS status=ResolvePageTableEntries(a,p,root,entries);if(!NT_SUCCESS(status))return status;
-    /* Validate the entire update before changing any live descriptor. */
     if(root)KeWaitForSingleObject(&a->Hardware.MappingLock,Executive,KernelMode,FALSE,NULL);
     PULONGLONG global=(PULONGLONG)a->Hardware.Vm[0].Tables.Cpu;
     if(root && !global){KeReleaseMutex(&a->Hardware.MappingLock,FALSE);return STATUS_DEVICE_NOT_READY;}

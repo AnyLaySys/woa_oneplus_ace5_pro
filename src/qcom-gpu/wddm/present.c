@@ -34,8 +34,6 @@ static NTSTATUS SurfaceAddress(A830_ADAPTER *a,A830_ALLOCATION *allocation,ULONG
         *map=a->Memory.Segment.Cpu+(SIZE_T)offset;return STATUS_SUCCESS;
     }
     if(segmentId==2) {
-        /* A DMA packet can be resubmitted after preemption. Keep the aperture
-           address so each worker execution maps a fresh temporary MDL. */
         *sharedAddress=physicalAddress;*sharedMap=TRUE;return STATUS_SUCCESS;
     }
     return requireResident?STATUS_INVALID_PARAMETER:STATUS_SUCCESS;

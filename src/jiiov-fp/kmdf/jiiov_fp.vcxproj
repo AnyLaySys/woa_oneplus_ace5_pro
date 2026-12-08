@@ -19,8 +19,8 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <PropertyGroup>
     <TargetName>jiiov_fp</TargetName>
-    <FpVersionDate Condition="'$(FpVersionDate)' == ''">$([System.DateTime]::Now.ToString('yyyy-MM-dd'))</FpVersionDate>
-    <FpRevision Condition="'$(FpRevision)' == ''">34</FpRevision>
+    <FpVersionDate Condition="'$(FpVersionDate)' == ''">2026-12-08</FpVersionDate>
+    <FpRevision Condition="'$(FpRevision)' == ''">0</FpRevision>
     <FpDriverDate>$([System.DateTime]::Parse('$(FpVersionDate)').ToString('MM/dd/yyyy'))</FpDriverDate>
     <FpDriverVersion>$([System.DateTime]::Parse('$(FpVersionDate)').ToString('yy.M.d')).$(FpRevision)</FpDriverVersion>
     <FpDriverVersionComma>$([System.String]::Copy('$(FpDriverVersion)').Replace('.', ','))</FpDriverVersionComma>

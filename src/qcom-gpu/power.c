@@ -93,8 +93,6 @@ NTSTATUS GpuRscWrite(GPU *g,ULONG address,ULONG value) {
     }
     return status;
 }
-/* Read back the Apps DRV2 resource vote before borrowing it. All commands and
-   the software owner update are serialized with camera's use of this DRV. */
 static NTSTATUS MultimediaTransferLocked(GPU *g,ULONG address,BOOLEAN write,PULONG value) {
     ULONG config=GpuRead(g->Rsc,0xc),count=(config>>27)&31u,slot=MAXULONG;
     if(((GpuRead(g->Rsc,0)>>16)&255u)!=3 || !count)return STATUS_REVISION_MISMATCH;

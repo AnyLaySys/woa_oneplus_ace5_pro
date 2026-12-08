@@ -115,7 +115,6 @@ BOOLEAN QchBatteryGuard(QCH_LINK *C)
     C->CellValid=P.CellValid==1 && P.Cell1Mv>=2500 && P.Cell1Mv<=5000 && P.Cell2Mv>=2500 && P.Cell2Mv<=5000 &&
         P.Cell1Mv+P.Cell2Mv+100>=P.VoltageMv && P.Cell1Mv+P.Cell2Mv<=P.VoltageMv+100;C->Cell1Mv=P.Cell1Mv;C->Cell2Mv=P.Cell2Mv;
     C->BatteryStatus=P.BatteryStatus;C->GaugeCvMv=P.ChargingVoltageMv;C->GaugeCcMa=P.ChargingCurrentMa;
-    // The exchange can return a gauge sample produced while the IO is in flight.
     Now=KeQueryInterruptTime()/10000;
     C->GuardAt=Now;
     if(NT_SUCCESS(Status)) {
@@ -156,7 +155,7 @@ static NTSTATUS ChargeControl(PIO_STACK_LOCATION S,PIRP Irp,ULONG *Bytes)
         else if(Request.Action==AlsChargeDetect && (!QchActiveProtocol(C) || !C->GuardGood || !(ALS_CHARGE_FAST_MODES&~C->Tested)))Status=STATUS_DEVICE_NOT_READY;
         else if(Request.Action!=AlsChargeDetect &&
                 ((Request.Action!=AlsChargeNormal && Request.Action!=AlsChargeVooc && Request.Action!=AlsChargeUfcs &&
-                  Request.Action!=AlsChargeQc && Request.Action!=AlsChargeLegacyVooc && Request.Action!=AlsChargeBypass) || !(C->Supported&Request.Action)))Status=STATUS_NOT_SUPPORTED;
+                  Request.Action!=AlsChargeBypass) || !(C->Supported&Request.Action)))Status=STATUS_NOT_SUPPORTED;
         else if(C->Probe || ProtocolRequest.Action || C->Closing || C->Phase==92 || Now<C->SwitchUntil)Status=STATUS_DEVICE_BUSY;
         else {ProtocolRequest=Request;ChargePublishApp(Now);}
     }
@@ -244,17 +243,6 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT Device,PIRP Irp)
     if(S->MajorFunction==IRP_MJ_CREATE||S->MajorFunction==IRP_MJ_CLOSE||S->MajorFunction==IRP_MJ_CLEANUP)Status=STATUS_SUCCESS;
     if(S->MajorFunction==IRP_MJ_CREATE)Status=QcomRpcOpen(S->FileObject);
     if(S->MajorFunction==IRP_MJ_CLOSE)QcomRpcClose(S->FileObject);
-    else if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==ALS_CHARGE_STATUS){
-        if(S->Parameters.DeviceIoControl.InputBufferLength)Status=STATUS_INVALID_PARAMETER;
-        else if(S->Parameters.DeviceIoControl.OutputBufferLength<ALS_CHARGE_STATUS_BASE_SIZE)Status=STATUS_BUFFER_TOO_SMALL;
-        else{
-            KIRQL I;KeAcquireSpinLock(&Lock,&I);QCH_LINK C=Snapshot;BOOLEAN Ready=AuthReady;KeReleaseSpinLock(&Lock,I);
-            ULONGLONG Now=KeQueryInterruptTime()/10000;
-            ALS_CHARGE_STATUS_DATA V={ALS_CHARGE_ABI,26,C.Bridge,C.Phase,C.Running && C.BypassState!=QchBypassSupply,C.Fault,C.Command||C.Bridge==1||C.Waiting||(C.BypassState&&C.BypassState!=QchBypassReady&&C.BypassState!=QchBypassSupply),Ready,C.AuthVerified,C.UsbOnline,C.UsbVoltage/1000,C.SourceEnabled,C.SourceRole,C.Moisture,C.AdapterType,Age(Now,C.OnlineAt),Age(Now,C.VoltageAt),Age(Now,C.SourceAt),Age(Now,C.RoleAt),Age(Now,C.MoistureAt),Age(Now,C.SampleTimeMs),C.GuardGood,C.CellValid,C.Temperature,C.PackVoltage,C.PackCurrent,C.Soc,C.Remaining,C.Cell1Mv,C.Cell2Mv,C.BatteryStatus,C.LoadMos,C.CpActive,C.CpOffVerified,C.CpTouched,0,0,C.LoadStopReason,C.LoadFvLimitMv,C.LoadReqMv,C.LoadReqMa,C.PortOnline,C.PortVoltage/1000,C.PortRole,C.PortMoisture,Age(Now,C.PortAt),C.OtgPhase,C.OtgFault,C.UfcsStarted,C.PeerRunning,{0,MAXULONG},C.BypassState,{0},C.UsbLimitUa,Age(Now,C.InputAt),{0,MAXULONG},C.Normal==4?5u:C.Normal==3?4u:C.Normal==2?2u:C.Normal?1u:3u,C.Vooc.Model};
-            Bytes=min(S->Parameters.DeviceIoControl.OutputBufferLength,sizeof(V))&~3u;
-            RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer,&V,Bytes);Status=STATUS_SUCCESS;
-        }
-    }
     if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==QH_VOLUME) {
         if(S->Parameters.DeviceIoControl.InputBufferLength)Status=STATUS_INVALID_PARAMETER;
         else if(S->Parameters.DeviceIoControl.OutputBufferLength<sizeof(ULONG))Status=STATUS_BUFFER_TOO_SMALL;

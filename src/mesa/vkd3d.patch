@@ -1049,14 +1049,13 @@ index 14ed4f8..9729108 100644
      vkd3d_sampler_state_cleanup(&device->sampler_state, device);
      vkd3d_view_map_destroy(&device->sampler_map.map, device);
      vkd3d_meta_ops_cleanup(&device->meta_ops, device);
-@@ -4929,13 +4936,10 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(d3d12_device_i
+@@ -4929,13 +4936,9 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(d3d12_device_i
                  return E_INVALIDARG;
              }
  
 -            /* We cannot query shader cache features from the Vulkan driver,
 -             * but all relevant drivers have their own disk cache, so we'll
 -             * advertize support for the AUTOMATIC_*_CACHE feature bits. */
-+            /* This driver retains application and process-local caches only. */
              data->SupportFlags = D3D12_SHADER_CACHE_SUPPORT_SINGLE_PSO |
                      D3D12_SHADER_CACHE_SUPPORT_LIBRARY |
 -                    D3D12_SHADER_CACHE_SUPPORT_AUTOMATIC_INPROC_CACHE |
@@ -1065,7 +1064,7 @@ index 14ed4f8..9729108 100644
  
              TRACE("Shader cache support flags %#x.\n", data->SupportFlags);
              return S_OK;
-@@ -7345,12 +7349,8 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreatePipelineLibrary(d3d12_device
+@@ -7345,12 +7348,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreatePipelineLibrary(d3d12_device
  
      flags = 0;
  
@@ -1075,12 +1074,11 @@ index 14ed4f8..9729108 100644
 -     * PSO reload. */
 -    if (!VKD3D_CONFIG_FLAG_IS_SET(PIPELINE_LIBRARY_NO_SERIALIZE_SPIRV) &&
 -            !device->disk_cache.library)
-+    /* Application pipeline libraries retain their compiled shader blobs. */
 +    if (!VKD3D_CONFIG_FLAG_IS_SET(PIPELINE_LIBRARY_NO_SERIALIZE_SPIRV))
          flags |= VKD3D_PIPELINE_LIBRARY_FLAG_SAVE_FULL_SPIRV;
  
      /* If we're using global pipeline caches, these are irrelevant.
-@@ -10722,10 +10722,6 @@ static HRESULT d3d12_device_init(struct d3d12_device *device,
+@@ -10722,10 +10720,6 @@ static HRESULT d3d12_device_init(struct d3d12_device *device,
      vkd3d_init_shader_extensions(device);
      vkd3d_compute_shader_interface_key(device);
  
@@ -1091,7 +1089,7 @@ index 14ed4f8..9729108 100644
      d3d12_device_replace_vtable(device);
  
  #ifdef VKD3D_ENABLE_RENDERDOC
-@@ -10738,8 +10734,6 @@ static HRESULT d3d12_device_init(struct d3d12_device *device,
+@@ -10738,8 +10732,6 @@ static HRESULT d3d12_device_init(struct d3d12_device *device,
      d3d12_device_open_kmt(device);
      return S_OK;
  
@@ -1100,7 +1098,7 @@ index 14ed4f8..9729108 100644
  out_cleanup_breadcrumb_tracer:
  #ifdef VKD3D_ENABLE_BREADCRUMBS
      if (VKD3D_CONFIG_FLAG_IS_SET(BREADCRUMBS))
-@@ -10967,6 +10961,12 @@ HRESULT d3d12_device_create(struct vkd3d_instance *instance,
+@@ -10967,6 +10959,12 @@ HRESULT d3d12_device_create(struct vkd3d_instance *instance,
                  return DXGI_ERROR_ALREADY_EXISTS;
              }
  
@@ -1117,14 +1115,13 @@ diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
 index 1945f15..ed2bc2b 100644
 --- a/libs/vkd3d/state.c
 +++ b/libs/vkd3d/state.c
-@@ -6453,31 +6453,13 @@ HRESULT d3d12_pipeline_state_create(struct d3d12_device *device, VkPipelineBindP
+@@ -6453,31 +6453,12 @@ HRESULT d3d12_pipeline_state_create(struct d3d12_device *device, VkPipelineBindP
          }
      }
  
 -    /* If we rely on internal shader cache, the PSO blob app provides us might be a pure metadata blob,
 -     * and therefore kinda useless. Try to use disk cache blob instead.
 -     * Also, consider that we might have to serialize this pipeline if we don't find anything in disk cache. */
-+    /* A metadata-only PSO blob cannot supply compiled shader code. */
      if (desc_cached_pso != &cached_pso && d3d12_cached_pipeline_state_is_dummy(desc_cached_pso))
      {
          memset(&cached_pso, 0, sizeof(cached_pso));
@@ -1150,7 +1147,7 @@ index 1945f15..ed2bc2b 100644
      object->ID3D12PipelineState_iface.lpVtbl = &d3d12_pipeline_state_vtbl;
      object->refcount = 1;
      object->internal_refcount = 1;
-@@ -6543,15 +6525,12 @@ HRESULT d3d12_pipeline_state_create(struct d3d12_device *device, VkPipelineBindP
+@@ -6543,15 +6524,12 @@ HRESULT d3d12_pipeline_state_create(struct d3d12_device *device, VkPipelineBindP
       * - When we choose to not serialize SPIR-V at all with VKD3D_CONFIG
       * - PSO was loaded from a cached blob. It's extremely unlikely that anyone is going to try
       *   serializing that PSO again, so there should be no need to keep it alive.
@@ -1166,7 +1163,7 @@ index 1945f15..ed2bc2b 100644
              VKD3D_CONFIG_FLAG_IS_SET(PIPELINE_LIBRARY_NO_SERIALIZE_SPIRV))
          d3d12_pipeline_state_free_spirv_code(object);
      else
-@@ -6573,13 +6552,6 @@ HRESULT d3d12_pipeline_state_create(struct d3d12_device *device, VkPipelineBindP
+@@ -6573,13 +6551,6 @@ HRESULT d3d12_pipeline_state_create(struct d3d12_device *device, VkPipelineBindP
           * We are at risk of compiling code on the fly in some upcoming situations. */
          object->pso_is_loaded_from_cached_blob = true;
      }
@@ -1417,7 +1414,7 @@ index 1945f15..ed2bc2b 100644
 +        size_t capacity = max(queue->submissions_size * 2, 16);
 +        struct d3d12_command_queue_submission *entries = vkd3d_malloc(capacity * sizeof(*entries));
 +        if (!entries)
-+            abort(); /* Existing enqueue cannot report allocation failure. */
++            abort();
 +        if (queue->submissions_count)
 +        {
 +            size_t first = queue->submissions_size - queue->submissions_head;

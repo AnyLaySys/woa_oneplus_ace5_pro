@@ -1,8 +1,6 @@
 #include "adapter.h"
 #include "scanout.h"
 
-/* Reserve each scanout independently: a single large contiguous reservation
- * is unnecessary. Exhaustion falls back to an ordinary BO in SharedCreate. */
 #define SCANOUT_COUNT 9
 typedef struct { GPU_BO Buffer;BOOLEAN Used; } SCANOUT_SLOT;
 typedef struct { FAST_MUTEX Lock;BOOLEAN Closing;SCANOUT_SLOT Slots[SCANOUT_COUNT];GPU_BO Staging[2]; } SCANOUT_POOL;
@@ -35,8 +33,6 @@ NTSTATUS A830ScanoutStart(PVOID context) {
     ExInitializeFastMutex(&pool->Lock);
     ULONGLONG size=(ULONGLONG)((a->DisplayInfo.Width*4+255)&~255u)*((a->DisplayInfo.Height+63)&~63u);
     if(!size || size>GPU_BUFFER_LIMIT){ExFreePoolWithTag(pool,GPU_TAG);return STATUS_INVALID_PARAMETER;}
-    /* Reserve the fallback first. Never enable DPU if a later allocation
-       failure could leave it without a GPU-only, double-buffered escape path. */
     for(ULONG i=0;i<2;i++)if(!NT_SUCCESS(AllocateLow(pool->Staging+i,(ULONG)size))) {
         for(ULONG j=0;j<2;j++)GpuFree(pool->Staging+j);
         ExFreePoolWithTag(pool,GPU_TAG);return STATUS_SUCCESS;
@@ -53,9 +49,6 @@ NTSTATUS A830ScanoutAllocate(PVOID context,GPU_BO *buffer,ULONG bytes) {
         if(!slot->Used && slot->Buffer.Mdl && bytes<=slot->Buffer.Size){slot->Used=TRUE;*buffer=slot->Buffer;status=STATUS_SUCCESS;break;}
     }
     BOOLEAN closing=pool->Closing;ExReleaseFastMutex(&pool->Lock);
-    /* Pool exhaustion must not fail a DWM primary. A separately allocated
-       low contiguous BO can still scan directly; SharedCreate retains its
-       ordinary BO fallback if physical contiguous allocation also fails. */
     if(!NT_SUCCESS(status) && !closing)status=AllocateLow(buffer,(bytes+PAGE_SIZE-1)&~(PAGE_SIZE-1));
     return status;
 }

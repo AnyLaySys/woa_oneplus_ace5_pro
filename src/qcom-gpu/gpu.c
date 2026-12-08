@@ -34,8 +34,6 @@ NTSTATUS GpuWait(GPU *g,ULONGLONG fence,ULONGLONG timeout) {
     }
 }
 static VOID Fence(GPU *g) {
-    /* Linux a7xx_submit (also used by A8xx): retire BV before BR's
-       CACHE_CLEAN timestamp. Neither pipe requires CP_WAIT_FOR_IDLE. */
     ULONG sequence=(ULONG)++g->Submitted;
     Emit(g,Packet(CP_THREAD_CONTROL,1));Emit(g,1);
     Emit(g,Packet(CP_EVENT_WRITE,1));Emit(g,0x18);
@@ -80,7 +78,6 @@ NTSTATUS GpuSubmitRootBatch(GPU *g,const GPU_IB *entries,ULONG count,ULONGLONG r
     return GpuSubmitPreparedBatch(g,entries,count,root,cookie);
 }
 NTSTATUS GpuSubmitPreparedBatch(GPU *g,const GPU_IB *entries,ULONG count,ULONGLONG root,ULONGLONG cookie) {
-    /* Internal callers own validated, pinned IBs; public wrappers validate input. */
     if(g->Fault)return (NTSTATUS)g->Fault;
     if(!g->Online || !entries || !count || count>GPU_MAX_COMMANDS)return STATUS_INVALID_PARAMETER;
     KIRQL old;KeAcquireSpinLock(&g->RingLock,&old);
@@ -118,8 +115,6 @@ NTSTATUS GpuSubmitPreparedBatch(GPU *g,const GPU_IB *entries,ULONG count,ULONGLO
         const GPU_IB *s=entries+i;
         Emit(g,Packet(CP_INDIRECT_BUFFER,3));Emit(g,(ULONG)s->Address);Emit(g,(ULONG)(s->Address>>32));Emit(g,s->Words);
     }
-    /* Retire private-root work before restoring the default page table;
-       the published fence must also cover the restore. */
     if(restore) {
         Fence(g);
         for(ULONG i=0;i<restore;i++)Emit(g,restoreWords[i]);
@@ -228,8 +223,6 @@ static NTSTATUS StartLocked(GPU *g) {
     return status;
 }
 static VOID StopLocked(GPU *g) {
-    /* Serialize the Online gate with the ring producer before any ring or
-       completion storage can be freed. Submit rechecks it inside RingLock. */
     KIRQL old;KeAcquireSpinLock(&g->RingLock,&old);g->Online=FALSE;KeReleaseSpinLock(&g->RingLock,old);
     if(g->Powered && g->Stage>=6) {
         Gw(g,REG_A8XX_CP_SQE_CNTL,3);Gw(g,REG_A6XX_GMU_HOST2GMU_INTR_SET,0x80000000);

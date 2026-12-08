@@ -40,7 +40,6 @@ static NTSTATUS Add(PDEVICE_OBJECT device,PVOID *context) {
     KeInitializeEvent(&a->BrightnessIdle,NotificationEvent,TRUE);
     RegisterHardwareInfo(device);
 
-    /* ExAllocatePool2 already zeroed the embedded GPU state. */
     a->Hardware.Synchronize=Synchronize;a->Hardware.Host=a;
     KeInitializeEvent(&a->Hardware.Event,SynchronizationEvent,FALSE);KeInitializeSpinLock(&a->Hardware.RingLock);
     KeInitializeMutex(&a->Hardware.MappingLock,0);KeInitializeMutex(&a->Hardware.PowerLock,0);
@@ -63,7 +62,6 @@ static VOID StopWorker(A830_ADAPTER *a) {
     }
     KeReleaseSpinLock(&a->ContextLock,old);KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);
     if(a->Thread){ZwWaitForSingleObject(a->Thread,FALSE,NULL);ZwClose(a->Thread);a->Thread=NULL;}
-    /* Hardware may still read pinned command BOs. Quiesce before dropping references. */
     {
        if(a->BridgeAttached)A830BridgeStopHardware(a);
         else if(a->Hardware.Online)GpuStop(&a->Hardware);
@@ -128,8 +126,6 @@ static NTSTATUS Start(PVOID context,PDXGK_START_INFO start,PDXGKRNL_INTERFACE dx
 
     if(NT_SUCCESS(status))status=A830MemoryStart(a);
     if(NT_SUCCESS(status)) {
-        /* GPU scanout must be available before enabling display submission.
-           DPU initialization may retain that GPU-only scanout path. */
         status=QcomGpuScanoutStart(a);
         if(NT_SUCCESS(status))A830DpuInitialize(a);
     }
@@ -290,8 +286,6 @@ static NTSTATUS APIENTRY Cancel(HANDLE adapter,const DXGKARG_CANCELCOMMAND *p) {
 }
 static VOID ResetDevice(PVOID context) {
     A830_ADAPTER *a=context;A830SetFailure(a,STATUS_DEVICE_HARDWARE_ERROR);
-    /* Bugcheck callbacks cannot wait or delete timers. Restore inherited
-       framebuffer addresses using the dedicated MMIO-only DPU hook. */
     A830DpuRestoreRegisters(a);
     if(a->Hardware.Powered && a->Hardware.Stage>=6){Gw(&a->Hardware,REG_A8XX_CP_SQE_CNTL,3);Gw(&a->Hardware,REG_A8XX_RBBM_INT_0_MASK,0);}
 }
@@ -443,8 +437,6 @@ static NTSTATUS ResetToFence(A830_ADAPTER *a,ULONG aborted[A830_NODE_COUNT]) {
     if(NT_SUCCESS(status))status=A830SharedRestore(a);
     if(NT_SUCCESS(status))status=QcomGpuScanoutAfterReset(a);
     if(NT_SUCCESS(status)) {
-        /* All WDDM work up to this snapshot has now been quiesced/aborted.
-           Do not use Hardware.Submitted: scanout copies have private fences. */
         for(ULONG node=0;node<A830_NODE_COUNT;node++)a->Completed[node]=aborted[node]=boundary[node];
     }
     A830SetFailure(a,NT_SUCCESS(status)?0:status);InterlockedExchange(&a->PreemptPending,0);

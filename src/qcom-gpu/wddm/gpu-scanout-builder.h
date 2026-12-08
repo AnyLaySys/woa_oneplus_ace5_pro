@@ -20,8 +20,8 @@ static inline unsigned A830BuildGpuCopy(unsigned *commands,unsigned capacity,
     unsigned dwords=rows==1u?(unsigned)(srcNeed/4):width;
     unsigned words=rows*6u+8u;if(capacity<words)return 0;
     unsigned at=0;
-    commands[at++]=A830CopyPacket(0x17,1);commands[at++]=1; /* BR only */
-    commands[at++]=A830CopyPacket(0x26,0); /* GPU-side WFI, no host wait */
+    commands[at++]=A830CopyPacket(0x17,1);commands[at++]=1;
+    commands[at++]=A830CopyPacket(0x26,0);
     for(unsigned y=0;y<rows;y++) {
         unsigned long long src=source+(unsigned long long)y*sourcePitch;
         unsigned long long dst=destination+(unsigned long long)y*destinationPitch;
@@ -29,9 +29,8 @@ static inline unsigned A830BuildGpuCopy(unsigned *commands,unsigned capacity,
         commands[at++]=(unsigned)src;commands[at++]=(unsigned)(src>>32);
         commands[at++]=(unsigned)dst;commands[at++]=(unsigned)(dst>>32);
     }
-    commands[at++]=A830CopyPacket(0x12,0); /* CP_WAIT_MEM_WRITES */
+    commands[at++]=A830CopyPacket(0x12,0);
     commands[at++]=A830CopyPacket(0x17,1);commands[at++]=3;
-    /* Two CP_NOP payload dwords keep an even, stable packet tail. */
     commands[at++]=A830CopyPacket(0x10,1);commands[at++]=0;
     return at;
 }

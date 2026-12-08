@@ -128,8 +128,6 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   return streaming_&&accept_&&!draining_&&!requested_&&pending_+encoded_.size()<2?Event(METransformNeedInput):S_OK;
  }
  HRESULT CompleteDrain() {
-  // The client must receive every queued output before the drain can complete.
-  // Encoding completion alone does not mean ProcessOutput has delivered it.
   if(!draining_||drainComplete_||pending_||!encoded_.empty())return S_OK;
   HRESULT hr=Event(METransformDrainComplete);if(SUCCEEDED(hr))drainComplete_=true;return hr;
  }
@@ -234,8 +232,6 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
    Surface *direct=nullptr;
    for(auto &entry:frame.direct)if(entry.texture.Get()==source.Get()){direct=&entry;break;}
    if(!direct) {
-    // Only this idle input slot's cache is evicted. The other slot may still
-    // be using its imported texture in Iris or in a queued GPU conversion.
     direct=&frame.direct[frame.nextDirect++%4];Unshare(*direct);
     try{hr=Share(*direct,source.Get());}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}
     if(FAILED(hr)){Unshare(*direct);direct->texture=source;}
@@ -279,9 +275,6 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   hr=tracked->SetAllocator(pool_.Get(),output.storage.Get());if(FAILED(hr))return hr;
   *result=output.sample.Detach();return S_OK;
  }
- // The streaming firmware path uses IP pictures without reordering. Advertising
- // B-picture control makes Capture Engine request two B pictures and discard
- // this MFT when that unsupported setting fails.
  static bool Supported(const GUID &key) {return key==CODECAPI_AVEncCommonMeanBitRate || key==CODECAPI_AVEncCommonRateControlMode || key==CODECAPI_AVEncVideoForceKeyFrame || key==CODECAPI_AVEncMPVGOPSize || key==CODECAPI_AVLowLatencyMode;}
 public:
  Encoder(){Objects++;}

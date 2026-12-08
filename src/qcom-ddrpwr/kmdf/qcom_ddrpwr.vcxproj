@@ -26,7 +26,7 @@
   <ItemDefinitionGroup>
     <ClCompile><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><LanguageStandard_C>stdc17</LanguageStandard_C><DebugInformationFormat>None</DebugInformationFormat><Optimization>MinSpace</Optimization></ClCompile>
     <Link><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile><AdditionalOptions>/NOCOFFGRPINFO %(AdditionalOptions)</AdditionalOptions></Link>
-    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/05/2026</DateStamp><TimeStamp>26.12.5.4</TimeStamp></Inf>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/08/2026</DateStamp><TimeStamp>26.12.8.0</TimeStamp></Inf>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\driver.c"/><ClCompile Include="..\rpmh.c"/>

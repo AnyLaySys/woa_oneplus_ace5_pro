@@ -1,6 +1,6 @@
 #pragma once
 typedef struct {
-    ULONG State,Remaining,Model,Verified,Curve,Allowed,Current,Legacy,LegacySeen;
+    ULONG State,Remaining,Model,Verified,Curve,Allowed,Current;
     ULONG Local,Remote,Next,Seen;
     ULONG CurveId,Step,Limit,Temperature,Target;
     ULONG Probe,InitialFrames;
@@ -26,13 +26,12 @@ static __inline BOOLEAN QchVoocReply(QCH_VOOC *V,ULONG Rx,ULONG Random,BOOLEAN S
     ULONG Current,ULONG Cell,ULONG Range,ULONG *Word)
 {
     static const UCHAR Curve[]={0x6d,0x1d,0x14,0x77,0x18,0x77};
-    static const UCHAR LegacyCurve[]={0x5a,0x40,0x14,0x77,0x28,0x77};
     ULONG Head=(Rx>>5)&7,Move=(Rx>>4)&7,Data=0,Command;
     if(!V->Seen){if(Rx!=0xa8)return FALSE;V->Seen=1;}
     if(Head==5 && Move==3)Move=0;
-    if((Head==5 || Move==5) && (Head==5?((Rx>>1)&15):(Rx&15))==4 && (V->Legacy || V->Probe<3)){
+    if((Head==5 || Move==5) && (Head==5?((Rx>>1)&15):(Rx&15))==4 && V->Probe<3){
         V->Probe++;
-        if(Head==5){Head=V->Legacy?3:4;Move=0;}else{Head=0;Move=V->Legacy?3:4;}
+        if(Head==5){Head=4;Move=0;}else{Head=0;Move=4;}
     }
     if(Head==5 || Move==5){
         Command=Head==5?(Rx>>1)&15:Rx&15;
@@ -40,10 +39,8 @@ static __inline BOOLEAN QchVoocReply(QCH_VOOC *V,ULONG Rx,ULONG Random,BOOLEAN S
         Data=Command==4?4:1;
         Head=5;Move=Move==5;
     }else{
-        ULONG Frame=V->Legacy?3:4;
-        if(Head!=Frame && Move!=Frame)return FALSE;
-        if(V->Legacy && ((Rx>>5)==3 || ((Rx>>4)&7)==3))V->LegacySeen=1;
-        Command=Head==Frame?(Rx>>1)&15:Rx&15;Move=Head!=Frame;Head=V->Legacy?6:1;
+        if(Head!=4 && Move!=4)return FALSE;
+        Command=Head==4?(Rx>>1)&15:Rx&15;Move=Head!=4;Head=1;
         if(V->Allowed && !V->State && (Command==12 || Command==5 || Command==13))return FALSE;
         if(V->State==0xf1){
             if(V->Remaining==5)Data=V->Next;
@@ -59,17 +56,17 @@ static __inline BOOLEAN QchVoocReply(QCH_VOOC *V,ULONG Rx,ULONG Random,BOOLEAN S
             V->Model=(V->Model<<4)|Command;Data=4;
             if(!--V->Remaining){
                 V->Model&=0x7f;
-                if(!V->Model || (!V->Legacy && V->Model!=0x69 && V->Model!=0x6a))return FALSE;
+                if(V->Model!=0x69 && V->Model!=0x6a)return FALSE;
                 V->State=0;
             }
         }else if(V->State==0xf3){
             if(Command!=1+(6-V->Remaining)/2)return FALSE;
-            Data=(V->Legacy?LegacyCurve:Curve)[V->Remaining-1];
+            Data=Curve[V->Remaining-1];
             if(!--V->Remaining){V->Curve=1;V->State=0;}
         }else switch(Command){
         case 4:
-            V->Allowed=Safe && V->Verified && V->Model && V->Curve && (!V->Legacy || V->LegacySeen);
-            Data=(V->Legacy?12u:0x58u)|V->Allowed;break;
+            V->Allowed=Safe && V->Verified && V->Model && V->Curve;
+            Data=0x58u|V->Allowed;break;
         case 12:{
             ULONG Lo=Random&127,Hi=(Random>>8)&127;
             V->Allowed=0;

@@ -3,11 +3,11 @@
 #include "vooc.h"
 #define QCH_UFCS_CAP_COUNT 7u
 enum {QchBypassExit=6,QchBypassReady,QchBypassSupply};
-enum {ChargeNone,ChargeStop,ChargeAcquire,ChargeRelease,ChargeStart,ChargeNormal,ChargeKey,ChargeBypass,ChargeVooc,ChargeQc,ChargeLegacyVooc};
-enum {ChargeVoocHandshakeTimeout=50,ChargeQcUnavailable};
+enum {ChargeNone,ChargeStop,ChargeAcquire,ChargeRelease,ChargeStart,ChargeNormal,ChargeKey,ChargeBypass,ChargeVooc};
+enum {ChargeVoocHandshakeTimeout=50};
 enum {
     QchNormalStartMs=180,QchPrepareMs=500,QchUfcsHandshakeMs=600,QchUfcsPowerMs=600,
-    QchVoocHandshakeMs=900,QchVoocPowerMs=1800,QchLegacyVoocPowerMs=1500,QchQcHandshakeMs=3600,QchQcPowerMs=500,
+    QchVoocHandshakeMs=900,QchVoocPowerMs=1800,
     QchControlMs=900,QchResetMs=2700,QchScanMs=12000
 };
 
@@ -33,7 +33,7 @@ typedef struct _QCH_LINK {
     ULONGLONG SourceAt,RoleAt,MoistureAt;
     ULONG ReplyOp,ReplyProp,ReplyValue,ReplyResult;
     ULONG Phase,OffMask;
-    ULONG Bridge,OtgPhase,OtgFault;
+    ULONG Bridge,OtgPhase;
     ULONG Temperature,PackVoltage,PackCurrent,Remaining;
     BOOLEAN Running,ReplyReady,GuardGood,BatteryValid,UfcsDerated;
     ULONGLONG OnlineAt,VoltageAt,GuardAt,Deadline;
@@ -63,7 +63,7 @@ typedef struct _QCH_LINK {
 } QCH_LINK;
 static __inline ULONG QchProtocol(const QCH_LINK *C)
 {
-    return C->Normal==4?AlsChargeLegacyVooc:C->Normal==3?AlsChargeQc:C->Normal==2?AlsChargeVooc:C->Normal?AlsChargeNormal:AlsChargeUfcs;
+    return C->Normal==2?AlsChargeVooc:C->Normal?AlsChargeNormal:AlsChargeUfcs;
 }
 static __inline BOOLEAN QchFastAdapter(const QCH_LINK *C)
 {
@@ -73,7 +73,7 @@ static __inline ULONG QchActiveProtocol(const QCH_LINK *C)
 {
     if(C->Selection==AlsChargeBypass && ((C->BypassState==QchBypassSupply && C->Running && C->LoadAt) ||
        (C->BypassState==QchBypassReady && !C->Running && !C->CpActive && !C->LoadMos && !C->UfcsStarted && !C->PeerRunning)))return AlsChargeBypass;
-    return C->Running && ((C->Normal==1 || C->Normal==3)?C->Phase==120:C->LoadAt!=0)?QchProtocol(C):0;
+    return C->Running && (C->Normal==1?C->Phase==120:C->LoadAt!=0)?QchProtocol(C):0;
 }
 static __inline ULONG QchTarget(const QCH_LINK *C)
 {

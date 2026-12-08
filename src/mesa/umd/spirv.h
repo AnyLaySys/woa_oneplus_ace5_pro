@@ -122,8 +122,8 @@ struct Module {
 struct TypeTable {
  uint32_t void_t = 0, bool_t = 0, u32_t = 0, i32_t = 0, f32_t = 0, fn_void_t = 0;
  std::unordered_map<uint32_t,Instruction> defs;
- std::unordered_map<uint64_t,uint32_t> ptr_types; // ((uint64_t)storage<<32)|pointee -> id
- std::unordered_map<uint64_t,uint32_t> vec_types; // ((uint64_t)elem<<32)|count -> id
+ std::unordered_map<uint64_t,uint32_t> ptr_types;
+ std::unordered_map<uint64_t,uint32_t> vec_types;
  std::unordered_map<uint64_t,uint32_t> u32_consts;
 
  void scan(const Module &m) {
@@ -274,7 +274,6 @@ inline bool apply_xfb(std::vector<uint32_t> &words,bool geometry,std::span<const
    if(strides[s]>max_stride || (strides[s]&3) || offsets[s]>strides[s])return false;
  }
 
- // Count how many SO entries reference each OutputVar
  auto find_var=[&](uint32_t reg,uint8_t mask) -> const OutputVar * {
    uint32_t sys=0;
    for(const auto &o:outputs)if(o.reg==reg && (o.mask&mask)){sys=o.sys;break;}
@@ -440,7 +439,6 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
  TypeTable types;types.scan(m);
  uint32_t void_t=types.get_void(m),bool_t=types.get_bool(m),u32_t=types.get_u32(m),i32_t=types.get_i32(m),fn_t=types.get_fn_void(m);
 
- // Find existing InvocationId input variable, or create one
  uint32_t inv_var=0,inv_val_type=0;
  bool had_inv_var=false;
  for(const auto &i:m.annotations) {
@@ -466,7 +464,6 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
  uint32_t max_loc=0;
  auto out_vars=collect_outputs(m,types,max_loc);
 
- // Allocate Private state variables
  uint32_t ptr_priv_u32=types.get_ptr(m,SpvStorageClassPrivate,u32_t);
  uint32_t v_my_chunk=m.alloc_id(),v_cur_chunk=m.alloc_id(),v_chunk_verts=m.alloc_id(),v_strip_len=0;
  m.globals.push_back(Module::make(SpvOpVariable,{ptr_priv_u32,v_my_chunk,SpvStorageClassPrivate}));
@@ -501,7 +498,6 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
    m.globals.push_back(Module::make(SpvOpConstant,{inv_val_type,c_chunks_inv,chunks}));
  }
 
- // Helper builders for emit_vertex_fn and end_primitive_fn
  uint32_t emit_fn=m.alloc_id(),end_fn=m.alloc_id();
  std::vector<Instruction> helpers;
 
@@ -526,7 +522,6 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
    helpers.push_back(Module::make(SpvOpLabel,{merge_l}));
  };
 
- // Build end_primitive_fn
  {
    uint32_t lbl=m.alloc_id();
    helpers.push_back(Module::make(SpvOpFunction,{void_t,end_fn,SpvFunctionControlMaskNone,fn_t}));
@@ -547,13 +542,11 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
    helpers.push_back(Module::make(SpvOpFunctionEnd));
  }
 
- // Build emit_vertex_fn
  {
    uint32_t lbl=m.alloc_id();
    helpers.push_back(Module::make(SpvOpFunction,{void_t,emit_fn,SpvFunctionControlMaskNone,fn_t}));
    helpers.push_back(Module::make(SpvOpLabel,{lbl}));
    if(!is_line && !is_tri) {
-     // OutputPoints: if (chunk_verts >= max_vertices) { cur_chunk++; chunk_verts = 0; }
      uint32_t cv=m.alloc_id(),ov=m.alloc_id(),roll_l=m.alloc_id(),after_roll=m.alloc_id();
      helpers.push_back(Module::make(SpvOpLoad,{u32_t,cv,v_chunk_verts}));
      helpers.push_back(Module::make(SpvOpUGreaterThanEqual,{bool_t,ov,cv,c_max}));
@@ -573,25 +566,21 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
      helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cv3,cv2,c_1}));
      helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,cv3}));
    } else if(is_line) {
-     // Snapshot current outputs into cur[]
      copy_list([](const Shadow &s){return s.cur;},[](const Shadow &s){return s.out_id;});
      uint32_t sl=m.alloc_id(),is0=m.alloc_id(),b0=m.alloc_id(),b_gt0=m.alloc_id(),m_done=m.alloc_id();
      helpers.push_back(Module::make(SpvOpLoad,{u32_t,sl,v_strip_len}));
      helpers.push_back(Module::make(SpvOpIEqual,{bool_t,is0,sl,c_0}));
      helpers.push_back(Module::make(SpvOpSelectionMerge,{m_done,SpvSelectionControlMaskNone}));
      helpers.push_back(Module::make(SpvOpBranchConditional,{is0,b0,b_gt0}));
-     // strip_len == 0: buffer prev0, strip_len = 1
      helpers.push_back(Module::make(SpvOpLabel,{b0}));
      copy_list([](const Shadow &s){return s.prev0;},[](const Shadow &s){return s.cur;});
      helpers.push_back(Module::make(SpvOpStore,{v_strip_len,c_1}));
      helpers.push_back(Module::make(SpvOpBranch,{m_done}));
-     // strip_len >= 1
      helpers.push_back(Module::make(SpvOpLabel,{b_gt0}));
      uint32_t is1=m.alloc_id(),b1=m.alloc_id(),b_cont=m.alloc_id(),m_emit=m.alloc_id();
      helpers.push_back(Module::make(SpvOpIEqual,{bool_t,is1,sl,c_1}));
      helpers.push_back(Module::make(SpvOpSelectionMerge,{m_emit,SpvSelectionControlMaskNone}));
      helpers.push_back(Module::make(SpvOpBranchConditional,{is1,b1,b_cont}));
-     // strip_len == 1: need 2 slots (prev0, cur)
      helpers.push_back(Module::make(SpvOpLabel,{b1}));
      {
        uint32_t cv=m.alloc_id(),cv2=m.alloc_id(),ov=m.alloc_id(),roll=m.alloc_id(),mr=m.alloc_id();
@@ -620,7 +609,6 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
        helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,cv4}));
      }
      helpers.push_back(Module::make(SpvOpBranch,{m_emit}));
-     // strip_len >= 2: continuing strip
      helpers.push_back(Module::make(SpvOpLabel,{b_cont}));
      {
        uint32_t cv=m.alloc_id(),cv1=m.alloc_id(),ov=m.alloc_id(),roll=m.alloc_id(),stay=m.alloc_id(),mr=m.alloc_id();
@@ -661,36 +649,30 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
      helpers.push_back(Module::make(SpvOpBranch,{m_done}));
      helpers.push_back(Module::make(SpvOpLabel,{m_done}));
    } else {
-     // OutputTriangleStrip
      copy_list([](const Shadow &s){return s.cur;},[](const Shadow &s){return s.out_id;});
      uint32_t sl=m.alloc_id(),is0=m.alloc_id(),b0=m.alloc_id(),b_gt0=m.alloc_id(),m_done=m.alloc_id();
      helpers.push_back(Module::make(SpvOpLoad,{u32_t,sl,v_strip_len}));
      helpers.push_back(Module::make(SpvOpIEqual,{bool_t,is0,sl,c_0}));
      helpers.push_back(Module::make(SpvOpSelectionMerge,{m_done,SpvSelectionControlMaskNone}));
      helpers.push_back(Module::make(SpvOpBranchConditional,{is0,b0,b_gt0}));
-     // strip_len == 0: prev1 = cur, strip_len = 1
      helpers.push_back(Module::make(SpvOpLabel,{b0}));
      copy_list([](const Shadow &s){return s.prev1;},[](const Shadow &s){return s.cur;});
      helpers.push_back(Module::make(SpvOpStore,{v_strip_len,c_1}));
      helpers.push_back(Module::make(SpvOpBranch,{m_done}));
-     // strip_len >= 1
      helpers.push_back(Module::make(SpvOpLabel,{b_gt0}));
      uint32_t is1=m.alloc_id(),b1=m.alloc_id(),b_ge2=m.alloc_id(),m1=m.alloc_id();
      helpers.push_back(Module::make(SpvOpIEqual,{bool_t,is1,sl,c_1}));
      helpers.push_back(Module::make(SpvOpSelectionMerge,{m1,SpvSelectionControlMaskNone}));
      helpers.push_back(Module::make(SpvOpBranchConditional,{is1,b1,b_ge2}));
-     // strip_len == 1: prev0 = cur, strip_len = 2
      helpers.push_back(Module::make(SpvOpLabel,{b1}));
      copy_list([](const Shadow &s){return s.prev0;},[](const Shadow &s){return s.cur;});
      helpers.push_back(Module::make(SpvOpStore,{v_strip_len,c_2}));
      helpers.push_back(Module::make(SpvOpBranch,{m1}));
-     // strip_len >= 2
      helpers.push_back(Module::make(SpvOpLabel,{b_ge2}));
      uint32_t is2=m.alloc_id(),b2=m.alloc_id(),b_gt2=m.alloc_id(),m_emit=m.alloc_id();
      helpers.push_back(Module::make(SpvOpIEqual,{bool_t,is2,sl,c_2}));
      helpers.push_back(Module::make(SpvOpSelectionMerge,{m_emit,SpvSelectionControlMaskNone}));
      helpers.push_back(Module::make(SpvOpBranchConditional,{is2,b2,b_gt2}));
-     // strip_len == 2: first real triangle (prev1, prev0, cur), needs 3 slots
      helpers.push_back(Module::make(SpvOpLabel,{b2}));
      {
        uint32_t cv=m.alloc_id(),cv3=m.alloc_id(),ov=m.alloc_id(),roll=m.alloc_id(),mr=m.alloc_id();
@@ -721,7 +703,6 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
        helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,cv_b}));
      }
      helpers.push_back(Module::make(SpvOpBranch,{m_emit}));
-     // strip_len > 2: split only when even and chunk_verts + 2 > max_vertices
      helpers.push_back(Module::make(SpvOpLabel,{b_gt2}));
      {
        uint32_t bit0=m.alloc_id(),even=m.alloc_id(),cv=m.alloc_id(),cv2=m.alloc_id(),ov=m.alloc_id(),do_roll=m.alloc_id();
@@ -777,7 +758,6 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
    helpers.push_back(Module::make(SpvOpFunctionEnd));
  }
 
- // Rewrite functions: init state at entry of main, remap InvocationId loads, replace EmitVertex/EndPrimitive
  std::vector<Instruction> rewritten;
  rewritten.reserve(m.functions.size()+helpers.size()+16);
  uint32_t current_fn=0;
@@ -823,4 +803,4 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
  return true;
 }
 
-} // namespace Spirv
+}

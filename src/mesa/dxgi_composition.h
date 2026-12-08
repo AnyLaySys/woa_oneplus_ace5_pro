@@ -2,9 +2,6 @@
 #include <d3d12.h>
 #include "a830_composition.h"
 
-/* These are the published vkd3d-proton interop interfaces. Keep their complete
- * base vtables: applications still receive ordinary ID3D12Resource objects.
- */
 MIDL_INTERFACE("099a73fd-2199-4f45-bf48-0eb86f6fdb65") A830DeviceExt : public IUnknown {
   virtual HRESULT STDMETHODCALLTYPE GetVulkanHandles(VkInstance*,VkPhysicalDevice*,VkDevice*)=0;
   virtual BOOL STDMETHODCALLTYPE GetExtensionSupport(UINT)=0;
@@ -177,9 +174,6 @@ public:
     if(!desc || !desc->Width || !desc->Height || desc->BufferCount<2 || desc->BufferCount>16)return DXGI_ERROR_INVALID_CALL;
     if(nodes || queues)return DXGI_ERROR_UNSUPPORTED;
     HRESULT hr=Drain();if(FAILED(hr))return hr;
-    /* Release every native texture reference before ResizeBuffers. Imported
-     * VkImages and borrowed D3D12 resources do not own the native allocation.
-     */
     m_buffers.clear();CloseTargets();
     hr=m_native->ResizeBuffers(2,desc->Width,desc->Height,desc->Format,desc->Flags);
     if(FAILED(hr))return hr;

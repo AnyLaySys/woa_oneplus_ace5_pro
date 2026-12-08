@@ -1,9 +1,5 @@
 #pragma once
 
-/* Private, process-local interface between the DXGI runtime and this ICD.
- * DXGI objects remain native Windows objects; only their GPU allocations are
- * imported. No application or public Vulkan ABI depends on this interface.
- */
 #define A830_COMPOSITION_VERSION 1
 struct A830_COMPOSITION_IMAGE {
    VkImage image;

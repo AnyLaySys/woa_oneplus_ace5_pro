@@ -23,8 +23,6 @@
 #define REG_A6XX_GMU_AO_HOST_INTERRUPT_STATUS 0x23B05
 #define REG_A6XX_GMU_AO_HOST_INTERRUPT_CLR 0x23B04
 #define GMU_AO_INTERRUPT_STATUS_BITS 0x3Fu
-/* a6xx_gmu.xml: watchdog bite, fence error and host AHB bus error.
-   RSCC_COMP (bit 1), VDROOP (bit 2) and DBD_WAKEUP (bit 4) are notifications. */
 #define GMU_AO_FAULT_BITS ((1u<<0)|(1u<<3)|(1u<<5))
 #define REG_A6XX_CP_RB_BASE 0x800
 #define REG_A6XX_CP_RB_CNTL 0x802

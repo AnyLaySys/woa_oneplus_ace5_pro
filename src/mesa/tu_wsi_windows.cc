@@ -124,8 +124,6 @@ static VkResult create_image(VkDevice handle,void *resource,VkImage vk_image,
    if(result!=VK_SUCCESS){destroy_image(handle,image);return result;}
    *out=image;return VK_SUCCESS;
 }
-/* The resource behind GetBuffer(0) rotates at Present1, while the imported
- * Vulkan images retain their original allocations. Caller holds state->lock. */
 static VkResult select_image(windows_wsi *state,void *const *buffers,uint32_t count,uint32_t *selected) {
    if(!buffers || !count || !buffers[0])return VK_ERROR_OUT_OF_DATE_KHR;
    auto first=(A830_IMAGE *)buffers[0];
@@ -180,8 +178,6 @@ static VkResult acquire_image(VkDevice handle,void *const *buffers,uint32_t coun
    }
    if(result==VK_SUCCESS)result=handoff_image(dev,state);
    if(result==VK_SUCCESS) {
-      /* Publish a real completion after the native-context wait. A previous
-       * render fence alone does not cover display ownership of this image. */
       GPU_SUBMIT marker={state->acquire_buffer,0,1,0};
       result=(VkResult)a830_context_submit((windows_context *)dev->windows_context,&marker,1,fence);
       if(result!=VK_SUCCESS)result=vk_device_set_lost(&dev->vk,nullptr);

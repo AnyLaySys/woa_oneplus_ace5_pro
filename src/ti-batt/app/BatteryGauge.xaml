@@ -21,7 +21,7 @@
         </Style>
     </UserControl.Resources>
     <Viewbox Stretch="Uniform">
-        <Grid Width="208" Height="106">
+        <Grid Width="220" Height="106">
             <Grid x:Name="Body" Width="180" Height="90" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Border x:Name="Track" CornerRadius="18" Background="{ThemeResource ControlFillColorSecondaryBrush}">
                     <TextBlock x:Name="EmptyNumber" Text="—" Style="{StaticResource ChargeNumber}" />
@@ -36,9 +36,9 @@
                     CornerRadius="18" />
             </Grid>
             <Border x:Name="Terminal" Width="5" Height="27" CornerRadius="2.5"
-                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0" />
+                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0" />
             <Path x:Name="StateIcon" MinWidth="27" Height="27" Opacity="0"
-                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="185,0,0,0"
+                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="191,0,0,0"
                 AutomationProperties.AccessibilityView="Raw" />
         </Grid>
     </Viewbox>

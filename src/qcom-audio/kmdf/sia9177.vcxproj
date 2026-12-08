@@ -55,7 +55,7 @@
 
     <Inf2CatUseLocalTime>true</Inf2CatUseLocalTime>
 
-    <SiaVersionDate Condition="'$(SiaVersionDate)' == ''">$([System.DateTime]::Now.ToString('yyyy-MM-dd'))</SiaVersionDate>
+    <SiaVersionDate Condition="'$(SiaVersionDate)' == ''">2026-12-08</SiaVersionDate>
 
     <SiaRevision Condition="'$(SiaRevision)' == '' and '$(SiaVersionDate)' == '2026-10-31'">1</SiaRevision>
     <SiaRevision Condition="'$(SiaRevision)' == '' and '$(SiaVersionDate)' == '2026-11-05'">17</SiaRevision>
@@ -63,7 +63,7 @@
     <SiaRevision Condition="'$(SiaRevision)' == '' and '$(SiaVersionDate)' == '2026-11-07'">37</SiaRevision>
     <SiaRevision Condition="'$(SiaRevision)' == '' and '$(SiaVersionDate)' == '2026-11-08'">10</SiaRevision>
     <SiaRevision Condition="'$(SiaRevision)' == '' and '$(SiaVersionDate)' == '2026-11-09'">2</SiaRevision>
-    <SiaRevision Condition="'$(SiaRevision)' == ''">190</SiaRevision>
+    <SiaRevision Condition="'$(SiaRevision)' == ''">0</SiaRevision>
 
     <SiaDriverDate>$([System.DateTime]::Parse('$(SiaVersionDate)').ToString('MM/dd/yyyy'))</SiaDriverDate>
 

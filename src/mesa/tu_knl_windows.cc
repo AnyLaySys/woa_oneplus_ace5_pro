@@ -14,8 +14,6 @@ extern "C" __declspec(dllexport) void WINAPI A830SetHost(const A830_HOST *host){
 
 struct windows_waiter { windows_waiter *next; HANDLE event; };
 struct windows_sync { vk_sync base; SRWLOCK lock; CONDITION_VARIABLE changed; windows_context *ctx; uint64_t fence; bool signaled; windows_waiter *waiters; };
-/* Called under the sync lock. Multi-waits create one event only after their
-   shared-context and already-complete fast paths have failed. */
 static void sync_notify(windows_sync *s) {
    WakeAllConditionVariable(&s->changed);
    for(auto waiter=s->waiters;waiter;waiter=waiter->next)SetEvent(waiter->event);

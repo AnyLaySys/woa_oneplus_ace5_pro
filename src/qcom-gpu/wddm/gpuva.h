@@ -8,9 +8,6 @@ static __inline VOID A830FlushPageTable(PVOID table) {
     KeFlushIoBuffers(&mapping.Header,FALSE,TRUE);
 }
 
-/* Traversal state is local to one paging operation. The batch caller holds
-   PagingLock against descriptor updates; WDDM retains table storage. No
-   cached physical pointer survives the operation. */
 typedef struct { ULONGLONG Root,Prefix,Table;BOOLEAN Valid; } A830_GPUVA_WALK;
 static __inline NTSTATUS A830ReadGpuPte(A830_ADAPTER *a,ULONGLONG root,ULONG index,PULONGLONG entry) {
     if(!root || (root&4095) || root>>44)return STATUS_INVALID_ADDRESS;
@@ -39,7 +36,6 @@ static __inline NTSTATUS A830ResolveGpuAddressWalk(A830_ADAPTER *a,ULONGLONG roo
     if(NT_SUCCESS(status))*physical=(entry&0xFFFFFFFF000ULL)+(address&4095);
     return status;
 }
-/* WDDM level 0 is the leaf; SMMU stage-1 uses 4K, 512-entry tables. */
 static __inline BOOLEAN A830GpuPte(const DXGK_PTE *p,ULONG level,ULONGLONG physical,PULONGLONG out) {
     if(level>2 || p->Zero || p->LargePage || p->PhysicalAdapterIndex ||
        p->PageTablePageSize!=DXGK_PTE_PAGE_TABLE_PAGE_4KB)return FALSE;

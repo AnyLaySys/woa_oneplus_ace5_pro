@@ -359,9 +359,6 @@ BOOLEAN A830DpuCanRefresh(PVOID context) {
 }
 static ULONG TxFrame(A830_DPU *d) {return Read(d,d->Intf+0xac);}
 static VOID RecoverTiming(A830_DPU *d) {
-    /* Never turn an unreadable/temporarily disabled interface snapshot into
-       the settings that a later flip restores. Use only validated settings
-       from this interface; do not touch a powered-off panel or display domain. */
     ULONG te=Read(d,d->Intf+0x284),domain=READ_REGISTER_ULONG((PULONG)(d->Dispcc+0x9004));
     if(!A830DpuTimingValid(d->SavedSync,d->SavedAuto) || !d->Adapter->PanelOn ||
        !d->Adapter->AdapterOn || !d->Adapter->MonitorOn || te==MAXULONG || domain==MAXULONG ||

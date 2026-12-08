@@ -1,8 +1,6 @@
 #pragma once
 #include "uapi.h"
 
-/* A marked slot keeps its original BO/import and cannot be reallocated until
-   both prepared-command ownership and the captured hardware fence retire. */
 typedef struct {
     GPU_U32 Buffers[GPU_MAX_BUFFERS/32],Imports[GPU_MAX_BUFFERS/32];
     GPU_U64 Fence;

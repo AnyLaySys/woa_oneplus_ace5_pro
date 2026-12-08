@@ -15,7 +15,7 @@ namespace Battery.App;
 public sealed partial class MainWindow : Window
 {
     private const uint Detect = 8;
-    private const uint FastModes = 2 | 4 | 16 | 32;
+    private const uint FastModes = 2 | 4;
     private readonly (ToggleButton Button, uint Mode)[] options;
     private ChargeDevice? device;
     private ChargeDevice.Snapshot state;
@@ -50,7 +50,7 @@ public sealed partial class MainWindow : Window
         Root.ActualThemeChanged += (_, _) => UpdateTitleBarTheme();
         UpdateTitleBarTheme();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-        options = [(Normal, 1), (Qc, 16), (LegacyVooc, 32), (Ufcs, 4), (Vooc, 2), (Bypass, 64)];
+        options = [(Normal, 1), (Ufcs, 4), (Vooc, 2), (Bypass, 64)];
         var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         double scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
         int width = Math.Min((int)(720 * scale), work.Width);
@@ -110,7 +110,7 @@ public sealed partial class MainWindow : Window
         portraitLayout = portrait;
         Dashboard.Margin = portrait ? new Thickness(8, 0, 8, 8) : new Thickness(16, 0, 16, 16);
         Dashboard.ColumnSpacing = portrait ? 0 : 12;
-        Dashboard.ColumnDefinitions[0].MinWidth = portrait ? 0 : 232;
+        Dashboard.ColumnDefinitions[0].MinWidth = portrait ? 0 : Gauge.Width + 24;
         Dashboard.RowSpacing = portrait ? 12 : 0;
         OverviewRow.Height = portrait ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
         ChartsRow.Height = portrait ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
@@ -119,28 +119,26 @@ public sealed partial class MainWindow : Window
         Grid.SetRow(Charts, portrait ? 1 : 0);
         OverviewCard.Padding = new Thickness(portrait ? 8 : 12);
         Overview.ColumnSpacing = portrait ? 8 : 0;
-        Overview.RowSpacing = portrait ? 0 : 8;
-        GaugeColumn.Width = portrait ? new GridLength(208) : new GridLength(1, GridUnitType.Star);
+        GaugeColumn.Width = portrait ? new GridLength(Gauge.Width) : new GridLength(1, GridUnitType.Star);
         ButtonsColumn.Width = portrait ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
         GaugeRow.Height = portrait ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
         ButtonsRow.Height = portrait ? new GridLength(0) : GridLength.Auto;
-        Grid.SetRow(ProtocolButtons, portrait ? 0 : 1);
+        Grid.SetRow(ProtocolButtons, portrait ? 0 : 2);
         Grid.SetColumn(ProtocolButtons, portrait ? 1 : 0);
-        ProtocolButtons.VerticalAlignment = portrait ? VerticalAlignment.Top : VerticalAlignment.Stretch;
-        ProtocolButtons.Height = portrait ? Gauge.Height : double.NaN;
-        ProtocolButtons.Margin = portrait ? new Thickness(0, 40, 0, 0) : new Thickness(0);
+        ProtocolButtons.VerticalAlignment = portrait ? VerticalAlignment.Bottom : VerticalAlignment.Stretch;
+        ProtocolButtons.Margin = portrait ? new Thickness(0, 0, 0, 8) : new Thickness(0);
         ProtocolButtons.ColumnSpacing = portrait ? 4 : 0;
         ProtocolButtons.RowDefinitions.Clear();
         ProtocolButtons.ColumnDefinitions.Clear();
-        for (int i = 0; i < (portrait ? 2 : 6); i++)
-            ProtocolButtons.RowDefinitions.Add(new RowDefinition { Height = portrait ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
-        for (int i = 0; i < (portrait ? 3 : 1); i++)
+        for (int i = 0; i < (portrait ? 2 : options.Length); i++)
+            ProtocolButtons.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (int i = 0; i < (portrait ? 2 : 1); i++)
             ProtocolButtons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         for (int i = 0; i < options.Length; i++)
         {
             var button = options[i].Button;
-            Grid.SetRow(button, portrait ? i / 3 : i);
-            Grid.SetColumn(button, portrait ? i % 3 : 0);
+            Grid.SetRow(button, portrait ? i / 2 : i);
+            Grid.SetColumn(button, portrait ? i % 2 : 0);
             button.FontSize = portrait ? 12 : 14;
             button.Padding = new Thickness(portrait ? 4 : 8, 6, portrait ? 4 : 8, 6);
         }
@@ -236,7 +234,7 @@ public sealed partial class MainWindow : Window
     internal void ActivateNotification(AppNotificationActivatedEventArgs args)
     {
         if (args.Arguments.TryGetValue("mode", out var action) && uint.TryParse(action, out uint mode) &&
-            mode is 2 or 4 or 16 or 32 or 64 && args.Arguments.TryGetValue("connection", out var value) && uint.TryParse(value, out uint connection))
+            mode is 1 or 2 or 4 or 64 && args.Arguments.TryGetValue("connection", out var value) && uint.TryParse(value, out uint connection))
         {
             Refresh();
             SelectMode(connection, mode, true);
@@ -296,7 +294,7 @@ public sealed partial class MainWindow : Window
                 if (notified != key || notificationSupported != next.Supported)
                 {
                     var builder = new AppNotificationBuilder().AddText("{progressStatus}", new AppNotificationTextProperties().SetMaxLines(1));
-                    foreach (var (label, mode) in new (string, uint)[] { ("高通", 16), ("普闪", 32), ("融合", 4), ("超闪", 2), ("旁路", 64) })
+                    foreach (var (label, mode) in new (string, uint)[] { ("慢充", 1), ("融合", 4), ("超闪", 2), ("旁路", 64) })
                         if ((next.Supported & mode) != 0)
                             builder.AddButton(new AppNotificationButton(label).AddArgument("mode", mode.ToString())
                                 .AddArgument("connection", next.Connection.ToString()));

@@ -1,7 +1,6 @@
 #pragma once
 #include <windows.h>
 #include <stdint.h>
-/* Process-local callbacks; no pointers from this ABI are passed to the kernel. */
 #define A830_HOST_VERSION 6
 typedef struct {
    void *Token;
@@ -12,7 +11,6 @@ typedef struct {
    unsigned Version,Size;
    void *User;
    HRESULT (WINAPI *Create)(void *,HANDLE,HANDLE *,void **);
-   /* BeginRender holds the host submission lock until EndRender. */
    HRESULT (WINAPI *BeginRender)(void *,UINT,void **);
    HRESULT (WINAPI *EndRender)(void *,UINT);
    void (WINAPI *Destroy)(void *);

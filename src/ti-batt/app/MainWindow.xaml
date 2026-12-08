@@ -60,13 +60,12 @@
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
                             <RowDefinition x:Name="GaugeRow" Height="*" />
+                            <RowDefinition Height="Auto" />
                             <RowDefinition x:Name="ButtonsRow" Height="Auto" />
                         </Grid.RowDefinitions>
-                        <StackPanel Spacing="8" Margin="0,40,0,4" VerticalAlignment="Center">
-                            <local:BatteryGauge x:Name="Gauge" Width="208" Height="106" />
-                            <TextBlock x:Name="Status" Text="连接充电驱动" FontSize="14" TextAlignment="Center" TextWrapping="Wrap"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite" />
-                        </StackPanel>
+                        <local:BatteryGauge x:Name="Gauge" Width="220" Height="106" Margin="0,40,0,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="Status" Grid.Row="1" Margin="0,0,0,4" Text="连接充电驱动" FontSize="14" TextAlignment="Center" TextWrapping="Wrap"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite" />
                         <Button Width="36" Height="36" CornerRadius="8" Padding="0" HorizontalAlignment="Right" VerticalAlignment="Top"
                             AutomationProperties.Name="更多操作" ToolTipService.ToolTip="更多操作">
                             <SymbolIcon Symbol="More" />
@@ -78,10 +77,8 @@
                                 </MenuFlyout>
                             </Button.Flyout>
                         </Button>
-                        <Grid x:Name="ProtocolButtons" Grid.Row="1" RowSpacing="8">
+                        <Grid x:Name="ProtocolButtons" Grid.Row="2" RowSpacing="8">
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
@@ -91,11 +88,9 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <ToggleButton x:Name="Normal" Content="普通慢充" Style="{StaticResource ProtocolButton}" Click="Select" IsEnabled="False" />
-                            <ToggleButton x:Name="Qc" Grid.Row="1" Content="高通快充" Style="{StaticResource ProtocolButton}" Click="Select" IsEnabled="False" />
-                            <ToggleButton x:Name="LegacyVooc" Grid.Row="2" Content="普通闪充" Style="{StaticResource ProtocolButton}" Click="Select" IsEnabled="False" />
-                            <ToggleButton x:Name="Ufcs" Grid.Row="3" Content="融合快充" Style="{StaticResource ProtocolButton}" Click="Select" IsEnabled="False" />
-                            <ToggleButton x:Name="Vooc" Grid.Row="4" Content="超级闪充" Style="{StaticResource ProtocolButton}" Click="Select" IsEnabled="False" />
-                            <ToggleButton x:Name="Bypass" Grid.Row="5" Content="旁路供电" Style="{StaticResource ProtocolButton}" Click="Select" IsEnabled="False" />
+                            <ToggleButton x:Name="Ufcs" Grid.Row="1" Content="融合快充" Style="{StaticResource ProtocolButton}" Click="Select" IsEnabled="False" />
+                            <ToggleButton x:Name="Vooc" Grid.Row="2" Content="超级闪充" Style="{StaticResource ProtocolButton}" Click="Select" IsEnabled="False" />
+                            <ToggleButton x:Name="Bypass" Grid.Row="3" Content="旁路供电" Style="{StaticResource ProtocolButton}" Click="Select" IsEnabled="False" />
                         </Grid>
                     </Grid>
                 </Border>

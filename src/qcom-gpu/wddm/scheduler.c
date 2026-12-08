@@ -1,16 +1,10 @@
 #include "adapter.h"
 #include "vsync-notification.h"
 
-/* Only Rendered records are on the context token table. Submit removes a
-   record atomically and transfers its owned refs to A830_JOB (Queued/Issued).
-   DMA private data carries a context+sequence token, never the prepared pointer.
-   Cancel/Destroy can therefore discard unsubmitted work without stale pointers
-   or releasing a packet that the GPU may still read. */
 typedef struct { LIST_ENTRY Entry; SINGLE_LIST_ENTRY HashEntry; A830_DMA Dma; } A830_RENDERED;
 static PSINGLE_LIST_ENTRY RenderBucket(A830_ADAPTER *a,const A830_DMA *token) {
     return &a->RenderBuckets[(((ULONG_PTR)token->Context>>4)^token->Sequence)%RTL_NUMBER_OF(a->RenderBuckets)];
 }
-/* ContextLock protects the index and context lifetime, before TokenLock. */
 static VOID UnindexRendered(A830_ADAPTER *a,A830_RENDERED *record) {
     PSINGLE_LIST_ENTRY link=RenderBucket(a,&record->Dma);
     while(link->Next && link->Next!=&record->HashEntry)link=link->Next;
@@ -42,8 +36,6 @@ VOID A830CancelRenderedClient(A830_ADAPTER *a,PEPROCESS process,ULONGLONG lease)
         A830_CONTEXT *c=CONTAINING_RECORD(e,A830_CONTEXT,Entry);if(c->Process!=process)continue;
         KeAcquireSpinLockAtDpcLevel(&c->TokenLock);
         if(c->ClientLease==lease) {
-            /* This also revokes a Render still preparing BO refs, before it
-               has published its token. Its publication rechecks Closing. */
             c->Closing=TRUE;
             A830_COMPLETION *page=(PVOID)c->CompletionBuffer.Cpu;
             if(!InterlockedCompareExchange((volatile LONG *)&page->Status,STATUS_DEVICE_REMOVED,0))
@@ -87,8 +79,6 @@ VOID A830ContextStop(A830_CONTEXT *c) {
         A830_RENDERED *record=CONTAINING_RECORD(RemoveHeadList(&cancelled),A830_RENDERED,Entry);
         A830_JOB job={0};job.Dma=record->Dma;ExFreeToNPagedLookasideList(&job.Dma.Context->RenderPool,record);A830FinishJob(&job,FALSE);
     }
-    /* Only jobs already transferred to Submit remain; their refs are released
-       by actual fence retirement or quiesced reset, never by a counter reset. */
     ExWaitForRundownProtectionRelease(&c->Jobs);
     if(c->CompletionBuffer.Mdl)ExDeleteNPagedLookasideList(&c->RenderPool);
     if(c->CompletionMap) {
@@ -196,9 +186,6 @@ NTSTATUS APIENTRY A830Patch(HANDLE adapter,const DXGKARG_PATCH *p) {
     if(p->pDmaBufferPrivateData && p->DmaBufferPrivateDataSize>=sizeof(A830_DMA) &&
         ((A830_DMA *)p->pDmaBufferPrivateData)->Operation==5) {
         const A830_DMA *dma=p->pDmaBufferPrivateData;
-        /* CLIENT IBs use fixed GPU virtual addresses and have no relocations.
-           VidSch may submit a nonzero command-buffer subrange (for example
-           after Present); only its bounds matter, not an artificial start=0. */
         if(p->DmaBufferSubmissionStartOffset>p->DmaBufferSubmissionEndOffset ||
             p->DmaBufferSubmissionEndOffset>p->DmaBufferSize ||
             p->DmaBufferPrivateDataSubmissionStartOffset>p->DmaBufferPrivateDataSubmissionEndOffset ||
@@ -252,8 +239,6 @@ BOOLEAN A830InterruptComplete(PVOID context) {
     }
     return signaled;
 }
-/* Caller holds QueueLock. Ring records are single-producer, ISR consumes only
-   fully published records and never takes a PASSIVE/DISPATCH spin lock. */
 static NTSTATUS IssueJob(A830_ADAPTER *a,A830_JOB *job,PBOOLEAN wake) {
     if(a->IrqWrite-a->IrqNotified>=RTL_NUMBER_OF(a->IrqRecords))return STATUS_DEVICE_BUSY;
     NTSTATUS status;
@@ -266,7 +251,6 @@ static NTSTATUS IssueJob(A830_ADAPTER *a,A830_JOB *job,PBOOLEAN wake) {
     ULONG slot=a->IrqWrite%RTL_NUMBER_OF(a->IrqRecords);
     a->IrqRecords[slot].HardwareFence=job->HardwareFence;a->IrqRecords[slot].Fence=job->Fence;a->IrqRecords[slot].Node=job->Node;
     a->IrqRecords[slot].Context=job->Dma.Context;a->IrqRecords[slot].Sequence=job->Dma.Sequence;
-    /* Transfer the owned event reference; DPC never dereferences a retired context. */
     a->IrqRecords[slot].Completion=job->Dma.Completion;job->Dma.Completion=NULL;
     KeMemoryBarrier();InterlockedIncrement((volatile LONG *)&a->IrqWrite);
     if(a->Hardware.Memory.Cpu && *(volatile ULONGLONG *)a->Hardware.Memory.Cpu>=job->HardwareFence) {
@@ -300,15 +284,12 @@ NTSTATUS APIENTRY A830Submit(HANDLE adapter,const DXGKARG_SUBMITCOMMAND *p) {
         flip.DmaBufferPrivateDataSubmissionEndOffset=sizeof(empty);
         p=&flip;
     }
-    /* Publish the accepted WDDM fence before any command can complete.
-       QueueLock also prevents an older concurrent caller from moving it back. */
     BOOLEAN valid=!p->EngineOrdinal && node<A830_NODE_COUNT && p->pDmaBufferPrivateData && !p->DmaBufferPrivateDataSubmissionStartOffset &&
         p->DmaBufferPrivateDataSubmissionEndOffset==sizeof(A830_DMA) && p->DmaBufferPrivateDataSize>=sizeof(A830_DMA);
     KIRQL publish;KeAcquireSpinLock(&a->QueueLock,&publish);
     if(node<A830_NODE_COUNT)A830PublishFence(&a->LastSubmitted[node],p->SubmissionFenceId);
     PLIST_ENTRY entry=valid && !IsListEmpty(&a->Free)?RemoveHeadList(&a->Free):NULL;
     KeReleaseSpinLock(&a->QueueLock,publish);
-    /* SubmitCommand must never return an error: VidSch treats one as 0x119. */
     if(!valid){A830SetFailure(a,STATUS_INVALID_PARAMETER);KeSetEvent(&a->Wake,0,FALSE);return STATUS_SUCCESS;}
     A830_JOB *job=entry?CONTAINING_RECORD(entry,A830_JOB,Entry):ExAllocatePool2(POOL_FLAG_NON_PAGED|POOL_FLAG_UNINITIALIZED,sizeof(A830_JOB),GPU_TAG);
     if(!job){
@@ -322,16 +303,12 @@ NTSTATUS APIENTRY A830Submit(HANDLE adapter,const DXGKARG_SUBMITCOMMAND *p) {
     if(job->Dma.Context && job->Dma.Operation!=7) {
         A830_DMA token=job->Dma;
         if(!TakeRendered(a,&token,&job->Dma)) {
-            /* Context teardown/Cancel already owns this token. Do not access
-               the context pointer or a prepared allocation after lookup fails. */
             job->Dma.Context=NULL;job->Dma.Prepared=NULL;job->Dma.Completion=NULL;job->Dma.Operation=0;
             A830SetFailure(a,STATUS_DEVICE_REMOVED);InterlockedExchange64(&a->FaultFence,((LONG64)node<<32)|p->SubmissionFenceId);
             if(job->Dynamic)ExFreePoolWithTag(job,GPU_TAG);else ExInterlockedInsertTailList(&a->Free,&job->Entry,&a->QueueLock);
             KeSetEvent(&a->Wake,0,FALSE);return STATUS_SUCCESS;
         }
     }
-    /* Render owns these refs until Submit transfers them; Cancel releases
-       unsubmitted DMA data. Ordinary paging/Present packets have no Context. */
     if(job->Dma.Completion && !job->Dma.Context)ObReferenceObject(job->Dma.Completion);
     NTSTATUS pinned=A830PinPresent(&job->Dma);
     if(!NT_SUCCESS(pinned)) {
@@ -406,8 +383,6 @@ fail:
 typedef struct { A830_ADAPTER *Adapter; PULONG Boundaries; } A830_FENCE_SNAPSHOT;
 static BOOLEAN FreezeAtInterrupt(PVOID context) {
     A830_FENCE_SNAPSHOT *snapshot=context;A830_ADAPTER *a=snapshot->Adapter;
-    /* Called with QueueLock and the hardware interrupt lock held. Stop
-       completion notifications before taking the stable reset boundary. */
     InterlockedExchange(&a->Stopping,1);
     for(ULONG node=0;node<A830_NODE_COUNT;node++) {
         snapshot->Boundaries[node]=A830FenceLatest(a->LastSubmitted[node],a->Completed[node]);
@@ -525,9 +500,6 @@ static NTSTATUS Execute(A830_ADAPTER *a,A830_DMA *dma) {
     return status;
 }
 A830_JOB *A830TakePending(A830_ADAPTER *a) {
-    /* A prior render/display failure is not a failure of the next system
-       paging packet. Keep that packet queued for reset; never manufacture
-       DMA_PAGE_FAULTED for a CPU transfer we have not even executed. */
     KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);
     PLIST_ENTRY entry=(!a->Stopping && !a->Failed && !IsListEmpty(&a->Pending))?RemoveHeadList(&a->Pending):NULL;
     KeReleaseSpinLock(&a->QueueLock,old);
@@ -588,8 +560,6 @@ VOID A830Worker(PVOID context) {
             A830_JOB *job=A830TakePending(a);if(!job)break;
             PLIST_ENTRY entry=&job->Entry;
             if(a->Failed || a->Stopping){ExInterlockedInsertHeadList(&a->Pending,entry,&a->QueueLock);break;}
-            /* CPU paging jobs form a global ordering barrier. Never run
-               them before earlier GPU work, and never issue later work across one. */
             if(!IsListEmpty(&a->Inflight) && job->Dma.Operation!=5) {
                 ExInterlockedInsertHeadList(&a->Pending,entry,&a->QueueLock);break;
             }

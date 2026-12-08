@@ -1,4 +1,3 @@
-// Native buck bypass: disable battery charging before releasing USB input.
 static BOOLEAN QchBypassFail(PSIA_LINK L,ULONGLONG Now)
 {
     QCH_LINK *C=&L->Charge;
@@ -8,11 +7,9 @@ static BOOLEAN QchBypassFail(PSIA_LINK L,ULONGLONG Now)
 }
 static BOOLEAN QchBypassPoll(PSIA_LINK L,ULONGLONG Now)
 {
-    // USB70 PLC status: 3=enabled, 2=disabled.
     static const ULONG Steps[][3]={{0x31,24,0},{0x30,24,0},{0x33,70,3},{0x33,5,MAXULONG},{0x32,5,0}};
     QCH_LINK *C=&L->Charge;
-    BOOLEAN Start=C->Command==ChargeStart || C->Command==ChargeNormal || C->Command==ChargeBypass || C->Command==ChargeVooc ||
-        C->Command==ChargeQc || C->Command==ChargeLegacyVooc;
+    BOOLEAN Start=C->Command==ChargeStart || C->Command==ChargeNormal || C->Command==ChargeBypass || C->Command==ChargeVooc;
     BOOLEAN Detached=C->OnlineAt && Now-C->OnlineAt<=3000 && C->VoltageAt && Now-C->VoltageAt<=3000 &&
         !C->UsbOnline && C->UsbVoltage<1000000;
     BOOLEAN Safe=C->UsbVoltage>=4500000 && C->UsbVoltage<=5500000 &&

@@ -108,8 +108,6 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
     if(q->Type==DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION) {
         if(q->OutputDataSize<sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION))return STATUS_BUFFER_TOO_SMALL;
         DXGK_DISPLAY_DRIVERCAPS_EXTENSION *c=q->pOutputData;RtlZeroMemory(c,sizeof(*c));
-        /* DWM maps virtual desktop modes onto the native scanout primary.
-           The panel's physical timing and single VidPN path stay native. */
         c->VirtualModeSupport=1;
         c->HdrARGB10ScanoutSupport=A830DpuEnabled(a);return STATUS_SUCCESS;
     }
@@ -175,8 +173,6 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
         if(s->NbSegment<segments || s->SegmentDescriptorStride<sizeof(DXGK_SEGMENTDESCRIPTOR4))return STATUS_INVALID_PARAMETER;
         DXGK_SEGMENTDESCRIPTOR4 *d=(PVOID)s->pSegmentDescriptor;RtlZeroMemory(d,sizeof(*d));
         d->Flags.CpuVisible=1;d->Flags.DirectFlip=1;
-        /* Windows inventory compatibility: report this fixed driver-owned
-           pool as dedicated adapter memory. Backing remains pinned system DDR. */
         d->Flags.PopulatedFromSystemMemory=0;
         d->BaseAddress.QuadPart=A830_SEGMENT_ADDRESS;d->CpuTranslatedAddress.QuadPart=a->Memory.Segment.Physical;
         d->Size=A830_SEGMENT_BYTES;d->CommitLimit=A830_SEGMENT_BYTES;

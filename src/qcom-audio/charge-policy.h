@@ -35,7 +35,7 @@ static VOID QchProtocolUpdate(QCH_LINK *C,ULONGLONG Now)
     if(!C->Probe && Active && (!C->Selection || Active==C->Selection))C->SwitchUntil=0;
     if(C->AdapterAt && Now-C->AdapterAt<=3000){
         if((C->AdapterType==1 || C->AdapterType==3) && C->Phase==120 && Now-C->LoadAt>=1800)C->Tested|=ALS_CHARGE_FAST_MODES;
-        else if(!C->VoocReady)C->Tested|=AlsChargeVooc|AlsChargeLegacyVooc;
+        else if(!C->VoocReady)C->Tested|=AlsChargeVooc;
     }
     if(Action && C->Connection && C->UsbOnline && !C->Probe){
         ULONG Missing=ALS_CHARGE_FAST_MODES&~C->Tested;
@@ -72,8 +72,6 @@ static ULONG QchPolicyNext(QCH_LINK *C,ULONGLONG Now)
            (Target==AlsChargeBypass?C->BypassState!=QchBypassSupply:QchProtocol(C)!=Target || C->BypassState==QchBypassSupply) &&
            (Target==AlsChargeBypass?QchSupplySafe(C,Now):C->GuardGood && QchBatteryFresh(C,Now)) &&
            (Target==AlsChargeNormal || Target==AlsChargeBypass || QchFastAdapter(C))){C->SwitchUntil=Now+QchResetMs;P->Attempts=0;return ChargeStop;}
-        // Initial USB classification can settle after ordinary charging starts.
-        // Leave that path through its verified shutdown before trying fast charge.
         if(!Target && C->Running && C->Normal==1 && C->Phase==120 && !P->Normal && !P->VoocTried &&
            C->VoocReady && C->AdapterType==2 && C->AdapterAt && Now-C->AdapterAt<=3000 &&
            C->UsbOnline && C->UsbVoltage>=4500000 && C->UsbVoltage<=5500000 && C->GuardGood &&
@@ -95,8 +93,6 @@ static ULONG QchPolicyNext(QCH_LINK *C,ULONGLONG Now)
             if(C->Fault && (Mode==AlsChargeVooc || Reliable)){
                 BOOLEAN Tested=Mode==AlsChargeVooc?
                     C->Fault==ChargeVoocHandshakeTimeout || (C->Vooc.State==0xf2 && !C->Vooc.Remaining):
-                    Mode==AlsChargeLegacyVooc?C->Fault==ChargeVoocHandshakeTimeout:
-                    Mode==AlsChargeQc?C->Fault==ChargeQcUnavailable:
                     Mode==AlsChargeUfcs && (C->Fault==2 || C->Fault==18 || C->Fault==21 || C->Fault==25 || C->Fault==26);
                 QchProtocolFailed(C,Mode,Tested && Reliable);
             }
@@ -106,7 +102,6 @@ static ULONG QchPolicyNext(QCH_LINK *C,ULONGLONG Now)
             else if(C->Probe)P->RetryAt=0;
             else if(Mode==AlsChargeUfcs && C->Fault==18 && !C->LoadAt && P->Attempts<3)P->RetryAt=0;
             else if(Mode==AlsChargeVooc && C->Fault && C->Phase==91)P->RetryAt=0;
-            else if((Mode==AlsChargeQc || Mode==AlsChargeLegacyVooc) && C->Fault){P->RetryAt=0;if(!C->Probe)P->Normal=1;}
             else if(C->Normal==1 && !C->Fault && !C->LoadStopReason &&
                     C->AdapterType==2 && !P->Normal && !P->VoocTried)P->RetryAt=0;
             else if(!C->BypassMa)P->RetryAt=Now+QchControlMs;
@@ -140,12 +135,6 @@ static ULONG QchPolicyNext(QCH_LINK *C,ULONGLONG Now)
         if(!C->UsbOnline || C->UsbVoltage<4500000 || C->UsbVoltage>5500000 || C->SourceEnabled || C->SourceRole || C->Moisture)return ChargeNone;
         if(!QchFastAdapter(C) && C->AdapterType!=1 && C->AdapterType!=3)return ChargeNone;
         if(C->LoadMos || C->PeerRunning)return ChargeStop;
-        if(Target==AlsChargeQc || (!Target && !P->Normal && C->AdapterType>=0x80 && C->AdapterType<=0x82)){
-            P->Attempts++;P->Active=1;return ChargeQc;
-        }
-        if(Target==AlsChargeLegacyVooc && C->VoocReady && QchFastAdapter(C)){
-            P->Attempts++;P->Active=1;return ChargeLegacyVooc;
-        }
         if(C->VoocReady && QchFastAdapter(C) && !P->VoocTried && (Target==AlsChargeVooc || (!Target && !P->Normal))){
             P->VoocTried=TRUE;P->Active=1;return ChargeVooc;
         }

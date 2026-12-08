@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=Sensor
 ClassGuid={5175D334-C371-4806-B3BA-71FD53C9258D}
 Provider=%Provider%
-DriverVer=11/19/2026,26.11.19.40
+DriverVer=12/08/2026,26.12.8.0
 CatalogFile=qcom_sensors_native.cat
 PnpLockdown=1
 [DestinationDirs]

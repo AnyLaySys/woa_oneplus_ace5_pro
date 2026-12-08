@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=Battery
 ClassGuid={72631e54-78a4-11d0-bcf7-00aa00b7b32a}
 Provider=%ProviderString%
-DriverVer=11/04/2026,26.11.4.1
+DriverVer=12/08/2026,26.12.8.0
 CatalogFile=ti_batt.cat
 PnpLockdown=1
 
