@@ -1,318 +1,275 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 for %%I in ("%~dp0.") do set "ROOT=%%~fI"
+set "WOA_ROOT=%ROOT%"
+set "WOA_BUILD_ENTRY=%~f0"
+set "DRIVERS=qcom-smmu qcom-cpupwr qcom-ddrpwr qcom-audio ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
+set "APP_TARGETS=ir-remote charging-app modem-app"
+set "VS=C:\Program Files\Microsoft Visual Studio\18\Insiders"
+set "MSB=%VS%\MSBuild\Current\Bin\MSBuild.exe"
+set "KIT_VERSION=10.0.26100.0"
+set "KITBIN=C:\Program Files (x86)\Windows Kits\10\bin\%KIT_VERSION%"
+set "SIGNTOOL=%KITBIN%\x64\signtool.exe"
+if not defined WOA_SIGN_CERT set "WOA_SIGN_CERT=FF7908A360512CF12E08C0BD99625830C1EA4E6D"
+
 if /i "%~1"=="--help" goto help
 if /i "%~1"=="-h" goto help
 if /i "%~1"=="/?" goto help
 if /i "%~1"=="install-fw" goto install_fw
 if not "%~2"=="" goto invalid
-if /i "%~1"=="modem-app" goto build_modem_app
 if /i "%~1"=="all" goto build_all
+if /i "%~1"=="app" goto build_app
+if /i "%~1"=="charging-app" goto build_charging_app
+if /i "%~1"=="modem-app" goto build_modem_app
 if /i "%~1"=="ollama" goto build_ollama
 if /i "%~1"=="sdcpp" goto build_sdcpp
-set "NAME=%~1"
-set "TARGET="
-if /i "%NAME%"=="qcom-smmu" (set "NAME=qcom-smmu"& set "TARGET=qcom_smmu")
-if /i "%NAME%"=="syna-touch" (set "NAME=syna-touch"& set "TARGET=syna_touch")
-if /i "%NAME%"=="qcom-audio" (set "NAME=qcom-audio"& set "TARGET=sia9177")
-if /i "%NAME%"=="qcom-bt" (set "NAME=qcom-bt"& set "TARGET=qcom_bt")
-if /i "%NAME%"=="qcom-wlan" (set "NAME=qcom-wlan"& set "TARGET=qcom_wlan")
-if /i "%NAME%"=="qcom-charge" (set "NAME=qcom-audio"& set "TARGET=sia9177")
-if /i "%NAME%"=="ti-batt" (set "NAME=ti-batt"& set "TARGET=ti_batt")
-if /i "%NAME%"=="qcom-cpupwr" (set "NAME=qcom-cpupwr"& set "TARGET=qcom_cpupwr")
-if /i "%NAME%"=="qcom-ddrpwr" (set "NAME=qcom-ddrpwr"& set "TARGET=qcom_ddrpwr")
-if /i "%NAME%"=="qcom-keys" (set "NAME=qcom-keys"& set "TARGET=qcom_keys")
-if /i "%NAME%"=="qcom-sensors" (set "NAME=qcom-sensors"& set "TARGET=qcom_sensors")
-if /i "%NAME%"=="nxp-nfc" (set "NAME=nxp-nfc"& set "TARGET=nxp_nfc")
-if /i "%NAME%"=="jiiov-fp" (set "NAME=jiiov-fp"& set "TARGET=jiiov_fp")
-if /i "%NAME%"=="qcom-ir" (set "NAME=qcom-ir"& set "TARGET=qcom_ir")
-if /i "%NAME%"=="ir-remote" (set "NAME=ir-remote"& set "TARGET=ir_remote")
-if /i "%NAME%"=="qcom-cam" (set "NAME=qcom-cam"& set "TARGET=qcom_cam")
-if /i "%NAME%"=="qcom-gpu" (set "NAME=qcom-gpu"& set "TARGET=qcom_gpu")
-if /i "%NAME%"=="qcom-npu" (set "NAME=qcom-npu"& set "TARGET=qcom_npu")
-if /i "%NAME%"=="qcom-modem" (set "NAME=qcom-modem"& set "TARGET=qcom_modem")
-if /i "%NAME%"=="qcom-wwan" (set "NAME=qcom-wwan"& set "TARGET=qcom_wwan")
-if /i "%NAME%"=="qcom-gnss" (set "NAME=qcom-gnss"& set "TARGET=qcom_gnss")
-if not defined TARGET goto invalid
-set "APP_PACKAGE="
-if /i "%NAME%"=="ir-remote" set "APP_PACKAGE=1"
-set "DRIVER_EXT=sys"
-if /i "%NAME%"=="nxp-nfc" set "DRIVER_EXT=dll"
-if /i "%NAME%"=="qcom-gnss" set "DRIVER_EXT=dll"
-if defined APP_PACKAGE set "DRIVER_EXT=exe"
-set "CREDENTIAL="
-if /i "%NAME%"=="qcom-audio" (
-  set "CREDENTIAL=%ROOT%\fw\charge\credential.bin"
+
+set "REQUEST=%~1"
+if /i "%REQUEST%"=="qcom-charge" set "REQUEST=qcom-audio"
+set "NAME="
+for %%D in (%DRIVERS% ir-remote) do if /i "%REQUEST%"=="%%D" set "NAME=%%D"
+if not defined NAME goto invalid
+goto build_native
+
+:build_all
+call :build_targets %DRIVERS%
+exit /b %errorlevel%
+
+:build_app
+call :build_targets %APP_TARGETS%
+exit /b %errorlevel%
+
+:build_targets
+for %%T in (%*) do (
+  echo.
+  echo Building %%T...
+  call "%WOA_BUILD_ENTRY%" %%T
+  if errorlevel 1 (
+    echo ERROR build failed: %%T
+    exit /b 1
+  )
+)
+exit /b 0
+
+:build_native
+set "TARGET=%NAME:-=_%"
+set "SRC=%ROOT%\src\%NAME%"
+set "DST=%ROOT%\out\drv\%NAME%"
+set "WORK=%ROOT%\out\%NAME%\ARM64\Release"
+set "EXT=sys"
+set "VCARCH=x64"
+if "%NAME%"=="qcom-audio" set "TARGET=sia9177"
+if "%NAME%"=="qcom-modem" set "VCARCH=x64_arm64"
+if "%NAME%"=="nxp-nfc" set "EXT=dll"
+if "%NAME%"=="qcom-gnss" set "EXT=dll"
+if "%NAME%"=="ir-remote" (
+  set "SRC=%ROOT%\src\qcom-ir\app"
+  set "DST=%ROOT%\out\app\ir-remote"
+  set "EXT=exe"
+)
+if "%NAME%"=="qcom-npu" set "WORK=%ROOT%\out\qcom-npu\driver\build\ARM64\Release"
+set "BIN=%WORK%\bin"
+
+if "%NAME%"=="qcom-audio" (
   for %%F in ("%ROOT%\fw\charge\credential.bin") do if not "%%~zF"=="16" (
     echo ERROR fw\charge\credential.bin is missing or not exactly 16 bytes.
     exit /b 1
   )
 )
-set "SRC=%ROOT%\src\%NAME%"
-if /i "%NAME%"=="ir-remote" set "SRC=%ROOT%\src\qcom-ir\app"
-if /i "%NAME%"=="qcom-gpu" set "SRC=%ROOT%\src\qcom-gpu\wddm"
-set "GPU_PACKAGE="
-if /i "%NAME%"=="qcom-gpu" set "GPU_PACKAGE=1"
 set "PROJECT="
-set "PROJECT_COUNT=0"
-for /r "%SRC%" %%P in (*.vcxproj) do if /i "%%~nxP"=="%TARGET%.vcxproj" (
+for /r "%SRC%" %%P in (%TARGET%.vcxproj) do if exist "%%~fP" (
+  if defined PROJECT (
+    echo ERROR more than one %TARGET%.vcxproj under %SRC%.
+    exit /b 1
+  )
   set "PROJECT=%%~fP"
-  set /a PROJECT_COUNT+=1 >nul
 )
-if not "%PROJECT_COUNT%"=="1" (
-  echo ERROR expected one %TARGET%.vcxproj under %SRC%
+if not defined PROJECT (
+  echo ERROR %TARGET%.vcxproj not found under %SRC%.
   exit /b 1
 )
-set "DST=%ROOT%\out\drv\%NAME%"
-if defined APP_PACKAGE set "DST=%ROOT%\out\app\%NAME%"
-set "WORK=%ROOT%\out\%NAME%\ARM64\Release"
-if /i "%NAME%"=="qcom-npu" set "WORK=%ROOT%\out\qcom-npu\driver\build\ARM64\Release"
-set "BIN=%WORK%\bin"
-set "VS=C:\Program Files\Microsoft Visual Studio\18\Insiders"
-set "MSB=%VS%\MSBuild\Current\Bin\MSBuild.exe"
-set "KITBIN=C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0"
-set "SIGNTOOL=%KITBIN%\x64\signtool.exe"
-set "INF2CAT=%KITBIN%\x86\Inf2Cat.exe"
-set "CERT=FF7908A360512CF12E08C0BD99625830C1EA4E6D"
-if defined WOA_SIGN_CERT set "CERT=%WOA_SIGN_CERT%"
-if not exist "%MSB%" exit /b 1
-if not exist "%DST%" mkdir "%DST%"
-if not exist "%WORK%\obj" mkdir "%WORK%\obj"
-set "VCARCH=x64"
-if /i "%NAME%"=="qcom-modem" set "VCARCH=x64_arm64"
+if not exist "%MSB%" (
+  echo ERROR MSBuild not found under "%VS%".
+  exit /b 1
+)
+if not exist "%DST%\" mkdir "%DST%" || exit /b 1
 call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" %VCARCH% >nul 2>&1
 if errorlevel 1 exit /b 1
-if /i "%NAME%"=="qcom-npu" (
-  call :run_npu_build prepare
-  if errorlevel 1 exit /b 1
-  call :build_npu_runtime
-  if errorlevel 1 exit /b 1
-  call :build_npu_ggml
-  if errorlevel 1 exit /b 1
-  call :build_npu_ep
-  if errorlevel 1 exit /b 1
+if "%NAME%"=="qcom-gpu" (
+  call :prepare_gpu || exit /b 1
 )
-set "GPU_RENDER_PACKAGE=%ROOT%\out\mesa\umd-package"
-if defined GPU_PACKAGE call :build_gpu_renderer
+if "%NAME%"=="qcom-modem" (
+  call :build_modem_service || exit /b 1
+)
+if "%NAME%"=="qcom-npu" (
+  call :prepare_npu || exit /b 1
+)
+"%MSB%" "%PROJECT%" /t:Rebuild /p:Configuration=Release /p:Platform=ARM64 /p:WindowsTargetPlatformVersion=%KIT_VERSION% /p:OutDir="%BIN%/" /p:IntDir="%WORK%\obj/" /p:SkipPackageVerification=true /p:SignMode=Off /v:minimal
 if errorlevel 1 exit /b 1
-if defined GPU_PACKAGE (
-  if not exist "%BIN%" mkdir "%BIN%"
-  for %%F in (a830_umd.dll a830_umd_arm64.dll a830_umd_x64.dll a830_encoder.dll a830_encoder_arm64.dll a830_encoder_x64.dll a830_decoder.dll a830_decoder_arm64.dll a830_decoder_x64.dll a830_gl.dll a830_gl_arm64.dll a830_gl_x64.dll vulkan_freedreno.dll vulkan_freedreno_x64.dll freedreno_icd.json freedreno_icd_x64.json msvcp140.dll vcruntime140.dll) do (
-    if not exist "%GPU_RENDER_PACKAGE%\%%F" (
-      echo ERROR GPU renderer output is missing: %GPU_RENDER_PACKAGE%\%%F
-      exit /b 1
-    )
-    copy /y "%GPU_RENDER_PACKAGE%\%%F" "%BIN%\%%F" >nul
-    if errorlevel 1 exit /b 1
-  )
-  copy /y "%ROOT%\fw\gpu\gen80000_zap.mbn" "%BIN%\gen80000_zap.mbn" >nul
-  if errorlevel 1 exit /b 1
-  copy /y "%ROOT%\fw\gpu\vpu35_4v.mbn" "%BIN%\vpu35_4v.mbn" >nul
-  if errorlevel 1 exit /b 1
-)
-if /i "%NAME%"=="qcom-modem" (
-  if not exist "%BIN%" mkdir "%BIN%"
-  call :build_modem_service
-  if errorlevel 1 exit /b 1
-)
-"%MSB%" "%PROJECT%" /t:Rebuild /p:Configuration=Release /p:Platform=ARM64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:OutDir="%BIN%/" /p:IntDir="%WORK%\obj/" /p:SkipPackageVerification=true /p:SignMode=Off /v:minimal
-if errorlevel 1 exit /b 1
-if defined GPU_PACKAGE for %%E in (sys inf cat) do if exist "%DST%\*.%%E" del /q "%DST%\*.%%E"
-if defined GPU_PACKAGE if exist "%DST%\deployment-manifest.json" del /q "%DST%\deployment-manifest.json"
-copy /y "%BIN%\%TARGET%.%DRIVER_EXT%" "%DST%\%TARGET%.%DRIVER_EXT%" >nul
-if errorlevel 1 exit /b 1
-if not defined APP_PACKAGE (
-  copy /y "%BIN%\%TARGET%.inf" "%DST%\%TARGET%.inf" >nul
-  if errorlevel 1 exit /b 1
-)
-if defined GPU_PACKAGE (
-  for %%F in (d3d12.dll qcom_d3d12_arm64.dll qcom_d3d12_x64.dll qcom_d3d12core_arm64.dll qcom_d3d12core_x64.dll qcom_dxgi_arm64.dll qcom_dxgi_x64.dll) do (
-    "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\%%F"
-    if errorlevel 1 exit /b 1
-  )
-  for %%F in (a830_umd.dll a830_umd_arm64.dll a830_umd_x64.dll a830_encoder.dll a830_encoder_arm64.dll a830_encoder_x64.dll a830_decoder.dll a830_decoder_arm64.dll a830_decoder_x64.dll a830_gl.dll a830_gl_arm64.dll a830_gl_x64.dll vulkan_freedreno.dll vulkan_freedreno_x64.dll) do (
-    copy /y "%BIN%\%%F" "%DST%\%%F" >nul
-    if errorlevel 1 exit /b 1
-    "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\%%F"
-    if errorlevel 1 exit /b 1
-  )
-  for %%F in (freedreno_icd.json freedreno_icd_x64.json msvcp140.dll vcruntime140.dll gen80000_zap.mbn vpu35_4v.mbn) do (
-    copy /y "%BIN%\%%F" "%DST%\%%F" >nul
-    if errorlevel 1 exit /b 1
-  )
-)
-if /i "%NAME%"=="qcom-modem" (
-  copy /y "%BIN%\qcom_modem_service.exe" "%DST%\qcom_modem_service.exe" >nul
-  if errorlevel 1 exit /b 1
-  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_modem_service.exe"
-  if errorlevel 1 exit /b 1
-)
-"%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\%TARGET%.%DRIVER_EXT%"
-if errorlevel 1 exit /b 1
-if defined APP_PACKAGE goto build_done
-if /i "%NAME%"=="qcom-cam" (
-  copy /y "%BIN%\qcom_cam_gpu.exe" "%DST%\qcom_cam_gpu.exe" >nul
-  if errorlevel 1 exit /b 1
-  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_cam_gpu.exe"
-  if errorlevel 1 exit /b 1
-  for %%F in (qcom_cam_video.sys qcom_cam_video.inf) do (
-    copy /y "%BIN%\%%F" "%DST%\%%F" >nul
-    if errorlevel 1 exit /b 1
-  )
-  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_cam_video.sys"
-  if errorlevel 1 exit /b 1
-)
 
-if /i "%NAME%"=="qcom-sensors" (
-  for %%F in (qcom_sensors_native.dll qcom_sensors_native.inf) do (
-    copy /y "%BIN%\%%F" "%DST%\%%F" >nul
-    if errorlevel 1 exit /b 1
-  )
-  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_sensors_native.dll"
-  if errorlevel 1 exit /b 1
-  copy /y "%BIN%\qcom_sensors.exe" "%DST%\qcom_sensors.exe" >nul
-  if errorlevel 1 exit /b 1
-  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_sensors.exe"
-  if errorlevel 1 exit /b 1
+call :copy_files "%BIN%" "%DST%" "%TARGET%.%EXT%" || exit /b 1
+call :sign_files "%DST%" "%TARGET%.%EXT%" || exit /b 1
+if "%NAME%"=="ir-remote" (
+  echo APP=%DST%
+  exit /b 0
 )
-if /i "%NAME%"=="qcom-audio" (
-  if exist "%DST%\charge.exe" del /q "%DST%\charge.exe"
-  copy /y "%ROOT%\fw\sia9177\voice.bin" "%DST%\voice.bin" >nul
-  if errorlevel 1 exit /b 1
-  copy /y "%ROOT%\fw\sia9177\speaker.bin" "%DST%\speaker.bin" >nul
-  if errorlevel 1 exit /b 1
-  copy /y "%CREDENTIAL%" "%DST%\credential.bin" >nul
-  if errorlevel 1 exit /b 1
-  if not exist "%DST%\ADSP" mkdir "%DST%\ADSP"
-  copy /y "%ROOT%\fw\adsp\adsp.*" "%DST%\ADSP\" >nul
-  if errorlevel 1 exit /b 1
-  copy /y "%ROOT%\fw\adsp\adsp_dtb.*" "%DST%\ADSP\" >nul
-  if errorlevel 1 exit /b 1
+call :copy_files "%BIN%" "%DST%" "%TARGET%.inf" || exit /b 1
+set "CATALOGS=%TARGET%.cat"
+if "%NAME%"=="qcom-gpu" (
+  call :package_gpu || exit /b 1
 )
-if /i "%NAME%"=="qcom-npu" (
-  call :build_npu_mcdm
-  if errorlevel 1 exit /b 1
-  for %%F in (qcom_npu_mcdm.sys qcom_npu_mcdm.inf) do (
-    copy /y "%WORK%\mcdm\%%F" "%DST%\%%F" >nul
-    if errorlevel 1 exit /b 1
-  )
-  for %%F in (qcom_npu_ep.dll qcom_npu_rpc.dll) do (
-    copy /y "%ROOT%\out\qcom-npu\driver\build\inference\runner\%%F" "%DST%\%%F" >nul
-    if errorlevel 1 exit /b 1
-  )
-  for %%F in (qcom_npu_mcdm.sys qcom_npu_ep.dll qcom_npu_rpc.dll) do (
-    "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\%%F"
-    if errorlevel 1 exit /b 1
-  )
-  for %%F in (QNN-LICENSE.pdf FastRPC-LICENSE.txt ONNX-Runtime-LICENSE.txt) do (
-    copy /y "%ROOT%\out\qcom-npu\driver\build\inference\runner\%%F" "%DST%\%%F" >nul
-    if errorlevel 1 exit /b 1
-  )
-  if not exist "%DST%\GGML" mkdir "%DST%\GGML"
-  for %%F in (qcom_npu_ggml.dll ggml-base.dll msvcp140.dll vcruntime140.dll) do (
-    copy /y "%ROOT%\out\qcom-npu\ggml\package\%%F" "%DST%\GGML\%%F" >nul
-    if errorlevel 1 exit /b 1
-  )
-  for %%F in (qcom_npu_ggml.dll ggml-base.dll) do (
-    "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\GGML\%%F"
-    if errorlevel 1 exit /b 1
-  )
-  if not exist "%DST%\DSP250" mkdir "%DST%\DSP250"
-  for %%F in (fastrpc_shell_unsigned_3 libc++.so.1 libc++abi.so.1) do (
-    copy /y "%ROOT%\fw\cdsp\user\%%F" "%DST%\DSP250\%%F" >nul
-    if errorlevel 1 exit /b 1
-  )
-  for %%F in (libQnnHtpV79Skel.so libQnnHtpV79.so) do (
-    copy /y "%ROOT%\out\qcom-npu\driver\build\inference\sdk\lib\hexagon-v79\unsigned\%%F" "%DST%\DSP250\%%F" >nul
-    if errorlevel 1 exit /b 1
-  )
-  copy /y "%ROOT%\out\qcom-npu\ggml\runtime\libggml-htp-v79.so" "%DST%\DSP250\libggml-htp-v79.so" >nul
-  if errorlevel 1 exit /b 1
-  copy /y "%ROOT%\out\qcom-npu\ggml\runtime\GGML-LICENSE.txt" "%DST%\GGML-LICENSE.txt" >nul
-  if errorlevel 1 exit /b 1
-  if not exist "%DST%\CDSP" mkdir "%DST%\CDSP"
-  copy /y "%ROOT%\fw\cdsp\cdsp.*" "%DST%\CDSP\" >nul
-  if errorlevel 1 exit /b 1
-  copy /y "%ROOT%\fw\cdsp\cdsp_dtb.*" "%DST%\CDSP\" >nul
-  if errorlevel 1 exit /b 1
+if "%NAME%"=="qcom-audio" (
+  call :package_audio || exit /b 1
 )
-"%INF2CAT%" /driver:"%DST%" /os:10_CO_ARM64 /uselocaltime
+if "%NAME%"=="qcom-sensors" (
+  call :package_extra "qcom_sensors_native" "dll" "qcom_sensors.exe" || exit /b 1
+)
+if "%NAME%"=="qcom-cam" (
+  call :package_extra "qcom_cam_video" "sys" "qcom_cam_gpu.exe" || exit /b 1
+)
+if "%NAME%"=="qcom-modem" (
+  call :copy_files "%BIN%" "%DST%" "qcom_modem_service.exe" || exit /b 1
+  call :sign_files "%DST%" "qcom_modem_service.exe" || exit /b 1
+)
+if "%NAME%"=="qcom-npu" (
+  call :package_npu || exit /b 1
+)
+"%KITBIN%\x86\Inf2Cat.exe" /driver:"%DST%" /os:10_CO_ARM64 /uselocaltime
 if errorlevel 1 exit /b 1
-"%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\%TARGET%.cat"
+call :sign_files "%DST%" "%CATALOGS%" || exit /b 1
+if "%NAME%"=="qcom-npu" (
+  call :run_npu_build winml || exit /b 1
+)
+echo DRIVER=%DST%
+exit /b 0
+
+:package_extra
+call :copy_files "%BIN%" "%DST%" "%~1.%~2 %~1.inf %~3" || exit /b 1
+call :sign_files "%DST%" "%~1.%~2 %~3" || exit /b 1
+set "CATALOGS=%CATALOGS% %~1.cat"
+exit /b 0
+
+:package_audio
+call :copy_files "%ROOT%\fw\sia9177" "%DST%" "voice.bin speaker.bin" || exit /b 1
+call :copy_files "%ROOT%\fw\charge" "%DST%" "credential.bin" || exit /b 1
+if not exist "%DST%\ADSP\" mkdir "%DST%\ADSP" || exit /b 1
+call :copy_files "%ROOT%\fw\adsp" "%DST%\ADSP" "adsp.* adsp_dtb.*"
+exit /b %errorlevel%
+
+:prepare_gpu
+set "GPU_DLLS=a830_umd.dll a830_umd_arm64.dll a830_umd_x64.dll a830_encoder.dll a830_encoder_arm64.dll a830_encoder_x64.dll a830_decoder.dll a830_decoder_arm64.dll a830_decoder_x64.dll a830_gl.dll a830_gl_arm64.dll a830_gl_x64.dll vulkan_freedreno.dll vulkan_freedreno_x64.dll"
+set "GPU_DATA=freedreno_icd.json freedreno_icd_x64.json msvcp140.dll vcruntime140.dll"
+set "GPU_FIRMWARE=gen80000_zap.mbn vpu35_4v.mbn"
+call :build_gpu_renderer || exit /b 1
+if not exist "%BIN%\" mkdir "%BIN%" || exit /b 1
+call :copy_files "%ROOT%\out\mesa\umd-package" "%BIN%" "%GPU_DLLS% %GPU_DATA%" || exit /b 1
+call :copy_files "%ROOT%\fw\gpu" "%BIN%" "%GPU_FIRMWARE%"
+exit /b %errorlevel%
+
+:package_gpu
+call :copy_files "%BIN%" "%DST%" "%GPU_DLLS% %GPU_DATA% %GPU_FIRMWARE%" || exit /b 1
+call :sign_files "%DST%" "%GPU_DLLS% d3d12.dll qcom_d3d12_arm64.dll qcom_d3d12_x64.dll qcom_d3d12core_arm64.dll qcom_d3d12core_x64.dll qcom_dxgi_arm64.dll qcom_dxgi_x64.dll"
+exit /b %errorlevel%
+
+:prepare_npu
+set "NPU_OUT=%ROOT%\out\qcom-npu"
+set "INFERENCE=%NPU_OUT%\driver\build\inference"
+call :run_npu_build prepare || exit /b 1
+"%MSB%" "%SRC%\runtime\qcom_npu_rpc.vcxproj" /t:Build /p:Configuration=Release /p:Platform=ARM64 /p:OutDir="%INFERENCE%\runner/" /p:IntDir="%INFERENCE%\rpc-obj/" /v:minimal
 if errorlevel 1 exit /b 1
-if /i "%NAME%"=="qcom-npu" (
-  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_npu_mcdm.cat"
-  if errorlevel 1 exit /b 1
-  call :run_npu_build winml
-  if errorlevel 1 exit /b 1
-)
-if /i "%NAME%"=="qcom-sensors" (
-  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_sensors_native.cat"
-  if errorlevel 1 exit /b 1
-)
-if /i "%NAME%"=="qcom-cam" (
-  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_cam_video.cat"
-  if errorlevel 1 exit /b 1
-)
-echo.
-:build_done
-if defined APP_PACKAGE (echo APP=%DST%) else echo DRIVER=%DST%
-dir "%DST%" /b
+call :build_npu_ggml || exit /b 1
+"%MSB%" "%SRC%\ep\provider.vcxproj" /t:Build /p:Configuration=Release /p:Platform=ARM64 /p:OutDir="%INFERENCE%\runner/" /p:IntDir="%INFERENCE%\ep-obj/" /v:minimal
+if errorlevel 1 exit /b 1
+copy /y "%INFERENCE%\sdk\LICENSE.pdf" "%INFERENCE%\runner\QNN-LICENSE.pdf" >nul || exit /b 1
+copy /y "%SRC%\runtime\vendor\LICENSE.txt" "%INFERENCE%\runner\FastRPC-LICENSE.txt" >nul || exit /b 1
+copy /y "%SRC%\ep\include\LICENSE" "%INFERENCE%\runner\ONNX-Runtime-LICENSE.txt" >nul || exit /b 1
+exit /b 0
+
+:package_npu
+"%MSB%" "%SRC%\mcdm\qcom_npu_mcdm.vcxproj" /t:Build /p:Configuration=Release /p:Platform=ARM64 /p:OutDir="%WORK%\mcdm/" /p:IntDir="%WORK%\mcdm-obj/" /p:SkipPackageVerification=true /p:SignMode=Off /v:minimal
+if errorlevel 1 exit /b 1
+call :copy_files "%WORK%\mcdm" "%DST%" "qcom_npu_mcdm.sys qcom_npu_mcdm.inf" || exit /b 1
+call :copy_files "%INFERENCE%\runner" "%DST%" "qcom_npu_ep.dll qcom_npu_rpc.dll QNN-LICENSE.pdf FastRPC-LICENSE.txt ONNX-Runtime-LICENSE.txt" || exit /b 1
+call :sign_files "%DST%" "qcom_npu_mcdm.sys qcom_npu_ep.dll qcom_npu_rpc.dll" || exit /b 1
+if not exist "%DST%\GGML\" mkdir "%DST%\GGML" || exit /b 1
+call :copy_files "%NPU_OUT%\ggml\package" "%DST%\GGML" "qcom_npu_ggml.dll ggml-base.dll msvcp140.dll vcruntime140.dll" || exit /b 1
+call :sign_files "%DST%\GGML" "qcom_npu_ggml.dll ggml-base.dll" || exit /b 1
+if not exist "%DST%\DSP250\" mkdir "%DST%\DSP250" || exit /b 1
+call :copy_files "%ROOT%\fw\cdsp\user" "%DST%\DSP250" "fastrpc_shell_unsigned_3 libc++.so.1 libc++abi.so.1" || exit /b 1
+call :copy_files "%INFERENCE%\sdk\lib\hexagon-v79\unsigned" "%DST%\DSP250" "libQnnHtpV79Skel.so libQnnHtpV79.so" || exit /b 1
+call :copy_files "%NPU_OUT%\ggml\runtime" "%DST%\DSP250" "libggml-htp-v79.so" || exit /b 1
+call :copy_files "%NPU_OUT%\ggml\runtime" "%DST%" "GGML-LICENSE.txt" || exit /b 1
+if not exist "%DST%\CDSP\" mkdir "%DST%\CDSP" || exit /b 1
+call :copy_files "%ROOT%\fw\cdsp" "%DST%\CDSP" "cdsp.* cdsp_dtb.*" || exit /b 1
+set "CATALOGS=%CATALOGS% qcom_npu_mcdm.cat"
+exit /b 0
+
+:build_charging_app
+call :publish_app "ti-batt" "charging"
+exit /b %errorlevel%
+
+:build_modem_app
+call :publish_app "qcom-modem" "modem"
+exit /b %errorlevel%
+
+:publish_app
+set "APP_OUTPUT=%ROOT%\out\app\%~2"
+dotnet publish "%ROOT%\src\%~1\app\app.csproj" -c Release -r win-arm64 -p:Platform=ARM64 --self-contained true -o "%APP_OUTPUT%" --nologo
+if errorlevel 1 exit /b 1
+echo APP=%APP_OUTPUT%
 exit /b 0
 
 :build_ollama
-call :run_npu_build ggml
-if errorlevel 1 exit /b 1
-call :build_npu_ggml server
-if errorlevel 1 exit /b 1
-call :run_npu_build ollama
-if errorlevel 1 exit /b 1
-set "OLLAMA_DST=%ROOT%\out\qcom-npu\ollama\package"
-set "OLLAMA_SIGNTOOL=C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe"
-set "OLLAMA_SIGN_CERT=FF7908A360512CF12E08C0BD99625830C1EA4E6D"
-if defined WOA_SIGN_CERT set "OLLAMA_SIGN_CERT=%WOA_SIGN_CERT%"
-for %%F in (ollama.exe "ollama app.exe") do (
-  "%OLLAMA_SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %OLLAMA_SIGN_CERT% "%OLLAMA_DST%\%%~F"
-  if errorlevel 1 exit /b 1
-)
-for %%F in (llama-server.exe llama-server-impl.dll llama-common.dll llama.dll mtmd.dll ggml.dll ggml-base.dll ggml-cpu.dll) do (
-  "%OLLAMA_SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %OLLAMA_SIGN_CERT% "%OLLAMA_DST%\lib\ollama\%%F"
-  if errorlevel 1 exit /b 1
-)
-echo APP=%OLLAMA_DST%
+call :run_npu_build ggml || exit /b 1
+call :build_npu_ggml server || exit /b 1
+call :run_npu_build ollama || exit /b 1
+set "APP_OUTPUT=%ROOT%\out\qcom-npu\ollama\package"
+call :sign_files "%APP_OUTPUT%" "ollama.exe" || exit /b 1
+call :sign_file "%APP_OUTPUT%\ollama app.exe" || exit /b 1
+call :sign_files "%APP_OUTPUT%\lib\ollama" "llama-server.exe llama-server-impl.dll llama-common.dll llama.dll mtmd.dll ggml.dll ggml-base.dll ggml-cpu.dll" || exit /b 1
+echo APP=%APP_OUTPUT%
 exit /b 0
 
 :build_sdcpp
-call :run_npu_build sdcpp
-if errorlevel 1 exit /b 1
-set "SDCPP_DST=%ROOT%\out\qcom-npu\sdcpp\package"
-set "SDCPP_SIGNTOOL=C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe"
-set "SDCPP_SIGN_CERT=FF7908A360512CF12E08C0BD99625830C1EA4E6D"
-if defined WOA_SIGN_CERT set "SDCPP_SIGN_CERT=%WOA_SIGN_CERT%"
-for %%F in (sd-cli.exe sd-server.exe ggml.dll ggml-base.dll ggml-cpu.dll ggml-hexagon.dll) do (
-  "%SDCPP_SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %SDCPP_SIGN_CERT% "%SDCPP_DST%\%%F"
-  if errorlevel 1 exit /b 1
-)
-echo APP=%SDCPP_DST%
+call :run_npu_build sdcpp || exit /b 1
+set "APP_OUTPUT=%ROOT%\out\qcom-npu\sdcpp\package"
+call :sign_files "%APP_OUTPUT%" "sd-cli.exe sd-server.exe ggml.dll ggml-base.dll ggml-cpu.dll ggml-hexagon.dll" || exit /b 1
+echo APP=%APP_OUTPUT%
 exit /b 0
 
-:build_modem_app
-if exist "%ROOT%\out\app\modem" rmdir /s /q "%ROOT%\out\app\modem"
-dotnet publish "%ROOT%\src\qcom-modem\app\app.csproj" -c Release -r win-arm64 -p:Platform=ARM64 --self-contained true -o "%ROOT%\out\app\modem" --nologo
+:copy_files
+for %%F in (%~3) do (
+  copy /y "%~1\%%F" "%~2\" >nul || exit /b 1
+)
+exit /b 0
+
+:sign_files
+for %%F in (%~2) do (
+  call :sign_file "%~1\%%F" || exit /b 1
+)
+exit /b 0
+
+:sign_file
+"%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 "%WOA_SIGN_CERT%" "%~1"
 exit /b %errorlevel%
 
-:build_all
-for %%D in (qcom-smmu syna-touch qcom-audio qcom-bt qcom-wlan ti-batt qcom-cpupwr qcom-ddrpwr qcom-keys qcom-sensors nxp-nfc jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-modem qcom-wwan qcom-gnss) do (
-  echo.
-  echo Building %%D...
-  call "%~f0" %%D
-  if errorlevel 1 (
-    echo ERROR build failed: %%D
-    exit /b 1
-  )
+:build_modem_service
+set "MODEM_COMMON=proto qtee_proto qtee_svc ims_dcm ims_dcm_svc wms voice phone_ipc_proto phone_ipc mbim mbim_bridge"
+if not exist "%WORK%\obj\" mkdir "%WORK%\obj" || exit /b 1
+if not exist "%BIN%\" mkdir "%BIN%" || exit /b 1
+pushd "%WORK%\obj"
+if errorlevel 1 exit /b 1
+for %%F in (%MODEM_COMMON% service) do (
+  cl /nologo /c /O1 /Oi /MT /GS /std:c17 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0a00 /Fo"um_%%F.obj" "%SRC%\%%F.c"
+  if errorlevel 1 (popd & exit /b 1)
 )
-echo.
-echo All drivers built successfully.
+set "MODEM_OBJS="
+for %%F in (%MODEM_COMMON%) do call set "MODEM_OBJS=%%MODEM_OBJS%% um_%%F.obj"
+rc /nologo /fo um_firmware.res "%SRC%\service.rc"
+if errorlevel 1 (popd & exit /b 1)
+link /nologo /machine:arm64 /subsystem:console /dynamicbase /nxcompat /opt:ref /out:"%BIN%\qcom_modem_service.exe" %MODEM_OBJS% um_service.obj um_firmware.res kernel32.lib advapi32.lib
+if errorlevel 1 (popd & exit /b 1)
+popd
 exit /b 0
 
 :build_gpu_renderer
@@ -323,23 +280,13 @@ if errorlevel 1 (
 )
 if not defined WOA_WSL_DISTRO set "WOA_WSL_DISTRO=Ubuntu-26.10"
 echo Building the ARM64 GPU renderer with %WOA_WSL_DISTRO%...
-set "WOA_GPU_BUILD_ROOT=%ROOT%"
-set "WOA_BUILD_ENTRY=%~f0"
-powershell.exe -NoProfile -Command "$text=[IO.File]::ReadAllText($env:WOA_BUILD_ENTRY); $match=[regex]::Match($text,'(?ms)^#<GPU-BUILD>\r?\n(.*?)^#</GPU-BUILD>\r?$'); if(-not $match.Success){throw 'Missing GPU build body'}; $output=Join-Path $env:WOA_GPU_BUILD_ROOT 'out\mesa'; [IO.Directory]::CreateDirectory($output)|Out-Null; $utf8=[Text.UTF8Encoding]::new($false); [IO.File]::WriteAllText((Join-Path $output 'build.py'),$match.Groups[1].Value,$utf8); $tools=@{vc=$env:VCToolsInstallDir;sdk=$env:WindowsSdkDir;sdk_version=$env:WindowsSDKVersion;redist=$env:VCToolsRedistDir}; [IO.File]::WriteAllText((Join-Path $output 'toolchain.json'),($tools|ConvertTo-Json),$utf8); & wsl.exe --distribution $env:WOA_WSL_DISTRO --cd $env:WOA_GPU_BUILD_ROOT --exec python3 -B out/mesa/build.py; if($LASTEXITCODE -ne 0){exit 1}"
+powershell.exe -NoProfile -Command "$text=[IO.File]::ReadAllText($env:WOA_BUILD_ENTRY); $match=[regex]::Match($text,'(?ms)^#<GPU-BUILD>\r?\n(.*?)^#</GPU-BUILD>\r?$'); if(-not $match.Success){throw 'Missing GPU build body'}; $output=Join-Path $env:WOA_ROOT 'out\mesa'; [IO.Directory]::CreateDirectory($output)|Out-Null; $utf8=[Text.UTF8Encoding]::new($false); [IO.File]::WriteAllText((Join-Path $output 'build.py'),$match.Groups[1].Value,$utf8); $tools=@{vc=$env:VCToolsInstallDir;sdk=$env:WindowsSdkDir;sdk_version=$env:WindowsSDKVersion;redist=$env:VCToolsRedistDir}; [IO.File]::WriteAllText((Join-Path $output 'toolchain.json'),($tools|ConvertTo-Json),$utf8); & wsl.exe --distribution $env:WOA_WSL_DISTRO --cd $env:WOA_ROOT --exec python3 -B out/mesa/build.py; if($LASTEXITCODE -ne 0){exit 1}"
 exit /b %errorlevel%
 
 :run_npu_build
-set "WOA_NPU_ROOT=%ROOT%"
-set "WOA_BUILD_ENTRY=%~f0"
 set "WOA_NPU_ACTION=%~1"
-powershell.exe -NoProfile -Command "$text=[IO.File]::ReadAllText($env:WOA_BUILD_ENTRY); $match=[regex]::Match($text,'(?ms)^#<NPU-BUILD>\r?\n(.*?)^#</NPU-BUILD>\r?$'); if(-not $match.Success){throw 'Missing NPU build body'}; $output=Join-Path $env:WOA_NPU_ROOT 'out\qcom-npu'; [IO.Directory]::CreateDirectory($output)|Out-Null; [IO.File]::WriteAllText((Join-Path $output 'build.py'),$match.Groups[1].Value,[Text.UTF8Encoding]::new($false)); & wsl.exe --cd $env:WOA_NPU_ROOT --exec python3 -B out/qcom-npu/build.py $env:WOA_NPU_ACTION; if($LASTEXITCODE -ne 0){exit 1}"
+powershell.exe -NoProfile -Command "$text=[IO.File]::ReadAllText($env:WOA_BUILD_ENTRY); $match=[regex]::Match($text,'(?ms)^#<NPU-BUILD>\r?\n(.*?)^#</NPU-BUILD>\r?$'); if(-not $match.Success){throw 'Missing NPU build body'}; $output=Join-Path $env:WOA_ROOT 'out\qcom-npu'; [IO.Directory]::CreateDirectory($output)|Out-Null; [IO.File]::WriteAllText((Join-Path $output 'build.py'),$match.Groups[1].Value,[Text.UTF8Encoding]::new($false)); & wsl.exe --cd $env:WOA_ROOT --exec env ('WOA_SIGN_CERT=' + $env:WOA_SIGN_CERT) python3 -B out/qcom-npu/build.py $env:WOA_NPU_ACTION; if($LASTEXITCODE -ne 0){exit 1}"
 exit /b %errorlevel%
-
-:build_npu_runtime
-setlocal EnableExtensions DisableDelayedExpansion
-"%MSB%" "%ROOT%\src\qcom-npu\runtime\qcom_npu_rpc.vcxproj" /t:Build /p:Configuration=Release /p:Platform=ARM64 /p:OutDir="%ROOT%\out\qcom-npu\driver\build\inference\runner/" /p:IntDir="%ROOT%\out\qcom-npu\driver\build\inference\rpc-obj/" /v:minimal
-if errorlevel 1 exit /b 1
-exit /b 0
 
 :build_npu_ggml
 setlocal EnableExtensions DisableDelayedExpansion
@@ -350,7 +297,7 @@ set "NPU_GGML_NATIVE=%NPU_GGML_BUILD%\native"
 set "NPU_GGML_TARGETS=ggml-hexagon"
 if /i "%~1"=="server" set "NPU_GGML_TARGETS=llama-server ggml-hexagon"
 if /i "%~1"=="server" set "NPU_GGML_NATIVE=%ROOT%\out\qcom-npu\ollama\build\native"
-call "C:\Program Files\Microsoft Visual Studio\18\Insiders\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64 >nul 2>&1
+call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64 >nul 2>&1
 if errorlevel 1 exit /b 1
 "%NPU_GGML_CMAKE%" -S "%LOCALAPPDATA%\WoA\SourceCache\qcom-npu\llama" -B "%NPU_GGML_NATIVE%" -G Ninja -DCMAKE_MAKE_PROGRAM="%NPU_GGML_NINJA%" -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64 -DGGML_HEXAGON=ON -DGGML_NATIVE=ON -DGGML_MACHINE_SUPPORTS_dotprod=ON -DGGML_MACHINE_SUPPORTS_i8mm=ON -DGGML_MACHINE_SUPPORTS_fma=ON -DGGML_MACHINE_SUPPORTS_sve=OFF -DGGML_MACHINE_SUPPORTS_sme=OFF -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DQCOM_NPU_SOURCE="%ROOT%\src\qcom-npu"
 if errorlevel 1 exit /b 1
@@ -363,32 +310,12 @@ if errorlevel 1 exit /b 1
 copy /y "%NPU_GGML_NATIVE%\bin\ggml-base.dll" "%NPU_GGML_PACKAGE%\ggml-base.dll" >nul
 if errorlevel 1 exit /b 1
 for %%F in (msvcp140.dll vcruntime140.dll) do (
-  copy /y "C:\Program Files\Microsoft Visual Studio\18\Insiders\VC\Redist\MSVC\14.52.37025\arm64\Microsoft.VC145.CRT\%%F" "%NPU_GGML_PACKAGE%\%%F" >nul
+  copy /y "%VS%\VC\Redist\MSVC\14.52.37025\arm64\Microsoft.VC145.CRT\%%F" "%NPU_GGML_PACKAGE%\%%F" >nul
   if errorlevel 1 exit /b 1
 )
 exit /b 0
 
-:build_npu_ep
-setlocal EnableExtensions DisableDelayedExpansion
-set "NPU_BUILD_ROOT=%ROOT%\out\qcom-npu\driver\build\inference"
-"%MSB%" "%ROOT%\src\qcom-npu\ep\provider.vcxproj" /t:Build /p:Configuration=Release /p:Platform=ARM64 /p:OutDir="%NPU_BUILD_ROOT%\runner/" /p:IntDir="%NPU_BUILD_ROOT%\ep-obj/" /v:minimal
-if errorlevel 1 exit /b 1
-copy /y "%ROOT%\out\qcom-npu\driver\build\inference\sdk\LICENSE.pdf" "%NPU_BUILD_ROOT%\runner\QNN-LICENSE.pdf" >nul
-if errorlevel 1 exit /b 1
-copy /y "%ROOT%\src\qcom-npu\runtime\vendor\LICENSE.txt" "%NPU_BUILD_ROOT%\runner\FastRPC-LICENSE.txt" >nul
-if errorlevel 1 exit /b 1
-copy /y "%ROOT%\src\qcom-npu\ep\include\LICENSE" "%NPU_BUILD_ROOT%\runner\ONNX-Runtime-LICENSE.txt" >nul
-exit /b 0
-
-:build_npu_mcdm
-setlocal EnableExtensions DisableDelayedExpansion
-"%MSB%" "%ROOT%\src\qcom-npu\mcdm\qcom_npu_mcdm.vcxproj" /t:Build /p:Configuration=Release /p:Platform=ARM64 /p:OutDir="%ROOT%\out\qcom-npu\driver\build\ARM64\Release\mcdm/" /p:IntDir="%ROOT%\out\qcom-npu\driver\build\ARM64\Release\mcdm-obj/" /p:SkipPackageVerification=true /p:SignMode=Off /v:minimal
-if errorlevel 1 exit /b 1
-exit /b 0
-
 :install_fw
-set "WOA_BUILD_ENTRY=%~f0"
-set "WOA_ROOT=%ROOT%"
 set "WOA_WINDOWS="
 set "WOA_BLUETOOTH_ADDRESS="
 set "WOA_FORCE=0"
@@ -434,55 +361,21 @@ echo ERROR invalid target or arguments
 call :help
 exit /b 2
 
-:build_modem_service
-set "MODEM_COMMON=proto qtee_proto qtee_svc ims_dcm ims_dcm_svc wms voice phone_ipc_proto phone_ipc mbim mbim_bridge"
-pushd "%WORK%\obj"
-if errorlevel 1 exit /b 1
-for %%F in (%MODEM_COMMON% service) do (
-  cl /nologo /c /O1 /Oi /MT /GS /std:c17 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0a00 /Fo"um_%%F.obj" "%SRC%\%%F.c"
-  if errorlevel 1 (popd & exit /b 1)
-)
-set "MODEM_OBJS="
-for %%F in (%MODEM_COMMON%) do call set "MODEM_OBJS=%%MODEM_OBJS%% um_%%F.obj"
-rc /nologo /fo um_firmware.res "%SRC%\service.rc"
-if errorlevel 1 (popd & exit /b 1)
-link /nologo /machine:arm64 /subsystem:console /dynamicbase /nxcompat /opt:ref /out:"%BIN%\qcom_modem_service.exe" %MODEM_OBJS% um_service.obj um_firmware.res kernel32.lib advapi32.lib
-if errorlevel 1 (popd & exit /b 1)
-popd
-exit /b 0
-
 :help
-echo Usage: build.cmd all
-echo        build.cmd qcom-smmu
-echo        build.cmd syna-touch
-echo        build.cmd qcom-audio
-echo        build.cmd qcom-bt
-echo        build.cmd qcom-wlan
-echo        build.cmd qcom-charge
-echo        build.cmd ti-batt
-echo        build.cmd qcom-cpupwr
-echo        build.cmd qcom-ddrpwr
-echo        build.cmd qcom-gnss
-echo        build.cmd qcom-keys
-echo        build.cmd qcom-sensors
-echo        build.cmd nxp-nfc
-echo        build.cmd jiiov-fp
-echo        build.cmd qcom-ir
-echo        build.cmd ir-remote
-echo        build.cmd qcom-cam
-echo        build.cmd qcom-gpu
-echo        build.cmd qcom-npu
-echo        build.cmd qcom-modem
-echo        build.cmd modem-app
-echo        build.cmd qcom-wwan
-echo        build.cmd ollama
-echo        build.cmd sdcpp
+echo Usage: build.cmd ^<target^>
+echo.
+echo Driver targets:
+echo        build.cmd all
+for %%T in (%DRIVERS%) do echo        build.cmd %%T
+echo        build.cmd qcom-charge  ^(alias for qcom-audio^)
+echo.
+echo Application targets:
+echo        build.cmd app          ^(all project applications^)
+for %%T in (%APP_TARGETS% ollama sdcpp) do echo        build.cmd %%T
+echo.
+echo Firmware deployment:
 echo        build.cmd install-fw -WindowsDirectory "W:\Windows" [-BluetoothAddress "XX:XX:XX:XX:XX:XX"] [-WhatIf] [-Force]
-echo all builds every driver.
-echo qcom-charge builds qcom-audio with autonomous kernel charging.
-echo qcom-gpu builds one signed package with the Adreno 830 driver, renderer and D3D12 runtime.
 echo GPU builds use WSL Ubuntu-26.10 by default. Set WOA_WSL_DISTRO to override it.
-echo Firmware and D3D12 runtime copy requires an explicit WindowsDirectory. Existing files require -Force.
 echo Windows targets require a valid existing Bluetooth address.bin or -BluetoothAddress.
 exit /b 0
 
@@ -797,7 +690,7 @@ def ggml_source():
 
 def fetch_ggml():
     ggml_runtime()
-    return ggml_source()
+    ggml_source()
 
 def build_ollama():
     HERE = NPU / 'ollama'
@@ -938,7 +831,7 @@ def package_winml():
     output = package / 'qcom_npu_ep.msix'
     subprocess.run([str(KIT / 'MakeAppx.exe'), 'pack', '/o', '/d', windows(stage), '/p', windows(output)], check=True)
     subprocess.run([str(KIT / 'signtool.exe'), 'sign', '/q', '/fd', 'sha256', '/s', 'My', '/sha1',
-        os.environ.get('WOA_SIGN_CERT', 'FF7908A360512CF12E08C0BD99625830C1EA4E6D'), windows(output)], check=True)
+        os.environ['WOA_SIGN_CERT'], windows(output)], check=True)
 
 def prepare_driver():
     fetch_qairt()
