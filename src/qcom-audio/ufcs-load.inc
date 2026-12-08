@@ -75,7 +75,7 @@ static ULONG QchLoadTarget(const QCH_LINK *C){return ((C->PackVoltage+500+19)/20
 static VOID QchLoadExit(PSIA_LINK L,ULONGLONG Now)
 {
     QCH_LINK *C=&L->Charge;
-    if(Now-C->ExitAt>3000){C->Fault=10;C->Phase=92;return;}
+    if(Now-C->ExitAt>QchControlMs){C->Fault=10;C->Phase=92;return;}
     if(C->Waiting)return;
     if(C->CpTouched && !C->CpOffVerified){QchScStop(L);return;}
     if(C->OffCheck && C->OffCheck<=4){
@@ -114,11 +114,11 @@ static VOID QchLoadPoll(PSIA_LINK L,ULONGLONG Now)
        (C->GaugeCvMv && C->GaugeCvMv!=65535 && (C->GaugeCvMv<7500 || C->GaugeCvMv>9200)) ||
        !C->UsbOnline || C->UsbVoltage>11200000 || C->SourceEnabled || C->SourceRole || C->Moisture ||
        (Steady && (Now-C->OnlineAt>3000 || Now-C->VoltageAt>3000 || Now-C->SourceAt>3000 || Now-C->RoleAt>3000 || Now-C->MoistureAt>3000 || !C->LoadFvAt || Now-C->LoadFvAt>3000 || (!Supply && (!C->LoadFccAt || Now-C->LoadFccAt>3000 || !C->LoadFccMaxAt || Now-C->LoadFccMaxAt>3000)))) ||
-       (!C->LoadAt && Now-C->LoadStartAt>9000)){
+       (!C->LoadAt && Now-C->LoadStartAt>QchUfcsPowerMs)){
         C->LoadStopReason=Now>=C->Deadline?3:C->Temperature>=ALS_CHARGE_TEMP_LIMIT_DK?ALS_CHARGE_STOP_TEMPERATURE:2;C->Fault=Now>=C->Deadline?0:27;QchOff(L);return;
     }
     if(!Supply && C->LoadAt && !CurrentValid){C->Fault=37;QchOff(L);return;}
-    if(Supply && !QchThermalHeld() && Now>=C->Policy.RetryAt && (C->Policy.Hold!=2 ||
+    if(Supply && C->Selection!=AlsChargeBypass && !QchThermalHeld() && Now>=C->Policy.RetryAt && (C->Policy.Hold!=2 ||
        (C->Soc<=96 && !(C->BatteryStatus&0x20) && C->Cell1Mv<4350 && C->Cell2Mv<4350))){C->Policy.Hold=0;QchOff(L);return;}
     if(!Supply && Full){C->LoadStopReason=1;C->Fault=0;QchOff(L);return;}
     if(C->NotifyFlags&16){C->Fault=18;QchOff(L);return;}

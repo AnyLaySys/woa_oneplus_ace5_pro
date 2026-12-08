@@ -22,8 +22,11 @@ template<class Entry> static std::vector<uint32_t> A830Signature(const Entry *en
             name=(sys==12 || sys==14)?"SV_InsideTessFactor":"SV_TessFactor";
         }
         if(pixel && output && (!sys || sys==64)){name="SV_Target";sys=64;}
-        if(sys==6 || sys==7 || sys==8 || sys==9)type=1;
-        unsigned at=2+i*6;words[at]=(unsigned)words.size()*4;words[at+1]=(name=="TEXCOORD" || name=="SV_Target")?reg:index;
+        if constexpr(requires { entries[i].RegisterComponentType; }) {
+            if(entries[i].RegisterComponentType)type=entries[i].RegisterComponentType;
+        }
+        if(sys>=4 && sys<=10)type=1;
+        unsigned at=2+i*6;words[at]=(unsigned)words.size()*4;words[at+1]=(name=="SV_Target")?reg:(name=="TEXCOORD")?i:index;
         words[at+2]=sys;words[at+3]=type;words[at+4]=reg;words[at+5]=entries[i].Mask|((output?0:entries[i].Mask)<<8);
         size_t offset=words.size()*4;words.resize(words.size()+(name.size()+4)/4);memcpy((char *)words.data()+offset,name.data(),name.size()+1);
     }

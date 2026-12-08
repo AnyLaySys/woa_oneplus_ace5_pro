@@ -57,7 +57,7 @@ static BOOLEAN QchVoocSafe(const QCH_LINK *C,ULONGLONG Now)
     return QchSupplySafe(C,Now) && C->GuardGood &&
         C->Temperature>=2782 && C->Temperature<ALS_CHARGE_TEMP_LIMIT_DK && C->Soc<95 &&
         Limit && C->PackVoltage<Limit && max(C->Cell1Mv,C->Cell2Mv)*2<Limit &&
-        C->UsbOnline && C->UsbVoltage>=4500000 && C->UsbVoltage<=11200000 &&
+        C->UsbOnline && C->UsbVoltage>=4500000 && C->UsbVoltage<=(C->Vooc.Legacy?5500000u:11200000u) &&
         !C->SourceEnabled && !C->SourceRole && !C->Moisture && !C->UfcsStarted && !C->PeerRunning &&
         C->OnlineAt && Now-C->OnlineAt<=3000 && C->VoltageAt && Now-C->VoltageAt<=3000 &&
         C->SourceAt && Now-C->SourceAt<=3000 && C->RoleAt && Now-C->RoleAt<=3000 &&
@@ -85,6 +85,7 @@ static ULONG QchVoocCurveFor(ULONG Soc,ULONG Band)
 static ULONG QchVoocCurrent(QCH_LINK *C,ULONGLONG Now)
 {
     QCH_VOOC *V=&C->Vooc;ULONG Temp=C->Temperature-2732,Index=QchVoocTempBand(Temp);
+    if(V->Legacy)return min(30u,QchLoadCurrent(C)/100);
     if(Index!=V->Temperature){
         ULONG Curve=QchVoocCurveFor(C->Soc,Index);
         if(Curve==255)return 0;
@@ -140,12 +141,17 @@ static VOID QchVoocDrainIrq(PSIA_DEVICE D)
     InterlockedExchange(&D->VoocPending,1);KeSetEvent(&D->WorkEvent,IO_NO_INCREMENT,FALSE);
 }
 
+static BOOLEAN QchVoocHandshakeExpired(const QCH_LINK *C,ULONGLONG Now)
+{
+    return !C->LoadAt && Now-C->LoadStartAt>=QchVoocHandshakeMs && (!C->AuthVerified || !C->Vooc.Model || C->Vooc.State==0xf2);
+}
+
 static VOID QchVoocIrq(PSIA_DEVICE D)
 {
     if(!InterlockedExchange(&D->VoocPending,0))return;
     PSIA_LINK L=D->Link;if(!L)return;
     QCH_LINK *C=&L->Charge;QCH_VOOC *V=&C->Vooc;ULONGLONG Now=KeQueryInterruptTime()/10000;
-    if(!C->Running || C->Normal!=2 || C->Phase!=220 || C->Closing)return;
+    if(!C->Running || (C->Normal!=2 && C->Normal!=4) || C->Phase!=220 || C->Closing || QchVoocHandshakeExpired(C,Now))return;
     BOOLEAN Safe=QchVoocSafe(C,Now);
     if(!ScBegin()){C->Fault=40;QchOff(L);return;}
     UCHAR Data[2],Faults[6];ULONG Range=0,Word=0,Command=0,Control;
@@ -153,24 +159,20 @@ static VOID QchVoocIrq(PSIA_DEVICE D)
     BOOLEAN Ok=ScReadBlock(0x27,Data,2);
     if(Ok && (Data[1]&2) && !(Data[1]&0x58)){
         if(!V->Seen && ++V->InitialFrames<=6 && Data[0]!=0xa8)goto check;
-        Command=V->State?0:((Data[0]>>5)==4?(Data[0]>>1)&15:Data[0]&15);
-        if(Command==2){Ok=ScReadWire(0x0b,&Range);Range=(Range>>6)&3;}
-        if(Ok){
-            BOOLEAN Authenticating=V->State==0xf1;
-            Ok=QchVoocReply(V,Data[0],(ULONG)KeQueryPerformanceCounter(NULL).QuadPart,Safe,
-                V->Target,max(C->Cell1Mv,C->Cell2Mv),Range,&Word);
-            if(!Ok)V->Retry=Authenticating;
-        }
+        Command=V->State?0:((Data[0]>>5)==(V->Legacy?3:4)?(Data[0]>>1)&15:Data[0]&15);
+        if(Command==2 && !V->Legacy){Ok=ScReadWire(0x0b,&Range);Range=(Range>>6)&3;}
+        if(Ok)Ok=QchVoocReply(V,Data[0],(ULONG)KeQueryPerformanceCounter(NULL).QuadPart,Safe,
+            V->Target,max(C->Cell1Mv,C->Cell2Mv),Range,&Word);
         if(Ok)Ok=Replied=ScWriteWord(0x25,Word);
     }
 check:
     Ok=Ok && ScReadBlock(9,Faults,6) && ScReadWire(2,&Control) &&
         QchVoocCpSafe(Faults,Control,C->CpActive!=0);
     if(Ok && Replied){
-        if(V->Curve && Command==4 && V->Allowed)Ok=ScWriteWord(0x2a,0x2002);
-        if(Ok && V->Allowed)Ok=ScWriteWire(4,0x36);
+        if(V->Curve && Command==4 && V->Allowed)Ok=ScWriteWord(0x2a,V->Legacy?0xa001:0x2002);
+        if(Ok && V->Allowed && !V->Legacy)Ok=ScWriteWire(4,0x36);
         if(Ok && Command==1 && V->Allowed)Ok=ScWriteWord(0x2a,Word);
-        if(Ok && Command==2 && V->Allowed && !Range){
+        if(Ok && Command==2 && V->Allowed && !Range && !V->Legacy){
             Ok=Safe && !(Faults[2]&0xc0) && ScWriteWire(2,0x7a) && ScWriteWire(2,0x7b);
             if(Ok){C->CpActive=1;C->CpOffVerified=0;if(!C->LoadAt)C->LoadAt=Now;}
         }
@@ -178,6 +180,7 @@ check:
     }
     BOOLEAN Restored=ScEnd();
     if(!Ok || !Restored){C->Fault=41;QchOff(L);return;}
+    if(C->CpActive && C->AuthVerified)QchSupported(C,AlsChargeVooc);
     SiaVoocMask(D,TRUE);
     QchVoocDrainIrq(D);
 }
@@ -233,16 +236,26 @@ static VOID QchVoocPoll(PSIA_LINK L,ULONGLONG Now)
     }
     BOOLEAN Safe=QchVoocSafe(C,Now);
     if(Safe)V->Target=QchVoocCurrent(C,Now);
+    if(V->Legacy && V->Allowed && V->Current && !C->LoadAt && !C->Waiting){
+        static const ULONG Buck[][3]={{0x31,24,1},{0x30,24,0},{0x32,5,0}};
+        ULONG Step=C->LoadBuckOff;
+        if(Step && (!C->ReplyReady || C->ReplyResult || C->ReplyOp!=Buck[Step-1][0] ||
+           C->ReplyProp!=Buck[Step-1][1] || (Step==2 && C->ReplyValue!=1))){C->Fault=43;QchOff(L);return;}
+        if(Step==ARRAYSIZE(Buck)){
+            if((LONG)C->UsbLimitUa<=0){C->Fault=43;QchOff(L);return;}
+            C->LoadAt=Now;C->LoadReqMv=C->UsbVoltage/1000;QchSupported(C,AlsChargeLegacyVooc);
+        }else{if(QchRequest(L,Buck[Step][0],Buck[Step][1],Buck[Step][2]))C->LoadBuckOff++;return;}
+    }
     BOOLEAN Overcurrent=C->CpActive && (LONG)C->PackCurrent>(LONG)QchLoadCurrent(C)+500;
-    BOOLEAN StartTimeout=!C->LoadAt && Now-C->LoadStartAt>9000;
+    BOOLEAN HandshakeTimeout=QchVoocHandshakeExpired(C,Now);
+    BOOLEAN PowerTimeout=!C->LoadAt && Now-C->LoadStartAt>(V->Legacy?QchLegacyVoocPowerMs:QchVoocPowerMs);
     BOOLEAN FrameTimeout=V->Allowed && Now-V->Last>200;
     BOOLEAN Expired=Now>=C->Deadline;
-    if(!Safe || !V->Target || Overcurrent || StartTimeout || FrameTimeout || Expired){
+    if(!Safe || !V->Target || Overcurrent || HandshakeTimeout || PowerTimeout || FrameTimeout || Expired){
         BOOLEAN Full=QchBatteryFresh(C,Now) && C->LoadFvLimitMv &&
             (C->PackVoltage>=C->LoadFvLimitMv || max(C->Cell1Mv,C->Cell2Mv)*2>=C->LoadFvLimitMv);
         C->LoadStopReason=C->Temperature>=ALS_CHARGE_TEMP_LIMIT_DK?ALS_CHARGE_STOP_TEMPERATURE:Full?1:2;
-        V->Retry=Safe && V->Target && StartTimeout && !Overcurrent && !FrameTimeout && !Expired;
-        C->Fault=C->LoadStopReason==1?0:46;QchOff(L);return;
+        C->Fault=C->LoadStopReason==1?0:HandshakeTimeout && Safe?ChargeVoocHandshakeTimeout:46;QchOff(L);return;
     }
     if(!V->Seen && !C->CpActive && (!V->PhyCheckAt || Now-V->PhyCheckAt>=500)){
         V->PhyCheckAt=Now;
@@ -252,6 +265,6 @@ static VOID QchVoocPoll(PSIA_LINK L,ULONGLONG Now)
     if(C->ReplyReady && C->ReplyResult){C->Fault=48;QchOff(L);return;}
     // On this board the AP PHY drives the SC8517 for SVOOC. USB39 controls
     // the separate ADSP UFCS path and must stay off while SVOOC owns it.
-    if(C->LoadMos){C->Fault=30;QchOff(L);return;}
+    if(C->LoadMos || (V->Legacy && C->CpActive)){C->Fault=30;QchOff(L);return;}
     if(Now-C->Last>=30){ULONG I=C->LoadQuery%ARRAYSIZE(Poll);if(QchRequest(L,Poll[I][0],Poll[I][1],0))C->LoadQuery++;}
 }

@@ -55,6 +55,16 @@ static BOOLEAN ScEnd(VOID){return ScRestorePins();}
 static VOID ScUnmap(VOID){if(ScBorrowed)ScRestorePins();for(ULONG I=0;I<2;I++)if(ScBases[I]){MmUnmapIoSpace(ScBases[I],0x2000);ScBases[I]=NULL;}ScBase=NULL;}
 static BOOLEAN ScNeedsOff;
 static ULONG ScOriginal2c;
+static BOOLEAN QchScQc(PSIA_LINK L){
+    QCH_LINK*C=&L->Charge;ULONG R=0;
+    if(C->CpActive || ScNeedsOff || !ScBegin())return FALSE;
+    BOOLEAN Ok=ScReadWire(0x14,&R)&&R==7&&ScWriteWire(2,0x78)&&ScReadWire(2,&R)&&R==0x78&&
+        ScWriteWire(4,6)&&ScWriteWire(0x24,0)&&
+        ScReadWire(4,&R)&&R==6&&ScReadWire(0x24,&R)&&!R;
+    BOOLEAN Restored=ScEnd();
+    if(Ok && Restored)C->CpOffVerified=1;
+    return Ok && Restored;
+}
 static BOOLEAN QchScStop(PSIA_LINK L){
     QCH_LINK*C=&L->Charge;ULONG R=0;
     if(!ScNeedsOff){C->CpActive=0;C->CpOffVerified=1;return TRUE;}

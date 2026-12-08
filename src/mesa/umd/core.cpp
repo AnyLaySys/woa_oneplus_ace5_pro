@@ -11,27 +11,57 @@ bool check(Device *d,VkResult result) {
  if(result==VK_SUCCESS)return true;
  error(d,result==VK_ERROR_DEVICE_LOST?DXGI_ERROR_DEVICE_REMOVED:E_FAIL);return false;
 }
+bool block_compressed(DXGI_FORMAT f) {
+ return (f>=DXGI_FORMAT_BC1_TYPELESS && f<=DXGI_FORMAT_BC5_SNORM) || (f>=DXGI_FORMAT_BC6H_TYPELESS && f<=DXGI_FORMAT_BC7_UNORM_SRGB);
+}
+bool typeless(DXGI_FORMAT f) {
+ switch(f) {
+ case DXGI_FORMAT_R32G32B32A32_TYPELESS: case DXGI_FORMAT_R32G32B32_TYPELESS:
+ case DXGI_FORMAT_R16G16B16A16_TYPELESS: case DXGI_FORMAT_R32G32_TYPELESS:
+ case DXGI_FORMAT_R32G8X24_TYPELESS: case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+ case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R16G16_TYPELESS:
+ case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_R24G8_TYPELESS:
+ case DXGI_FORMAT_R8G8_TYPELESS: case DXGI_FORMAT_R16_TYPELESS:
+ case DXGI_FORMAT_R8_TYPELESS: case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+ case DXGI_FORMAT_B8G8R8X8_TYPELESS: case DXGI_FORMAT_BC1_TYPELESS:
+ case DXGI_FORMAT_BC2_TYPELESS: case DXGI_FORMAT_BC3_TYPELESS:
+ case DXGI_FORMAT_BC4_TYPELESS: case DXGI_FORMAT_BC5_TYPELESS:
+ case DXGI_FORMAT_BC6H_TYPELESS: case DXGI_FORMAT_BC7_TYPELESS:
+   return true;
+ default: return false;
+ }
+}
 VkFormat format(DXGI_FORMAT f) {
  switch(f) {
  case DXGI_FORMAT_NV12:return VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
  case DXGI_FORMAT_P010:return VK_FORMAT_G16_B16R16_2PLANE_420_UNORM;
+ case DXGI_FORMAT_R32G32B32A32_TYPELESS:
  case DXGI_FORMAT_R32G32B32A32_FLOAT:return VK_FORMAT_R32G32B32A32_SFLOAT;
  case DXGI_FORMAT_R32G32B32A32_UINT:return VK_FORMAT_R32G32B32A32_UINT;
  case DXGI_FORMAT_R32G32B32A32_SINT:return VK_FORMAT_R32G32B32A32_SINT;
+ case DXGI_FORMAT_R32G32B32_TYPELESS:
  case DXGI_FORMAT_R32G32B32_FLOAT:return VK_FORMAT_R32G32B32_SFLOAT;
  case DXGI_FORMAT_R32G32B32_UINT:return VK_FORMAT_R32G32B32_UINT;
  case DXGI_FORMAT_R32G32B32_SINT:return VK_FORMAT_R32G32B32_SINT;
+ case DXGI_FORMAT_R16G16B16A16_TYPELESS:
  case DXGI_FORMAT_R16G16B16A16_FLOAT:return VK_FORMAT_R16G16B16A16_SFLOAT;
  case DXGI_FORMAT_R16G16B16A16_UNORM:return VK_FORMAT_R16G16B16A16_UNORM;
  case DXGI_FORMAT_R16G16B16A16_SNORM:return VK_FORMAT_R16G16B16A16_SNORM;
  case DXGI_FORMAT_R16G16B16A16_UINT:return VK_FORMAT_R16G16B16A16_UINT;
  case DXGI_FORMAT_R16G16B16A16_SINT:return VK_FORMAT_R16G16B16A16_SINT;
+ case DXGI_FORMAT_R32G32_TYPELESS:
  case DXGI_FORMAT_R32G32_FLOAT:return VK_FORMAT_R32G32_SFLOAT;
  case DXGI_FORMAT_R32G32_UINT:return VK_FORMAT_R32G32_UINT;
  case DXGI_FORMAT_R32G32_SINT:return VK_FORMAT_R32G32_SINT;
+ case DXGI_FORMAT_R32G8X24_TYPELESS:
+ case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
+ case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT:
+ case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:return VK_FORMAT_D32_SFLOAT_S8_UINT;
+ case DXGI_FORMAT_R10G10B10A2_TYPELESS:
  case DXGI_FORMAT_R10G10B10A2_UNORM:return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
  case DXGI_FORMAT_R10G10B10A2_UINT:return VK_FORMAT_A2B10G10R10_UINT_PACK32;
  case DXGI_FORMAT_R11G11B10_FLOAT:return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+ case DXGI_FORMAT_R9G9B9E5_SHAREDEXP:return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
  case DXGI_FORMAT_R8G8B8A8_TYPELESS:
  case DXGI_FORMAT_R8G8B8A8_UNORM:return VK_FORMAT_R8G8B8A8_UNORM;
  case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:return VK_FORMAT_R8G8B8A8_SRGB;
@@ -41,16 +71,27 @@ VkFormat format(DXGI_FORMAT f) {
  case DXGI_FORMAT_B8G8R8A8_TYPELESS:
  case DXGI_FORMAT_B8G8R8A8_UNORM:return VK_FORMAT_B8G8R8A8_UNORM;
  case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:return VK_FORMAT_B8G8R8A8_SRGB;
+ case DXGI_FORMAT_B8G8R8X8_TYPELESS:
  case DXGI_FORMAT_B8G8R8X8_UNORM:return VK_FORMAT_B8G8R8A8_UNORM;
+ case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:return VK_FORMAT_B8G8R8A8_SRGB;
+ case DXGI_FORMAT_B5G6R5_UNORM:return VK_FORMAT_R5G6B5_UNORM_PACK16;
+ case DXGI_FORMAT_B5G5R5A1_UNORM:return VK_FORMAT_A1R5G5B5_UNORM_PACK16;
+ case DXGI_FORMAT_B4G4R4A4_UNORM:return VK_FORMAT_A4R4G4B4_UNORM_PACK16;
+ case DXGI_FORMAT_R16G16_TYPELESS:
  case DXGI_FORMAT_R16G16_FLOAT:return VK_FORMAT_R16G16_SFLOAT;
  case DXGI_FORMAT_R16G16_UNORM:return VK_FORMAT_R16G16_UNORM;
  case DXGI_FORMAT_R16G16_UINT:return VK_FORMAT_R16G16_UINT;
  case DXGI_FORMAT_R16G16_SNORM:return VK_FORMAT_R16G16_SNORM;
  case DXGI_FORMAT_R16G16_SINT:return VK_FORMAT_R16G16_SINT;
+ case DXGI_FORMAT_R24G8_TYPELESS:
+ case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+ case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
+ case DXGI_FORMAT_D24_UNORM_S8_UINT:return VK_FORMAT_D24_UNORM_S8_UINT;
  case DXGI_FORMAT_R32_TYPELESS:
  case DXGI_FORMAT_R32_FLOAT:return VK_FORMAT_R32_SFLOAT;
  case DXGI_FORMAT_R32_UINT:return VK_FORMAT_R32_UINT;
  case DXGI_FORMAT_R32_SINT:return VK_FORMAT_R32_SINT;
+ case DXGI_FORMAT_R8G8_TYPELESS:
  case DXGI_FORMAT_R8G8_UNORM:return VK_FORMAT_R8G8_UNORM;
  case DXGI_FORMAT_R8G8_UINT:return VK_FORMAT_R8G8_UINT;
  case DXGI_FORMAT_R8G8_SNORM:return VK_FORMAT_R8G8_SNORM;
@@ -68,29 +109,49 @@ VkFormat format(DXGI_FORMAT f) {
  case DXGI_FORMAT_R8_SNORM:return VK_FORMAT_R8_SNORM;
  case DXGI_FORMAT_R8_SINT:return VK_FORMAT_R8_SINT;
  case DXGI_FORMAT_D16_UNORM:return VK_FORMAT_D16_UNORM;
- case DXGI_FORMAT_D24_UNORM_S8_UINT:return VK_FORMAT_D24_UNORM_S8_UINT;
  case DXGI_FORMAT_D32_FLOAT:return VK_FORMAT_D32_SFLOAT;
- case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:return VK_FORMAT_D32_SFLOAT_S8_UINT;
+ case DXGI_FORMAT_BC1_TYPELESS:
  case DXGI_FORMAT_BC1_UNORM:return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
  case DXGI_FORMAT_BC1_UNORM_SRGB:return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+ case DXGI_FORMAT_BC2_TYPELESS:
  case DXGI_FORMAT_BC2_UNORM:return VK_FORMAT_BC2_UNORM_BLOCK;
+ case DXGI_FORMAT_BC2_UNORM_SRGB:return VK_FORMAT_BC2_SRGB_BLOCK;
+ case DXGI_FORMAT_BC3_TYPELESS:
  case DXGI_FORMAT_BC3_UNORM:return VK_FORMAT_BC3_UNORM_BLOCK;
+ case DXGI_FORMAT_BC3_UNORM_SRGB:return VK_FORMAT_BC3_SRGB_BLOCK;
+ case DXGI_FORMAT_BC4_TYPELESS:
+ case DXGI_FORMAT_BC4_UNORM:return VK_FORMAT_BC4_UNORM_BLOCK;
+ case DXGI_FORMAT_BC4_SNORM:return VK_FORMAT_BC4_SNORM_BLOCK;
+ case DXGI_FORMAT_BC5_TYPELESS:
+ case DXGI_FORMAT_BC5_UNORM:return VK_FORMAT_BC5_UNORM_BLOCK;
+ case DXGI_FORMAT_BC5_SNORM:return VK_FORMAT_BC5_SNORM_BLOCK;
+ case DXGI_FORMAT_BC6H_TYPELESS:
+ case DXGI_FORMAT_BC6H_UF16:return VK_FORMAT_BC6H_UFLOAT_BLOCK;
+ case DXGI_FORMAT_BC6H_SF16:return VK_FORMAT_BC6H_SFLOAT_BLOCK;
+ case DXGI_FORMAT_BC7_TYPELESS:
+ case DXGI_FORMAT_BC7_UNORM:return VK_FORMAT_BC7_UNORM_BLOCK;
+ case DXGI_FORMAT_BC7_UNORM_SRGB:return VK_FORMAT_BC7_SRGB_BLOCK;
  default:return VK_FORMAT_UNDEFINED;
  }
 }
 unsigned pixel_bytes(DXGI_FORMAT f) {
  if(f==DXGI_FORMAT_NV12)return 1;
  if(f==DXGI_FORMAT_P010)return 2;
+ if(f>=DXGI_FORMAT_BC1_TYPELESS && f<=DXGI_FORMAT_BC1_UNORM_SRGB)return 8;
+ if(f>=DXGI_FORMAT_BC4_TYPELESS && f<=DXGI_FORMAT_BC4_SNORM)return 8;
+ if(block_compressed(f))return 16;
+ if(f==DXGI_FORMAT_B5G6R5_UNORM || f==DXGI_FORMAT_B5G5R5A1_UNORM || f==DXGI_FORMAT_B4G4R4A4_UNORM)return 2;
  if(f>=DXGI_FORMAT_R32G32B32A32_TYPELESS && f<=DXGI_FORMAT_R32G32B32A32_SINT)return 16;
  if(f>=DXGI_FORMAT_R32G32B32_TYPELESS && f<=DXGI_FORMAT_R32G32B32_SINT)return 12;
- if(f>=DXGI_FORMAT_R16G16B16A16_TYPELESS && f<=DXGI_FORMAT_R32G32_SINT)return 8;
+ if(f>=DXGI_FORMAT_R16G16B16A16_TYPELESS && f<=DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)return 8;
  if(f>=DXGI_FORMAT_R8G8_TYPELESS && f<=DXGI_FORMAT_R16_SINT)return 2;
  if(f>=DXGI_FORMAT_R8_TYPELESS && f<=DXGI_FORMAT_A8_UNORM)return 1;
  return 4;
 }
 VkImageAspectFlags aspects(DXGI_FORMAT f) {
- if(f==DXGI_FORMAT_D16_UNORM || f==DXGI_FORMAT_D32_FLOAT)return VK_IMAGE_ASPECT_DEPTH_BIT;
- if(f==DXGI_FORMAT_D24_UNORM_S8_UINT || f==DXGI_FORMAT_D32_FLOAT_S8X24_UINT)return VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
+ if(f==DXGI_FORMAT_D16_UNORM || f==DXGI_FORMAT_D32_FLOAT || f==DXGI_FORMAT_R24_UNORM_X8_TYPELESS || f==DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS)return VK_IMAGE_ASPECT_DEPTH_BIT;
+ if(f==DXGI_FORMAT_X24_TYPELESS_G8_UINT || f==DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)return VK_IMAGE_ASPECT_STENCIL_BIT;
+ if(f==DXGI_FORMAT_D24_UNORM_S8_UINT || f==DXGI_FORMAT_D32_FLOAT_S8X24_UINT || f==DXGI_FORMAT_R24G8_TYPELESS || f==DXGI_FORMAT_R32G8X24_TYPELESS)return VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
  return VK_IMAGE_ASPECT_COLOR_BIT;
 }
 static UINT memory_type(Device *d,UINT bits,VkMemoryPropertyFlags wanted) {
@@ -186,6 +247,8 @@ static bool retire(Device *d,Batch &b) {
  for(auto query:b.retired_queries)d->vk.DestroyQueryPool(d->device,query,nullptr);b.retired_queries.clear();
  for(auto &s:b.renamed)buffer_recycle(d,s);b.renamed.clear();
  for(auto &s:b.temporary)storage_recycle(d,s);b.temporary.clear();
+ for(auto pipeline:b.retired_pipelines)d->vk.DestroyPipeline(d->device,pipeline,nullptr);
+ b.retired_pipelines.clear();
  for(auto &cache:b.descriptor_cache)cache.clear();
  b.upload_offset=0;b.transient_bytes=0;b.constants_offset=0;b.upload.used=0;b.upload.stages=0;b.upload.access=0;
  b.blit_constants.storage.used=0;b.blit_constants.storage.stages=0;b.blit_constants.storage.access=0;
@@ -207,7 +270,7 @@ void end_pass(Device *d) {
 void access(Device *d,Storage &s,VkPipelineStageFlags stages,VkAccessFlags mask,bool attachment,UINT level,UINT levels,UINT layer,UINT layers) {
  if(!begin(d))return;
  if(stages&VK_PIPELINE_STAGE_TRANSFER_BIT)end_pass(d);
- const VkAccessFlags writes=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT;
+ const VkAccessFlags writes=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT|VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT|VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT;
  auto &barriers=d->image_barriers;barriers.clear();VkPipelineStageFlags sources=0;
  auto barrier=[&](AccessState &state,const VkImageSubresourceRange &range,bool external) {
    VkPipelineStageFlags source=state.stages;VkAccessFlags previous=state.mask;
@@ -274,7 +337,7 @@ bool wait_for(Device *d,uint64_t serial,bool wait) {
 static VkImageCreateInfo image_info(Resource *r,bool linear) {
  VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
  ci.imageType=r->dimension==D3D10DDIRESOURCE_TEXTURE1D?VK_IMAGE_TYPE_1D:r->dimension==D3D10DDIRESOURCE_TEXTURE3D?VK_IMAGE_TYPE_3D:VK_IMAGE_TYPE_2D;
- ci.format=r->vkformat;ci.extent={r->width,r->height,r->depth};ci.mipLevels=r->levels;ci.arrayLayers=r->layers;ci.samples=VK_SAMPLE_COUNT_1_BIT;
+ ci.format=r->vkformat;ci.extent={r->width,r->height,r->depth};ci.mipLevels=r->levels;ci.arrayLayers=r->layers;ci.samples=r->samples;
  ci.tiling=linear?VK_IMAGE_TILING_LINEAR:VK_IMAGE_TILING_OPTIMAL;
  ci.usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
  if(planar(r->format)) {
@@ -284,8 +347,11 @@ static VkImageCreateInfo image_info(Resource *r,bool linear) {
  }
  else if(r->bind&D3D10_DDI_BIND_RENDER_TARGET)ci.usage|=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
  if(r->bind&D3D10_DDI_BIND_DEPTH_STENCIL)ci.usage|=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+ if(r->bind&D3D11_DDI_BIND_UNORDERED_ACCESS)ci.usage|=VK_IMAGE_USAGE_STORAGE_BIT;
  ci.initialLayout=linear?VK_IMAGE_LAYOUT_PREINITIALIZED:VK_IMAGE_LAYOUT_UNDEFINED;
+ if(typeless(r->format) || linear || ((r->bind&D3D10_DDI_BIND_DEPTH_STENCIL) && (r->bind&D3D10_DDI_BIND_SHADER_RESOURCE)))ci.flags|=VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
  if(r->dimension==D3D10DDIRESOURCE_TEXTURECUBE)ci.flags|=VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+ if(r->dimension==D3D10DDIRESOURCE_TEXTURE3D && (r->bind&D3D10_DDI_BIND_RENDER_TARGET))ci.flags|=VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
  return ci;
 }
 bool image_layout(Device *d,Resource *r,UINT *pitch,UINT *size) {
@@ -304,6 +370,14 @@ bool image_layout(Device *d,Resource *r,UINT *pitch,UINT *size) {
 bool image_create(Device *d,Resource *r,uint64_t address,unsigned size) {
  bool decoder=(r->bind&D3D11_DDI_BIND_DECODER)!=0;
  auto ci=image_info(r,address!=0 || decoder);
+ if(r->samples!=VK_SAMPLE_COUNT_1_BIT) {
+   VkImageFormatProperties properties{};
+   if(d->vk.GetPhysicalDeviceImageFormatProperties(d->physical,ci.format,ci.imageType,ci.tiling,ci.usage,ci.flags,&properties)!=VK_SUCCESS ||
+      !(properties.sampleCounts&r->samples)) {
+     error(d,DXGI_ERROR_UNSUPPORTED);
+     return false;
+   }
+ }
  bool mapped=false;
  if(!address && r->cpu_access && r->dimension==D3D10DDIRESOURCE_TEXTURE2D && r->levels==1 && r->layers==1 && !planar(r->format) && aspects(r->format)==VK_IMAGE_ASPECT_COLOR_BIT && r->vkformat!=VK_FORMAT_UNDEFINED) {
    VkImageFormatProperties props{};
@@ -347,7 +421,7 @@ bool image_create(Device *d,Resource *r,uint64_t address,unsigned size) {
  return true;
 }
 void resource_changed(Device *d,Resource *r) {
- for(UINT stage=0;stage<3;stage++)if(auto shader=d->shaders[stage]) {
+ for(UINT stage=0;stage<ShaderStageCount;stage++)if(auto shader=d->shaders[stage]) {
    for(UINT i:shader->data->cb)if(d->cb[stage][i]==r)d->descriptor_dirty[stage]=true;
    for(UINT i:shader->data->textures) {
      View *v=d->textures[stage][i];if(!v)v=&d->dummy_view;
@@ -358,7 +432,7 @@ void resource_changed(Device *d,Resource *r) {
  if(d->depth_view && d->depth_view->resource==r)d->targets_dirty=true;
 }
 void view_changed(Device *d,View *v) {
- for(UINT stage=0;stage<3;stage++)if(auto shader=d->shaders[stage])
+ for(UINT stage=0;stage<ShaderStageCount;stage++)if(auto shader=d->shaders[stage])
    for(UINT i:shader->data->textures)if((d->textures[stage][i]?d->textures[stage][i]:&d->dummy_view)==v)d->descriptor_dirty[stage]=true;
  if(d->depth_view==v)d->targets_dirty=true;
  for(UINT i=0;i<d->target_count;i++)if(d->targets[i]==v)d->targets_dirty=true;
@@ -388,15 +462,43 @@ bool view_create(Device *d,View *v,bool sampled,bool flat) {
  if(v->image||v->buffer)view_destroy(d,v);
  Resource *r=v->resource;
  if(r->storage.buffer) {
-   VkBufferViewCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};ci.buffer=r->storage.buffer;ci.format=format(v->format);ci.offset=(VkDeviceSize)v->first*pixel_bytes(v->format);ci.range=(VkDeviceSize)v->count*pixel_bytes(v->format);
-   if(!ci.range)ci.range=VK_WHOLE_SIZE;
+   bool structured=r->stride && v->format==DXGI_FORMAT_UNKNOWN;
+   VkDeviceSize stride=structured?r->stride:pixel_bytes(v->format);
+   VkBufferUsageFlags2CreateInfo usage{VK_STRUCTURE_TYPE_BUFFER_USAGE_FLAGS_2_CREATE_INFO};
+   usage.usage=v->unordered?VK_BUFFER_USAGE_2_STORAGE_TEXEL_BUFFER_BIT:VK_BUFFER_USAGE_2_UNIFORM_TEXEL_BUFFER_BIT;
+   VkBufferViewCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,&usage};
+   ci.buffer=r->storage.buffer;ci.format=structured?VK_FORMAT_R32_UINT:format(v->format);
+   ci.offset=v->first*stride;ci.range=v->count?v->count*stride:VK_WHOLE_SIZE;
+   const auto &alignment=d->texel_alignment;
+   VkDeviceSize required=v->unordered?alignment.storageTexelBufferOffsetAlignmentBytes:alignment.uniformTexelBufferOffsetAlignmentBytes;
+   if(v->unordered?alignment.storageTexelBufferOffsetSingleTexelAlignment:alignment.uniformTexelBufferOffsetSingleTexelAlignment)
+     required=std::min(required,structured?VkDeviceSize{4}:stride==3 || stride==6 || stride==12?stride/3:stride);
+   if(ci.format==VK_FORMAT_UNDEFINED || !required || ci.offset%required || ci.offset>=r->width ||
+      (ci.range!=VK_WHOLE_SIZE && ci.range>r->width-ci.offset)) {
+     error(d,E_INVALIDARG);
+     return false;
+   }
    if(!check(d,d->vk.CreateBufferView(d->device,&ci,nullptr,&v->buffer)))return false;
  } else {
-   VkImageViewCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};ci.image=r->storage.image;ci.format=format(v->format);
-   ci.viewType=r->dimension==D3D10DDIRESOURCE_TEXTURE1D?(r->layers>1?VK_IMAGE_VIEW_TYPE_1D_ARRAY:VK_IMAGE_VIEW_TYPE_1D):r->dimension==D3D10DDIRESOURCE_TEXTURE3D?VK_IMAGE_VIEW_TYPE_3D:r->layers>1?VK_IMAGE_VIEW_TYPE_2D_ARRAY:VK_IMAGE_VIEW_TYPE_2D;
-   if(sampled && r->dimension==D3D10DDIRESOURCE_TEXTURECUBE)ci.viewType=VK_IMAGE_VIEW_TYPE_CUBE;
+   VkImageViewMinLodCreateInfoEXT min_lod{VK_STRUCTURE_TYPE_IMAGE_VIEW_MIN_LOD_CREATE_INFO_EXT};
+   min_lod.minLod=r->min_lod;
+   VkImageViewCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+   if(sampled && d->min_lod && r->min_lod>0.0f)ci.pNext=&min_lod;
+   ci.image=r->storage.image;ci.format=format(v->format);
+   ci.viewType=r->dimension==D3D10DDIRESOURCE_TEXTURE1D?(r->layers>1?VK_IMAGE_VIEW_TYPE_1D_ARRAY:VK_IMAGE_VIEW_TYPE_1D):r->dimension==D3D10DDIRESOURCE_TEXTURE3D?(!sampled && !v->unordered?VK_IMAGE_VIEW_TYPE_2D_ARRAY:VK_IMAGE_VIEW_TYPE_3D):r->layers>1?VK_IMAGE_VIEW_TYPE_2D_ARRAY:VK_IMAGE_VIEW_TYPE_2D;
+   if(sampled && v->cube_array)ci.viewType=VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+   else if(sampled && (v->cube || r->dimension==D3D10DDIRESOURCE_TEXTURECUBE))ci.viewType=VK_IMAGE_VIEW_TYPE_CUBE;
    if(flat)ci.viewType=VK_IMAGE_VIEW_TYPE_2D;
-   ci.subresourceRange={aspects(v->format),v->level,v->levels,v->layer,v->layers};
+   VkImageAspectFlags aspect=aspects(v->format);
+   if(sampled && (r->bind&D3D10_DDI_BIND_DEPTH_STENCIL)) {
+     if(v->format==DXGI_FORMAT_X24_TYPELESS_G8_UINT || v->format==DXGI_FORMAT_X32_TYPELESS_G8X24_UINT) {
+       ci.format=r->vkformat;aspect=VK_IMAGE_ASPECT_STENCIL_BIT;
+     } else if(v->format==DXGI_FORMAT_R32_FLOAT || v->format==DXGI_FORMAT_R16_UNORM ||
+               v->format==DXGI_FORMAT_R24_UNORM_X8_TYPELESS || v->format==DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) {
+       ci.format=r->vkformat;aspect=VK_IMAGE_ASPECT_DEPTH_BIT;
+     }
+   }
+   ci.subresourceRange={aspect,v->level,v->levels,v->layer,v->layers};
    if(planar(r->format)) {
      DXGI_FORMAT y=r->format==DXGI_FORMAT_P010?DXGI_FORMAT_R16_UNORM:DXGI_FORMAT_R8_UNORM,uv=r->format==DXGI_FORMAT_P010?DXGI_FORMAT_R16G16_UNORM:DXGI_FORMAT_R8G8_UNORM;
      if(v->format!=y && v->format!=uv){error(d,DXGI_ERROR_UNSUPPORTED);return false;}
@@ -463,35 +565,90 @@ bool initialize(Device *d) {
 #undef LOAD_INSTANCE
  UINT count=0;if(!check(d,d->vk.EnumeratePhysicalDevices(d->instance,&count,nullptr))||!count)return false;
  std::vector<VkPhysicalDevice> devices(count);d->vk.EnumeratePhysicalDevices(d->instance,&count,devices.data());d->physical=devices[0];
- d->vk.GetPhysicalDeviceProperties(d->physical,&d->properties);d->vk.GetPhysicalDeviceMemoryProperties(d->physical,&d->memory);
- VkPhysicalDeviceSamplerYcbcrConversionFeatures ycbcr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES};
+ d->texel_alignment.pNext=&d->xfb_properties;
+ d->xfb_properties.pNext=&d->divisor_properties;
+ VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,&d->texel_alignment};
+ d->vk.GetPhysicalDeviceProperties2(d->physical,&properties);d->properties=properties.properties;
+ d->vk.GetPhysicalDeviceMemoryProperties(d->physical,&d->memory);
+ VkPhysicalDeviceVertexAttributeDivisorFeaturesKHR divisor_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_KHR};
+ VkPhysicalDeviceImageViewMinLodFeaturesEXT min_lod_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_VIEW_MIN_LOD_FEATURES_EXT,&divisor_feat};
+ VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT,&min_lod_feat};
+ VkPhysicalDeviceRobustness2FeaturesEXT robustness{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,&xfb_feat};
+ VkPhysicalDeviceSamplerYcbcrConversionFeatures ycbcr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES,&robustness};
  VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};features2.pNext=&ycbcr;d->vk.GetPhysicalDeviceFeatures2(d->physical,&features2);
  const auto &supported=features2.features;
- VkPhysicalDeviceMaintenance5FeaturesKHR maintenance{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR,nullptr,VK_TRUE};ycbcr.pNext=&maintenance;
+ d->null_descriptors=robustness.nullDescriptor;
+ d->transform_feedback=xfb_feat.transformFeedback;
+ d->min_lod=min_lod_feat.minLod;
+ d->instance_divisor=d->divisor_properties.supportsNonZeroFirstInstance && divisor_feat.vertexAttributeInstanceRateDivisor;
+ d->instance_zero_divisor=d->instance_divisor && divisor_feat.vertexAttributeInstanceRateZeroDivisor;
+ void *next_feat=nullptr;
+ if(d->instance_divisor){divisor_feat.pNext=next_feat;next_feat=&divisor_feat;}
+ if(d->min_lod){min_lod_feat.pNext=next_feat;next_feat=&min_lod_feat;}
+ if(d->transform_feedback){xfb_feat.pNext=next_feat;next_feat=&xfb_feat;}
+ if(d->null_descriptors){robustness.pNext=next_feat;next_feat=&robustness;}
+ VkPhysicalDeviceMaintenance5FeaturesKHR maintenance{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR,next_feat,VK_TRUE};ycbcr.pNext=&maintenance;
  VkPhysicalDeviceFeatures features{};features.robustBufferAccess=supported.robustBufferAccess;features.independentBlend=supported.independentBlend;features.dualSrcBlend=supported.dualSrcBlend;features.geometryShader=supported.geometryShader;features.samplerAnisotropy=supported.samplerAnisotropy;features.depthClamp=supported.depthClamp;features.fillModeNonSolid=supported.fillModeNonSolid;features.occlusionQueryPrecise=supported.occlusionQueryPrecise;
+ features.sampleRateShading=supported.sampleRateShading;
+ features.tessellationShader=supported.tessellationShader;
+ features.drawIndirectFirstInstance=supported.drawIndirectFirstInstance;
+ features.multiViewport=supported.multiViewport;
+ features.imageCubeArray=supported.imageCubeArray;
+ features.logicOp=supported.logicOp;
+ features.pipelineStatisticsQuery=supported.pipelineStatisticsQuery;
+ features.textureCompressionBC=supported.textureCompressionBC;
+ features.shaderTessellationAndGeometryPointSize=supported.shaderTessellationAndGeometryPointSize;
+ features.vertexPipelineStoresAndAtomics=supported.vertexPipelineStoresAndAtomics;
+ features.shaderStorageImageReadWithoutFormat=supported.shaderStorageImageReadWithoutFormat;
+ features.shaderStorageImageWriteWithoutFormat=supported.shaderStorageImageWriteWithoutFormat;
+ features.shaderStorageImageExtendedFormats=supported.shaderStorageImageExtendedFormats;
+ features.fragmentStoresAndAtomics=supported.fragmentStoresAndAtomics;
+ features.shaderInt64=supported.shaderInt64;
+ d->fragment_uavs=d->null_descriptors && features.fragmentStoresAndAtomics;
+ d->tessellation=features.tessellationShader;
+ d->indirect_first_instance=features.drawIndirectFirstInstance;
+ d->multi_viewport=features.multiViewport;
+ d->logic_op=features.logicOp;
+ d->pipeline_stats=features.pipelineStatisticsQuery;
  UINT family_count=0;d->vk.GetPhysicalDeviceQueueFamilyProperties(d->physical,&family_count,nullptr);std::vector<VkQueueFamilyProperties> families(family_count);d->vk.GetPhysicalDeviceQueueFamilyProperties(d->physical,&family_count,families.data());
- UINT family=0;while(family<family_count && !(families[family].queueFlags&VK_QUEUE_GRAPHICS_BIT))family++;if(family==family_count)return false;
+ constexpr VkQueueFlags queues=VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT;
+ UINT family=0;while(family<family_count && (families[family].queueFlags&queues)!=queues)family++;if(family==family_count)return false;
  float priority=1;VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};qci.queueFamilyIndex=family;qci.queueCount=1;qci.pQueuePriorities=&priority;
- const char *extension=VK_KHR_MAINTENANCE_5_EXTENSION_NAME;
- VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};dci.pNext=&ycbcr;dci.queueCreateInfoCount=1;dci.pQueueCreateInfos=&qci;dci.pEnabledFeatures=&features;dci.enabledExtensionCount=1;dci.ppEnabledExtensionNames=&extension;
+ const char *extensions[5];UINT ext_count=0;
+ extensions[ext_count++]=VK_KHR_MAINTENANCE_5_EXTENSION_NAME;
+ if(d->null_descriptors)extensions[ext_count++]=VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
+ if(d->transform_feedback)extensions[ext_count++]=VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
+ if(d->min_lod)extensions[ext_count++]=VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME;
+ if(d->instance_divisor)extensions[ext_count++]=VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME;
+ VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};dci.pNext=&ycbcr;dci.queueCreateInfoCount=1;dci.pQueueCreateInfos=&qci;dci.pEnabledFeatures=&features;dci.enabledExtensionCount=ext_count;dci.ppEnabledExtensionNames=extensions;
  A830_HOST host={A830_HOST_VERSION,sizeof(A830_HOST),d,host_create,host_begin_render,host_end_render,host_destroy,host_synchronize,open_present_image,query_present_image,close_present_image};set(&host);VkResult result=d->vk.CreateDevice(d->physical,&dci,nullptr,&d->device);set(nullptr);
  if(!check(d,result))return false;
 #define LOAD_DEVICE(name) {auto p=d->vk.GetDeviceProcAddr(d->device,"vk" #name);if(p)d->vk.name=(PFN_vk##name)p;}
  VK_FUNCTIONS(LOAD_DEVICE)
 #undef LOAD_DEVICE
  d->vk.GetDeviceQueue(d->device,family,0,&d->queue);
- std::array<VkDescriptorSetLayoutBinding,288> bindings;
+ std::array<VkDescriptorSetLayoutBinding,UavCounterBinding+UavSlots> bindings;
  for(UINT i=0;i<288;i++)bindings[i]={i,i<16?(i?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC):i<32?VK_DESCRIPTOR_TYPE_SAMPLER:i<160?VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,1,0,nullptr};
- for(UINT stage=0;stage<3;stage++) {
-   VkShaderStageFlags flags=stage==0?VK_SHADER_STAGE_VERTEX_BIT:stage==1?VK_SHADER_STAGE_FRAGMENT_BIT:VK_SHADER_STAGE_GEOMETRY_BIT;
-   for(auto &binding:bindings)binding.stageFlags=flags;
-   VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};ci.bindingCount=(UINT)bindings.size();ci.pBindings=bindings.data();
+ for(UINT stage=0;stage<ShaderStageCount;stage++) {
+   if(stage==Compute && !d->null_descriptors)continue;
+   VkShaderStageFlags visibility=stage==Compute?VK_SHADER_STAGE_COMPUTE_BIT:graphics_stages[stage];
+   for(UINT i=0;i<UavImageBinding;i++)bindings[i].stageFlags=visibility;
+   bool uavs=stage==Compute || (stage==Fragment && d->fragment_uavs);
+   if(uavs)for(UINT i=UavImageBinding;i<bindings.size();i++) {
+     auto type=i<UavBufferBinding?VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+     bindings[i]={i,type,1,visibility,nullptr};
+   }
+   VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};ci.bindingCount=uavs?(UINT)bindings.size():UavImageBinding;ci.pBindings=bindings.data();
    if(!check(d,d->vk.CreateDescriptorSetLayout(d->device,&ci,nullptr,&d->sets[stage])))return false;
  }
- VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};lci.setLayoutCount=3;lci.pSetLayouts=d->sets;
+ VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};lci.setLayoutCount=GraphicsStageCount;lci.pSetLayouts=d->sets;
  if(!check(d,d->vk.CreatePipelineLayout(d->device,&lci,nullptr,&d->pipeline_layout)))return false;
+ if(d->null_descriptors) {
+   lci.setLayoutCount=1;lci.pSetLayouts=&d->sets[Compute];
+   if(!check(d,d->vk.CreatePipelineLayout(d->device,&lci,nullptr,&d->compute_layout)))return false;
+ }
  constexpr UINT max_sets=1536;
- VkDescriptorPoolSize sizes[]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,max_sets},{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,max_sets*15},{VK_DESCRIPTOR_TYPE_SAMPLER,max_sets*16},{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,max_sets*128},{VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,max_sets*128}};
+ VkDescriptorPoolSize sizes[]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,max_sets},{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,max_sets*15},{VK_DESCRIPTOR_TYPE_SAMPLER,max_sets*16},{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,max_sets*128},{VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,max_sets*128},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,max_sets*UavSlots},{VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,max_sets*2*UavSlots}};
  VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pool.maxSets=max_sets;pool.poolSizeCount=(UINT)std::size(sizes);pool.pPoolSizes=sizes;
  for(Batch *b:{static_cast<Batch *>(d),&d->pending}) {
    VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pci.queueFamilyIndex=family;
@@ -503,6 +660,7 @@ bool initialize(Device *d) {
  }
  VkPipelineCacheCreateInfo cache{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};d->vk.CreatePipelineCache(d->device,&cache,nullptr,&d->pipeline_cache);
  if(!buffer_create(d,d->dummy_buffer,65536,VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT))return false;
+ if(d->transform_feedback && !buffer_create(d,d->dummy_xfb_buffer,256,VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT))return false;
  d->dummy_image.width=d->dummy_image.height=1;d->dummy_image.dimension=D3D10DDIRESOURCE_TEXTURE2D;d->dummy_image.format=DXGI_FORMAT_R8G8B8A8_UNORM;d->dummy_image.vkformat=VK_FORMAT_R8G8B8A8_UNORM;
  if(!image_create(d,&d->dummy_image) || !begin(d))return false;
  access(d,d->dummy_image.storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -515,11 +673,14 @@ bool initialize(Device *d) {
 void destroy(Device *d) {
  if(d->device) {
    flush(d,true);d->vk.DeviceWaitIdle(d->device);
-   for(auto &p:d->shader_cache){auto &s=p.second;if(s.module)d->vk.DestroyShaderModule(d->device,s.module,nullptr);if(s.dual_module)d->vk.DestroyShaderModule(d->device,s.dual_module,nullptr);}
+   for(auto &p:d->shader_cache){auto &s=p.second;if(s.module)d->vk.DestroyShaderModule(d->device,s.module,nullptr);if(s.dual_module)d->vk.DestroyShaderModule(d->device,s.dual_module,nullptr);if(s.compute)d->vk.DestroyPipeline(d->device,s.compute,nullptr);}
+   for(auto &p:d->so_modules)if(p.second)d->vk.DestroyShaderModule(d->device,p.second,nullptr);
+   d->so_modules.clear();
    for(auto &p:d->render_passes)d->vk.DestroyRenderPass(d->device,p.second,nullptr);
    for(auto &p:d->pipelines){d->vk.DestroyPipeline(d->device,p.second.handle,nullptr);}
    for(Batch *b:{static_cast<Batch *>(d),&d->pending}) {
      for(auto f:b->retired_framebuffers)d->vk.DestroyFramebuffer(d->device,f,nullptr);
+     for(auto pipeline:b->retired_pipelines)d->vk.DestroyPipeline(d->device,pipeline,nullptr);
      for(auto &s:b->temporary)storage_destroy(d,s);
      for(auto &s:b->renamed)storage_destroy(d,s);
      storage_destroy(d,b->upload);storage_destroy(d,b->blit_constants.storage);
@@ -533,12 +694,18 @@ void destroy(Device *d) {
    for(auto &f:d->framebuffers)d->vk.DestroyFramebuffer(d->device,f.second.handle,nullptr);d->framebuffers.clear();
    for(auto slot:d->buffer_order)storage_destroy(d,d->buffer_cache[slot]);
    for(auto &s:d->image_cache)storage_destroy(d,s);
-   view_destroy(d,&d->dummy_view);storage_destroy(d,d->dummy_buffer);storage_destroy(d,d->dummy_image.storage);
+   view_destroy(d,&d->dummy_view);storage_destroy(d,d->dummy_buffer);storage_destroy(d,d->dummy_xfb_buffer);storage_destroy(d,d->dummy_image.storage);
    if(d->dummy_sampler.handle)d->vk.DestroySampler(d->device,d->dummy_sampler.handle,nullptr);
    if(d->pipeline_cache)d->vk.DestroyPipelineCache(d->device,d->pipeline_cache,nullptr);
    if(d->pipeline_layout)d->vk.DestroyPipelineLayout(d->device,d->pipeline_layout,nullptr);
+   if(d->compute_layout)d->vk.DestroyPipelineLayout(d->device,d->compute_layout,nullptr);
    for(auto layout:d->sets)if(layout)d->vk.DestroyDescriptorSetLayout(d->device,layout,nullptr);
    d->vk.DestroyDevice(d->device,nullptr);
+ }
+ if(d->paging_queue && d->callbacks.pfnDestroyPagingQueueCb) {
+   D3DDDI_DESTROYPAGINGQUEUE pq{d->paging_queue};
+   d->callbacks.pfnDestroyPagingQueueCb(d->runtime,&pq);
+   d->paging_queue=0;d->paging_sync=0;d->paging_fence=nullptr;
  }
  if(d->instance)d->vk.DestroyInstance(d->instance,nullptr);
  if(d->module)FreeLibrary(d->module);

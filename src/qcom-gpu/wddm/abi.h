@@ -16,6 +16,11 @@ typedef struct { GPU_U64 Submitted,Completed; unsigned Status,Generation; } A830
 typedef struct { unsigned Version,Reserved; GPU_U64 CompletionPage; } A830_CONTEXT_QUERY;
 typedef struct { unsigned Version,Rotation; } A830_DISPLAY_ROTATION;
 typedef struct { unsigned Version,Size,Width,Height,Pitch,Format,Flags,Rotation; } A830_RESOURCE;
+typedef struct { A830_RESOURCE Resource; D3DDDI_RATIONAL RefreshRate; unsigned VidPnSourceId,Flags; } A830_PRIMARY_RESOURCE;
+static inline int A830ScanoutFormat(unsigned format) {
+    return format==D3DDDIFMT_X8R8G8B8 || format==D3DDDIFMT_A8R8G8B8 || format==D3DDDIFMT_A8B8G8R8 ||
+        format==D3DDDIFMT_A2R10G10B10 || format==D3DDDIFMT_A2B10G10R10;
+}
 static inline unsigned A830PixelBytes(unsigned format) {
     switch(format) {
     case D3DDDIFMT_A8:case A830_FORMAT_NV12:return 1;

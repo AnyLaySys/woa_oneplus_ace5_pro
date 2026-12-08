@@ -68,11 +68,14 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
         c->HighestAcceptableAddress.QuadPart=0xFFFFFFFFFFF;
         c->MemoryManagementCaps.VirtualAddressingSupported=1;c->MemoryManagementCaps.GpuMmuSupported=1;
         c->MemoryManagementCaps.NonCpuVisiblePrimary=1;
-        c->FlipCaps.FlipOnVSyncMmIo=1;
+        c->FlipCaps.FlipOnVSyncMmIo=1;c->FlipCaps.FlipIndependent=1;
         c->MaxQueuedFlipOnVSync=1;
+        c->SupportDirectFlip=TRUE;
+        c->SupportMultiPlaneOverlay=TRUE;c->MaxOverlayPlanes=1;
+        c->MaxQueuedMultiPlaneOverlayFlipVSync=1;
         c->MaxAllocationListSlotId=127;c->SchedulingCaps.MultiEngineAware=1;
         c->SchedulingCaps.PreemptionAware=1;c->SchedulingCaps.CancelCommandAware=1;
-        c->GpuEngineTopology.NbAsymetricProcessingNodes=A830_NODE_COUNT;c->WDDMVersion=DXGKDDI_WDDMv3_1;
+        c->GpuEngineTopology.NbAsymetricProcessingNodes=A830_NODE_COUNT;c->WDDMVersion=DXGKDDI_WDDMv3_2;
         c->PreemptionCaps.GraphicsPreemptionGranularity=D3DKMDT_GRAPHICS_PREEMPTION_DMA_BUFFER_BOUNDARY;
         c->PreemptionCaps.ComputePreemptionGranularity=D3DKMDT_COMPUTE_PREEMPTION_DMA_BUFFER_BOUNDARY;
         c->SupportNonVGA=TRUE;c->SupportPerEngineTDR=TRUE;c->SupportSmoothRotation=TRUE;return STATUS_SUCCESS;
@@ -96,7 +99,11 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
     }
     if(q->Type==DXGKQAITYPE_WDDMDEVICECAPS) {
         if(q->OutputDataSize<sizeof(DXGK_WDDMDEVICECAPS))return STATUS_BUFFER_TOO_SMALL;
-        DXGK_WDDMDEVICECAPS *c=q->pOutputData;RtlZeroMemory(c,sizeof(*c));c->WDDMVersion=DXGKDDI_WDDMv3_1;return STATUS_SUCCESS;
+        DXGK_WDDMDEVICECAPS *c=q->pOutputData;RtlZeroMemory(c,sizeof(*c));c->WDDMVersion=DXGKDDI_WDDMv3_2;return STATUS_SUCCESS;
+    }
+    if(q->Type==DXGKQAITYPE_DIRTYBITTRACKINGCAPS) {
+        if(q->OutputDataSize<sizeof(DXGK_DIRTY_BIT_TRACKING_CAPS))return STATUS_BUFFER_TOO_SMALL;
+        RtlZeroMemory(q->pOutputData,sizeof(DXGK_DIRTY_BIT_TRACKING_CAPS));return STATUS_SUCCESS;
     }
     if(q->Type==DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION) {
         if(q->OutputDataSize<sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION))return STATUS_BUFFER_TOO_SMALL;
@@ -167,7 +174,7 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
         if(!s->pSegmentDescriptor){s->NbSegment=segments;return STATUS_SUCCESS;}
         if(s->NbSegment<segments || s->SegmentDescriptorStride<sizeof(DXGK_SEGMENTDESCRIPTOR4))return STATUS_INVALID_PARAMETER;
         DXGK_SEGMENTDESCRIPTOR4 *d=(PVOID)s->pSegmentDescriptor;RtlZeroMemory(d,sizeof(*d));
-        d->Flags.CpuVisible=1;
+        d->Flags.CpuVisible=1;d->Flags.DirectFlip=1;
         /* Windows inventory compatibility: report this fixed driver-owned
            pool as dedicated adapter memory. Backing remains pinned system DDR. */
         d->Flags.PopulatedFromSystemMemory=0;
@@ -201,31 +208,38 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
 }
 NTSTATUS APIENTRY A830StandardAllocation(HANDLE adapter,DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA *p) {
 
-    A830_RESOURCE r={A830_ABI_VERSION,0,0,0,0,0};UINT *pitch=NULL;
+    A830_PRIMARY_RESOURCE payload={0};A830_RESOURCE *r=&payload.Resource;
+    UINT *pitch=NULL,dataSize=sizeof(*r);
+    r->Version=A830_ABI_VERSION;
     if(p->StandardAllocationType==D3DKMDT_STANDARDALLOCATION_STAGINGSURFACE && p->pCreateStagingSurfaceData) {
         D3DKMDT_STAGINGSURFACEDATA *s=p->pCreateStagingSurfaceData;
-        r.Width=s->Width;r.Height=s->Height;r.Format=D3DDDIFMT_X8R8G8B8;pitch=&s->Pitch;
+        r->Width=s->Width;r->Height=s->Height;r->Format=D3DDDIFMT_X8R8G8B8;pitch=&s->Pitch;
     } else if(p->StandardAllocationType==D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE && p->pCreateShadowSurfaceData) {
         D3DKMDT_SHADOWSURFACEDATA *s=p->pCreateShadowSurfaceData;
-        r.Width=s->Width;r.Height=s->Height;r.Format=s->Format;pitch=&s->Pitch;
+        r->Width=s->Width;r->Height=s->Height;r->Format=s->Format;pitch=&s->Pitch;
     } else if(p->StandardAllocationType==D3DKMDT_STANDARDALLOCATION_SHAREDPRIMARYSURFACE && p->pCreateSharedPrimarySurfaceData) {
         D3DKMDT_SHAREDPRIMARYSURFACEDATA *s=p->pCreateSharedPrimarySurfaceData;
         if(s->VidPnSourceId)return STATUS_INVALID_PARAMETER;
-        r.Width=s->Width;r.Height=s->Height;r.Format=s->Format;
+        r->Width=s->Width;r->Height=s->Height;r->Format=s->Format;
+        r->Flags=A830_RESOURCE_PRIMARY;
+        r->Rotation=D3DDDI_ROTATION_IDENTITY;
+        payload.RefreshRate=s->RefreshRate;
+        payload.VidPnSourceId=s->VidPnSourceId;
+        dataSize=sizeof(payload);
     } else return STATUS_NOT_SUPPORTED;
     if(adapter &&
-        p->StandardAllocationType!=D3DKMDT_STANDARDALLOCATION_SHAREDPRIMARYSURFACE)r.Flags=1;
-    if(!A830ScanoutFormat(r.Format))return STATUS_NOT_SUPPORTED;
-    ULONGLONG limit=(r.Flags&1)?GPU_BUFFER_LIMIT:A830_SEGMENT_BYTES;
-    if(adapter && (r.Flags&1) && ((A830_ADAPTER *)adapter)->Memory.Shared.Bytes<limit)
+        p->StandardAllocationType!=D3DKMDT_STANDARDALLOCATION_SHAREDPRIMARYSURFACE)r->Flags=1;
+    if(!A830ScanoutFormat(r->Format))return STATUS_NOT_SUPPORTED;
+    ULONGLONG limit=(r->Flags&1)?GPU_BUFFER_LIMIT:A830_SEGMENT_BYTES;
+    if(adapter && (r->Flags&1) && ((A830_ADAPTER *)adapter)->Memory.Shared.Bytes<limit)
         limit=((A830_ADAPTER *)adapter)->Memory.Shared.Bytes;
-    if(!r.Width || !r.Height || r.Width>limit/4)return STATUS_INVALID_PARAMETER;
-    r.Pitch=(r.Width*4+255)&~255u;
-    if(r.Height>limit/r.Pitch)return STATUS_INVALID_PARAMETER;
-    r.Size=r.Pitch*r.Height;
+    if(!r->Width || !r->Height || r->Width>limit/4)return STATUS_INVALID_PARAMETER;
+    r->Pitch=(r->Width*4+255)&~255u;
+    if(r->Height>limit/r->Pitch)return STATUS_INVALID_PARAMETER;
+    r->Size=r->Pitch*r->Height;
 
-    if(p->pAllocationPrivateDriverData && p->AllocationPrivateDriverDataSize<sizeof(r))return STATUS_BUFFER_TOO_SMALL;
-    p->AllocationPrivateDriverDataSize=sizeof(r);p->ResourcePrivateDriverDataSize=0;
-    if(p->pAllocationPrivateDriverData){RtlCopyMemory(p->pAllocationPrivateDriverData,&r,sizeof(r));if(pitch)*pitch=r.Pitch;}
+    if(p->pAllocationPrivateDriverData && p->AllocationPrivateDriverDataSize<dataSize)return STATUS_BUFFER_TOO_SMALL;
+    p->AllocationPrivateDriverDataSize=dataSize;p->ResourcePrivateDriverDataSize=0;
+    if(p->pAllocationPrivateDriverData){RtlCopyMemory(p->pAllocationPrivateDriverData,&payload,dataSize);if(pitch)*pitch=r->Pitch;}
     return STATUS_SUCCESS;
 }

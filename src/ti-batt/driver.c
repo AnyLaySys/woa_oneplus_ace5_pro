@@ -282,6 +282,7 @@ BatPowerExchange (PDEVICE_OBJECT DeviceObject, PIRP Irp)
         Power->VoltageMv = S.VoltageMv;
         Power->CurrentMa = S.CurrentMa;
         Power->RemainingMah = S.RemainingMah;
+        Power->FullMah = S.FullMah;
         if (Changed && Dev->ClassData != NULL) (VOID)BatteryClassStatusNotify (Dev->ClassData);
         Status = STATUS_SUCCESS;
         Bytes = sizeof (*Power);

@@ -9,13 +9,15 @@ static BOOLEAN QchSharedPoll(PSIA_LINK L,ULONGLONG Now)
         Now=KeQueryInterruptTime()/10000;
     }
     C->OtgPhase=U->Otg.Phase;C->OtgFault=U->Otg.Fault;
+    QchProtocolUpdate(C,Now);
     ULONG Action=QchPolicyNext(C,Now);
     if(Action==ChargeKey && !QchLoadAuth()){
-        C->Policy.Normal=1;C->Policy.Attempts=0;C->Policy.RetryAt=Now+900;
+        if(QchTarget(C)==AlsChargeUfcs)QchProtocolFailed(C,AlsChargeUfcs,FALSE);
+        C->Policy.Normal=1;C->Policy.Attempts=QchTarget(C)==AlsChargeBypass?1u:0u;C->Policy.RetryAt=0;
     }
-    if(Action==ChargeStop || Action==ChargeStart || Action==ChargeNormal || Action==ChargeBypass || Action==ChargeVooc)C->Command=Action;
-    if((Action==ChargeAcquire && C->Bridge==0) || (C->Bridge==3 && !C->Closing && Now>=C->Deadline+9000)){
-        C->Bridge=1;C->Deadline=Now+3000;OtgShutdown(&U->Otg,Now);
+    if(Action==ChargeStop || Action==ChargeStart || Action==ChargeNormal || Action==ChargeBypass || Action==ChargeVooc || Action==ChargeQc || Action==ChargeLegacyVooc)C->Command=Action;
+    if((Action==ChargeAcquire && C->Bridge==0) || (C->Bridge==3 && !C->Closing && Now>=C->Deadline+QchControlMs)){
+        C->Bridge=1;C->Deadline=Now+QchControlMs;OtgShutdown(&U->Otg,Now);
     }
     if(Action==ChargeRelease && C->Bridge==2 && !C->Running && !C->OffMask && !C->UfcsStarted && C->Phase!=92 && !C->Waiting && !C->BypassState){
         QchDiscardAuth();RtlZeroMemory(&U->Otg,sizeof(U->Otg));RtlZeroMemory(&C->Policy,sizeof(C->Policy));C->Bridge=0;

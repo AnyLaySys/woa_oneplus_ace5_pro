@@ -1203,7 +1203,7 @@ def build_umd(arch, compiler, link):
     write(definition, 'LIBRARY a830_umd\nEXPORTS\nOpenAdapter10\nOpenAdapter10_2\n')
     run('lld-link', '/DLL', '/MACHINE:' + machine, '/OUT:' + str(umd_build / ('a830_umd_' + arch + '.dll')),
         '/DEF:' + str(definition), *link,
-        *objects, 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'advapi32.lib', 'oldnames.lib', 'uuid.lib')
+        *objects, 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'oldnames.lib', 'uuid.lib')
     copy(umd_build / ('a830_umd_' + arch + '.dll'), package / ('a830_umd_' + arch + '.dll'))
 
 

@@ -1,5 +1,5 @@
 #pragma once
-#define DXGKDDI_INTERFACE_VERSION 0x10004
+#define DXGKDDI_INTERFACE_VERSION 0x11007
 #include "../gpu.h"
 #include <dispmprt.h>
 #include <ntstrsafe.h>
@@ -11,6 +11,7 @@
 #define A830_COMMAND_ADDRESS (A830_SEGMENT_ADDRESS+A830_SEGMENT_BYTES)
 #define A830_QUEUE_DEPTH 32
 #define A830_NODE_COUNT 2
+#define A830_PRESENT_RECTS 32
 static __inline USHORT A830BacklightLevel(UCHAR brightness) {return (USHORT)(1+((ULONG)brightness*(0xDBBu-1)+50)/100);}
 typedef struct A830_CONTEXT A830_CONTEXT;
 typedef struct A830_PREPARED A830_PREPARED;
@@ -28,6 +29,12 @@ typedef struct {
     ULONG Operation,Offset,Bytes,Value;
     PVOID Source,Destination;
     PMDL SourceMdl,DestinationMdl;
+    A830_ALLOCATION *SourceAllocation,*DestinationAllocation;
+    ULONGLONG SourceShared,DestinationShared;
+    SIZE_T SourceBytes,DestinationBytes;
+    ULONG SourcePitch,DestinationPitch,SourceFormat,DestinationFormat;
+    RECT SourceRect,DestinationRect;
+    BOOLEAN SourceSharedMap,DestinationSharedMap,SourcePinned,DestinationPinned;
     ULONGLONG CommandAddress,Root,FenceValue;
     PEPROCESS Process;
     PKEVENT Completion;
@@ -36,6 +43,7 @@ typedef struct {
     A830_CONTEXT *Context;
     ULONGLONG Sequence;
     ULONG Count;
+    RECT Rects[A830_PRESENT_RECTS];
 } A830_DMA;
 typedef struct { LIST_ENTRY Entry; ULONGLONG HardwareFence; ULONG Fence,Node; BOOLEAN Dynamic; A830_DMA Dma; } A830_JOB;
 typedef struct {
@@ -112,7 +120,7 @@ static __forceinline VOID A830WakeDisplay(A830_ADAPTER *a) {
 }
 typedef struct { A830_ADAPTER *Adapter; A830_PROCESS *Process; } A830_DEVICE;
 struct A830_CONTEXT { A830_ADAPTER *Adapter; PEPROCESS Process; PKEVENT Completion; GPU_BO CompletionBuffer; PVOID CompletionMap; EX_RUNDOWN_REF Jobs; LIST_ENTRY Entry; KSPIN_LOCK TokenLock; LIST_ENTRY Rendered; NPAGED_LOOKASIDE_LIST RenderPool; BOOLEAN Closing,Virtual,System; ULONG Node; ULONGLONG ClientLease; A830_PROCESS *AddressSpace; ULONGLONG PagingRoot; };
-struct A830_ALLOCATION { A830_RESOURCE Resource; LIST_ENTRY Entry,ReleaseEntry; SINGLE_LIST_ENTRY AddressEntry; GPU_BO Buffer; ULONG References; ULONGLONG ReleaseFence; BOOLEAN ReleasePending; volatile LONG ScanoutReferences;D3DGPU_PHYSICAL_ADDRESS Resident; };
+struct A830_ALLOCATION { A830_RESOURCE Resource; D3DDDI_RATIONAL RefreshRate; A830_ADAPTER *Adapter; LIST_ENTRY Entry,ReleaseEntry; SINGLE_LIST_ENTRY AddressEntry; GPU_BO Buffer; ULONG References; ULONGLONG ReleaseFence; BOOLEAN ReleasePending; volatile LONG ScanoutReferences;D3DGPU_PHYSICAL_ADDRESS Resident; };
 NTSTATUS A830SharedCreate(A830_ALLOCATION *allocation);
 VOID A830SharedDestroy(A830_ALLOCATION *allocation);
 NTSTATUS APIENTRY A830Escape(HANDLE adapter,const DXGKARG_ESCAPE *args);
@@ -147,6 +155,12 @@ NTSTATUS A830MapSharedCpu(A830_ADAPTER *adapter,ULONGLONG address,SIZE_T bytes,P
 VOID A830ReleasePaging(A830_DMA *dma);
 NTSTATUS A830ResolvePaging(A830_ADAPTER *adapter,A830_DMA *dma);
 NTSTATUS APIENTRY A830StandardAllocation(HANDLE adapter,DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA *args);
+NTSTATUS APIENTRY A830Present(HANDLE context,DXGKARG_PRESENT *args);
+NTSTATUS A830PatchPresent(HANDLE adapter,const DXGKARG_PATCH *args);
+NTSTATUS A830PinPresent(A830_DMA *dma);
+NTSTATUS A830MapPresent(A830_ADAPTER *adapter,A830_DMA *dma);
+NTSTATUS A830CopyPresent(const A830_DMA *dma);
+VOID A830ReleasePresent(A830_DMA *dma);
 NTSTATUS APIENTRY A830Render(HANDLE context,DXGKARG_RENDER *args);
 NTSTATUS APIENTRY A830Patch(HANDLE adapter,const DXGKARG_PATCH *args);
 NTSTATUS APIENTRY A830Submit(HANDLE adapter,const DXGKARG_SUBMITCOMMAND *args);

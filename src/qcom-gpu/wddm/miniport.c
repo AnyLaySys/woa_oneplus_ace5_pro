@@ -218,9 +218,25 @@ static NTSTATUS Power(PVOID context,ULONG uid,DEVICE_POWER_STATE state,POWER_ACT
     if(state<PowerDeviceD0 || state>PowerDeviceD3)return STATUS_INVALID_PARAMETER;
     return A830DisplayPower(context,uid,state==PowerDeviceD0);
 }
-static VOID Unload(VOID){A830BridgeDestroy();}
+static VOID FeatureReference(PVOID context){UNREFERENCED_PARAMETER(context);}
+static NTSTATUS APIENTRY QueryFeatureSupport(HANDLE adapter,DXGKARG_QUERYFEATURESUPPORT *p) {
+    UNREFERENCED_PARAMETER(adapter);
+    if(!p)return STATUS_INVALID_PARAMETER;
+    p->MinSupportedVersion=0;p->MaxSupportedVersion=0;
+    p->SupportedByDriver=FALSE;p->SupportedOnCurrentConfig=FALSE;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS APIENTRY QueryFeatureInterface(HANDLE adapter,DXGKARG_QUERYFEATUREINTERFACE *p) {
+    UNREFERENCED_PARAMETER(adapter);UNREFERENCED_PARAMETER(p);
+    return STATUS_NOT_SUPPORTED;
+}
 static NTSTATUS APIENTRY Collect(HANDLE adapter,const DXGKARG_COLLECTDBGINFO *p) {
-    UNREFERENCED_PARAMETER(adapter);UNREFERENCED_PARAMETER(p);return STATUS_NOT_SUPPORTED;
+    UNREFERENCED_PARAMETER(adapter);
+    return p?STATUS_UNSUCCESSFUL:STATUS_INVALID_PARAMETER;
+}
+static NTSTATUS APIENTRY NotifyContextPriority(HANDLE adapter,const DXGKARG_NOTIFYCONTEXTPRIORITYCHANGE *p) {
+    if(!p || !p->hContext)return STATUS_INVALID_PARAMETER;
+    return ((A830_CONTEXT *)p->hContext)->Adapter==adapter?STATUS_SUCCESS:STATUS_INVALID_HANDLE;
 }
 static NTSTATUS APIENTRY StopCapture(HANDLE adapter,const DXGKARG_STOPCAPTURE *p) {
     UNREFERENCED_PARAMETER(adapter);UNREFERENCED_PARAMETER(p);return STATUS_SUCCESS;
@@ -241,9 +257,7 @@ static NTSTATUS APIENTRY Calibrate(HANDLE adapter,UINT32 node,UINT32 engine,DXGK
     return STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY Present(HANDLE context,DXGKARG_PRESENT *p) {
-    if(!p->Flags.Flip)return STATUS_NOT_SUPPORTED;
-    UNREFERENCED_PARAMETER(context);
-    p->pDmaBuffer=NULL;return STATUS_SUCCESS;
+    return A830Present(context,p);
 }
 static NTSTATUS APIENTRY ControlInterrupt(HANDLE adapter,DXGK_INTERRUPT_TYPE type,BOOLEAN enabled) {
     A830_ADAPTER *a=adapter;
@@ -282,6 +296,15 @@ static VOID ResetDevice(PVOID context) {
     if(a->Hardware.Powered && a->Hardware.Stage>=6){Gw(&a->Hardware,REG_A8XX_CP_SQE_CNTL,3);Gw(&a->Hardware,REG_A8XX_RBBM_INT_0_MASK,0);}
 }
 static NTSTATUS Interface(PVOID context,PQUERY_INTERFACE query) {
+    static const GUID featureGuid={0x94bb3993,0xc6c3,0x4da7,{0x89,0x49,0xa1,0x13,0x82,0x32,0xe7,0x59}};
+    if(query && query->InterfaceType && RtlEqualMemory(query->InterfaceType,&featureGuid,sizeof(featureGuid))) {
+        if(query->Version!=DXGK_FEATURE_INTERFACE_VERSION_1)return STATUS_NOT_SUPPORTED;
+        if(query->Size<sizeof(DXGKDDI_FEATURE_INTERFACE) || !query->Interface)return STATUS_INVALID_PARAMETER;
+        DXGKDDI_FEATURE_INTERFACE value={sizeof(value),DXGK_FEATURE_INTERFACE_VERSION_1,context,
+            FeatureReference,FeatureReference,QueryFeatureSupport,QueryFeatureInterface};
+        *(DXGKDDI_FEATURE_INTERFACE *)query->Interface=value;
+        return STATUS_SUCCESS;
+    }
     return A830BrightnessInterface(context,query);
 }
 static NTSTATUS APIENTRY CreateDevice(HANDLE adapter,DXGKARG_CREATEDEVICE *p) {
@@ -387,10 +410,13 @@ static NTSTATUS APIENTRY Close(HANDLE device,const DXGKARG_CLOSEALLOCATION *p) {
 static NTSTATUS APIENTRY Describe(HANDLE adapter,DXGKARG_DESCRIBEALLOCATION *p) {
     A830_ALLOCATION *a=p->hAllocation;
     p->Width=a->Resource.Width;p->Height=a->Resource.Height;p->Format=a->Resource.Format;
-    p->MultisampleMethod.NumSamples=1;p->MultisampleMethod.NumQualityLevels=0;
-    p->RefreshRate=A830Signal(adapter).VSyncFreq;
-    p->Rotation=a->Resource.Rotation?(D3DDDI_ROTATION)a->Resource.Rotation:D3DDDI_ROTATION_IDENTITY;
-    p->PrivateDriverFormatAttribute=0;p->Flags.Value=0;
+    p->MultisampleMethod.NumSamples=1;p->MultisampleMethod.NumQualityLevels=1;
+    p->RefreshRate=a->RefreshRate;
+    if(!p->RefreshRate.Numerator || !p->RefreshRate.Denominator)
+        p->RefreshRate=(a->Resource.Flags&A830_RESOURCE_PRIMARY)?A830Signal(adapter).VSyncFreq:(D3DDDI_RATIONAL){0};
+    if(!p->Flags.CheckDisplayMode)
+        p->Rotation=a->Resource.Rotation?(D3DDDI_ROTATION)a->Resource.Rotation:D3DDDI_ROTATION_IDENTITY;
+    p->PrivateDriverFormatAttribute=0;
     return STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY Fence(HANDLE adapter,DXGKARG_QUERYCURRENTFENCE *p) {
@@ -453,8 +479,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT object,PUNICODE_STRING path) {
     d.DxgkDdiInterruptRoutine=Interrupt;d.DxgkDdiDpcRoutine=Dpc;d.DxgkDdiDispatchIoRequest=Dispatch;
     d.DxgkDdiQueryChildRelations=Children;d.DxgkDdiQueryChildStatus=ChildStatus;d.DxgkDdiQueryDeviceDescriptor=Descriptor;
     d.DxgkDdiUpdateMonitorLinkInfo=MonitorLink;
-    d.DxgkDdiSetPowerState=Power;d.DxgkDdiResetDevice=ResetDevice;d.DxgkDdiUnload=Unload;d.DxgkDdiQueryInterface=Interface;
+    d.DxgkDdiSetPowerState=Power;d.DxgkDdiResetDevice=ResetDevice;d.DxgkDdiUnload=A830BridgeDestroy;d.DxgkDdiQueryInterface=Interface;
     d.DxgkDdiCollectDbgInfo=Collect;
+    d.DxgkDdiNotifyContextPriorityChange=NotifyContextPriority;
     d.DxgkDdiStopCapture=StopCapture;d.DxgkDdiSetStablePowerState=StablePower;
     d.DxgkDdiCalibrateGpuClock=Calibrate;
     d.DxgkDdiPresent=Present;d.DxgkDdiControlInterrupt=ControlInterrupt;d.DxgkDdiCancelCommand=Cancel;

@@ -8,7 +8,7 @@ typedef struct _QCB_POWER {
     ULONG Valid,Soc,TemperatureDeciK,VoltageMv;
     LONG CurrentMa;
     ULONG RemainingMah,CellValid,Cell1Mv,Cell2Mv,BatteryStatus,ChargingVoltageMv,ChargingCurrentMa;
-    ULONG Reserved;
+    ULONG FullMah;
 } QCB_POWER;
 C_ASSERT(sizeof(QCB_SOURCE)==16);
 C_ASSERT(sizeof(QCB_POWER)==64);

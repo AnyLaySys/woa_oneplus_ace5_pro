@@ -27,7 +27,7 @@
     <TargetName>ti_batt</TargetName>
     <Inf2CatUseLocalTime>true</Inf2CatUseLocalTime>
     <QcbVersionDate Condition="'$(QcbVersionDate)' == ''">$([System.DateTime]::Now.ToString('yyyy-MM-dd'))</QcbVersionDate>
-    <QcbRevision Condition="'$(QcbRevision)' == ''">10</QcbRevision>
+    <QcbRevision Condition="'$(QcbRevision)' == ''">11</QcbRevision>
     <QcbDriverDate>$([System.DateTime]::Parse('$(QcbVersionDate)').ToString('MM/dd/yyyy'))</QcbDriverDate>
     <QcbDriverVersion>$([System.DateTime]::Parse('$(QcbVersionDate)').ToString('yy.M.d')).$(QcbRevision)</QcbDriverVersion>
     <QcbDriverVersionComma>$([System.String]::Copy('$(QcbDriverVersion)').Replace('.', ','))</QcbDriverVersionComma>

@@ -100,7 +100,7 @@ VOID A830ContextStop(A830_CONTEXT *c) {
     GpuFree(&c->CompletionBuffer);
 }
 VOID A830FinishJob(A830_JOB *job,BOOLEAN signal) {
-    A830ReleasePaging(&job->Dma);
+    A830ReleasePresent(&job->Dma);
     A830_CONTEXT *c=job->Dma.Context;
     if(c) {
         A830_COMPLETION *page=(PVOID)c->CompletionBuffer.Cpu;
@@ -189,9 +189,11 @@ NTSTATUS APIENTRY A830Render(HANDLE context,DXGKARG_RENDER *p) {
     return STATUS_SUCCESS;
 }
 NTSTATUS APIENTRY A830Patch(HANDLE adapter,const DXGKARG_PATCH *p) {
-    UNREFERENCED_PARAMETER(adapter);
     if(p->Flags.Paging)return STATUS_SUCCESS;
-    if(p->DmaBufferPrivateDataSize>=sizeof(A830_DMA) &&
+    if(p->pDmaBufferPrivateData && p->DmaBufferPrivateDataSize>=sizeof(A830_DMA) &&
+        ((A830_DMA *)p->pDmaBufferPrivateData)->Operation==6)
+        return A830PatchPresent(adapter,p);
+    if(p->pDmaBufferPrivateData && p->DmaBufferPrivateDataSize>=sizeof(A830_DMA) &&
         ((A830_DMA *)p->pDmaBufferPrivateData)->Operation==5) {
         const A830_DMA *dma=p->pDmaBufferPrivateData;
         /* CLIENT IBs use fixed GPU virtual addresses and have no relocations.
@@ -290,9 +292,17 @@ VOID A830DrainCompletionNotifications(A830_ADAPTER *a,BOOLEAN stopped) {
 NTSTATUS APIENTRY A830Submit(HANDLE adapter,const DXGKARG_SUBMITCOMMAND *p) {
     A830_ADAPTER *a=adapter;
     ULONG node=p->hContext?((A830_CONTEXT *)p->hContext)->Node:p->NodeOrdinal;
+    A830_DMA empty={0};
+    DXGKARG_SUBMITCOMMAND flip;
+    if(p->Flags.Flip && !p->DmaBufferPrivateDataSubmissionStartOffset && !p->DmaBufferPrivateDataSubmissionEndOffset) {
+        flip=*p;
+        flip.pDmaBufferPrivateData=&empty;flip.DmaBufferPrivateDataSize=sizeof(empty);
+        flip.DmaBufferPrivateDataSubmissionEndOffset=sizeof(empty);
+        p=&flip;
+    }
     /* Publish the accepted WDDM fence before any command can complete.
        QueueLock also prevents an older concurrent caller from moving it back. */
-    BOOLEAN valid=!p->EngineOrdinal && node<A830_NODE_COUNT && !p->DmaBufferPrivateDataSubmissionStartOffset &&
+    BOOLEAN valid=!p->EngineOrdinal && node<A830_NODE_COUNT && p->pDmaBufferPrivateData && !p->DmaBufferPrivateDataSubmissionStartOffset &&
         p->DmaBufferPrivateDataSubmissionEndOffset==sizeof(A830_DMA) && p->DmaBufferPrivateDataSize>=sizeof(A830_DMA);
     KIRQL publish;KeAcquireSpinLock(&a->QueueLock,&publish);
     if(node<A830_NODE_COUNT)A830PublishFence(&a->LastSubmitted[node],p->SubmissionFenceId);
@@ -321,8 +331,14 @@ NTSTATUS APIENTRY A830Submit(HANDLE adapter,const DXGKARG_SUBMITCOMMAND *p) {
         }
     }
     /* Render owns these refs until Submit transfers them; Cancel releases
-       unsubmitted DMA data. Ordinary paging packets have no Context. */
+       unsubmitted DMA data. Ordinary paging/Present packets have no Context. */
     if(job->Dma.Completion && !job->Dma.Context)ObReferenceObject(job->Dma.Completion);
+    NTSTATUS pinned=A830PinPresent(&job->Dma);
+    if(!NT_SUCCESS(pinned)) {
+        A830FinishJob(job,FALSE);
+        if(job->Dynamic)ExFreePoolWithTag(job,GPU_TAG);else ExInterlockedInsertTailList(&a->Free,&job->Entry,&a->QueueLock);
+        A830SetFailure(a,pinned);InterlockedExchange64(&a->FaultFence,((LONG64)node<<32)|p->SubmissionFenceId);KeSetEvent(&a->Wake,0,FALSE);return STATUS_SUCCESS;
+    }
     if(!HardwareJob(&job->Dma))InterlockedIncrement(&a->CpuBarriers);
     KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);
     NTSTATUS issued=STATUS_DEVICE_BUSY;BOOLEAN wake=FALSE;
@@ -337,6 +353,18 @@ NTSTATUS APIENTRY A830Submit(HANDLE adapter,const DXGKARG_SUBMITCOMMAND *p) {
 NTSTATUS APIENTRY A830SubmitVirtual(HANDLE adapter,const DXGKARG_SUBMITCOMMANDVIRTUAL *p) {
     A830_ADAPTER *a=adapter;A830_CONTEXT *c=p->hContext;NTSTATUS status=STATUS_INVALID_PARAMETER;
     ULONG node=c?c->Node:p->NodeOrdinal;
+    if(p->Flags.Present || p->Flags.Flip) {
+        const A830_DMA *dma=p->pDmaBufferPrivateData;
+        if((p->Flags.Flip && !p->DmaBufferPrivateDataSize) ||
+           (dma && p->DmaBufferPrivateDataSize==sizeof(*dma) && dma->Operation==6)) {
+            DXGKARG_SUBMITCOMMAND submit={0};
+            submit.pDmaBufferPrivateData=p->pDmaBufferPrivateData;submit.DmaBufferPrivateDataSize=p->DmaBufferPrivateDataSize;
+            submit.DmaBufferPrivateDataSubmissionEndOffset=p->DmaBufferPrivateDataSize;
+            submit.SubmissionFenceId=p->SubmissionFenceId;submit.Flags=p->Flags;
+            submit.NodeOrdinal=node;submit.EngineOrdinal=p->EngineOrdinal;
+            return A830Submit(a,&submit);
+        }
+    }
     if(p->Flags.Paging) {
         if(!c || c->Adapter!=a || node>=A830_NODE_COUNT || p->DmaBufferPrivateDataSize!=sizeof(A830_DMA))goto fail;
         const A830_DMA *dma=p->pDmaBufferPrivateData;
@@ -461,6 +489,12 @@ BOOLEAN A830NotifyVsync(PVOID context) {
     return a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
 }
 static NTSTATUS Execute(A830_ADAPTER *a,A830_DMA *dma) {
+    if(dma->Operation==6) {
+        NTSTATUS status=A830MapPresent(a,dma);if(!NT_SUCCESS(status))return status;
+        status=A830CopyPresent(dma);
+        A830ReleasePaging(dma);
+        return status;
+    }
     if(dma->Operation>=9 && dma->Operation<=11) {
         NTSTATUS status=A830ResolvePaging(a,dma);if(!NT_SUCCESS(status))return status;
     }

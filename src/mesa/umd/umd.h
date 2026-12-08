@@ -25,9 +25,10 @@
 #include "a830_host.h"
 #include "abi.h"
 #include "vkd3d_shader.h"
+#include "spirv.h"
 
 #define VK_FUNCTIONS(X) \
- X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) \
+ X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties2) \
  X(GetPhysicalDeviceFeatures2) X(GetPhysicalDeviceMemoryProperties) X(GetPhysicalDeviceQueueFamilyProperties) \
  X(GetPhysicalDeviceFormatProperties) X(GetPhysicalDeviceImageFormatProperties) X(CreateDevice) X(GetDeviceProcAddr) \
  X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) \
@@ -41,13 +42,15 @@
  X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) X(CreatePipelineLayout) X(DestroyPipelineLayout) \
  X(CreateDescriptorPool) X(DestroyDescriptorPool) X(ResetDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets) \
  X(CreateRenderPass) X(DestroyRenderPass) X(CreateFramebuffer) X(DestroyFramebuffer) \
- X(CreateGraphicsPipelines) X(DestroyPipeline) X(CreatePipelineCache) X(DestroyPipelineCache) \
- X(CmdPipelineBarrier) X(CmdCopyBuffer) X(CmdUpdateBuffer) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBlitImage) \
+ X(CreateGraphicsPipelines) X(CreateComputePipelines) X(DestroyPipeline) X(CreatePipelineCache) X(DestroyPipelineCache) \
+ X(CmdPipelineBarrier) X(CmdCopyBuffer) X(CmdUpdateBuffer) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBlitImage) X(CmdResolveImage) \
  X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CmdClearAttachments) X(CmdBeginRenderPass) X(CmdEndRenderPass) \
  X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) \
  X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) X(CmdSetStencilReference) \
- X(CmdDraw) X(CmdDrawIndexed) X(CreateQueryPool) X(DestroyQueryPool) X(CmdResetQueryPool) \
- X(CmdBeginQuery) X(CmdEndQuery) X(GetQueryPoolResults)
+ X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawIndirect) X(CmdDrawIndexedIndirect) X(CmdDispatch) X(CmdDispatchIndirect) X(CmdFillBuffer) \
+ X(CmdBindTransformFeedbackBuffersEXT) X(CmdBeginTransformFeedbackEXT) X(CmdEndTransformFeedbackEXT) X(CmdDrawIndirectByteCountEXT) \
+ X(CreateQueryPool) X(DestroyQueryPool) X(CmdResetQueryPool) \
+ X(CmdBeginQuery) X(CmdEndQuery) X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT) X(CmdWriteTimestamp) X(GetQueryPoolResults)
 
 struct Dispatch {
 #define DECLARE(name) PFN_vk##name name = nullptr;
@@ -56,6 +59,17 @@ struct Dispatch {
 };
 
 struct Adapter { HANDLE runtime; };
+enum GraphicsStage { Vertex, Fragment, Geometry, Hull, Domain, GraphicsStageCount };
+inline constexpr UINT Compute=GraphicsStageCount,ShaderStageCount=Compute+1;
+inline constexpr UINT UavSlots=8,UavImageBinding=288,UavBufferBinding=UavImageBinding+UavSlots,UavCounterBinding=UavBufferBinding+UavSlots;
+inline constexpr VkShaderStageFlagBits graphics_stages[]={
+ VK_SHADER_STAGE_VERTEX_BIT,VK_SHADER_STAGE_FRAGMENT_BIT,VK_SHADER_STAGE_GEOMETRY_BIT,
+ VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
+};
+inline constexpr VkPipelineStageFlagBits graphics_pipeline_stages[]={
+ VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT,
+ VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT,VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT
+};
 struct Device;
 struct PresentImage;
 struct AccessState { VkPipelineStageFlags stages = 0; VkAccessFlags mask = 0; uint64_t used = 0; bool initialized = false; };
@@ -85,12 +99,20 @@ struct Mapping { Storage staging; UINT sub = 0, mode = 0, row = 0, slice = 0; ui
 struct View;
 struct Resource {
  Storage storage;
+ Storage so_counter;
  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
  VkFormat vkformat = VK_FORMAT_UNDEFINED;
  UINT width = 0, height = 1, depth = 1, levels = 1, layers = 1;
+ VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
  UINT bind = 0, dimension = 0, pitch = 0, cpu_access = 0;
+ UINT stride = 0;
+ float min_lod = 0.0f;
  D3DKMT_HANDLE allocation = 0, kmresource = 0;
+ D3DDDI_VIDEO_PRESENT_SOURCE_ID vidpn_source = D3DDDI_ID_UNINITIALIZED;
+ unsigned scanout_format = 0;
+ D3DDDI_ROTATION scanout_rotation = D3DDDI_ROTATION_IDENTITY;
  HANDLE runtime = nullptr;
+ bool resident = false;
  uint64_t generation = 1;
  Mapping mapping;
  std::vector<View> blit_sources,blit_targets;
@@ -98,21 +120,28 @@ struct Resource {
 struct View {
  Resource *resource = nullptr;
  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
- UINT level = 0, levels = 1, layer = 0, layers = 1, first = 0, count = 0;
+ UINT level = 0, levels = 1, layer = 0, layers = 1, first = 0, count = 0, flags = 0;
  VkImageView image = VK_NULL_HANDLE;
  VkBufferView buffer = VK_NULL_HANDLE;
  uint64_t generation = 0;
+ bool unordered = false, cube = false, cube_array = false;
+};
+struct UnorderedView {
+ View view;
+ Storage counter;
+ VkBufferView counter_view = VK_NULL_HANDLE;
 };
 struct ShaderData {
  std::vector<UINT> cb,samplers,textures;
  UINT cb_mask = 0, sampler_mask = 0;
  std::array<uint64_t,2> texture_mask{};
  std::array<bool,128> texel{};
+ UINT uavs = 0,uav_buffers = 0,uav_counters = 0,uav_reads = 0;
 };
 inline ShaderData empty_shader_data;
 struct ShaderKey { std::string bytes; size_t hash; };
 struct ShaderLookup {
- std::array<std::string_view,8> parts;
+ std::array<std::string_view,9> parts;
  size_t digest = 0;
  size_t hash() const {
    size_t value=1469598103934665603ull;
@@ -137,29 +166,36 @@ struct ShaderEqual {
 };
 struct Shader {
  VkShaderModule module = VK_NULL_HANDLE,dual_module = VK_NULL_HANDLE;
+ VkPipeline compute = VK_NULL_HANDLE;
  uint64_t id = 0;
  Shader *owner = nullptr,*previous = nullptr,*next = nullptr;
  const ShaderKey *key = nullptr;
  UINT references = 0;
  ShaderData *data=&empty_shader_data;
  std::unique_ptr<ShaderData> owned_data;
+ bool has_so = false, so_passthrough = false;
+ UINT so_rasterized_stream = 0;
+ std::unique_ptr<StreamOutputDecl> so_decl;
+ std::vector<uint32_t> spirv;
+ std::vector<ShaderOutputInfo> outputs;
 };
 struct Layout { std::vector<D3D10DDIARG_INPUT_ELEMENT_DESC> elements; UINT slots = 0; uint64_t id = 0; };
-struct Blend { D3D10_DDI_BLEND_DESC desc{}; uint64_t id = 0; bool dual = false; };
+struct Blend { D3D11_1_DDI_BLEND_DESC desc{}; uint64_t id = 0; bool dual = false; };
 struct Depth { D3D10_DDI_DEPTH_STENCIL_DESC desc{}; uint64_t id = 0; };
 struct Raster { D3D10_DDI_RASTERIZER_DESC desc{}; uint64_t id = 0; };
 struct PipelineKey {
- std::array<uint64_t,7> objects{};
+ std::array<uint64_t,GraphicsStageCount+4> objects{};
  std::array<UINT,32> strides{};
  std::array<VkFormat,9> formats{};
- UINT topology=0,sample_mask=0,targets=0,slots=0;bool indexed=false;
+ UINT topology=0,sample_mask=0,targets=0,slots=0,viewports=1,dsv_flags=0;bool indexed=false;
+ VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
  bool operator==(const PipelineKey &) const = default;
 };
 struct PipelineHash {
  size_t operator()(const PipelineKey &key) const {
    size_t hash=0;auto add=[&](size_t value){hash^=value+0x9e3779b9u+(hash<<6)+(hash>>2);};
    for(auto value:key.objects)add(value);add(key.slots);for(UINT slots=key.slots;slots;slots&=slots-1)add(key.strides[(UINT)std::countr_zero(slots)]);for(auto value:key.formats)add(value);
-   add(key.topology);add(key.sample_mask);add(key.targets);add(key.indexed);return hash;
+   add(key.topology);add(key.sample_mask);add(key.targets);add(key.viewports);add(key.dsv_flags);add(key.indexed);add(key.samples);return hash;
  }
 };
 struct ImageLayoutKey {
@@ -174,18 +210,19 @@ struct ImageLayoutHash {
  }
 };
 struct Sampler { VkSampler handle = VK_NULL_HANDLE; };
-struct Query { D3D10DDI_QUERY type{}; VkQueryPool pool = VK_NULL_HANDLE; bool ended = false, active = false, initialized = false; UINT count = 0; uint64_t serial = 0; };
+struct Query { static constexpr UINT PoolSize=256; std::array<UINT64,11> totals{}; D3D10DDI_QUERY type{}; VkQueryType vktype = VK_QUERY_TYPE_OCCLUSION; UINT stream = 0; VkQueryPool pool = VK_NULL_HANDLE; bool ended = false, active = false, initialized = false; UINT count = 0; uint64_t serial = 0; };
 struct VertexBinding { Resource *resource = nullptr; UINT stride = 0, offset = 0; };
 struct Pipeline { VkPipeline handle; VkRenderPass pass; };
 struct RenderPassKey {
  std::array<VkFormat,9> formats;
  std::array<VkImageAspectFlags,9> discarded;
  UINT targets;
+ VkSampleCountFlagBits samples;
  bool operator==(const RenderPassKey &) const = default;
 };
 struct RenderPassHash {
  size_t operator()(const RenderPassKey &key) const {
-   size_t hash=key.targets;
+   size_t hash=key.targets^(key.samples<<8);
    auto add=[&](size_t value){hash^=value+0x9e3779b9u+(hash<<6)+(hash>>2);};
    for(auto value:key.formats)add((size_t)value);
    for(auto value:key.discarded)add((size_t)value);
@@ -195,7 +232,8 @@ struct RenderPassHash {
 struct FramebufferKey {
  std::array<VkImageView,9> views{};
  std::array<VkFormat,9> formats{};
- UINT count = 0,width = 0,height = 0,targets = 0;
+ UINT count = 0,width = 0,height = 0,layers = 1,targets = 0;
+ VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
  bool operator==(const FramebufferKey &) const = default;
 };
 struct FramebufferHash {
@@ -204,7 +242,7 @@ struct FramebufferHash {
    auto add=[&](size_t value){hash^=value+0x9e3779b9u+(hash<<6)+(hash>>2);};
    for(UINT i=0;i<key.count;i++)add(std::hash<VkImageView>{}(key.views[i]));
    for(auto value:key.formats)add((size_t)value);
-   add(key.count);add(key.width);add(key.height);add(key.targets);return hash;
+   add(key.count);add(key.width);add(key.height);add(key.layers);add(key.targets);add(key.samples);return hash;
  }
 };
 struct Framebuffer;
@@ -261,7 +299,8 @@ struct FramebufferCache {
 };
 struct BoundState {
  bool dynamic = false;
- VkViewport viewport{}; VkRect2D scissor{};
+ std::array<VkViewport,16> viewports{}; UINT viewport_count = 0;
+ std::array<VkRect2D,16> scissors{}; UINT scissor_count = 0;
  std::array<float,4> blend{}; UINT stencil = 0;
  std::array<VkBuffer,32> vertices{}; std::array<VkDeviceSize,32> offsets{};
  VkBuffer index = VK_NULL_HANDLE; VkDeviceSize index_offset = 0; VkIndexType index_type = VK_INDEX_TYPE_UINT16;
@@ -291,7 +330,8 @@ struct Batch {
  std::vector<VkSampler> retired_samplers;
  std::vector<VkQueryPool> retired_queries;
  std::vector<VkFramebuffer> retired_framebuffers;
- DescriptorCache descriptor_cache[3];
+ std::vector<VkPipeline> retired_pipelines;
+ DescriptorCache descriptor_cache[ShaderStageCount];
  Storage upload;
  VkDeviceSize upload_offset = 0,transient_bytes = 0;
  Resource blit_constants;
@@ -301,10 +341,10 @@ struct Device : Batch {
  Batch pending;
  uint64_t next_submit = 1,completed = 0;
  VkPipeline bound_pipeline = VK_NULL_HANDLE;
- std::array<VkDescriptorSet,3> bound_sets{};
+ std::array<VkDescriptorSet,ShaderStageCount> bound_sets{};
  std::string descriptor_key;
- std::array<bool,3> descriptor_dirty{true,true,true};
- std::array<UINT,3> bound_offsets{};
+ std::array<bool,ShaderStageCount> descriptor_dirty{};
+ std::array<UINT,ShaderStageCount> bound_offsets{};
  uint64_t next_shader = 1;
  bool pipeline_dirty = true,pipeline_indexed = false;
  Pipeline current_pipeline{};
@@ -315,6 +355,8 @@ struct Device : Batch {
  std::unordered_map<uint64_t,AccessState> shared_access;
  std::unordered_map<void *,PresentImage *> present_images;
  HANDLE runtime = nullptr, adapter = nullptr, context = nullptr;
+ D3DKMT_HANDLE paging_queue = 0, paging_sync = 0;
+ const volatile UINT64 *paging_fence = nullptr;
  D3D10DDI_HRTCORELAYER core{};
  D3DDDI_DEVICECALLBACKS callbacks{};
  D3D10DDI_CORELAYER_DEVICECALLBACKS errors{};
@@ -332,8 +374,14 @@ struct Device : Batch {
  VkQueue queue = VK_NULL_HANDLE;
  VkPhysicalDeviceMemoryProperties memory{};
  VkPhysicalDeviceProperties properties{};
- VkDescriptorSetLayout sets[3]{};
- VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
+ VkPhysicalDeviceTexelBufferAlignmentProperties texel_alignment{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES};
+ VkPhysicalDeviceTransformFeedbackPropertiesEXT xfb_properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT};
+ VkPhysicalDeviceVertexAttributeDivisorPropertiesKHR divisor_properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_KHR};
+ bool instance_divisor=false,instance_zero_divisor=false;
+ VkDescriptorSetLayout sets[ShaderStageCount]{};
+ bool tessellation = false, indirect_first_instance = false, null_descriptors = false, fragment_uavs = false;
+ bool transform_feedback = false, multi_viewport = false, logic_op = false, pipeline_stats = false, min_lod = false;
+ VkPipelineLayout pipeline_layout = VK_NULL_HANDLE,compute_layout = VK_NULL_HANDLE;
  VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
  std::array<Storage,384> buffer_cache;
  std::vector<uint16_t> buffer_order;
@@ -346,19 +394,23 @@ struct Device : Batch {
  std::vector<VkImageMemoryBarrier> image_barriers;
  std::array<VkFormat,9> pass_formats{};
  bool render_pass = false;
- UINT pass_targets = 0;
+ UINT pass_targets = 0,pass_layers = 1;
+ VkSampleCountFlagBits pass_samples = VK_SAMPLE_COUNT_1_BIT;
  std::unordered_map<PipelineKey,Pipeline,PipelineHash> pipelines;
  std::unordered_map<std::string,uint64_t> state_keys;
  std::unordered_map<ImageLayoutKey,std::array<UINT,2>,ImageLayoutHash> image_layouts;
  std::vector<VkClearRect> clear_rects;
  std::unordered_map<ShaderKey,Shader,ShaderHash,ShaderEqual> shader_cache;
+ std::unordered_map<uint64_t,VkShaderModule> so_modules;
  Shader *evictable=nullptr;
  std::unordered_map<RenderPassKey,VkRenderPass,RenderPassHash> render_passes;
- std::array<Shader *,3> shaders{};
- std::array<std::array<Resource *,16>,3> cb{};
- std::array<std::array<UINT,16>,3> cb_first{},cb_count{};
- std::array<std::array<Sampler *,16>,3> samplers{};
- std::array<std::array<View *,128>,3> textures{};
+ std::array<Shader *,ShaderStageCount> shaders{};
+ std::array<std::array<Resource *,16>,ShaderStageCount> cb{};
+ std::array<std::array<UINT,16>,ShaderStageCount> cb_first{},cb_count{};
+ std::array<std::array<Sampler *,16>,ShaderStageCount> samplers{};
+ std::array<std::array<View *,128>,ShaderStageCount> textures{};
+ std::array<UnorderedView *,UavSlots> compute_uavs{},pixel_uavs{};
+ std::array<Resource *,4> so_targets{};
  std::array<VertexBinding,32> vertices{};
  UINT vertex_mask = 0;
  Resource *indices = nullptr;
@@ -372,10 +424,11 @@ struct Device : Batch {
  View *depth_view = nullptr;
  bool targets_dirty = true;
  std::array<VkFormat,9> draw_formats{};
- UINT draw_width = 0,draw_height = 0;
+ UINT draw_width = 0,draw_height = 0,draw_layers = 1;
+ VkSampleCountFlagBits draw_samples = VK_SAMPLE_COUNT_1_BIT;
  D3D10_DDI_PRIMITIVE_TOPOLOGY topology = D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
- D3D10_DDI_VIEWPORT viewport{};
- D3D10_DDI_RECT scissor{};
+ std::array<D3D10_DDI_VIEWPORT,16> viewports{}; UINT viewport_count = 0;
+ std::array<D3D10_DDI_RECT,16> scissors{}; UINT scissor_count = 0;
  float blend_color[4]{};
  UINT sample_mask = ~0u, stencil_ref = 0;
  bool recording = false;
@@ -383,10 +436,13 @@ struct Device : Batch {
  UINT last_rotation = 0;
  ULONGLONG rotation_check = 0;
  Storage dummy_buffer;
+ Storage dummy_xfb_buffer;
  Resource dummy_image;
  View dummy_view;
  Sampler dummy_sampler;
  std::vector<Query *> active_queries;
+ Query *predicate=nullptr;
+ bool predicate_value=false,predicate_resolved=false,predicate_pass=true;
  Shader blit_vertex,rotation_pixel,video_pixel;
 };
 
@@ -399,13 +455,18 @@ void error(Device *, HRESULT);
 bool check(Device *, VkResult);
 bool flush(Device *,bool = false);
 bool ready(Device *,uint64_t);
+bool predicate_allows(Device *);
+bool prepare_queries(Device *,bool);
+void copy_region(Device *,Resource *,UINT,UINT,UINT,UINT,Resource *,UINT,const D3D10_DDI_BOX *);
 bool wait_for(Device *,uint64_t,bool);
 bool begin(Device *);
 void end_pass(Device *);
-VkRenderPass render_pass(Device *,const std::array<VkFormat,9> &,UINT,const std::array<VkImageAspectFlags,9> & = {});
-bool begin_pass(Device *,VkRenderPass,std::span<const VkImageView>,const std::array<VkFormat,9> &,UINT,UINT,UINT);
+VkRenderPass render_pass(Device *,const std::array<VkFormat,9> &,UINT,VkSampleCountFlagBits,const std::array<VkImageAspectFlags,9> & = {});
+bool begin_pass(Device *,VkRenderPass,std::span<const VkImageView>,const std::array<VkFormat,9> &,UINT,UINT,UINT,UINT,VkSampleCountFlagBits);
 void access(Device *,Storage &,VkPipelineStageFlags,VkAccessFlags,bool = false,UINT = 0,UINT = VK_REMAINING_MIP_LEVELS,UINT = 0,UINT = VK_REMAINING_ARRAY_LAYERS);
 static inline bool planar(DXGI_FORMAT f){return f==DXGI_FORMAT_NV12 || f==DXGI_FORMAT_P010;}
+bool block_compressed(DXGI_FORMAT);
+bool typeless(DXGI_FORMAT);
 VkFormat format(DXGI_FORMAT);
 unsigned pixel_bytes(DXGI_FORMAT);
 VkImageAspectFlags aspects(DXGI_FORMAT);
@@ -426,15 +487,22 @@ View *blit_view(Device *,Resource *,UINT,bool);
 void resource_changed(Device *,Resource *);
 void view_changed(Device *,View *);
 void set_constant_buffers(Device *,UINT,UINT,UINT,const D3D10DDI_HRESOURCE *,const UINT * = nullptr,const UINT * = nullptr);
-bool draw(Device *, UINT, UINT, INT, UINT, UINT, bool);
+bool draw(Device *, UINT, UINT, INT, UINT, UINT, bool, Resource * = nullptr, UINT = 0, bool = false);
+bool dispatch(Device *,UINT,UINT,UINT,Resource * = nullptr,UINT = 0);
+void create_resource(D3D10DDI_HDEVICE,const D3D10DDIARG_CREATERESOURCE *,D3D10DDI_HRESOURCE,D3D10DDI_HRTRESOURCE,UINT);
+void create_blend_state(Device *,const D3D11_1_DDI_BLEND_DESC *,D3D10DDI_HBLENDSTATE);
 inline constexpr float blit_matrices[4][8]={{1,0,0,0,0,1,0,0},{0,1,0,0,-1,0,1,0},{-1,0,1,0,0,-1,1,0},{0,-1,1,0,1,0,0,0}};
 HRESULT blit(Device *,View *,const std::array<View *,2> &,Shader *,const float *,UINT,const RECT &);
-bool shader_create(Device *, Shader *, const UINT *, const D3D10DDIARG_STAGE_IO_SIGNATURES *, unsigned);
-bool shader_create(Device *, Shader *, const UINT *, const D3D11_1DDIARG_STAGE_IO_SIGNATURES *, unsigned);
+bool shader_create(Device *, Shader *, const UINT *, const D3D10DDIARG_STAGE_IO_SIGNATURES *, unsigned, const StreamOutputDecl * = nullptr);
+bool shader_create(Device *, Shader *, const UINT *, const D3D11_1DDIARG_STAGE_IO_SIGNATURES *, unsigned, const StreamOutputDecl * = nullptr);
+bool shader_create(Device *, Shader *, const UINT *, const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *, unsigned);
+bool shader_create_so_passthrough(Device *, Shader *, const StreamOutputDecl &);
+VkShaderModule shader_xfb_module(Device *, Shader *, Shader *);
 void shader_release(Device *,Shader *);
 bool initialize(Device *);
 void destroy(Device *);
 bool capture_present_image(Device *,Resource *);
+bool make_resident(Device *,Resource *);
 HRESULT WINAPI open_present_image(void *,void *,A830_IMAGE *);
 HRESULT WINAPI query_present_image(void *,A830_IMAGE *);
 void WINAPI close_present_image(void *,A830_IMAGE *);
@@ -445,11 +513,14 @@ void WINAPI close_present_image(void *,A830_IMAGE *);
 #undef DXGI
 #undef DDI
 #define DDI(slot,name) std::remove_pointer_t<decltype(D3D11_1DDI_DEVICEFUNCS::slot)> name;
+#define DDI11(slot,name) DDI(slot,name)
 #define DXGI(slot,name)
 #include "callbacks.inc"
 #undef DXGI
+#undef DDI11
 #undef DDI
 HRESULT APIENTRY retrieve_video(D3D10DDI_HDEVICE,UINT32,SIZE_T,void *,SIZE_T,void *);
 void d3d11_functions(D3D11_1DDI_DEVICEFUNCS *);
+void d3d11_functions(D3DWDDM2_2DDI_DEVICEFUNCS *);
 namespace VideoDecode {void Clear(Device *,void *,const FLOAT *,const D3D10_DDI_RECT *,UINT);}
 HRESULT APIENTRY _ResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *);

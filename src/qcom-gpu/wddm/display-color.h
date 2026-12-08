@@ -5,10 +5,6 @@ enum {
     DXGK_GLITCH_CAUSE_NONE=255,DXGK_GLITCH_EFFECT_SEAMLESS=255,DXGK_GLITCH_DURATION_NONE=255
 };
 #endif
-static inline BOOLEAN A830ScanoutFormat(ULONG format) {
-    return format==D3DDDIFMT_X8R8G8B8 || format==D3DDDIFMT_A8R8G8B8 || format==D3DDDIFMT_A8B8G8R8 ||
-        format==D3DDDIFMT_A2R10G10B10 || format==D3DDDIFMT_A2B10G10R10;
-}
 static inline DXGK_COLORIMETRY A830Colorimetry(VOID) {
     DXGK_COLORIMETRY c={0};
     c.RedPoint.cx=696;c.RedPoint.cy=328;c.GreenPoint.cx=271;c.GreenPoint.cy=707;

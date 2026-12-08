@@ -75,8 +75,10 @@ NTSTATUS APIENTRY A830CreateAllocation(HANDLE adapter,DXGKARG_CREATEALLOCATION *
     ULONG i=0;NTSTATUS status=STATUS_INVALID_PARAMETER;
     for(;i<p->NumAllocations;i++) {
         DXGK_ALLOCATIONINFO *info=p->pAllocationInfo+i;
-        if(info->PrivateDriverDataSize!=sizeof(A830_RESOURCE) || !info->pPrivateDriverData)break;
-        A830_RESOURCE r=*(A830_RESOURCE *)info->pPrivateDriverData;
+        BOOLEAN hasMode=info->PrivateDriverDataSize==sizeof(A830_PRIMARY_RESOURCE);
+        if((!hasMode && info->PrivateDriverDataSize!=sizeof(A830_RESOURCE)) || !info->pPrivateDriverData)break;
+        A830_RESOURCE r=*(const A830_RESOURCE *)info->pPrivateDriverData;
+        if(hasMode && !(r.Flags&A830_RESOURCE_PRIMARY))break;
         BOOLEAN shared=(r.Flags&1) || ((r.Flags&A830_RESOURCE_OWNED) && !(r.Flags&A830_RESOURCE_PRIMARY));
         ULONGLONG limit=shared?min(((A830_ADAPTER *)adapter)->Memory.Shared.Bytes,(ULONGLONG)GPU_BUFFER_LIMIT):A830_SEGMENT_BYTES;
         if(r.Version!=A830_ABI_VERSION || !r.Size || r.Size>limit || (r.Flags&~7u) || r.Rotation>D3DDDI_ROTATION_270)break;
@@ -89,17 +91,13 @@ NTSTATUS APIENTRY A830CreateAllocation(HANDLE adapter,DXGKARG_CREATEALLOCATION *
         }
         A830_ALLOCATION *allocation=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*allocation),GPU_TAG);
         if(!allocation){status=STATUS_INSUFFICIENT_RESOURCES;break;}
-        allocation->Resource=r;info->hAllocation=allocation;info->Size=(r.Size+4095)&~4095u;
+        allocation->Resource=r;allocation->Adapter=adapter;
+        if(hasMode)allocation->RefreshRate=((const A830_PRIMARY_RESOURCE *)info->pPrivateDriverData)->RefreshRate;
+        info->hAllocation=allocation;info->Size=(r.Size+4095)&~4095u;
         if(r.Flags&A830_RESOURCE_OWNED) {
             status=A830SharedCreate(allocation);
             if(!NT_SUCCESS(status)){ExFreePoolWithTag(allocation,GPU_TAG);info->hAllocation=NULL;break;}
-            /* SharedCreate owns and maps the complete pixel BO independently
-               of the VidMm segment. This allocation is only its handle token,
-               including for primaries. Charging the pixels here a second time
-               fills the 64 MiB segment when DWM keeps native and IDD swapchains
-               resident together during a mode change. Resource.Size and the
-               scanout BO retain the full image extent. */
-            info->Size=4096;
+            if(!(r.Flags&A830_RESOURCE_PRIMARY))info->Size=4096;
         }
         info->PitchAlignedSize=0;info->HintedBank.Value=0;info->PhysicalAdapterIndex=0;
         info->pAllocationUsageHint=NULL;info->AllocationPriority=D3DDDI_ALLOCATIONPRIORITY_NORMAL;

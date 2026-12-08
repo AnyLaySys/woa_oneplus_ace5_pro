@@ -204,7 +204,8 @@ static NTSTATUS SetAddress(HANDLE adapter,const DXGKARG_SETVIDPNSOURCEADDRESS *p
     A830_ALLOCATION *allocation=p->hAllocation;
     BOOLEAN dpu=A830DpuEnabled(a);
     ULONG format=allocation?allocation->Resource.Format:a->SourceFormat;
-    if(!A830ScanoutFormat(format) || (!dpu && format!=(ULONG)a->DisplayInfo.ColorFormat))return STATUS_NOT_SUPPORTED;
+    BOOLEAN firmwareCompatible=format==D3DDDIFMT_A8R8G8B8 || format==D3DDDIFMT_X8R8G8B8;
+    if(!A830ScanoutFormat(format) || (!dpu && !firmwareCompatible))return STATUS_NOT_SUPPORTED;
     if(allocation && (allocation->Resource.Pitch<a->DisplayInfo.Width*4 || allocation->Resource.Width!=a->DisplayInfo.Width ||
         allocation->Resource.Height!=a->DisplayInfo.Height || allocation->Resource.Size<(SIZE_T)allocation->Resource.Pitch*a->DisplayInfo.Height)) {
         return STATUS_INVALID_PARAMETER;
@@ -253,14 +254,25 @@ static NTSTATUS APIENTRY OverlayAddress2(HANDLE adapter,const DXGKARG_SETVIDPNSO
     address.PrimaryAddress=plane->AllocationAddress;address.hAllocation=plane->hAllocation;address.Flags=p->Flags;
     return Address(adapter,&address);
 }
+static BOOLEAN PostCompSupported(const A830_ADAPTER *a,const DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION *pc) {
+    if(!pc)return TRUE;
+    if(pc->Flags.VerticalFlip || pc->Flags.HorizontalFlip)return FALSE;
+    if(pc->Rotation && pc->Rotation!=D3DDDI_ROTATION_IDENTITY)return FALSE;
+    if(!pc->SrcRect.left && !pc->SrcRect.top && !pc->SrcRect.right && !pc->SrcRect.bottom &&
+       !pc->DstRect.left && !pc->DstRect.top && !pc->DstRect.right && !pc->DstRect.bottom)return TRUE;
+    return !pc->SrcRect.left && !pc->SrcRect.top &&
+           pc->SrcRect.right==(LONG)a->DisplayInfo.Width && pc->SrcRect.bottom==(LONG)a->DisplayInfo.Height &&
+           !pc->DstRect.left && !pc->DstRect.top &&
+           pc->DstRect.right==(LONG)a->DisplayInfo.Width && pc->DstRect.bottom==(LONG)a->DisplayInfo.Height;
+}
 static NTSTATUS APIENTRY OverlayAddress3(HANDLE adapter,DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 *p) {
+    A830_ADAPTER *a=adapter;
     p->OutputFlags.Value=0;
-    if(p->VidPnSourceId || p->PlaneCount>1 || p->pPostComposition ||
+    if(p->VidPnSourceId || p->PlaneCount>1 || !PostCompSupported(a,p->pPostComposition) ||
         (p->PlaneCount && (!p->ppPlanes || !p->ppPlanes[0] || p->ppPlanes[0]->LayerIndex)))return STATUS_INVALID_PARAMETER;
     if(!p->PlaneCount)return STATUS_SUCCESS;
     DXGK_MULTIPLANE_OVERLAY_PLANE3 *plane=p->ppPlanes[0];plane->OutputFlags.Value=0;
     if(!plane->InputFlags.Enabled) {
-        A830_ADAPTER *a=adapter;
         NTSTATUS status=QcomGpuScanoutQueueBlank(a,plane->PresentId);
         if(NT_SUCCESS(status))InterlockedExchange(&a->VsyncNotificationType,DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2);
         return status;
@@ -271,7 +283,7 @@ static NTSTATUS APIENTRY OverlayAddress3(HANDLE adapter,DXGKARG_SETVIDPNSOURCEAD
     address.PrimaryAddress=primary->SegmentAddress;address.hAllocation=primary->hAllocation;
     address.Flags.FlipImmediate=plane->InputFlags.FlipImmediate;address.Flags.FlipOnNextVSync=plane->InputFlags.FlipOnNextVSync;
     NTSTATUS status=SetAddress(adapter,&address,plane->PresentId);
-    if(NT_SUCCESS(status))InterlockedExchange(&((A830_ADAPTER *)adapter)->VsyncNotificationType,
+    if(NT_SUCCESS(status))InterlockedExchange(&a->VsyncNotificationType,
         DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2);
     return status;
 }
@@ -288,7 +300,28 @@ static NTSTATUS APIENTRY OverlaySupport2(HANDLE adapter,DXGKARG_CHECKMULTIPLANEO
     UNREFERENCED_PARAMETER(adapter);p->Supported=FALSE;p->ReturnInfo.Value=0;return STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY OverlaySupport3(HANDLE adapter,DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3 *p) {
-    UNREFERENCED_PARAMETER(adapter);p->Supported=FALSE;p->ReturnInfo.Value=0;return STATUS_SUCCESS;
+    A830_ADAPTER *a=adapter;
+    p->Supported=FALSE;p->ReturnInfo.Value=0;
+    if(p->PlaneCount!=1 || !p->ppPlanes || !p->ppPlanes[0] || p->PostCompositionCount>1)return STATUS_SUCCESS;
+    if(p->PostCompositionCount==1) {
+        if(!p->ppPostComposition || !p->ppPostComposition[0] || p->ppPostComposition[0]->VidPnSourceId ||
+           !PostCompSupported(a,&p->ppPostComposition[0]->PostComposition))return STATUS_SUCCESS;
+    }
+    const DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2 *plane=p->ppPlanes[0];
+    if(plane->VidPnSourceId || plane->LayerIndex)return STATUS_SUCCESS;
+    const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3 *attr=&plane->PlaneAttributes;
+    if(attr->Flags.VerticalFlip || attr->Flags.HorizontalFlip ||
+       (attr->Rotation && attr->Rotation!=D3DDDI_ROTATION_IDENTITY) ||
+       attr->Blend.AlphaBlend)return STATUS_SUCCESS;
+    if(attr->SrcRect.left || attr->SrcRect.top ||
+       attr->SrcRect.right!=(LONG)a->DisplayInfo.Width || attr->SrcRect.bottom!=(LONG)a->DisplayInfo.Height ||
+       attr->DstRect.left || attr->DstRect.top ||
+       attr->DstRect.right!=(LONG)a->DisplayInfo.Width || attr->DstRect.bottom!=(LONG)a->DisplayInfo.Height)return STATUS_SUCCESS;
+    const A830_ALLOCATION *alloc=plane->hAllocation;
+    if(alloc && (!A830ScanoutFormat(alloc->Resource.Format) ||
+       alloc->Resource.Width!=a->DisplayInfo.Width || alloc->Resource.Height!=a->DisplayInfo.Height))return STATUS_SUCCESS;
+    p->Supported=TRUE;
+    return STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY Visible(HANDLE adapter,const DXGKARG_SETVIDPNSOURCEVISIBILITY *p) {
     UNREFERENCED_PARAMETER(adapter);
@@ -326,7 +359,9 @@ static NTSTATUS APIENTRY Palette(HANDLE adapter,const DXGKARG_SETPALETTE *p) {
     UNREFERENCED_PARAMETER(adapter);UNREFERENCED_PARAMETER(p);return STATUS_NOT_SUPPORTED;
 }
 static NTSTATUS APIENTRY PointerPosition(HANDLE adapter,const DXGKARG_SETPOINTERPOSITION *p) {
-    UNREFERENCED_PARAMETER(adapter);UNREFERENCED_PARAMETER(p);return STATUS_NOT_SUPPORTED;
+    UNREFERENCED_PARAMETER(adapter);
+    if(p->VidPnSourceId)return STATUS_INVALID_PARAMETER;
+    return p->Flags.Visible?STATUS_NOT_SUPPORTED:STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY PointerShape(HANDLE adapter,const DXGKARG_SETPOINTERSHAPE *p) {
     UNREFERENCED_PARAMETER(adapter);UNREFERENCED_PARAMETER(p);return STATUS_NOT_SUPPORTED;
