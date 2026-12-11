@@ -259,9 +259,9 @@ SiaGlinkCmd (
 }
 
 static VOID
-SiaGlinkIntent (PSIA_LINK Link, ULONG Iid, ULONG Size)
+SiaGlinkIntent (PSIA_LINK Link, ULONG Channel, ULONG Iid, ULONG Size)
 {
-    const ULONG Intent[] = { GLINK_CMD_INTENT | (GLINK_AUDIO_LCID << 16), 1, Size, Iid };
+    const ULONG Intent[] = { GLINK_CMD_INTENT | (Channel << 16), 1, Size, Iid };
     SiaGlinkSend (Link, (const UCHAR *)Intent, sizeof (Intent));
 }
 
@@ -285,7 +285,7 @@ SiaGlinkOpenAudio (PSIA_LINK Link, ULONG Rcid)
     SiaGlinkCmd (Link, GLINK_CMD_OPEN_ACK, (USHORT)Rcid, 0);
     SiaGlinkRequestAudio (Link);
     for (ULONG Index = 1; Index <= GLINK_LOCAL_INTENTS; Index++)
-        SiaGlinkIntent (Link, Index, GLINK_LOCAL_INTENT_SIZE);
+        SiaGlinkIntent (Link, GLINK_AUDIO_LCID, Index, GLINK_LOCAL_INTENT_SIZE);
 }
 
 static
@@ -356,6 +356,7 @@ SiaQueuePush (
     Link->QueueHead = Next;
 }
 
+#include "bt-cp.inc"
 #include "ufcs-core.inc"
 #include "charge-usb.inc"
 #include "usb.inc"
@@ -423,7 +424,7 @@ SiaLinkPoll (
             Size = (16 + Frame[0] + 7) & ~7u;
         }
         if (Avail < Size) return;
-        ULONG Cid=RpcHandle(Link,Cmd,Param1,Param2,Tail,Frame)?RPC_CID:SeeHandle(Link,Cmd,Param1,Param2,Tail,Frame)?SEE_CID:0;
+        ULONG Cid=BtCpHandle(Link,Cmd,Param1,Param2,Tail,Frame)?BT_CP_CID:RpcHandle(Link,Cmd,Param1,Param2,Tail,Frame)?RPC_CID:SeeHandle(Link,Cmd,Param1,Param2,Tail,Frame)?SEE_CID:0;
         if (Cid || SiaUsbHandle (Link, Cmd, Param1, Param2, Tail, Frame)) {
             SiaWrite32 (Link->Desc, 8, (Tail + Size) % Link->RxLength);
             if(Cid && (Cmd==GLINK_CMD_TX_DATA || Cmd==GLINK_CMD_TX_DATA_CONT) && !Frame[1])SiaGlinkCmd(Link,GLINK_CMD_RX_DONE_REUSE,(USHORT)Cid,Param2);
@@ -478,7 +479,7 @@ SiaLinkPoll (
             break;
         case GLINK_CMD_RX_INTENT_REQ:
             if (Link->AudioRcid != 0 && Param1 == Link->AudioRcid) {
-                SiaGlinkIntent (Link, 100, max (Param2, GLINK_LOCAL_INTENT_SIZE));
+                SiaGlinkIntent (Link, GLINK_AUDIO_LCID, 100, max (Param2, GLINK_LOCAL_INTENT_SIZE));
                 SiaGlinkCmd (Link, GLINK_CMD_INTENT_REQ_ACK, GLINK_AUDIO_LCID, 1);
             }
             break;
@@ -720,6 +721,7 @@ SiaLinkStop (
         return;
     }
     RpcStop(Dev);
+    if(Link->BtCp.Opening)SiaGlinkCmd(Link,GLINK_CMD_CLOSE,BT_CP_CID,0);
     if(Link->See.Rcid)SiaGlinkCmd(Link,GLINK_CMD_CLOSE,SEE_CID,0);
     SeeReset(STATUS_DEVICE_NOT_CONNECTED);
     if (Link->Charge.Bridge==2 && (Link->Charge.Running || Link->Charge.UfcsStarted || Link->Charge.OffMask)) {

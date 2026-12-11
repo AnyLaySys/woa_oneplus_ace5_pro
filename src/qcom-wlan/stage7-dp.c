@@ -195,6 +195,7 @@ static BOOLEAN Dmpdu(PWCN_RX_MPDU C,UCHAR *Start,ULONG Info,ULONG Peer,ULONG Msd
 }
 static VOID DrxDone(PWCN_DEVICE D,const ULONG *B,BOOLEAN Error,ULONG Ring)
 {
+    ULONG ClearBytes=2048;
     PWCN_JOIN J;ULONG Cookie,Index,Length,Pad,Info13,Info14,Decap,Head,Route,Fc,Valid,Decrypt,Type,Mpdu,Msdu,Rbm;BOOLEAN NullQueue=FALSE;ULONG64 Pa;UCHAR *Buffer;
     if(Error&&(B[2]&(1u<<16))){Cookie=(B[7]>>8)&0xfffff;Pa=B[6]|((ULONG64)(B[7]&255)<<32);}
     else{Cookie=B[1]>>12;Pa=B[0]|((ULONG64)(B[1]&255)<<32);}
@@ -215,6 +216,7 @@ static VOID DrxDone(PWCN_DEVICE D,const ULONG *B,BOOLEAN Error,ULONG Ring)
         (Mpdu&((1u<<8)|(1u<<13)|(1u<<14)))||(Fc&(1u<<10))||!(Info14&0x80000000u)||
         (Info13&0xfcc39000u)||Decap!=2||Length<14||Length>2048-S6_QCC_DESCRIPTOR_BYTES-Pad||
         (Msdu&((1u<<2)|(1u<<17)))||(NullQueue&&((Mpdu&255)!=1||(Msdu&3)!=3))||(Valid&9)!=9)goto Recycle;
+    if(!Error)ClearBytes=S6_QCC_DESCRIPTOR_BYTES+Pad+Length;
     if(WcnHotspotRx(D,Buffer,Length,Pad,Error,B))goto Recycle;
     J=WcnStation(D,((Error?B[4]:B[3])>>16)&255);if(!J)goto Recycle;
     if(((Error?B[4]:B[3])&(D->Ce.PeerMetadataVersion==1?0x3fffu:0xffffu))!=J->PeerId&&WcnTdlsRx(D,J,Buffer,Length,Pad,Error,B))goto Recycle;
@@ -235,6 +237,7 @@ static VOID DrxDone(PWCN_DEVICE D,const ULONG *B,BOOLEAN Error,ULONG Ring)
     }
 
 Recycle:
+    RtlZeroMemory(Buffer,ClearBytes);
     Head=(D->Runtime.RxPendingHead+1)&4095;if(Head==D->Runtime.RxPendingTail)goto Bad;
     D->Runtime.RxPending[D->Runtime.RxPendingHead]=Index;D->Runtime.RxPendingHead=Head;return;
 Bad:D->Runtime.Failed=TRUE;WcnStage7FailAll(D);
@@ -247,7 +250,6 @@ static VOID Drefill(PWCN_DEVICE D)
         Next=(R->Head+2)%(R->Entries*2);if(Next==Tail)break;
         Index=D->Runtime.RxPending[D->Runtime.RxPendingTail];Cookie=JRXPPT+Index;
         if(Index>=4095||D->Runtime.RxPosted[Index]){D->Runtime.Failed=TRUE;WcnStage7FailAll(D);return;}
-        RtlZeroMemory(D->Dp.RxBuffer[Index/256].Va+(Index%256)*2048,2048);
         Pa=D->Dp.Cookies[Cookie].BufferAddress;B=(ULONG*)(R->Desc.Va+R->Head*4);
         B[0]=(ULONG)Pa;B[1]=(ULONG)(Pa>>32)|(6u<<8)|(Cookie<<12);
         D->Runtime.RxPosted[Index]=1;R->Head=Next;D->Runtime.RxPendingTail=(D->Runtime.RxPendingTail+1)&4095;
@@ -318,16 +320,15 @@ NTSTATUS WcnStage7ReoRelease(PWCN_DEVICE D,PWCN_JOIN J)
 }
 VOID WcnStage7DpPoll(PWCN_DEVICE D)
 {
-    PWCN_DP_RING R;ULONG I,Head,Count,B[8];BOOLEAN Blocked;
+    PWCN_DP_RING R;ULONG I,Head,Count,B[8];
     if(!D->Runtime.Ready||D->Runtime.Failed||D->Mhi.SysErr||D->Mhi.RddmFailed)return;
     for(I=0;I<D->Dp.RingCount;I++){
         R=&D->Dp.Ring[I];
         if(!DcompletionRing(R))continue;
         if(!Dpointer(D,R,&Head))return;
-        Count=0;Blocked=FALSE;
-        while(R->Head!=Head&&Count++<256){
+        for(Count=0;R->Head!=Head&&Count<256;Count++){
             RtlCopyMemory(B,R->Desc.Va+R->Head*4,32);
-            if(R->Id>=1&&R->Id<=8&&WcnStage8RxBlocked(D,(B[3]>>16)&255)){Blocked=TRUE;break;}
+            if(R->Id>=1&&R->Id<=8&&WcnStage8RxBlocked(D,(B[3]>>16)&255))break;
             if(R->Id==21)DreoStatus(D,B);
             else if(R->Id==128||R->Id==130||R->Id==132)DtxDone(D,B);
             else if(R->Id==131)DrxDone(D,B,TRUE,R->Id);
@@ -336,8 +337,8 @@ VOID WcnStage7DpPoll(PWCN_DEVICE D)
             if(D->Runtime.Failed)return;
             R->Head=(R->Head+R->EntryDwords)%(R->Entries*R->EntryDwords);
         }
-        Dpublish(D,R);
-        if(R->Head!=Head&&!Blocked)KeSetEvent(&D->WorkEvent,IO_NO_INCREMENT,FALSE);
+        if(Count)Dpublish(D,R);
+        if(Count==256&&R->Head!=Head)KeSetEvent(&D->WorkEvent,IO_NO_INCREMENT,FALSE);
     }
     Drefill(D);
 }

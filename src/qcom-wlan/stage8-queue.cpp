@@ -68,7 +68,7 @@ static void S8Advance(NETPACKETQUEUE Handle)
             if(!Va||Frag->Capacity<Data->Length){B->Ignore=1;Frag->ValidLength=0;}
             else{RtlCopyMemory(Va,Data->Bytes,Data->Length);Frag->Offset=0;Frag->ValidLength=Data->Length;}
 
-            RtlSecureZeroMemory(Data,sizeof(*Data));S->RxTail=(S->RxTail+1)%S8_RX_FRAMES;
+            RtlSecureZeroMemory(Data->Bytes,Data->Length);S->RxTail=(S->RxTail+1)%S8_RX_FRAMES;
             F->BeginIndex=NetRingIncrementIndex(F,F->BeginIndex);
         }else{
             ULONG Next=(S->TxHead+1)%S8_TX_FRAMES,Size=0,Index=B->FragmentIndex;

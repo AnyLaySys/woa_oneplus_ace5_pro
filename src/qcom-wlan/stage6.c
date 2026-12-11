@@ -9,6 +9,9 @@
 #include "stage6-protocol.h"
 #include "stage7-util.h"
 #include "network-policy.h"
+#include <TraceLoggingProvider.h>
+
+TRACELOGGING_DECLARE_PROVIDER(WcnScanProvider);
 
 #define S6_PDEV 1u
 #define S6_PDEV_SECOND 2u
@@ -292,6 +295,10 @@ static VOID S6Management (PWCN_DEVICE Dev, const UCHAR *Data, ULONG Length)
         }
     }
     if (!Ssid) { return; }
+    if (S->ScanCompleted) {
+        S->TailFrames++;
+        S->LastTailMs = (ULONG)(WcnNowMs() - S->CompletedAt);
+    }
     Rssi = (LONG)Jle32 (Header + 44);
     if (Rssi > 0 || Rssi < -127) Rssi = -127; /* unknown, never invent a noise floor */
     if(S->ScanVdev!=3||(Jle16(Frame+34)&1))WcnStage8Observe (Dev, Frame, FrameSize, Frequency, Rssi);
@@ -300,6 +307,7 @@ static VOID S6Management (PWCN_DEVICE Dev, const UCHAR *Data, ULONG Length)
         if (Ap->Frequency == Frequency && RtlCompareMemory (Ap->Bssid, Frame + 16, 6) == 6) return;
     }
     if (S->ApCount == WCN_SCAN_MAX_APS) return;
+    if (S->ScanCompleted) S->TailNewAps++;
     Ap = &S->Ap[S->ApCount++];
     RtlZeroMemory (Ap, sizeof (*Ap)); RtlCopyMemory (Ap->Bssid, Frame + 16, 6);
     Ap->Frequency = Frequency;
@@ -391,7 +399,8 @@ VOID WcnStage6Service (PWCN_DEVICE Dev)
 
         break;
     case 4:
-        if (Now - S->StateAt < 200) return;
+        /* Runtime scans on vdev 0 reuse the STA created by the passed boot scan. */
+        if ((!S->RuntimeScan || S->ScanVdev != S6_VDEV) && Now - S->StateAt < 200) return;
         if (!S->NssSent) {
             Status = S6NssSend (Dev);
             if (Status == STATUS_DEVICE_BUSY) return;
@@ -411,9 +420,19 @@ VOID WcnStage6Service (PWCN_DEVICE Dev)
         else if (Now - S->ScanAt > 25000) S6Fail(Dev);
         break;
     case 6:
-        if (Now - S->CompletedAt < 300) return; /* drain final CE management events */
+        /* Station scans finish after this worker pass drains CE. Boot and P2P collect trailing frames. */
+        if ((!S->RuntimeScan || S->ScanVdev == 3) && Now - S->CompletedAt < 300) return;
         if(S->RuntimeScan){
             if(!S->CountryReady||!S->VdevSubmitted||!S->ScanStarted||!S->ScanCompleted||S->ScanReason||!S->ForeignChannels){S6Fail(Dev);return;}
+            TraceLoggingWrite(WcnScanProvider, "RuntimeScanComplete",
+                TraceLoggingUInt32(S->ScanId, "ScanId"),
+                TraceLoggingUInt32(S->ScanVdev, "Vdev"),
+                TraceLoggingUInt32((ULONG)(S->ScanAt - S->StartedAt), "SubmitMs"),
+                TraceLoggingUInt32((ULONG)(S->CompletedAt - S->ScanAt), "FirmwareMs"),
+                TraceLoggingUInt32((ULONG)(Now - S->CompletedAt), "DrainMs"),
+                TraceLoggingUInt32(S->TailFrames, "TailFrames"),
+                TraceLoggingUInt32(S->TailNewAps, "TailNewAps"),
+                TraceLoggingUInt32(S->LastTailMs, "LastTailMs"));
             S->RuntimeScan=FALSE;S->State=7;return;
         }
         if (S->CountryReady && S->ChannelListSent && Dev->Dp.HttRxReady && S->TxMaskSent && S->RxMaskSent &&
@@ -448,8 +467,10 @@ NTSTATUS WcnStage6Rescan(PWCN_DEVICE Dev,ULONG Vdev,const ULONG *Frequency,ULONG
     S->ScanId=S6_SCAN_ID|((S->ScanId+1)&0xfff);
     S->RuntimeScan=TRUE;S->ScanSent=S->ScanStarted=S->ScanCompleted=S->AbortSent=FALSE;
     S->ScanReason=S->ForeignChannels=S->ApCount=0;
+    S->TailFrames=S->TailNewAps=S->LastTailMs=0;
     S->AbortAttempts=0;S->ScanAt=S->CompletedAt=0;
     S->StartedAt=S->StateAt=WcnNowMs();S->State=4;
+    if (Vdev == S6_VDEV) KeSetEvent(&Dev->WorkEvent, IO_NO_INCREMENT, FALSE);
 
     return STATUS_SUCCESS;
 }

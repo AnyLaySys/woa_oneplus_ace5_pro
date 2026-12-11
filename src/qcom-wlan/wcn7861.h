@@ -411,6 +411,7 @@ WCN_SCAN_RULE Rule[WCN_SCAN_MAX_RULES];
     ULONG State, RuleCount, Rules2g, ChannelCount, ApCount;
     ULONG MaxBw2g,MaxBw5g,PhyBitmap;
     ULONG CountryGeneration, ForeignChannels, ScanReason, ScanId;
+    ULONG TailFrames, TailNewAps, LastTailMs;
     ULONG AbortAttempts;
 BOOLEAN TxMaskSent, RxMaskSent, NssSent;
     UCHAR Alpha2[2];

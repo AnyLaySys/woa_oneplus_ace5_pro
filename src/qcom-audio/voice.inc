@@ -44,11 +44,7 @@ static VOID AuVoiceSilent(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
         ULONGLONG Before = (ULONGLONG)InterlockedExchangeAdd64(&Pcm->PlayedBytes, Bytes);
         Pcm->ReadOffset = (ULONG)((Before + Bytes) % Size);
         Pcm->Status = STATUS_SUCCESS;
-        KIRQL Irql;
-        KeAcquireSpinLock(&Pcm->NotifyLock, &Irql);
-        if (Pcm->NotifyEvent && Pcm->NotifyBytes && Before / Pcm->NotifyBytes != (Before + Bytes) / Pcm->NotifyBytes)
-            KeSetEvent(Pcm->NotifyEvent, IO_NO_INCREMENT, FALSE);
-        KeReleaseSpinLock(&Pcm->NotifyLock, Irql);
+        AuNotify(Pcm, Before, Bytes);
         KeSetEvent(&Pcm->ReadyEvent, IO_NO_INCREMENT, FALSE);
     }
 }
@@ -69,10 +65,15 @@ static BOOLEAN AuVoiceStep(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
     if (!(Request & SIA_VOICE_ACTIVE)) { Au->Voice = FALSE; return FALSE; }
     if (!Au->Voice && AuNowMs() < Dev->VoiceRetryAt) { AuVoiceSilent(Dev, Au); return TRUE; }
     if (!Flow->Blob || !Au->Voice) {
-        for (ULONG I = 0; I < 2; I++) {
+        for (ULONG I = 0; I < RTL_NUMBER_OF(Au->Flow); I++) {
             Au->Current = I;
             if (Au->Flow[I].Blob) AuStopFlow(Dev, Au);
-            if (I && (Dev->Running & (1u << I)) && Dev->Stream[I].Pcm)
+            if (I >= 2) {
+                Dev->Stream[I].Status = STATUS_DEVICE_BUSY;
+                InterlockedAnd(&Dev->Running, ~(1L << I));
+                KeSetEvent(&Dev->Stream[I].ReadyEvent, IO_NO_INCREMENT, FALSE);
+            }
+            if (I == 1 && (Dev->Running & (1u << I)) && Dev->Stream[I].Pcm)
                 RtlZeroMemory(Dev->Stream[I].Pcm, Dev->Stream[I].PcmSize);
             if (!(Dev->Running & (1u << I))) KeSetEvent(&Dev->Stream[I].IdleEvent, IO_NO_INCREMENT, FALSE);
         }
@@ -86,7 +87,7 @@ static BOOLEAN AuVoiceStep(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
         NTSTATUS Status = AuLoadFlow(2 + ((Request & SIA_VOICE_SPEAKER) != 0), Flow);
         if (NT_SUCCESS(Status)) Status = SiaAmpsProbe(Dev);
         if (NT_SUCCESS(Status)) { AuPins(Dev, Au, TRUE); Status = AuClock(Dev, Au, TRUE); }
-        if (NT_SUCCESS(Status)) Status = AuMicClocks(Dev, Au, TRUE);
+        if (NT_SUCCESS(Status)) Status = AuRouteClocks(Dev, Au, TRUE, FALSE);
         if (NT_SUCCESS(Status)) Status = SiaMicStart(Dev, &Au->Mic, AuService, Au);
         if (NT_SUCCESS(Status)) {
             AuReplay(Dev, Au);

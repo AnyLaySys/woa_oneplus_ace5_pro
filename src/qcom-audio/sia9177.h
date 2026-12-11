@@ -27,7 +27,16 @@ typedef struct _SIA_GPR_PACKET {
     UCHAR Data[SIA_GPR_MAX];
 } SIA_GPR_PACKET;
 
+typedef struct _SIA_BT_CP {
+    USHORT Remote;
+    BOOLEAN Opening, Acked, Available;
+    UCHAR Stream;
+    ULONG Intent, NextIntent;
+    NTSTATUS Result;
+} SIA_BT_CP;
+
 typedef struct _SIA_LINK {
+    SIA_BT_CP BtCp;
     SIA_USB Usb;
     QCOM_SEE See;
     QCH_LINK Charge;
@@ -93,7 +102,12 @@ typedef struct _SIA_DEVICE {
     volatile LONG Stopping;
     volatile LONG Running;
     BOOLEAN RetainedDma;
-    SIA_PCM Stream[2];
+    SIA_PCM Stream[4];
+    PUCHAR BtBus;
+    CM_PARTIAL_RESOURCE_DESCRIPTOR BtIrq;
+    KDPC BtDpc;
+    KEVENT BtEvent;
+    PVOID Hfp;
     volatile LONG Volume[2],Gain[2],Muted[2];
     volatile LONG MicVolume;
     volatile LONG VoiceRequested, VoiceApplied;
@@ -113,6 +127,11 @@ typedef struct _SIA_DEVICE {
 typedef struct _SIA_MIC SIA_MIC, *PSIA_MIC;
 #define SIA_CAPTURE_FRAME 4u
 #define SIA_CAPTURE_BYTES (SIA_PCM_FRAMES * SIA_CAPTURE_FRAME)
+
+static __inline ULONG SiaPeriodBytes(ULONG route)
+{
+    return route == 3 ? 640 : route ? SIA_CAPTURE_BYTES : SIA_PCM_BYTES;
+}
 
 static __inline ULONG SiaRead32 (PUCHAR Base, ULONG Offset)
 {
@@ -157,8 +176,8 @@ NTSTATUS SiaHardwareStart (PSIA_DEVICE Dev,PDEVICE_OBJECT Device,PCM_PARTIAL_RES
 VOID SiaVoocMask(PSIA_DEVICE Dev,BOOLEAN Enabled);
 PUCHAR SiaPin(PSIA_DEVICE Dev,ULONG pin);
 VOID SiaHardwareStop (PSIA_DEVICE Dev);
-NTSTATUS SiaStreamStart (PSIA_DEVICE Dev, BOOLEAN Capture);
-VOID SiaStreamStop (PSIA_DEVICE Dev, BOOLEAN Capture);
+NTSTATUS SiaStreamStart (PSIA_DEVICE Dev, ULONG Route);
+VOID SiaStreamStop (PSIA_DEVICE Dev, ULONG Route);
 VOID SiaSleep (_In_ ULONG Milliseconds);
 
 NTSTATUS SiaI2cInit (_In_ PSIA_DEVICE Dev);
@@ -172,12 +191,15 @@ VOID SiaLinkPoll (_In_ PSIA_DEVICE Dev);
 NTSTATUS SiaGprSendRaw (_In_ PSIA_DEVICE Dev, _In_reads_bytes_ (Length) const UCHAR *Packet, _In_ ULONG Length);
 BOOLEAN SiaGprPop (_In_ PSIA_DEVICE Dev, _Out_ SIA_GPR_PACKET *Packet);
 
+NTSTATUS SiaHfpOpen(PSIA_DEVICE Dev);
+NTSTATUS SiaBtConfigureDma(PSIA_DEVICE Dev,UCHAR Stream);
+VOID SiaHfpStop(PSIA_DEVICE Dev);
+VOID SiaHfpClose(PSIA_DEVICE Dev);
 VOID SiaAudioRun (_In_ PSIA_DEVICE Dev);
 NTSTATUS SiaAmpsProbe (PSIA_DEVICE Dev);
 NTSTATUS SiaMicStart (PSIA_DEVICE Dev, PSIA_MIC *Mic, VOID (*Service)(PSIA_DEVICE, PVOID), PVOID Audio);
 NTSTATUS SiaMicGain (PSIA_DEVICE Dev, PSIA_MIC Mic);
 VOID SiaMicMute(PSIA_MIC Mic, BOOLEAN Mute);
-VOID SiaMicPoll (PSIA_MIC Mic);
 VOID SiaMicStop (PSIA_DEVICE Dev, PSIA_MIC Mic);
 
 #ifdef __cplusplus

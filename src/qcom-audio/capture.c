@@ -7,7 +7,7 @@ struct _SIA_MIC {
     PVOID Audio;
     ULONG Command;
     LONG Volume;
-    ULONGLONG SettleAt;
+    PEX_TIMER SettleTimer;
     BOOLEAN ResetReleased;
 };
 typedef struct { USHORT Reg; UCHAR Space, Value; } MIC_REG;
@@ -164,6 +164,13 @@ static NTSTATUS MicTable(PSIA_DEVICE Dev, PSIA_MIC Mic, const MIC_REG *Table, UL
     }
     return STATUS_SUCCESS;
 }
+static VOID MicSettledTimer(PEX_TIMER Timer, PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Timer);
+    PSIA_MIC Mic=Context;
+    for(ULONG I=0;I<RTL_NUMBER_OF(MicSettled);I++)SiaWrite32(Mic->Tx,MicSettled[I].Reg,MicSettled[I].Value);
+}
+
 NTSTATUS SiaMicStart(PSIA_DEVICE Dev, PSIA_MIC *Context, VOID (*Service)(PSIA_DEVICE,PVOID), PVOID Audio)
 {
     const ULONG Pins[]={0,1,2,14};
@@ -232,7 +239,9 @@ NTSTATUS SiaMicStart(PSIA_DEVICE Dev, PSIA_MIC *Context, VOID (*Service)(PSIA_DE
     SiaWrite32(Mic->Tx,0x42c,0xa);
     Status=MicTable(Dev,Mic,MicStart,RTL_NUMBER_OF(MicStart));if(!NT_SUCCESS(Status))goto failed;
     Status=SiaMicGain(Dev,Mic);if(!NT_SUCCESS(Status))goto failed;
-    Mic->SettleAt=KeQueryInterruptTime()+2770000ULL;
+    Mic->SettleTimer=ExAllocateTimer(MicSettledTimer,Mic,0);
+    if(!Mic->SettleTimer){Status=STATUS_INSUFFICIENT_RESOURCES;goto failed;}
+    ExSetTimer(Mic->SettleTimer,-2770000LL,0,NULL);
     *Context=Mic;return STATUS_SUCCESS;
 failed:
     SiaMicStop(Dev,Mic);return Status;
@@ -240,6 +249,7 @@ failed:
 VOID SiaMicStop(PSIA_DEVICE Dev, PSIA_MIC Mic)
 {
     if(!Mic)return;
+    if(Mic->SettleTimer)ExDeleteTimer(Mic->SettleTimer,TRUE,TRUE,NULL);
     if(Mic->ResetReleased){
         SiaWrite32(Mic->Bus,4,0);
         SiaWrite32(SiaPin(Dev,101),4,Mic->Reset[1]);SiaWrite32(SiaPin(Dev,101),0,Mic->Reset[0]);
@@ -254,13 +264,6 @@ VOID SiaMicStop(PSIA_DEVICE Dev, PSIA_MIC Mic)
     if(Mic->Tx)MmUnmapIoSpace(Mic->Tx,0x2000);
     if(Mic->Pins)MmUnmapIoSpace(Mic->Pins,0x10000);
     ExFreePoolWithTag(Mic,'ciMS');
-}
-
-VOID SiaMicPoll(PSIA_MIC Mic)
-{
-    if(!Mic->SettleAt || KeQueryInterruptTime()<Mic->SettleAt)return;
-    for(ULONG I=0;I<RTL_NUMBER_OF(MicSettled);I++)SiaWrite32(Mic->Tx,MicSettled[I].Reg,MicSettled[I].Value);
-    Mic->SettleAt=0;
 }
 
 VOID SiaMicMute(PSIA_MIC Mic, BOOLEAN Mute) {

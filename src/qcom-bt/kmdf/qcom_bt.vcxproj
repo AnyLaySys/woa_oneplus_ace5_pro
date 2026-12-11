@@ -25,9 +25,9 @@
     <TargetName>qcom_bt</TargetName>
     <KmdfLibraryVersion>1.33</KmdfLibraryVersion>
     <Inf2CatUseLocalTime>true</Inf2CatUseLocalTime>
-    <QbtVersionDate Condition="'$(QbtVersionDate)' == ''">2026-12-08</QbtVersionDate>
+    <QbtVersionDate Condition="'$(QbtVersionDate)' == ''">2026-12-11</QbtVersionDate>
     <QbtRevision Condition="'$(QbtRevision)' == '' and '$(QbtVersionDate)' == '2026-11-07'">5</QbtRevision>
-    <QbtRevision Condition="'$(QbtRevision)' == ''">0</QbtRevision>
+    <QbtRevision Condition="'$(QbtRevision)' == ''">1</QbtRevision>
     <QbtDriverDate>$([System.DateTime]::Parse('$(QbtVersionDate)').ToString('MM/dd/yyyy'))</QbtDriverDate>
     <QbtDriverVersion>$([System.DateTime]::Parse('$(QbtVersionDate)').ToString('yy.M.d')).$(QbtRevision)</QbtDriverVersion>
     <QbtDriverVersionComma>$([System.String]::Copy('$(QbtDriverVersion)').Replace('.', ','))</QbtDriverVersionComma>

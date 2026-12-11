@@ -12,7 +12,7 @@ extern "C" {
 #define S8_TX_FRAMES (2u*WCN_TX_SLOTS)
 #define S8_RX_FRAMES 1024u
 struct S8_FRAME { ULONG Length; UCHAR Bytes[1536]; };
-struct S8_BSS { ULONG Length,Frequency,ScanId,ProbeLength,ProbeScanId; LONG Rssi; BOOLEAN PrimarySample; LONGLONG At,SignalAt,ProbeAt; UCHAR Bytes[2048],Probe[2048]; };
+struct S8_BSS { ULONG Length,Frequency,ScanId,ProbeLength,ProbeScanId; LONG Rssi; BOOLEAN PrimarySample,Reported,UpdatedSinceReport; LONGLONG At,SignalAt,ProbeAt; UCHAR Bytes[2048],Probe[2048]; };
 struct S8_KEY { BOOLEAN Group,Sent,Management; UCHAR Index,Bytes[16],Rsc[6]; };
 struct S8_FT {BOOLEAN Enabled,Reassoc,AwaitOs,Ready;UCHAR Mde[5],Request[512],AssocIes[512];ULONG RequestLength,AssocLength,Attempts;LONGLONG At;};
 struct S8 {
@@ -26,6 +26,7 @@ struct S8 {
     WCN_SCAN_TARGET ScanTarget;
     BOOLEAN ScanPending,ScanIssued,ConnectPending; ULONG ExpectedScanId,ScanFrequencyCount,ScanFrequency[WCN_SCAN_MAX_CHANNELS]; WDI_MESSAGE_HEADER ScanHeader,ConnectHeader;
     BOOLEAN ScanAborting; NTSTATUS ScanAbortStatus;LONGLONG ScanAbortAt;
+    BOOLEAN ScanLiveUpdates; LONGLONG BssPendingSince;
     LONGLONG ScanAt,ConnectAt,SignalAt,SignalAttemptAt,ReachabilityAt; WIFIREQUEST KeyRequest; S8_KEY Keys[4]; ULONG KeyCount,KeyNext;BOOLEAN KeyDelete;LONGLONG KeyAt;
     S8_BSS *Bss; ULONG BssCount;
     UCHAR OweDh[71];ULONG OweDhLength;

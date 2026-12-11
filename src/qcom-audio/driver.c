@@ -48,7 +48,7 @@ static VOID
 SiaWorker (PVOID Context)
 {
     PSIA_DEVICE Dev = Context;
-    BOOLEAN LinkReady = FALSE, TimerHeld = FALSE;
+    BOOLEAN TimerHeld = FALSE;
     BOOLEAN VoocPriority=FALSE;KPRIORITY Priority=0;
     NTSTATUS Status;
     LARGE_INTEGER Wait;
@@ -69,22 +69,20 @@ SiaWorker (PVOID Context)
         if (Dev->Stopping) break;
         if(!TimerHeld)ExSetTimerResolution (10000, TRUE);
         Status = STATUS_SUCCESS;
-        if (!LinkReady) {
+        if (!Dev->Link) {
             Status = SiaLinkStart (Dev);
-            LinkReady = NT_SUCCESS (Status);
-            if (!LinkReady) SiaLinkStop (Dev);
+            if (!NT_SUCCESS(Status)) SiaLinkStop (Dev);
         }
         if (NT_SUCCESS (Status)) {
             UsbClockPoll(Dev,Dev->Link&&Dev->Link->Usb.Otg.Phase>=OtgEnable&&Dev->Link->Usb.Otg.Phase<=OtgDisable);
             SiaLinkPoll (Dev);
             if (Dev->Running || ((Dev->VoiceRequested & SIA_VOICE_ACTIVE) && KeQueryInterruptTime()/10000 >= (ULONGLONG)Dev->VoiceRetryAt)) SiaAudioRun (Dev);
-        }
-        if (!NT_SUCCESS(Status)) {
+        } else {
             InterlockedExchange (&Dev->Running, 0);
-            for (ULONG Index = 0; Index < 2; Index++) {
+            for (ULONG Index = 0; Index < RTL_NUMBER_OF(Dev->Stream); Index++) {
                 Dev->Stream[Index].Status = Status;
                 KeSetEvent (&Dev->Stream[Index].ReadyEvent, IO_NO_INCREMENT, FALSE);
-        KeSetEvent (&Dev->Stream[Index].IdleEvent, IO_NO_INCREMENT, FALSE);
+                KeSetEvent (&Dev->Stream[Index].IdleEvent, IO_NO_INCREMENT, FALSE);
             }
         }
         if(!TimerHeld)ExSetTimerResolution (0, FALSE);
@@ -93,7 +91,7 @@ SiaWorker (PVOID Context)
     if(VoocPriority)KeSetPriorityThread(KeGetCurrentThread(),Priority);
     if(TimerHeld)ExSetTimerResolution(0,FALSE);
     SiaLinkStop (Dev);
-    for (ULONG Index = 0; Index < 2; Index++) {
+    for (ULONG Index = 0; Index < RTL_NUMBER_OF(Dev->Stream); Index++) {
         KeSetEvent (&Dev->Stream[Index].ReadyEvent, IO_NO_INCREMENT, FALSE);
         KeSetEvent (&Dev->Stream[Index].IdleEvent, IO_NO_INCREMENT, FALSE);
     }
@@ -113,7 +111,7 @@ SiaHardwareStart (PSIA_DEVICE Dev,PDEVICE_OBJECT Device,PCM_PARTIAL_RESOURCE_DES
     KeInitializeEvent (&Dev->VoiceDone, NotificationEvent, FALSE);
     KeInitializeEvent (&Dev->RecordDone, NotificationEvent, FALSE);
     KeInitializeSpinLock (&Dev->RecordLock);
-    for (ULONG Index = 0; Index < 2; Index++) {
+    for (ULONG Index = 0; Index < RTL_NUMBER_OF(Dev->Stream); Index++) {
         KeInitializeEvent (&Dev->Stream[Index].IdleEvent, NotificationEvent, TRUE);
         KeInitializeEvent (&Dev->Stream[Index].ReadyEvent, NotificationEvent, FALSE);
         KeInitializeSpinLock (&Dev->Stream[Index].NotifyLock);
@@ -137,20 +135,21 @@ SiaHardwareStart (PSIA_DEVICE Dev,PDEVICE_OBJECT Device,PCM_PARTIAL_RESOURCE_DES
 }
 
 VOID
-SiaStreamStop (PSIA_DEVICE Dev, BOOLEAN Capture)
+SiaStreamStop (PSIA_DEVICE Dev, ULONG Route)
 {
-    PSIA_PCM Pcm = &Dev->Stream[Capture != FALSE];
-    InterlockedAnd (&Dev->Running, ~(1L << (Capture != FALSE)));
+    PSIA_PCM Pcm = &Dev->Stream[Route];
+    InterlockedAnd (&Dev->Running, ~(1L << (Route)));
     KeSetEvent (&Dev->WorkEvent, IO_NO_INCREMENT, FALSE);
     if (Dev->Thread) KeWaitForSingleObject (&Pcm->IdleEvent, Executive, KernelMode, FALSE, NULL);
     if (Pcm->PcmSize) Pcm->ReadOffset = (ULONG)((ULONGLONG)Pcm->PlayedBytes % Pcm->PcmSize);
 }
 
 NTSTATUS
-SiaStreamStart (PSIA_DEVICE Dev, BOOLEAN Capture)
+SiaStreamStart (PSIA_DEVICE Dev, ULONG Route)
 {
-    PSIA_PCM Pcm = &Dev->Stream[Capture != FALSE];
-    LONG Bit = 1L << (Capture != FALSE);
+    PSIA_PCM Pcm = &Dev->Stream[Route];
+    LONG Bit = 1L << (Route);
+    if (Route >= 2 && (Dev->VoiceRequested & SIA_VOICE_ACTIVE)) return STATUS_DEVICE_BUSY;
     if (Dev->Stopping || !Dev->Thread || !Pcm->Pcm || !Pcm->PcmSize || Dev->RetainedDma) return STATUS_DEVICE_NOT_READY;
     if (InterlockedCompareExchange (&Dev->Running, 0, 0) & Bit) return STATUS_SUCCESS;
     Pcm->Status = STATUS_PENDING;
@@ -158,10 +157,10 @@ SiaStreamStart (PSIA_DEVICE Dev, BOOLEAN Capture)
     KeClearEvent (&Pcm->ReadyEvent);
     InterlockedOr (&Dev->Running, Bit);
     KeSetEvent (&Dev->WorkEvent, IO_NO_INCREMENT, FALSE);
-    if(Capture) {
+    if(Route) {
         LARGE_INTEGER Timeout;Timeout.QuadPart=-100000000LL;
         NTSTATUS Status=KeWaitForSingleObject(&Pcm->ReadyEvent,Executive,KernelMode,FALSE,&Timeout);
-        if(Status!=STATUS_SUCCESS){SiaStreamStop(Dev,Capture);return STATUS_IO_TIMEOUT;}
+        if(Status!=STATUS_SUCCESS){SiaStreamStop(Dev,Route);return STATUS_IO_TIMEOUT;}
         return Pcm->Status;
     }
     return STATUS_SUCCESS;
@@ -170,7 +169,6 @@ SiaStreamStart (PSIA_DEVICE Dev, BOOLEAN Capture)
 VOID
 SiaHardwareStop (PSIA_DEVICE Dev)
 {
-    PVOID ThreadObject;
     InterlockedExchange (&Dev->Stopping, 1);
     KeSetEvent(&Dev->VoiceDone, IO_NO_INCREMENT, FALSE);
     InterlockedExchange (&Dev->RecordRequested, 0);
@@ -179,15 +177,14 @@ SiaHardwareStop (PSIA_DEVICE Dev)
     InterlockedExchange (&Dev->Running, 0);
     if (Dev->Thread) {
         KeSetEvent (&Dev->WorkEvent, IO_NO_INCREMENT, FALSE);
-        if (NT_SUCCESS (ObReferenceObjectByHandle (Dev->Thread, SYNCHRONIZE, *PsThreadType, KernelMode, &ThreadObject, NULL))) {
-            KeWaitForSingleObject (ThreadObject, Executive, KernelMode, FALSE, NULL);
-            ObDereferenceObject (ThreadObject);
-        }
+        ZwWaitForSingleObject(Dev->Thread,FALSE,NULL);
         ZwClose (Dev->Thread);
         Dev->Thread = NULL;
     }
+    SiaHfpStop(Dev);
     UsbClockStop(Dev);
     SiaVoocStop(Dev);
+    if (Dev->BtBus) { MmUnmapIoSpace(Dev->BtBus, 0x7000); Dev->BtBus = NULL; }
     if (Dev->Se) MmUnmapIoSpace (Dev->Se, Dev->SeSize);
     if (Dev->Gcc) MmUnmapIoSpace (Dev->Gcc, SIA_GCC_SIZE);
     for(ULONG i=0;i<RTL_NUMBER_OF(PinSizes);i++)if(Dev->Pins[i]){MmUnmapIoSpace(Dev->Pins[i],PinSizes[i]);Dev->Pins[i]=NULL;}

@@ -150,11 +150,11 @@ set "CATALOGS=%CATALOGS% %~1.cat"
 exit /b 0
 
 :package_audio
-call :copy_files "%ROOT%\fw\sia9177" "%DST%" "voice.bin speaker.bin" || exit /b 1
+call :copy_files "%ROOT%\fw\sia9177" "%DST%" "voice.bin speaker.bin hfp-mic.bin hfp-out.bin" || exit /b 1
 call :copy_files "%ROOT%\fw\charge" "%DST%" "credential.bin" || exit /b 1
 if not exist "%DST%\ADSP\" mkdir "%DST%\ADSP" || exit /b 1
-call :copy_files "%ROOT%\fw\adsp" "%DST%\ADSP" "adsp.* adsp_dtb.*"
-exit /b %errorlevel%
+for %%F in ("%ROOT%\fw\adsp\adsp.*" "%ROOT%\fw\adsp\adsp_dtb.*") do copy /y "%%~fF" "%DST%\ADSP\" >nul || exit /b 1
+exit /b 0
 
 :prepare_gpu
 set "GPU_DLLS=a830_umd.dll a830_umd_arm64.dll a830_umd_x64.dll a830_encoder.dll a830_encoder_arm64.dll a830_encoder_x64.dll a830_decoder.dll a830_decoder_arm64.dll a830_decoder_x64.dll a830_gl.dll a830_gl_arm64.dll a830_gl_x64.dll vulkan_freedreno.dll vulkan_freedreno_x64.dll"

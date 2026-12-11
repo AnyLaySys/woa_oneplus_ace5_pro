@@ -8,7 +8,7 @@ ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
 
 Provider=%Provider%
 
-DriverVer=12/08/2026,26.12.8.0
+DriverVer=12/11/2026,26.12.11.4
 
 CatalogFile=sia9177.cat
 DriverPackageDisplayName=%DeviceName%
@@ -36,6 +36,8 @@ sia9177.sys=1
 credential.bin=1
 voice.bin=1
 speaker.bin=1
+hfp-mic.bin=1
+hfp-out.bin=1
 adsp.b00=1,ADSP
 adsp.b01=1,ADSP
 adsp.b02=1,ADSP
@@ -127,6 +129,8 @@ sia9177.sys
 credential.bin
 voice.bin
 speaker.bin
+hfp-mic.bin
+hfp-out.bin
 
 
 
@@ -227,6 +231,16 @@ Dependencies=qcom_smmu
 
 
 [Sia.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,HfpWaveMic,Sia.Wave
+AddInterface=%KSCATEGORY_CAPTURE%,HfpWaveMic,Sia.Wave
+AddInterface=%KSCATEGORY_REALTIME%,HfpWaveMic,Sia.Wave
+AddInterface=%KSCATEGORY_AUDIO%,HfpMic,Sia.Hfp
+AddInterface=%KSCATEGORY_TOPOLOGY%,HfpMic,Sia.Hfp
+AddInterface=%KSCATEGORY_AUDIO%,HfpWave,Sia.Wave
+AddInterface=%KSCATEGORY_RENDER%,HfpWave,Sia.Wave
+AddInterface=%KSCATEGORY_REALTIME%,HfpWave,Sia.Wave
+AddInterface=%KSCATEGORY_AUDIO%,HfpSpeaker,Sia.Hfp
+AddInterface=%KSCATEGORY_TOPOLOGY%,HfpSpeaker,Sia.Hfp
 AddInterface=%KSCATEGORY_AUDIO%,WaveMic,Sia.MicWave
 AddInterface=%KSCATEGORY_CAPTURE%,WaveMic,Sia.MicWave
 AddInterface=%KSCATEGORY_REALTIME%,WaveMic,Sia.MicWave
@@ -245,6 +259,13 @@ AddInterface=%KSCATEGORY_AUDIO%,Topology,Sia.Topology
 AddInterface=%KSCATEGORY_TOPOLOGY%,Topology,Sia.Topology
 
 
+
+[Sia.Hfp]
+AddReg=Sia.HfpRegistry
+[Sia.HfpRegistry]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,"{00000000-0000-0000-0000-000000000000}"
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,1
 
 [Sia.MicWave]
 AddReg=Sia.WaveRegistry

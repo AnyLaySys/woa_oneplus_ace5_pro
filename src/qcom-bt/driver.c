@@ -3,8 +3,8 @@
 static EVT_WDF_DRIVER_DEVICE_ADD QbtAdd;
 static EVT_WDF_DEVICE_PREPARE_HARDWARE QbtPrepare;
 static EVT_WDF_DEVICE_RELEASE_HARDWARE QbtRelease;
-static EVT_WDF_DEVICE_D0_ENTRY QbtD0Entry;
-static EVT_WDF_DEVICE_D0_EXIT QbtD0Exit;
+static EVT_WDF_DEVICE_D0_ENTRY_POST_INTERRUPTS_ENABLED QbtD0Entry;
+static EVT_WDF_DEVICE_D0_EXIT_PRE_INTERRUPTS_DISABLED QbtD0Exit;
 static EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL QbtIo, QbtChildIo;
 static EVT_WDF_DPC QbtDpc;
 static EVT_WDF_TIMER QbtWatchdog;
@@ -19,7 +19,7 @@ static VOID CompleteWrite(WDFREQUEST request,NTSTATUS status){
  ULONG_PTR info=0;if(NT_SUCCESS(status)){PULONG out;status=WdfRequestRetrieveOutputBuffer(request,sizeof(ULONG),(PVOID*)&out,NULL);if(NT_SUCCESS(status)){*out=QbtRequest(request)->Length-1;info=sizeof(ULONG);}}
  WdfRequestCompleteWithInformation(request,status,info);
 }
-static ULONG Take(QBT*c,UCHAR*data,ULONG wanted){
+ULONG QbtTake(QBT*c,UCHAR*data,ULONG wanted){
  WdfInterruptAcquireLock(c->Interrupt);ULONG count=0;
  while(count<wanted&&c->RingRead!=c->RingWrite){data[count++]=c->Ring[c->RingRead];c->RingRead=(c->RingRead+1)&(QBT_RING_SIZE-1);}
  if(c->Paused&&((c->RingRead-c->RingWrite-1)&(QBT_RING_SIZE-1))>=1024){QbtWrite(c->U,0x2ac,0);c->Paused=FALSE;}
@@ -38,7 +38,7 @@ static VOID Parse(QBT*c){
  while(c->PacketCount<QBT_RX_LIMIT&&!c->Fault){
   ULONG need=QbtWireLength(c->Frame,c->FrameHave);
   if(!need){InterlockedCompareExchange(&c->Fault,STATUS_DEVICE_PROTOCOL_ERROR,0);break;}
-  ULONG n=Take(c,c->Frame+c->FrameHave,need-c->FrameHave);if(!n)break;c->FrameHave+=n;
+  ULONG n=QbtTake(c,c->Frame+c->FrameHave,need-c->FrameHave);if(!n)break;c->FrameHave+=n;
   if(c->FrameHave!=QbtWireLength(c->Frame,c->FrameHave))continue;
   UCHAR type=c->Frame[0];
   if(type==0xfd)c->AckPending=TRUE;
@@ -54,15 +54,12 @@ static VOID Parse(QBT*c){
   c->FrameHave=0;
  }
 }
-static VOID StartWire(QBT*c,PUCHAR bytes,ULONG length,WDFREQUEST request){
- c->TxBytes=bytes;c->TxLength=length;c->TxAt=0;c->TxRequest=request;c->TxDone=FALSE;c->TxDeadline=KeQueryInterruptTime()+20000000;
- QbtWrite(c->U,0x618,0xffffffff);QbtWrite(c->U,0x270,length);QbtWrite(c->U,0x600,0x08000000);QbtRuntimeFill(c);
-}
 static VOID QbtDpc(WDFDPC dpc){
  QBT*c=QbtDevice(WdfDpcGetParentObject(dpc));WdfSpinLockAcquire(c->WorkLock);
- if(!c->Online){WdfSpinLockRelease(c->WorkLock);return;}
+ if(!c->Online){KeSetEvent(&c->BootEvent,IO_NO_INCREMENT,FALSE);WdfSpinLockRelease(c->WorkLock);return;}
  WDFREQUEST complete=NULL;WdfInterruptAcquireLock(c->Interrupt);
  if(c->TxDone){c->Ibs.ChangedAt=KeQueryInterruptTime();complete=c->TxRequest;c->TxRequest=NULL;c->TxBytes=NULL;c->TxDone=FALSE;}
+ else if(c->TxBytes && KeQueryInterruptTime()>=c->TxDeadline)InterlockedCompareExchange(&c->Fault,STATUS_IO_TIMEOUT,0);
  WdfInterruptReleaseLock(c->Interrupt);if(complete)CompleteWrite(complete,c->Fault?c->Fault:STATUS_SUCCESS);
  if(!c->Fault){Deliver(c);Parse(c);Deliver(c);}
  if(c->Fault){
@@ -70,11 +67,10 @@ static VOID QbtDpc(WDFDPC dpc){
   if(complete)CompleteWrite(complete,c->Fault);
   if(c->PendingWrite){CompleteWrite(c->PendingWrite,c->Fault);c->PendingWrite=NULL;}
   WdfIoQueuePurge(c->Writes,NULL,NULL);WdfIoQueuePurge(c->Reads[0],NULL,NULL);WdfIoQueuePurge(c->Reads[1],NULL,NULL);
-  WdfDeviceSetFailed(c->Device,WdfDeviceFailedNoRestart);
+  WdfDeviceSetFailed(WdfDpcGetParentObject(dpc),WdfDeviceFailedNoRestart);
   WdfSpinLockRelease(c->WorkLock);return;
  }
- WdfInterruptAcquireLock(c->Interrupt);BOOLEAN idle=c->TxBytes==NULL;WdfInterruptReleaseLock(c->Interrupt);
- if(idle){
+ if(!c->TxBytes){
   if(!c->PendingWrite)WdfIoQueueRetrieveNextRequest(c->Writes,&c->PendingWrite);
   UCHAR control=0;
   if(c->AckPending){c->AckPending=FALSE;control=0xfc;}
@@ -82,19 +78,27 @@ static VOID QbtDpc(WDFDPC dpc){
   if(control==0xff){InterlockedCompareExchange(&c->Fault,STATUS_IO_TIMEOUT,0);WdfDpcEnqueue(c->Dpc);}
   else if(control||c->PendingWrite&&c->Ibs.State==0){
    WdfInterruptAcquireLock(c->Interrupt);
-   if(c->Online){if(control){c->AckByte=control;StartWire(c,&c->AckByte,1,NULL);}else {QBT_REQUEST*r=QbtRequest(c->PendingWrite);StartWire(c,r->Bytes,r->Length,c->PendingWrite);c->PendingWrite=NULL;}}
+   c->TxDeadline=KeQueryInterruptTime()+20000000;
+   if(control){
+    c->AckByte=control;QbtStartWire(c,&c->AckByte,1);
+   }else{
+    QBT_REQUEST*r=QbtRequest(c->PendingWrite);
+    c->TxRequest=c->PendingWrite;c->PendingWrite=NULL;
+    QbtStartWire(c,r->Bytes,r->Length);
+   }
    WdfInterruptReleaseLock(c->Interrupt);
   }
  }
+ ULONGLONG due=0;
+ if(c->TxBytes)due=c->TxDeadline;
+ else if(c->Ibs.State==0)due=c->Ibs.ChangedAt+QBT_IBS_IDLE_TICKS;
+ else if(c->Ibs.State==2)due=min(c->Ibs.Deadline,c->Ibs.ChangedAt+QBT_IBS_RETRY_TICKS);
+ if(due){LONGLONG remaining=(LONGLONG)due-(LONGLONG)KeQueryInterruptTime();WdfTimerStart(c->Timer,-max(1LL,remaining));}
+ else WdfTimerStop(c->Timer,FALSE);
  WdfSpinLockRelease(c->WorkLock);
 }
 static VOID QbtWatchdog(WDFTIMER timer){
- QBT*c=QbtDevice(WdfTimerGetParentObject(timer));if(!c->Online)return;
- WdfSpinLockAcquire(c->WorkLock);ULONGLONG now=KeQueryInterruptTime();
- WdfInterruptAcquireLock(c->Interrupt);BOOLEAN expired=c->TxBytes&&now>=c->TxDeadline;BOOLEAN idle=c->TxBytes==NULL;WdfInterruptReleaseLock(c->Interrupt);
- if(expired)InterlockedCompareExchange(&c->Fault,STATUS_IO_TIMEOUT,0);
- BOOLEAN service=expired||idle&&(c->Ibs.State==2||c->Ibs.State==0&&now-c->Ibs.ChangedAt>=QBT_IBS_IDLE_TICKS);
- WdfSpinLockRelease(c->WorkLock);if(service)WdfDpcEnqueue(c->Dpc);
+ QBT*c=QbtDevice(WdfTimerGetParentObject(timer));WdfDpcEnqueue(c->Dpc);
 }
 static VOID QbtIo(WDFQUEUE queue,WDFREQUEST request,size_t outLength,size_t inLength,ULONG code){
  QBT*c=QbtDevice(WdfIoQueueGetDevice(queue));PVOID in=NULL,out=NULL;NTSTATUS status=STATUS_INVALID_PARAMETER;size_t offset=FIELD_OFFSET(BTHX_HCI_READ_WRITE_CONTEXT,Data);
@@ -157,24 +161,34 @@ static NTSTATUS QbtRelease(WDFDEVICE device,WDFCMRESLIST resources){UNREFERENCED
 static NTSTATUS QbtD0Entry(WDFDEVICE device,WDF_POWER_DEVICE_STATE previous){
  UNREFERENCED_PARAMETER(previous);QBT*c=QbtDevice(device);c->Fault=0;c->RingRead=c->RingWrite=0;c->FrameHave=0;c->Paused=FALSE;c->AckPending=FALSE;c->TxDone=FALSE;
  c->Ibs.State=0;
- WdfIoQueueStart(c->Writes);WdfIoQueueStart(c->Reads[0]);WdfIoQueueStart(c->Reads[1]);NTSTATUS status=QbtStart(c);if(!NT_SUCCESS(status)){QbtStop(c);return status;}c->Ibs.ChangedAt=KeQueryInterruptTime();WdfTimerStart(c->Timer,WDF_REL_TIMEOUT_IN_MS(100));return STATUS_SUCCESS;
+ WdfIoQueueStart(c->Writes);WdfIoQueueStart(c->Reads[0]);WdfIoQueueStart(c->Reads[1]);
+ NTSTATUS status=QbtStart(c);
+ WdfInterruptAcquireLock(c->Interrupt);
+ c->BootActive=FALSE;
+ if(NT_SUCCESS(status) && c->Fault)status=c->Fault;
+ if(NT_SUCCESS(status)){c->Ibs.ChangedAt=KeQueryInterruptTime();InterlockedExchange(&c->Online,1);}
+ else if(c->RegistersSaved)QbtIrqOff(c);
+ WdfInterruptReleaseLock(c->Interrupt);
+ if(NT_SUCCESS(status))WdfDpcEnqueue(c->Dpc);else QbtStop(c);
+ return status;
 }
 static NTSTATUS QbtD0Exit(WDFDEVICE device,WDF_POWER_DEVICE_STATE target){
- UNREFERENCED_PARAMETER(target);QBT*c=QbtDevice(device);InterlockedExchange(&c->Online,0);WdfTimerStop(c->Timer,TRUE);WdfDpcCancel(c->Dpc,TRUE);
+ UNREFERENCED_PARAMETER(target);QBT*c=QbtDevice(device);WdfSpinLockAcquire(c->WorkLock);WdfInterruptAcquireLock(c->Interrupt);InterlockedExchange(&c->Online,0);if(c->RegistersSaved)QbtIrqOff(c);WdfInterruptReleaseLock(c->Interrupt);WdfSpinLockRelease(c->WorkLock);WdfTimerStop(c->Timer,TRUE);WdfDpcCancel(c->Dpc,TRUE);
  if(c->TxRequest){CompleteWrite(c->TxRequest,STATUS_DEVICE_POWERED_OFF);c->TxRequest=NULL;}c->TxBytes=NULL;if(c->PendingWrite){CompleteWrite(c->PendingWrite,STATUS_DEVICE_POWERED_OFF);c->PendingWrite=NULL;}
  WdfIoQueuePurgeSynchronously(c->Writes);WdfIoQueuePurgeSynchronously(c->Reads[0]);WdfIoQueuePurgeSynchronously(c->Reads[1]);FreePackets(c);QbtStop(c);return STATUS_SUCCESS;
 }
 static NTSTATUS QbtAdd(WDFDRIVER driver,PWDFDEVICE_INIT init){
  UNREFERENCED_PARAMETER(driver);WdfDeviceInitSetDeviceType(init,FILE_DEVICE_BUS_EXTENDER);
- WDF_PNPPOWER_EVENT_CALLBACKS pnp;WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);pnp.EvtDevicePrepareHardware=QbtPrepare;pnp.EvtDeviceReleaseHardware=QbtRelease;pnp.EvtDeviceD0Entry=QbtD0Entry;pnp.EvtDeviceD0Exit=QbtD0Exit;WdfDeviceInitSetPnpPowerEventCallbacks(init,&pnp);
+ WDF_PNPPOWER_EVENT_CALLBACKS pnp;WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);pnp.EvtDevicePrepareHardware=QbtPrepare;pnp.EvtDeviceReleaseHardware=QbtRelease;pnp.EvtDeviceD0EntryPostInterruptsEnabled=QbtD0Entry;pnp.EvtDeviceD0ExitPreInterruptsDisabled=QbtD0Exit;WdfDeviceInitSetPnpPowerEventCallbacks(init,&pnp);
  WDF_OBJECT_ATTRIBUTES attrs;WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attrs,QBT);WDFDEVICE device;NTSTATUS status=WdfDeviceCreate(&init,&attrs,&device);if(!NT_SUCCESS(status))return status;
- QBT*c=QbtDevice(device);c->Device=device;InitializeListHead(c->Packets);InitializeListHead(c->Packets+1);
+ QBT*c=QbtDevice(device);InitializeListHead(c->Packets);InitializeListHead(c->Packets+1);
  WDF_OBJECT_ATTRIBUTES_INIT(&attrs);attrs.ParentObject=device;status=WdfSpinLockCreate(&attrs,&c->WorkLock);if(!NT_SUCCESS(status))return status;
  WDF_IO_QUEUE_CONFIG queue;WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queue,WdfIoQueueDispatchParallel);queue.PowerManaged=WdfFalse;queue.EvtIoDeviceControl=QbtIo;queue.EvtIoInternalDeviceControl=QbtIo;status=WdfIoQueueCreate(device,&queue,WDF_NO_OBJECT_ATTRIBUTES,NULL);if(!NT_SUCCESS(status))return status;
  status=Queue(device,&c->Writes);if(!NT_SUCCESS(status))return status;for(ULONG i=0;i<2;i++){status=Queue(device,c->Reads+i);if(!NT_SUCCESS(status))return status;}
  WDF_DPC_CONFIG dpc;WDF_DPC_CONFIG_INIT(&dpc,QbtDpc);dpc.AutomaticSerialization=FALSE;status=WdfDpcCreate(&dpc,&attrs,&c->Dpc);if(!NT_SUCCESS(status))return status;
- WDF_TIMER_CONFIG timer;WDF_TIMER_CONFIG_INIT_PERIODIC(&timer,QbtWatchdog,100);timer.AutomaticSerialization=FALSE;status=WdfTimerCreate(&timer,&attrs,&c->Timer);if(!NT_SUCCESS(status))return status;
- WDF_INTERRUPT_CONFIG interrupt;WDF_INTERRUPT_CONFIG_INIT(&interrupt,QbtIsr,NULL);interrupt.EvtInterruptEnable=QbtInterruptEnable;interrupt.EvtInterruptDisable=QbtInterruptDisable;status=WdfInterruptCreate(device,&interrupt,WDF_NO_OBJECT_ATTRIBUTES,&c->Interrupt);if(!NT_SUCCESS(status))return status;
+ WDF_TIMER_CONFIG timer;WDF_TIMER_CONFIG_INIT(&timer,QbtWatchdog);timer.AutomaticSerialization=FALSE;status=WdfTimerCreate(&timer,&attrs,&c->Timer);if(!NT_SUCCESS(status))return status;
+ KeInitializeEvent(&c->BootEvent,SynchronizationEvent,FALSE);
+ WDF_INTERRUPT_CONFIG interrupt;WDF_INTERRUPT_CONFIG_INIT(&interrupt,QbtIsr,NULL);status=WdfInterruptCreate(device,&interrupt,WDF_NO_OBJECT_ATTRIBUTES,&c->Interrupt);if(!NT_SUCCESS(status))return status;
  return Child(device);
 }
 DRIVER_INITIALIZE DriverEntry;

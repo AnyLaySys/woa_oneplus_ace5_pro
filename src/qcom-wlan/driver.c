@@ -1,9 +1,14 @@
 #include <ntifs.h>
 #include "wcn7861.h"
+#include <TraceLoggingProvider.h>
+
+TRACELOGGING_DEFINE_PROVIDER(WcnScanProvider, "AnyLaySys.Wcn7861.Scan",
+    (0xab6ee779, 0xe693, 0x411c, 0xa4, 0x79, 0x90, 0xdf, 0x8e, 0x4b, 0xf6, 0xa4));
 
 #define WCN_FIRMWARE_PATH   L"\\SystemRoot\\System32\\drivers\\wcn7861\\amss.bin"
 
 DRIVER_INITIALIZE DriverEntry;
+EVT_WDF_DRIVER_UNLOAD WcnEvtDriverUnload;
 EVT_WDF_DRIVER_DEVICE_ADD WcnEvtDeviceAdd;
 EVT_WDF_DEVICE_PREPARE_HARDWARE WcnEvtPrepareHardware;
 EVT_WDF_DEVICE_RELEASE_HARDWARE WcnEvtReleaseHardware;
@@ -432,6 +437,12 @@ WcnEvtDeviceAdd (
     return WdfDmaEnablerCreate (Device, &DmaConfig, WDF_NO_OBJECT_ATTRIBUTES, &Dev->DmaEnabler);
 }
 
+VOID WcnEvtDriverUnload(WDFDRIVER Driver)
+{
+    UNREFERENCED_PARAMETER(Driver);
+    TraceLoggingUnregister(WcnScanProvider);
+}
+
 NTSTATUS
 DriverEntry (
     _In_ PDRIVER_OBJECT DriverObject,
@@ -439,7 +450,11 @@ DriverEntry (
     )
 {
     WDF_DRIVER_CONFIG Config;
+    NTSTATUS Status;
 
     WDF_DRIVER_CONFIG_INIT (&Config, WcnEvtDeviceAdd);
-    return WdfDriverCreate (DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &Config, WDF_NO_HANDLE);
+    Config.EvtDriverUnload = WcnEvtDriverUnload;
+    Status = WdfDriverCreate (DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &Config, WDF_NO_HANDLE);
+    if (NT_SUCCESS(Status)) (void)TraceLoggingRegister(WcnScanProvider);
+    return Status;
 }

@@ -12,7 +12,6 @@ typedef struct _QBT_PACKET { LIST_ENTRY Link; ULONG Length; UCHAR Data[1]; } QBT
 typedef struct { PUCHAR Bytes; ULONG Length; } QBT_REQUEST;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(QBT_REQUEST, QbtRequest)
 typedef struct _QBT {
- WDFDEVICE Device;
  WDFINTERRUPT Interrupt;
  WDFDPC Dpc;
  WDFTIMER Timer;
@@ -20,11 +19,13 @@ typedef struct _QBT {
  WDFQUEUE Writes, Reads[2];
  PUCHAR U, G, Pins, Core, Cfg, Obs, Ch;
  ULONG AddedVotes, OldRoot[4], OldDfs, OldPins[4], OldUart[30];
- BOOLEAN Voted, RootSaved, UartSaved, PinsSaved, ResetReleased;
+ BOOLEAN Voted, RegistersSaved, ResetReleased;
  ULONGLONG BootDeadline;
  volatile LONG Online, Fault;
  BOOLEAN Paused, AckPending, TxDone;
- PUCHAR TxBytes;
+ const UCHAR *TxBytes;
+ BOOLEAN BootActive;
+ KEVENT BootEvent;
  ULONG TxLength, TxAt;
  WDFREQUEST TxRequest, PendingWrite;
  QBT_IBS Ibs;
@@ -43,12 +44,12 @@ NTSTATUS QbtMap(QBT*, WDFCMRESLIST);
 VOID QbtUnmap(QBT*);
 NTSTATUS QbtStart(QBT*);
 VOID QbtStop(QBT*);
+VOID QbtDelay(ULONG);
 NTSTATUS QbtSend(QBT*, const UCHAR*, ULONG);
-ULONG QbtReceive(QBT*, UCHAR*, ULONG);
+ULONG QbtTake(QBT*,UCHAR*,ULONG);
+NTSTATUS QbtBootByte(QBT*, UCHAR*);
 NTSTATUS QbtFastClock(QBT*);
 NTSTATUS QbtHardwareStart(QBT*);
 VOID QbtIrqOff(QBT*);
-VOID QbtRuntimeFill(QBT*);
+VOID QbtStartWire(QBT*,const UCHAR*,ULONG);
 EVT_WDF_INTERRUPT_ISR QbtIsr;
-EVT_WDF_INTERRUPT_ENABLE QbtInterruptEnable;
-EVT_WDF_INTERRUPT_DISABLE QbtInterruptDisable;
