@@ -272,7 +272,7 @@ typedef struct _WCN_QMI_MEM {
     ULONG           Size;
     ULONG           Type;
     WCN_DMA         Dma;
-} WCN_QMI_MEM, *PWCN_QMI_MEM;
+} WCN_QMI_MEM;
 
 typedef struct _WCN_QMI {
     BOOLEAN         Started;
@@ -349,7 +349,7 @@ typedef struct _WCN_CE {
     ULONG           WmiCredits, HtcCreditSize, WmiSequence;
     ULONG           HwModeStatus, HwModeIndex;
     BOOLEAN         WmiCreditInitialized, HwModeValidated;
-} WCN_CE, *PWCN_CE;
+} WCN_CE;
 
 /* PEACH stage-5 data path resources (RX/TX runtime is a later stage). */
 #define WCN_DP_MAX_RINGS 32
@@ -382,7 +382,7 @@ typedef struct _WCN_DP {
     ULONG HttRxStep;
     BOOLEAN HttRxReady;
     BOOLEAN Initialized, ReadyForWmi, Failed;
-} WCN_DP, *PWCN_DP;
+} WCN_DP;
 
 /* Stage 6 is bounded passive discovery only. No association or TX data. */
 #define WCN_SCAN_MAX_RULES 64
@@ -431,9 +431,9 @@ typedef struct _WCN_JOIN_AP {
     BOOLEAN Valid, Pmf, H2eOnly, Qos, Ht, Vht, Sgi;
     UCHAR Nss, Width, HtRateCount, HtRates[16], HtCap[26], VhtCap[12], Edca[16];
     ULONG Auth, CenterFrequency, PhyMode, RateKbps;
-    BOOLEAN He,Eht,Dfs;UCHAR HeLength,EhtLength,HeCap[64],EhtCap[96];
+    BOOLEAN He,Eht,Dfs;UCHAR HeLength,EhtLength,EhtPpeOffset,EhtOps,HeCap[64],EhtCap[96];
     USHORT HeMcs[2],Punctured;ULONG HeOps;
-    UCHAR EhtMcs[2][3];
+    UCHAR EhtMcs[2][4];
     USHORT VhtMcs;UCHAR Akm,FtMode;BOOLEAN TdlsProhibited,TdlsSwitchProhibited,Tdls,HasPmkid;UCHAR Pmkid[16];
 } WCN_JOIN_AP, *PWCN_JOIN_AP;
 typedef struct _WCN_BA {
@@ -450,7 +450,7 @@ typedef struct _WCN_RUNTIME {
     ULONG ReoStatus,ReoOwner;ULONG64 ReoBase;
     WCN_RX_MPDU RxMpdu[8];
     ULONG RxPending[4096],RxPendingHead,RxPendingTail;UCHAR RxPosted[4096],TxUsed[WCN_TX_SLOTS];WCN_DMA TxDma;
-} WCN_RUNTIME,*PWCN_RUNTIME;
+} WCN_RUNTIME;
 typedef struct _WCN_JOIN {
     ULONG Vdev;UCHAR Mac[6],Infrastructure[6];BOOLEAN Created,Tdls;
     BOOLEAN Failed, Started, VdevStarted;
@@ -662,19 +662,22 @@ VOID WcnCapabilitiesEvent(PWCN_DEVICE Dev,ULONG Event,const UCHAR *Data,ULONG Le
 BOOLEAN WcnJoinCandidate(PWCN_DEVICE Dev,const UCHAR *Frame,ULONG Length,ULONG Frequency,LONG Rssi,const UCHAR *Ssid,ULONG SsidLength,ULONG Auth,BOOLEAN Pmf,UCHAR Akm,BOOLEAN Hidden,PWCN_JOIN_AP Out);
 
 struct wmi_peer_assoc_complete_cmd;
+struct ath12k_wmi_channel_params;
 const WCN_RADIO_CAP *WcnRadioCaps(PWCN_DEVICE Dev);
 ULONG WcnMaximumRate(PWCN_DEVICE Dev);
-BOOLEAN WcnPhyAdvancedSelect(PWCN_DEVICE Dev,const UCHAR *Frame,ULONG Length,PWCN_JOIN_AP Ap);
+BOOLEAN WcnPhyAdvancedSelect(PWCN_DEVICE Dev,const UCHAR *Frame,ULONG Length,PWCN_JOIN_AP Ap,BOOLEAN PeerIsAp);
+VOID WcnPhyLocalEht(const WCN_RADIO_CAP *Caps,ULONG Band,PWCN_JOIN_AP Ap);
 ULONG WcnPhyAdvancedRate(const WCN_JOIN_AP *Ap);
 NTSTATUS WcnPhyBeamform(PWCN_DEVICE Dev,PWCN_JOIN_AP A,ULONG Vdev);
 ULONG WcnPhyMode(const WCN_JOIN_AP *A);
 ULONG WcnPhyRate(PWCN_JOIN_AP A);
-ULONG WcnPhyAdvancedIes(PWCN_DEVICE Dev,PWCN_JOIN_AP A,UCHAR *Out);
-VOID WcnPhyAdvancedPeer(PWCN_DEVICE Dev,PWCN_JOIN_AP A,struct wmi_peer_assoc_complete_cmd *Cmd);
-ULONG WcnPhyAdvancedRates(PWCN_DEVICE Dev,PWCN_JOIN_AP A,ULONG *Out);
+ULONG WcnPhyAdvancedIes(PWCN_DEVICE Dev,PWCN_JOIN_AP A,UCHAR *Out,BOOLEAN Ap);
+VOID WcnPhyAdvancedPeer(PWCN_JOIN_AP A,struct wmi_peer_assoc_complete_cmd *Cmd);
+ULONG WcnPhyAdvancedRates(PWCN_JOIN_AP A,ULONG *Out);
 BOOLEAN WcnWidthAllowed(PWCN_DEVICE Dev,ULONG Center,ULONG Width);
 BOOLEAN WcnPhyChannelChanged(PWCN_DEVICE Dev,PWCN_JOIN J,const UCHAR *Frame,ULONG Length,ULONG BodyOffset);
-BOOLEAN WcnPhySelect(PWCN_DEVICE Dev,const UCHAR *Frame,ULONG Length,PWCN_JOIN_AP Ap);
+BOOLEAN WcnPhySelect(PWCN_DEVICE Dev,const UCHAR *Frame,ULONG Length,PWCN_JOIN_AP Ap,BOOLEAN PeerIsAp);
+VOID WcnPhyChannelCenters(const WCN_JOIN_AP *Ap,struct ath12k_wmi_channel_params *Channel);
 ULONG WcnPhyBuildIes(PWCN_DEVICE Dev,PWCN_JOIN_AP A,UCHAR *Out,BOOLEAN Ap);
 ULONG WcnPhyOperationIes(PWCN_JOIN_AP A,UCHAR *Out);
 NTSTATUS WcnPhyPeer(PWCN_DEVICE Dev,PWCN_JOIN_AP A,const UCHAR Peer[6],ULONG Vdev,ULONG Aid,ULONG Listen,ULONG *Wire);

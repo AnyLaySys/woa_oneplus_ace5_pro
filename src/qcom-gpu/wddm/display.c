@@ -219,16 +219,20 @@ static NTSTATUS SetAddress(HANDLE adapter,const DXGKARG_SETVIDPNSOURCEADDRESS *p
         if(p->PrimarySegment!=1 || offset>A830_SEGMENT_BYTES || bytes>A830_SEGMENT_BYTES-offset)return STATUS_INVALID_PARAMETER;
         physical=a->Memory.Segment.Physical+offset;
     }
+    if(dpu && ((allocation && !allocation->Buffer.Contiguous) ||
+       !A830ScanoutFits(physical,pitch,a->DisplayInfo.Width,a->DisplayInfo.Height,
+                       allocation?min(allocation->Resource.Size,allocation->Buffer.Size):A830_SEGMENT_BYTES-offset)))
+        return STATUS_NOT_SUPPORTED;
+
     NTSTATUS status;
-    if(dpu && !QcomGpuScanoutBusy(a) && (!allocation || allocation->Buffer.Contiguous) &&
-       physical<=MAXULONG && bytes-1<=MAXULONG-physical) {
+    if(dpu && !QcomGpuScanoutBusy(a)) {
         if(allocation)InterlockedIncrement(&allocation->ScanoutReferences);
         status=A830DpuQueue(a,physical,pitch,address,format,a->HdrEnabled!=0,presentId);
         if(allocation)InterlockedDecrement(&allocation->ScanoutReferences);
     } else {
         if(!QcomGpuScanoutEnabled(a))return STATUS_DEVICE_NOT_READY;
         if(!dpu)a->ScanoutPitch=pitch;
-        status=QcomGpuScanoutQueue(a,allocation,offset,pitch,address,presentId);
+        status=QcomGpuScanoutQueue(a,allocation,offset,pitch,address,presentId,dpu?physical:0);
     }
     if(NT_SUCCESS(status) && InterlockedExchange(&a->DisplayBlanked,0))A830WakeDisplay(a);
     return status;
@@ -263,12 +267,128 @@ static BOOLEAN PostCompSupported(const A830_ADAPTER *a,const DXGK_MULTIPLANE_OVE
            !pc->DstRect.left && !pc->DstRect.top &&
            pc->DstRect.right==(LONG)a->DisplayInfo.Width && pc->DstRect.bottom==(LONG)a->DisplayInfo.Height;
 }
+static BOOLEAN OverlayLayout(const A830_ADAPTER *a,const A830_ALLOCATION *alloc,
+    const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3 *attr,A830_OVERLAY *overlay) {
+    if(a->DisplayTopology.OverlayCapacity!=2 || a->HdrEnabled || !alloc || alloc->Adapter!=a ||
+       !alloc->Buffer.Contiguous || (alloc->Resource.Format!=D3DDDIFMT_A8R8G8B8 &&
+       alloc->Resource.Format!=D3DDDIFMT_X8R8G8B8 && alloc->Resource.Format!=D3DDDIFMT_A8B8G8R8) ||
+       (attr->Flags.Value&~4u) || (attr->Blend.Value&~1u) || attr->ColorSpaceType!=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 ||
+       (attr->Rotation && attr->Rotation!=D3DDDI_ROTATION_IDENTITY))return FALSE;
+    if(attr->Blend.AlphaBlend && alloc->Resource.Format==D3DDDIFMT_X8R8G8B8)return FALSE;
+    const A830_RESOURCE *r=&alloc->Resource;
+    if(!A830ScanoutFits(alloc->Buffer.Physical,r->Pitch,r->Width,r->Height,min(alloc->Buffer.Size,r->Size)))return FALSE;
+    RECT src=attr->SrcRect,dst=attr->DstRect,clip=attr->ClipRect;
+    if(src.left<0 || src.top<0 || src.right<=src.left || src.bottom<=src.top ||
+       (ULONG)src.right>r->Width || (ULONG)src.bottom>r->Height)return FALSE;
+    ULONG sourceWidth=(ULONG)(src.right-src.left),sourceHeight=(ULONG)(src.bottom-src.top);
+    LONG64 width=(LONG64)dst.right-dst.left,height=(LONG64)dst.bottom-dst.top;
+    BOOLEAN scaled=width!=sourceWidth || height!=sourceHeight;
+    if(scaled && (!a->DisplayTopology.ScaleAvailable ||
+       attr->StretchQuality>DXGK_MULTIPLANE_OVERLAY_STRETCH_QUALITY_HIGH ||
+       sourceWidth>2048u || sourceHeight>4096u ||
+       width*A830_OVERLAY_MAX_SCALE<sourceWidth || height*A830_OVERLAY_MAX_SCALE<sourceHeight ||
+       width>(LONG64)sourceWidth*A830_OVERLAY_MAX_SCALE || height>(LONG64)sourceHeight*A830_OVERLAY_MAX_SCALE))return FALSE;
+    if(!(clip.left || clip.right || clip.top || clip.bottom))clip=dst;
+    clip.left=max(0,max(clip.left,dst.left));clip.top=max(0,max(clip.top,dst.top));
+    clip.right=min((LONG)a->DisplayInfo.Width,min(clip.right,dst.right));
+    clip.bottom=min((LONG)a->DisplayInfo.Height,min(clip.bottom,dst.bottom));
+    if(clip.right<=clip.left || clip.bottom<=clip.top)return FALSE;
+    if(scaled && !RtlEqualMemory(&clip,&dst,sizeof(RECT)))return FALSE;
+    overlay->Physical=alloc->Buffer.Physical;overlay->Pitch=r->Pitch;overlay->Format=r->Format;
+    overlay->Blend=(BOOLEAN)(attr->Blend.AlphaBlend!=0);
+    overlay->SourceX=(ULONG)((LONG64)src.left+clip.left-dst.left);overlay->SourceY=(ULONG)((LONG64)src.top+clip.top-dst.top);
+    overlay->X=(ULONG)clip.left;overlay->Y=(ULONG)clip.top;
+    overlay->Width=(ULONG)(clip.right-clip.left);overlay->Height=(ULONG)(clip.bottom-clip.top);
+    overlay->SourceWidth=scaled?sourceWidth:overlay->Width;
+    overlay->SourceHeight=scaled?sourceHeight:overlay->Height;
+    return TRUE;
+}
+static BOOLEAN FullPrimary(const A830_ADAPTER *a,const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3 *attr) {
+    return !(attr->Flags.Value&~4u) && !attr->Blend.Value && (!attr->Rotation || attr->Rotation==D3DDDI_ROTATION_IDENTITY) &&
+        !attr->SrcRect.left && !attr->SrcRect.top && attr->SrcRect.right==(LONG)a->DisplayInfo.Width &&
+        attr->SrcRect.bottom==(LONG)a->DisplayInfo.Height && RtlEqualMemory(&attr->DstRect,&attr->SrcRect,sizeof(RECT));
+}
+static BOOLEAN ScaledLayout(const A830_OVERLAY *plane) {
+    return plane->Physical && (plane->SourceWidth!=plane->Width || plane->SourceHeight!=plane->Height);
+}
+
+static BOOLEAN ScaledPrimaryLayout(const A830_ADAPTER *a,const A830_ALLOCATION *alloc,
+    const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3 *attr,A830_OVERLAY *layout) {
+    return !attr->Blend.Value && OverlayLayout(a,alloc,attr,layout) && ScaledLayout(layout) &&
+        !layout->X && !layout->Y && layout->Width==a->DisplayInfo.Width && layout->Height==a->DisplayInfo.Height;
+}
+
+static NTSTATUS SetPlanes(A830_ADAPTER *a,DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 *p) {
+    A830_PRIMARY_FLIP primary={0};A830_OVERLAY overlay={0};A830_ALLOCATION *allocs[2]={0};
+    ULONG seen=0,baseLayer=(ULONG)ReadAcquire(&a->RequestedBaseLayer);
+    if(QcomGpuScanoutBusy(a))return STATUS_RETRY;
+    DXGK_MULTIPLANE_OVERLAY_PLANE3 *layers[2]={0};
+    for(ULONG i=0;i<p->PlaneCount;i++){
+        DXGK_MULTIPLANE_OVERLAY_PLANE3 *plane=p->ppPlanes[i];
+        if(!plane || plane->LayerIndex>1 || layers[plane->LayerIndex])return STATUS_INVALID_PARAMETER;
+        layers[plane->LayerIndex]=plane;
+    }
+    if(layers[1]){
+        baseLayer=1;
+        if(!layers[1]->InputFlags.Enabled && layers[0] &&
+           (!layers[0]->InputFlags.Enabled || FullPrimary(a,&layers[0]->PlaneAttributes)))baseLayer=0;
+    }
+    primary.LayerIndex=baseLayer;
+    for(ULONG i=0;i<p->PlaneCount;i++){
+        DXGK_MULTIPLANE_OVERLAY_PLANE3 *plane=p->ppPlanes[i];
+        ULONG index=plane->LayerIndex!=baseLayer;seen|=1u<<index;plane->OutputFlags.Value=0;
+        if(index)overlay.PresentId=plane->PresentId;
+        if(!plane->InputFlags.Enabled){
+            if(!index){
+                primary.Physical=QcomGpuScanoutBlankPhysical(a);
+                primary.PresentId=plane->PresentId;primary.Pitch=a->DisplayInfo.Pitch;
+                primary.Format=a->DisplayInfo.ColorFormat;
+                if(!primary.Physical)return STATUS_DEVICE_NOT_READY;
+            }
+            continue;
+        }
+        if(plane->ContextCount!=1 || !plane->ppContextData || !plane->ppContextData[0])return STATUS_INVALID_PARAMETER;
+        const DXGK_PRIMARYCONTEXTDATA *data=plane->ppContextData[0];A830_ALLOCATION *alloc=data->hAllocation;
+        if(!alloc || alloc->Adapter!=a || !alloc->Buffer.Contiguous)return STATUS_NOT_SUPPORTED;
+        allocs[index]=alloc;
+        if(index){
+            if(!OverlayLayout(a,alloc,&plane->PlaneAttributes,&overlay))return STATUS_NOT_SUPPORTED;
+        }else{
+            A830_OVERLAY scaled={0};
+            if(!ScaledPrimaryLayout(a,alloc,&plane->PlaneAttributes,&scaled)){
+                if(!FullPrimary(a,&plane->PlaneAttributes) || !A830ScanoutFormat(alloc->Resource.Format) ||
+                   alloc->Resource.Width!=a->DisplayInfo.Width || alloc->Resource.Height!=a->DisplayInfo.Height ||
+                   !A830ScanoutFits(alloc->Buffer.Physical,alloc->Resource.Pitch,alloc->Resource.Width,alloc->Resource.Height,
+                                   min(alloc->Buffer.Size,alloc->Resource.Size)))return STATUS_NOT_SUPPORTED;
+                scaled=(A830_OVERLAY){0};
+            }
+            primary=(A830_PRIMARY_FLIP){alloc->Buffer.Physical,(ULONGLONG)data->SegmentAddress.QuadPart,plane->PresentId,
+                                       alloc->Resource.Pitch,alloc->Resource.Format,a->HdrEnabled!=0,baseLayer,scaled};
+        }
+    }
+    for(ULONG i=0;i<2;i++)if(allocs[i])InterlockedIncrement(&allocs[i]->ScanoutReferences);
+    NTSTATUS status=A830QueuePlanes(a,(seen&1)?&primary:NULL,(seen&2)?&overlay:NULL);
+    for(ULONG i=0;i<2;i++)if(allocs[i])InterlockedDecrement(&allocs[i]->ScanoutReferences);
+    if(NT_SUCCESS(status)){
+        InterlockedExchange(&a->VsyncNotificationType,DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2);
+        if(InterlockedExchange(&a->DisplayBlanked,0))A830WakeDisplay(a);
+    }
+    return status;
+}
 static NTSTATUS APIENTRY OverlayAddress3(HANDLE adapter,DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 *p) {
     A830_ADAPTER *a=adapter;
     p->OutputFlags.Value=0;
-    if(p->VidPnSourceId || p->PlaneCount>1 || !PostCompSupported(a,p->pPostComposition) ||
-        (p->PlaneCount && (!p->ppPlanes || !p->ppPlanes[0] || p->ppPlanes[0]->LayerIndex)))return STATUS_INVALID_PARAMETER;
+    if(p->VidPnSourceId || p->PlaneCount>max(1u,a->DisplayTopology.OverlayCapacity) || !PostCompSupported(a,p->pPostComposition) ||
+        (p->PlaneCount && (!p->ppPlanes || !p->ppPlanes[0])))return STATUS_INVALID_PARAMETER;
     if(!p->PlaneCount)return STATUS_SUCCESS;
+    if(p->ppPlanes[0]->LayerIndex>=max(1u,a->DisplayTopology.OverlayCapacity))return STATUS_INVALID_PARAMETER;
+    if(p->PlaneCount>1 || p->ppPlanes[0]->LayerIndex ||
+       ReadAcquire(&a->RequestedBaseLayer)){
+        NTSTATUS status=SetPlanes(a,p);
+        InterlockedIncrement((LONG *)&a->DisplayTopology.SetPlaneCalls);
+        a->DisplayTopology.LastSetStatus=(ULONG)status;
+        return status;
+    }
     DXGK_MULTIPLANE_OVERLAY_PLANE3 *plane=p->ppPlanes[0];plane->OutputFlags.Value=0;
     if(!plane->InputFlags.Enabled) {
         NTSTATUS status=QcomGpuScanoutQueueBlank(a,plane->PresentId);
@@ -286,31 +406,90 @@ static NTSTATUS APIENTRY OverlayAddress3(HANDLE adapter,DXGKARG_SETVIDPNSOURCEAD
     return status;
 }
 static NTSTATUS APIENTRY OverlayCaps(HANDLE adapter,DXGKARG_GETMULTIPLANEOVERLAYCAPS *p) {
-    UNREFERENCED_PARAMETER(adapter);if(p->VidPnSourceId)return STATUS_INVALID_PARAMETER;
-    p->MaxPlanes=p->MaxRGBPlanes=1;p->MaxYUVPlanes=0;p->OverlayCaps.Value=0;
-    ULONG one=0x3f800000u;RtlCopyMemory(&p->MaxStretchFactor,&one,sizeof(one));
-    RtlCopyMemory(&p->MaxShrinkFactor,&one,sizeof(one));return STATUS_SUCCESS;
+    A830_ADAPTER *a=adapter;if(p->VidPnSourceId)return STATUS_INVALID_PARAMETER;
+    p->MaxPlanes=p->MaxRGBPlanes=max(1u,a->DisplayTopology.OverlayCapacity);p->MaxYUVPlanes=0;p->OverlayCaps.Value=0;
+    BOOLEAN scale=a->DisplayTopology.ScaleAvailable!=0;
+    p->OverlayCaps.StretchRGB=scale;
+    p->OverlayCaps.BilinearFilter=scale;
+    ULONG stretch=scale?0x40000000u:0x3f800000u;
+    ULONG shrink=scale?0x3f000000u:0x3f800000u;
+    RtlCopyMemory(&p->MaxStretchFactor,&stretch,sizeof(stretch));
+    RtlCopyMemory(&p->MaxShrinkFactor,&shrink,sizeof(shrink));
+    return STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY OverlaySupport(HANDLE adapter,DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT *p) {
-    UNREFERENCED_PARAMETER(adapter);p->Supported=FALSE;p->ReturnInfo.Value=0;return STATUS_SUCCESS;
+    A830_ADAPTER *a=adapter;InterlockedIncrement((LONG *)&a->DisplayTopology.SupportQueries[0]);
+    p->Supported=FALSE;p->ReturnInfo.Value=0;return STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY OverlaySupport2(HANDLE adapter,DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT2 *p) {
-    UNREFERENCED_PARAMETER(adapter);p->Supported=FALSE;p->ReturnInfo.Value=0;return STATUS_SUCCESS;
+    A830_ADAPTER *a=adapter;InterlockedIncrement((LONG *)&a->DisplayTopology.SupportQueries[1]);
+    p->Supported=FALSE;p->ReturnInfo.Value=0;return STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY OverlaySupport3(HANDLE adapter,DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3 *p) {
     A830_ADAPTER *a=adapter;
+    A830_DISPLAY_TOPOLOGY *t=&a->DisplayTopology;
+    InterlockedIncrement((LONG *)&t->SupportQueries[2]);
+    t->LastPlaneCount=p->PlaneCount;t->LastPostCount=p->PostCompositionCount;t->Hdr=a->HdrEnabled!=0;
+    for(ULONG i=0;i<min(2u,p->PlaneCount) && p->ppPlanes;i++){
+        const DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2 *v=p->ppPlanes[i];
+        if(!v)continue;
+        const A830_ALLOCATION *r=v->hAllocation;
+        t->Layer[i]=v->LayerIndex;t->Format[i]=r?r->Resource.Format:0;
+        t->AllocationWidth[i]=r?r->Resource.Width:0;t->AllocationHeight[i]=r?r->Resource.Height:0;
+        t->Direct[i]=r && r->Buffer.Contiguous && A830ScanoutFits(r->Buffer.Physical,r->Resource.Pitch,r->Resource.Width,
+            r->Resource.Height,min(r->Buffer.Size,r->Resource.Size));
+        t->Rotation[i]=v->PlaneAttributes.Rotation;t->ColorSpace[i]=v->PlaneAttributes.ColorSpaceType;
+        t->PlaneFlags[i]=v->PlaneAttributes.Flags.Value;t->Blend[i]=v->PlaneAttributes.Blend.Value;
+        t->StretchQuality[i]=v->PlaneAttributes.StretchQuality;
+        RtlCopyMemory(t->ClipRect[i],&v->PlaneAttributes.ClipRect,sizeof(RECT));
+        RtlCopyMemory(t->SourceRect[i],&v->PlaneAttributes.SrcRect,sizeof(RECT));
+        RtlCopyMemory(t->DestinationRect[i],&v->PlaneAttributes.DstRect,sizeof(RECT));
+    }
     p->Supported=FALSE;p->ReturnInfo.Value=0;
-    if(p->PlaneCount!=1 || !p->ppPlanes || !p->ppPlanes[0] || p->PostCompositionCount>1)return STATUS_SUCCESS;
+    if(!p->PlaneCount || p->PlaneCount>max(1u,a->DisplayTopology.OverlayCapacity) || !p->ppPlanes || !p->ppPlanes[0] || p->PostCompositionCount>1)return STATUS_SUCCESS;
     if(p->PostCompositionCount==1) {
         if(!p->ppPostComposition || !p->ppPostComposition[0] || p->ppPostComposition[0]->VidPnSourceId ||
            !PostCompSupported(a,&p->ppPostComposition[0]->PostComposition))return STATUS_SUCCESS;
     }
-    const DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2 *plane=p->ppPlanes[0];
-    if(plane->VidPnSourceId || plane->LayerIndex)return STATUS_SUCCESS;
+    const DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2 *plane=NULL;
+    ULONG seen=0;
+    BOOLEAN scaled=FALSE;
+    for(ULONG i=0;i<p->PlaneCount;i++){
+        const DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2 *v=p->ppPlanes[i];A830_OVERLAY overlay={0};
+        if(!v || v->VidPnSourceId || v->LayerIndex>=p->PlaneCount || (seen&(1u<<v->LayerIndex)))return STATUS_SUCCESS;
+        seen|=1u<<v->LayerIndex;
+        if(p->PlaneCount==2 && !v->LayerIndex && v->PlaneAttributes.Blend.AlphaBlend)
+            InterlockedIncrement((LONG *)&t->AlphaQueries);
+        if(v->LayerIndex==p->PlaneCount-1)plane=v;
+        else {
+            const RECT *src=&v->PlaneAttributes.SrcRect,*dst=&v->PlaneAttributes.DstRect;
+            scaled=(LONG64)src->right-src->left!=(LONG64)dst->right-dst->left ||
+                   (LONG64)src->bottom-src->top!=(LONG64)dst->bottom-dst->top;
+            if(scaled)InterlockedIncrement((LONG *)&t->ScaleQueries);
+            if(!OverlayLayout(a,v->hAllocation,&v->PlaneAttributes,&overlay))return STATUS_SUCCESS;
+        }
+    }
+    if(!plane)return STATUS_SUCCESS;
+    if(p->PlaneCount==2){
+        const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3 *attr=&plane->PlaneAttributes;
+        A830_ALLOCATION *base=plane->hAllocation;
+        if(!FullPrimary(a,attr)){
+            A830_OVERLAY underlay={0};
+            InterlockedIncrement((LONG *)&t->ScaleQueries);
+            if(scaled || !ScaledPrimaryLayout(a,base,attr,&underlay))return STATUS_SUCCESS;
+            if(p->ppPlanes[0]->PlaneAttributes.Blend.AlphaBlend ||
+               p->ppPlanes[1]->PlaneAttributes.Blend.AlphaBlend)InterlockedIncrement((LONG *)&t->AlphaAccepted);
+            InterlockedIncrement((LONG *)&t->ScaleAccepted);
+            p->Supported=TRUE;
+            return STATUS_SUCCESS;
+        }
+        if(a->HdrEnabled || !base || !base->Buffer.Contiguous || !A830ScanoutFits(base->Buffer.Physical,
+           base->Resource.Pitch,base->Resource.Width,base->Resource.Height,min(base->Buffer.Size,base->Resource.Size)))return STATUS_SUCCESS;
+    }
     const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3 *attr=&plane->PlaneAttributes;
     if(attr->Flags.VerticalFlip || attr->Flags.HorizontalFlip ||
        (attr->Rotation && attr->Rotation!=D3DDDI_ROTATION_IDENTITY) ||
-       attr->Blend.AlphaBlend)return STATUS_SUCCESS;
+       attr->Blend.Value)return STATUS_SUCCESS;
     if(attr->SrcRect.left || attr->SrcRect.top ||
        attr->SrcRect.right!=(LONG)a->DisplayInfo.Width || attr->SrcRect.bottom!=(LONG)a->DisplayInfo.Height ||
        attr->DstRect.left || attr->DstRect.top ||
@@ -318,6 +497,9 @@ static NTSTATUS APIENTRY OverlaySupport3(HANDLE adapter,DXGKARG_CHECKMULTIPLANEO
     const A830_ALLOCATION *alloc=plane->hAllocation;
     if(alloc && (!A830ScanoutFormat(alloc->Resource.Format) ||
        alloc->Resource.Width!=a->DisplayInfo.Width || alloc->Resource.Height!=a->DisplayInfo.Height))return STATUS_SUCCESS;
+    if(p->PlaneCount==2 && (p->ppPlanes[0]->PlaneAttributes.Blend.AlphaBlend ||
+       p->ppPlanes[1]->PlaneAttributes.Blend.AlphaBlend))InterlockedIncrement((LONG *)&t->AlphaAccepted);
+    if(scaled)InterlockedIncrement((LONG *)&t->ScaleAccepted);
     p->Supported=TRUE;
     return STATUS_SUCCESS;
 }

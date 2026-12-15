@@ -1,22 +1,28 @@
 #include "gpu.h"
 #include "mmu-table.h"
 
-static NTSTATUS Allocate(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache) {
+static NTSTATUS Allocate(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache,BOOLEAN kernelMap) {
     if(!size || size>GPU_BUFFER_LIMIT)return STATUS_INVALID_BUFFER_SIZE;
     size=(size+4095)&~4095u;
     PHYSICAL_ADDRESS low={0},high,skip={0};high.QuadPart=0xFFFFFFFFFFF;
-    bo->Mdl=MmAllocatePagesForMdlEx(low,high,skip,size,cache,MM_ALLOCATE_FULLY_REQUIRED);
+    ULONG flags=MM_ALLOCATE_FULLY_REQUIRED|(size>=0x200000?MM_ALLOCATE_PREFER_CONTIGUOUS:0);
+    bo->Mdl=MmAllocatePagesForMdlEx(low,high,skip,size,cache,flags);
     if(!bo->Mdl)return STATUS_INSUFFICIENT_RESOURCES;
-    bo->Cpu=MmMapLockedPagesSpecifyCache(bo->Mdl,KernelMode,cache,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute);
-    if(!bo->Cpu){MmFreePagesFromMdl(bo->Mdl);ExFreePool(bo->Mdl);bo->Mdl=NULL;return STATUS_INSUFFICIENT_RESOURCES;}
+    if(kernelMap) {
+        bo->Cpu=MmMapLockedPagesSpecifyCache(bo->Mdl,KernelMode,cache,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute);
+        if(!bo->Cpu){MmFreePagesFromMdl(bo->Mdl);ExFreePool(bo->Mdl);bo->Mdl=NULL;return STATUS_INSUFFICIENT_RESOURCES;}
+    }
     bo->Size=size;bo->Physical=(ULONGLONG)MmGetMdlPfnArray(bo->Mdl)[0]<<12;
     KeMemoryBarrier();
     bo->Cached=cache==MmCached;
-    if(bo->Cached)KeFlushIoBuffers(bo->Mdl,TRUE,TRUE);
+    if(kernelMap && bo->Cached)KeFlushIoBuffers(bo->Mdl,TRUE,TRUE);
     return STATUS_SUCCESS;
 }
-NTSTATUS GpuAllocate(GPU_BO *bo,ULONG size){return Allocate(bo,size,MmWriteCombined);}
-NTSTATUS GpuAllocateCached(GPU_BO *bo,ULONG size){return Allocate(bo,size,MmCached);}
+NTSTATUS GpuAllocate(GPU_BO *bo,ULONG size){return Allocate(bo,size,MmWriteCombined,TRUE);}
+NTSTATUS GpuAllocateCached(GPU_BO *bo,ULONG size){return Allocate(bo,size,MmCached,TRUE);}
+NTSTATUS GpuAllocateClient(GPU_BO *bo,ULONG size,BOOLEAN cached) {
+    return Allocate(bo,size,cached?MmCached:MmWriteCombined,FALSE);
+}
 NTSTATUS GpuAllocateContiguous(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache,ULONGLONG maximum,ULONG boundary) {
     if(!size || size>GPU_BUFFER_LIMIT || maximum<size-1)return STATUS_INVALID_BUFFER_SIZE;
     PHYSICAL_ADDRESS low={0},high,skip;high.QuadPart=maximum;skip.QuadPart=boundary;
@@ -32,11 +38,40 @@ NTSTATUS GpuAllocateContiguous(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache,U
     if(bo->Cached)KeFlushIoBuffers(mdl,TRUE,TRUE);
     return STATUS_SUCCESS;
 }
+NTSTATUS GpuPin(GPU_BO *bo,PVOID address,ULONG size) {
+    PMDL mdl=IoAllocateMdl(address,size,FALSE,FALSE,NULL);
+    if(!mdl)return STATUS_INSUFFICIENT_RESOURCES;
+    __try {
+        MmProbeAndLockPages(mdl,UserMode,IoModifyAccess);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        IoFreeMdl(mdl);
+        return GetExceptionCode();
+    }
+    PPFN_NUMBER pages=MmGetMdlPfnArray(mdl);
+    for(ULONG i=0;i<size/PAGE_SIZE;i++) {
+        if(pages[i]>0xFFFFFFFFULL) {
+            MmUnlockPages(mdl);
+            IoFreeMdl(mdl);
+            return STATUS_INVALID_ADDRESS;
+        }
+    }
+    bo->Mdl=mdl;
+    bo->Size=size;
+    bo->Physical=(ULONGLONG)pages[0]<<PAGE_SHIFT;
+    bo->Cached=bo->Pinned=TRUE;
+    return STATUS_SUCCESS;
+}
 VOID GpuFree(GPU_BO *bo) {
     if(!bo->Mdl)return;
-    if(bo->Contiguous)MmFreeContiguousMemory(bo->Cpu);
-    else { MmUnmapLockedPages(bo->Cpu,bo->Mdl);MmFreePagesFromMdl(bo->Mdl); }
-    ExFreePool(bo->Mdl);RtlZeroMemory(bo,sizeof(*bo));
+    if(bo->Pinned) {
+        MmUnlockPages(bo->Mdl);
+        IoFreeMdl(bo->Mdl);
+    } else {
+        if(bo->Contiguous)MmFreeContiguousMemory(bo->Cpu);
+        else { if(bo->Cpu)MmUnmapLockedPages(bo->Cpu,bo->Mdl);MmFreePagesFromMdl(bo->Mdl); }
+        ExFreePool(bo->Mdl);
+    }
+    RtlZeroMemory(bo,sizeof(*bo));
 }
 static NTSTATUS Tables(GPU_VM *vm) {
     if(vm->Tables.Mdl)return STATUS_SUCCESS;
@@ -44,11 +79,36 @@ static NTSTATUS Tables(GPU_VM *vm) {
     if(NT_SUCCESS(status)){vm->Used=1;vm->RootGeneration++;}
     return status;
 }
-static NTSTATUS Flush(GPU *g,ULONG vm) {
-    PUCHAR cb=g->Registers+0xA0000+g->CbBase+g->Vm[vm].Bank*4096;
-    KeMemoryBarrier();
-    GpuWrite(cb,0x610,0);GpuWrite(cb,0x7F0,0);
+static PUCHAR ContextBank(GPU *g,ULONG vm) {
+    return g->Registers+0xA0000+g->CbBase+g->Vm[vm].Bank*4096;
+}
+static NTSTATUS SyncTlb(PUCHAR cb) {
+    GpuWrite(cb,0x7F0,0);
     return GpuPoll(cb,0x7F4,1,0,10000);
+}
+static NTSTATUS Flush(GPU *g,ULONG vm) {
+    PUCHAR cb=ContextBank(g,vm);
+    KeMemoryBarrier();
+    GpuWrite(cb,0x610,0);
+    return SyncTlb(cb);
+}
+static BOOLEAN ContiguousBlock(const GPU_BO *bo,const PFN_NUMBER *pfn,ULONG first) {
+    PFN_NUMBER base=pfn[first];
+    if(base&511)return FALSE;
+    if(bo->Contiguous)return TRUE;
+    for(ULONG i=1;i<512;i++)if(pfn[first+i]!=base+i)return FALSE;
+    return TRUE;
+}
+static NTSTATUS FlushRangeLocked(GPU *g,ULONG vm,ULONGLONG address,ULONGLONG size,BOOLEAN walk) {
+    if(!size)return STATUS_SUCCESS;
+    PUCHAR cb=ContextBank(g,vm);
+    ULONGLONG pages=size>>PAGE_SHIFT;
+    if(pages>64)return Flush(g,vm);
+    KeMemoryBarrier();
+    ULONG reg=walk?0x600:0x620;
+    ULONGLONG first=address>>PAGE_SHIFT;
+    for(ULONGLONG i=0;i<pages;i++)WRITE_REGISTER_ULONG64((PULONG64)(cb+reg),first+i);
+    return SyncTlb(cb);
 }
 static NTSTATUS MapRangeLocked(GPU *g,ULONG vm,ULONGLONG address,ULONGLONG size,GPU_BO *bo,ULONGLONG offset,BOOLEAN zero,BOOLEAN flush) {
     if(vm>1 || !size || ((address|size|offset)&4095) || !address || address>=GPU_VA_END || size>GPU_VA_END-address ||
@@ -63,43 +123,81 @@ static NTSTATUS MapRangeLocked(GPU *g,ULONG vm,ULONGLONG address,ULONGLONG size,
         PUCHAR cb=m+g->CbBase+g->Vm[vm].Bank*4096;
         ULONG actlr=GpuRead(cb,4);if(!(actlr&32))GpuWrite(cb,4,actlr|32);
     }
-    BOOLEAN present=bo || zero;
-    for(ULONGLONG at=0;present && at<size;) {
-        ULONGLONG current=address+at;
-        if(!Entry(g->Vm+vm,current,TRUE))return STATUS_INSUFFICIENT_RESOURCES;
-        at+=min(size-at,0x200000-(current&0x1fffff));
-    }
     PPFN_NUMBER pfn=bo?MmGetMdlPfnArray(bo->Mdl):NULL;
     ULONG attributes=0xE43;
     if(bo==&g->Sqe || bo==&g->Aqe)attributes|=0x80;
     else if(address<(vm?0x60000000:0x44000000))attributes&=~0x40u;
-    else if(!vm && bo && address>=GPU_CLIENT_VA_BASE && address<GPU_CLIENT_VA_END) {
+    else if(!vm && bo) {
         if(bo->Cached)attributes=0xF47;
-        else if(g->Llc)attributes|=0xC;
+        else if(g->Llc && !bo->NoLlc)attributes|=0xC;
+    }
+    BOOLEAN present=bo || zero;
+    for(ULONGLONG at=0;at<size;) {
+        ULONGLONG current=address+at,remaining=size-at;
+        if(present) {
+            if(bo && !(current&0x1fffff) && remaining>=0x200000 && ContiguousBlock(bo,pfn,(ULONG)((offset+at)>>12))) {
+                PULONGLONG l2=L2Entry(g->Vm+vm,current,TRUE);
+                if(!l2)return STATUS_INSUFFICIENT_RESOURCES;
+                if(!*l2 || (*l2&3)==1){at+=0x200000;continue;}
+            }
+            if(!Entry(g->Vm+vm,current,TRUE))return STATUS_INSUFFICIENT_RESOURCES;
+        } else if((current&0x1fffff) || remaining<0x200000) {
+            PULONGLONG l2=L2Entry(g->Vm+vm,current,FALSE);
+            if(l2 && (*l2&3)==1 && !Entry(g->Vm+vm,current,TRUE))return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        at+=min(remaining,0x200000-(current&0x1fffff));
     }
     for(ULONGLONG at=0;at<size;) {
-        ULONGLONG current=address+at;
-        ULONG count=(ULONG)(min(size-at,0x200000-(current&0x1fffff))>>12);
-        PULONGLONG p=Entry(g->Vm+vm,current,FALSE);
+        ULONGLONG current=address+at,remaining=size-at;
+        if(!(current&0x1fffff) && remaining>=0x200000) {
+            PULONGLONG l2=L2Entry(g->Vm+vm,current,FALSE);
+            if(l2 && (!*l2 || (*l2&3)==1)) {
+                if(bo && ContiguousBlock(bo,pfn,(ULONG)((offset+at)>>12))) {
+                    *l2=((ULONGLONG)pfn[(offset+at)>>12]<<12)|(attributes&~2ULL);
+                    at+=0x200000;continue;
+                }
+                if(!present && (*l2&3)==1) {
+                    *l2=0;at+=0x200000;continue;
+                }
+            }
+        }
+        ULONG count=(ULONG)(min(remaining,0x200000-(current&0x1fffff))>>12);
+        PULONGLONG p=Entry(g->Vm+vm,current,present);
         if(p)for(ULONG i=0;i<count;i++)p[i]=bo?((ULONGLONG)pfn[((offset+at)>>12)+i]<<12)|attributes:zero?g->Prr.Physical|attributes:0;
         at+=(ULONGLONG)count<<12;
     }
-    return flush?Flush(g,vm):STATUS_SUCCESS;
+    if(flush)return FlushRangeLocked(g,vm,address,size,TRUE);
+    KeMemoryBarrier();
+    return STATUS_SUCCESS;
 }
 static NTSTATUS MapLocked(GPU *g,ULONG vm,GPU_BO *bo,ULONGLONG address) {
     if(!bo || !bo->Mdl)return STATUS_INVALID_PARAMETER;
-    NTSTATUS status=MapRangeLocked(g,vm,address,bo->Size,bo,0,FALSE,TRUE);
+    NTSTATUS status=MapRangeLocked(g,vm,address,bo->Size,bo,0,FALSE,FALSE);
     if(NT_SUCCESS(status))bo->Address=address;
     return status;
 }
-static VOID ClearMappingLocked(GPU *g,ULONG vm,GPU_BO *bo) {
-    for(ULONG i=0;i<bo->Size/4096;) {
+static BOOLEAN ClearMappingLocked(GPU *g,ULONG vm,GPU_BO *bo,PULONGLONG pages,PULONG entries) {
+    BOOLEAN block=FALSE;
+    ULONG total=bo->Size>>PAGE_SHIFT;
+    for(ULONG i=0;i<total;) {
         ULONGLONG current=bo->Address+((ULONGLONG)i<<12);
-        ULONG count=min(bo->Size/4096-i,512u-(ULONG)((current>>12)&511));
+        ULONG remaining=total-i;
+        if(!(current&0x1fffff) && remaining>=512) {
+            PULONGLONG l2=L2Entry(g->Vm+vm,current,FALSE);
+            if(l2 && (*l2&3)==1) {
+                *l2=0;block=TRUE;
+                if(*entries<64)pages[*entries]=current>>PAGE_SHIFT;
+                (*entries)++;i+=512;continue;
+            }
+        }
+        ULONG count=min(remaining,512u-(ULONG)((current>>12)&511));
         PULONGLONG p=Entry(g->Vm+vm,current,FALSE);
         if(p)for(ULONG j=0;j<count;j++)p[j]=0;
+        for(ULONG j=0;j<count && *entries<64;j++)pages[*entries]=(current>>PAGE_SHIFT)+j;
+        (*entries)+=count;
         i+=count;
     }
+    return block;
 }
 static NTSTATUS MmuStartLocked(GPU *g) {
     PUCHAR m=g->Registers+0xA0000;
@@ -112,7 +210,7 @@ static NTSTATUS MmuStartLocked(GPU *g) {
         NTSTATUS status=Tables(vm);if(!NT_SUCCESS(status))return status;
         PUCHAR cb=m+g->CbBase+i*4096;
         GpuWrite(cb,0,0);
-        GpuWrite(cb,4,0x303);
+        GpuWrite(cb,4,0x32B);
         GpuWrite(m,0x1000+i*4,0x1F300);
         GpuWrite(m,0x1800+i*4,1);
         GpuWrite(cb,0x10,0x38000|((id2>>4)&15)|0x10);
@@ -148,11 +246,41 @@ NTSTATUS GpuMapRange(GPU *g,ULONG vm,ULONGLONG address,ULONGLONG size,GPU_BO *bo
     NTSTATUS status=MapRangeLocked(g,vm,address,size,bo,offset,zero,flush);
     KeReleaseMutex(&g->MappingLock,FALSE);return status;
 }
+NTSTATUS GpuMapRanges(GPU *g,ULONG vm,const GPU_MAP_RANGE *ranges,ULONG count,BOOLEAN flush) {
+    if(vm>1 || !ranges || !count || KeGetCurrentIrql()>APC_LEVEL)return STATUS_INVALID_PARAMETER;
+    KeWaitForSingleObject(&g->MappingLock,Executive,KernelMode,FALSE,NULL);
+    NTSTATUS status=STATUS_SUCCESS;
+    ULONGLONG totalPages=0;
+    for(ULONG i=0;i<count && NT_SUCCESS(status);i++) {
+        status=MapRangeLocked(g,vm,ranges[i].Address,ranges[i].Size,ranges[i].Buffer,ranges[i].Offset,ranges[i].Zero,FALSE);
+        if(NT_SUCCESS(status))totalPages+=ranges[i].Size>>PAGE_SHIFT;
+    }
+    if(NT_SUCCESS(status) && flush) {
+        if(totalPages>64)status=Flush(g,vm);
+        else if(totalPages) {
+            PUCHAR cb=ContextBank(g,vm);
+            KeMemoryBarrier();
+            for(ULONG i=0;i<count;i++) {
+                ULONGLONG first=ranges[i].Address>>PAGE_SHIFT,pages=ranges[i].Size>>PAGE_SHIFT;
+                for(ULONGLONG j=0;j<pages;j++)WRITE_REGISTER_ULONG64((PULONG64)(cb+0x600),first+j);
+            }
+            status=SyncTlb(cb);
+        }
+    }
+    KeReleaseMutex(&g->MappingLock,FALSE);return status;
+}
 NTSTATUS GpuFlushMappings(GPU *g,ULONG vm) {
     if(vm>1 || KeGetCurrentIrql()>APC_LEVEL)return STATUS_INVALID_PARAMETER;
     KeWaitForSingleObject(&g->MappingLock,Executive,KernelMode,FALSE,NULL);
     NTSTATUS status=!g->Online?STATUS_SUCCESS:
         g->Registers && g->Vm[vm].Tables.Mdl?Flush(g,vm):STATUS_DEVICE_NOT_READY;
+    KeReleaseMutex(&g->MappingLock,FALSE);return status;
+}
+NTSTATUS GpuFlushRange(GPU *g,ULONG vm,ULONGLONG address,ULONGLONG size) {
+    if(vm>1 || KeGetCurrentIrql()>APC_LEVEL)return STATUS_INVALID_PARAMETER;
+    KeWaitForSingleObject(&g->MappingLock,Executive,KernelMode,FALSE,NULL);
+    NTSTATUS status=!g->Online?STATUS_SUCCESS:
+        g->Registers && g->Vm[vm].Tables.Mdl?FlushRangeLocked(g,vm,address,size,TRUE):STATUS_DEVICE_NOT_READY;
     KeReleaseMutex(&g->MappingLock,FALSE);return status;
 }
 NTSTATUS GpuMap(GPU *g,ULONG vm,GPU_BO *bo,ULONGLONG address) {
@@ -169,16 +297,23 @@ VOID GpuUnmapBatch(GPU *g,ULONG vm,GPU_BO *const *buffers,ULONG count) {
     if(KeGetCurrentIrql()>APC_LEVEL)return;
     KeWaitForSingleObject(&g->MappingLock,Executive,KernelMode,FALSE,NULL);
     BOOLEAN available=vm<RTL_NUMBER_OF(g->Vm) && g->Vm[vm].Tables.Mdl && g->Vm[vm].Tables.Cpu && g->Registers;
-    BOOLEAN changed=FALSE;
-    for(ULONG i=0;i<count;i++)if(buffers[i] && buffers[i]->Address) {
-        if(available){ClearMappingLocked(g,vm,buffers[i]);changed=TRUE;}
+    ULONG entries=0;BOOLEAN walk=FALSE;ULONGLONG pages[64];
+    if(available)for(ULONG i=0;i<count;i++)if(buffers[i] && buffers[i]->Address) {
+        if(ClearMappingLocked(g,vm,buffers[i],pages,&entries))walk=TRUE;
     }
-    if(changed) {
-        NTSTATUS status=Flush(g,vm);
-        if(!NT_SUCCESS(status)){GpuSetFault(g,(ULONG)status);GpuStop(g);}
+    NTSTATUS status=STATUS_SUCCESS;
+    if(entries>64)status=Flush(g,vm);
+    else if(entries) {
+        PUCHAR cb=ContextBank(g,vm);
+        ULONG reg=walk?0x600:0x620;
+        KeMemoryBarrier();
+        for(ULONG i=0;i<entries;i++)WRITE_REGISTER_ULONG64((PULONG64)(cb+reg),pages[i]);
+        status=SyncTlb(cb);
     }
     for(ULONG i=0;i<count;i++)if(buffers[i])buffers[i]->Address=0;
+    if(!NT_SUCCESS(status))GpuSetFault(g,(ULONG)status);
     KeReleaseMutex(&g->MappingLock,FALSE);
+    if(!NT_SUCCESS(status))GpuStop(g);
 }
 NTSTATUS GpuMmuStart(GPU *g) {
     if(KeGetCurrentIrql()>APC_LEVEL)return STATUS_INVALID_DEVICE_STATE;

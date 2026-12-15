@@ -3,6 +3,7 @@
 #include <hidport.h>
 #include "haptics.h"
 #include "feedback.h"
+#include "../qcom-gpu/uapi.h"
 #include "../qcom-sensors/abi.h"
 #define SENSOR_HARDWARE
 #include "../qcom-sensors/hall.inc"
@@ -18,14 +19,14 @@ static EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL Control;
 static EVT_WDF_TIMER Poll;
 static EVT_WDF_INTERRUPT_ISR Isr;
 
-typedef struct { UCHAR Id,Value; } REPORT;
+enum { KEYS_REPORT_ID=1 };
 typedef struct {
     PUCHAR Observe[2],Channel[2],Irq[2];
     WDFQUEUE Reads,Power;
     WDFTIMER Timer;
     volatile LONG Online;
     UCHAR State,Deferred,Blocked,Head,Count;
-    REPORT Pending[16];
+    UCHAR Pending[16];
     PUCHAR HapticObserve[2],HapticChannel[2];
     BOOLEAN HapticInterrupt[2];
     WDFDEVICE HapticDevice;
@@ -42,7 +43,7 @@ typedef struct {
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(KEYS,Context);
 static const UCHAR Masks[]={0xc0,1};
 static const UCHAR Descriptor[]={
-    0x05,0x01,0x09,0x0d,0xa1,0x01,0x85,0x01,0x09,0x81,0x15,0x00,0x25,0x01,
+    0x05,0x01,0x09,0x0d,0xa1,0x01,0x85,KEYS_REPORT_ID,0x09,0x81,0x15,0x00,0x25,0x01,
     0x75,0x01,0x95,0x01,0x81,0x02,0x05,0x0c,0x09,0xe9,0x09,0xea,
     0x95,0x02,0x81,0x02,0x95,0x05,0x81,0x03,0xc0
 };
@@ -73,8 +74,11 @@ static NTSTATUS SetInterrupts(KEYS *k,BOOLEAN on) {
         UCHAR value=0xff;
         Write(k->Irq[i],0x100,0);
         NTSTATUS status=Transfer(k->Channel[i],0x16,&value,TRUE);
-        if(!on){if(!NT_SUCCESS(status))result=status;continue;}
-        if(!NT_SUCCESS(status))return status;
+        if(!NT_SUCCESS(status)) {
+            if(on)return status;
+            result=status;
+        }
+        if(!on)continue;
         for(UCHAR reg=0x11;reg<=0x13;reg++) {
             status=Transfer(k->Observe[i],reg,&value,FALSE);
             if(!NT_SUCCESS(status))return status;
@@ -99,27 +103,51 @@ static NTSTATUS Copy(WDFREQUEST request,const VOID *data,size_t size) {
 static VOID Flush(KEYS *k) {
     WDFREQUEST request;
     while(k->Count&&NT_SUCCESS(WdfIoQueueRetrieveNextRequest(k->Reads,&request))) {
-        NTSTATUS status=Copy(request,&k->Pending[k->Head],sizeof(REPORT));
+        UCHAR report[]={KEYS_REPORT_ID,k->Pending[k->Head]};
+        NTSTATUS status=Copy(request,report,sizeof(report));
         if(NT_SUCCESS(status)){k->Head=(k->Head+1)&15;k->Count--;}
         WdfRequestComplete(request,status);
     }
 }
-static VOID Put(KEYS *k,UCHAR id,UCHAR value) {
+static VOID Put(KEYS *k,UCHAR value) {
     if(k->Count==RTL_NUMBER_OF(k->Pending)){k->Head=(k->Head+1)&15;k->Count--;}
-    REPORT *r=&k->Pending[(k->Head+k->Count)&15];
-    r->Id=id;r->Value=value;k->Count++;
+    k->Pending[(k->Head+k->Count)&15]=value;
+    k->Count++;
+}
+static BOOLEAN AodButton(VOID) {
+    UNICODE_STRING name=RTL_CONSTANT_STRING(L"\\Device\\QcomGpu");
+    PFILE_OBJECT file;
+    PDEVICE_OBJECT device;
+    if(!NT_SUCCESS(IoGetDeviceObjectPointer(&name,FILE_READ_DATA,&file,&device)))return FALSE;
+
+    KEVENT event;
+    KeInitializeEvent(&event,NotificationEvent,FALSE);
+    IO_STATUS_BLOCK io;
+    PIRP request=IoBuildDeviceIoControlRequest(GPU_IOCTL_AOD_BUTTON,device,NULL,0,NULL,0,TRUE,&event,&io);
+    NTSTATUS status=STATUS_INSUFFICIENT_RESOURCES;
+    if(request) {
+        status=IoCallDriver(device,request);
+        if(status==STATUS_PENDING) {
+            KeWaitForSingleObject(&event,Executive,KernelMode,FALSE,NULL);
+            status=io.Status;
+        }
+    }
+    ObDereferenceObject(file);
+    return NT_SUCCESS(status);
 }
 static VOID Update(KEYS *k,UCHAR state,BOOLEAN repeat) {
     Flush(k);
     UCHAR previous=k->State;k->State=state;k->Blocked&=state;
     if(k->Deferred && (state&k->Deferred)!=k->Deferred) {
-        if(!k->Feedback.PowerSent){Put(k,1,k->Deferred);Put(k,1,0);}
+        if(!k->Feedback.PowerSent && (k->Deferred!=1 || !AodButton())) {
+            Put(k,k->Deferred);Put(k,0);
+        }
         k->Blocked|=state&k->Deferred;k->Deferred=0;
         if(!(state&~k->Blocked)){Flush(k);return;}
     }
     state&=~k->Blocked;
-    if(state&1){k->Deferred=state;if(previous==6)Put(k,1,0);}
-    else if(previous!=k->State || repeat){Put(k,1,state);if(state==2 || state==4)Put(k,1,0);}
+    if(state&1){k->Deferred=state;if(previous==6)Put(k,0);}
+    else if(previous!=k->State || repeat){Put(k,state);if(state==2 || state==4)Put(k,0);}
     Flush(k);
 }
 static ULONG VolumeLimits(KEYS *k) {
@@ -247,7 +275,7 @@ static NTSTATUS Stop(WDFDEVICE device,WDF_POWER_DEVICE_STATE next) {
     WdfObjectAcquireLock(device);
     if(k->HapticPhase)HapticOff(k);
     HallStop(&k->Hall);SetInterrupts(k,FALSE);
-    k->Head=0;k->Count=0;k->State=k->Deferred=k->Blocked=0;Put(k,1,0);Flush(k);
+    k->Head=0;k->Count=0;k->State=k->Deferred=k->Blocked=0;Put(k,0);Flush(k);
     RtlZeroMemory(&k->Feedback,sizeof(k->Feedback));k->HapticRepeat=0;
     WdfObjectReleaseLock(device);WdfIoTargetClose(k->Audio);return STATUS_SUCCESS;
 }

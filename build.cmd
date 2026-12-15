@@ -4,7 +4,7 @@ for %%I in ("%~dp0.") do set "ROOT=%%~fI"
 set "WOA_ROOT=%ROOT%"
 set "WOA_BUILD_ENTRY=%~f0"
 set "DRIVERS=qcom-smmu qcom-cpupwr qcom-ddrpwr qcom-audio ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
-set "APP_TARGETS=ir-remote charging-app modem-app"
+set "APP_TARGETS=ir-remote battery-app modem-app scr-off-app"
 set "VS=C:\Program Files\Microsoft Visual Studio\18\Insiders"
 set "MSB=%VS%\MSBuild\Current\Bin\MSBuild.exe"
 set "KIT_VERSION=10.0.26100.0"
@@ -19,8 +19,9 @@ if /i "%~1"=="install-fw" goto install_fw
 if not "%~2"=="" goto invalid
 if /i "%~1"=="all" goto build_all
 if /i "%~1"=="app" goto build_app
-if /i "%~1"=="charging-app" goto build_charging_app
+if /i "%~1"=="battery-app" goto build_battery_app
 if /i "%~1"=="modem-app" goto build_modem_app
+if /i "%~1"=="scr-off-app" goto build_scr_off_app
 if /i "%~1"=="ollama" goto build_ollama
 if /i "%~1"=="sdcpp" goto build_sdcpp
 
@@ -204,12 +205,16 @@ call :copy_files "%ROOT%\fw\cdsp" "%DST%\CDSP" "cdsp.* cdsp_dtb.*" || exit /b 1
 set "CATALOGS=%CATALOGS% qcom_npu_mcdm.cat"
 exit /b 0
 
-:build_charging_app
-call :publish_app "ti-batt" "charging"
+:build_battery_app
+call :publish_app "ti-batt" "battery"
 exit /b %errorlevel%
 
 :build_modem_app
 call :publish_app "qcom-modem" "modem"
+exit /b %errorlevel%
+
+:build_scr_off_app
+call :publish_app "qcom-gpu" "scr-off"
 exit /b %errorlevel%
 
 :publish_app
@@ -916,12 +921,31 @@ patch = local / 'mesa.patch'
 if subprocess.run(['git', '-C', str(source), 'apply', '--ignore-whitespace', '--reverse', '--check', str(patch)], capture_output=True).returncode:
     run('git', '-C', source, 'apply', '--ignore-whitespace', '--check', patch)
     run('git', '-C', source, 'apply', '--ignore-whitespace', patch)
+composition_patch = local / 'a830-composition.patch'
+pipeline_patch = local / 'a830-pipeline.patch'
+for extra_patch in (composition_patch, pipeline_patch):
+    apply = ['git', '-C', str(source), 'apply', '--ignore-whitespace']
+    if subprocess.run([*apply, '--reverse', '--check', str(extra_patch)], capture_output=True).returncode:
+        if extra_patch == composition_patch and subprocess.run([*apply, '--check', str(extra_patch)], capture_output=True).returncode:
+            files = ['src/freedreno/vulkan/tu_cmd_buffer.cc', 'src/freedreno/vulkan/tu_queue.cc']
+            if marker.exists():
+                archive = output / ('mesa-' + mesa_version + '.tar.xz')
+                download('https://archive.mesa3d.org/' + archive.name, archive, mesa_sha256)
+                with tarfile.open(archive) as archive_file:
+                    for name in files:
+                        (source / name).write_bytes(archive_file.extractfile('mesa-' + mesa_version + '/' + name).read())
+            else:
+                run('git', '-C', source, 'restore', '--source=HEAD', '--', *files)
+            run(*apply, *('--include=' + name for name in files), patch)
+        run(*apply, extra_patch)
 vulkan = source / 'src/freedreno/vulkan'
 for name in ['tu_knl_windows.cc', 'tu_wsi_windows.cc', 'tu_wsi_windows.h', 'a830_composition.h']:
     copy(local / name, vulkan / name)
 abi = (root / 'src/qcom-gpu/wddm/abi.h').read_text().replace('#include "../uapi.h"', '#include "qcom_gpu_uapi.h"')
-for name in ['a830_windows.h', 'a830_host.h', 'a830_completion.h']:
-    copy(local / name, vulkan / name)
+wddm_umd = root / 'src/qcom-gpu/umd'
+wddm_headers = [wddm_umd / name for name in ['a830_windows.h', 'a830_host.h', 'a830_completion.h', 'a830_buffers.h', 'a830_surface.h']]
+for header in wddm_headers:
+    copy(header, vulkan / header.name)
 copy(root / 'src/qcom-gpu/uapi.h', vulkan / 'qcom_gpu_uapi.h')
 write(vulkan / 'a830_wddm_abi.h', abi)
 copy(local / 'qcom_vulkan.h', source / 'src/gallium/drivers/zink/qcom_vulkan.h')
@@ -969,7 +993,8 @@ options = [
     '-Dgbm=disabled', '-Dgles1=disabled', '-Dgles2=disabled', '-Dopengl=true',
     '-Dshader-cache=disabled', '-Dexpat=disabled', '-Dzlib=enabled', '-Dzstd=disabled',
     '-Dbuild-tests=false', '-Dspirv-tools=disabled', '-Dtools=[]', '-Ddefault_library=static',
-    '-Dtu-build-id=' + hashlib.sha256(mesa_commit.encode() + patch.read_bytes()).hexdigest()]
+    '-Dtu-build-id=' + hashlib.sha256(mesa_commit.encode() + b''.join(p.read_bytes() for p in
+        (patch, composition_patch, pipeline_patch, local / 'tu_knl_windows.cc', *wddm_headers))).hexdigest()]
 def build_mesa(directory, cross_file, config, *targets):
     setup = ['--reconfigure'] if (directory / 'build.ninja').exists() else []
     cached = directory / 'meson-private/cmd_line.txt'
@@ -1065,7 +1090,7 @@ def build_umd(arch, compiler, link):
             run('bison', '-d', '-o', umd_build / (name + '.tab.c'), shader / (name + '.y'))
             run('flex', '-o', umd_build / (name + '.yy.c'), shader / (name + '.l'))
     includes = [umd_build, shader_source / 'include', shader_source / 'include/private', shader,
-                source / 'include', local, root / 'src/qcom-gpu/wddm', umd]
+                source / 'include', local, root / 'src/qcom-gpu/wddm', wddm_umd, umd]
     args = ['/nologo', '/O2', '/MT' if arch == 'x64' else '/MD', '/DNDEBUG', '/D_CRT_SECURE_NO_WARNINGS', '/D_USE_MATH_DEFINES',
             '/DLIBVKD3D_SHADER_SOURCE', '/DVKD3D_NO_TRACE_MESSAGES', '/DVKD3D_NO_DEBUG_MESSAGES', '/DVKD3D_NO_ERROR_MESSAGES', '/DUSE_GCC_ATOMIC_BUILTINS', '/w']
     args += ['/I' + str(path) for path in includes]
@@ -1091,7 +1116,7 @@ def build_umd(arch, compiler, link):
     with ThreadPoolExecutor(max_workers=6) as pool:
         objects = list(pool.map(compile_file, files))
         objects += list(pool.map(compile_file, [
-            umd / (name + '.cpp') for name in ['core', 'd3d11', 'driver', 'interop', 'pipeline', 'query', 'resource', 'shader', 'state', 'video']]))
+            umd / (name + '.cpp') for name in ['core', 'd3d11', 'driver', 'interop', 'native-draw', 'pipeline', 'query', 'resource', 'shader', 'state', 'video']]))
     definition = umd_build / 'a830_umd.def'
     write(definition, 'LIBRARY a830_umd\nEXPORTS\nOpenAdapter10\nOpenAdapter10_2\n')
     run('lld-link', '/DLL', '/MACHINE:' + machine, '/OUT:' + str(umd_build / ('a830_umd_' + arch + '.dll')),

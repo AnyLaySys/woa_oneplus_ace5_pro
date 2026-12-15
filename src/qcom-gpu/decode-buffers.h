@@ -1,6 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Iris VPU 3.5 decoder buffer sizing, adapted from the Linux Iris driver
- * and Qualcomm iris35 hfi_buffer_iris35.h (OnePlus sm8750, d50b305f7da9).
  * Copyright (c) 2020-2022 The Linux Foundation.
  * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc.
  */
@@ -78,7 +76,6 @@ return (n+a-1)/a;}
 #define IrisDecode_H265_NUM_TILE_ROW 128
 #define IrisDecode_H265_NUM_TILE_COL 32
 #define IrisDecode_H265_NUM_TILE (IrisDecode_H265_NUM_TILE_ROW * IrisDecode_H265_NUM_TILE_COL + 1)
-#define IrisDecode_SIZE_DOLBY_RPU_METADATA (41 * 1024)
 #define IrisDecode_VP9_NUM_FRAME_INFO_BUF 32
 #define IrisDecode_VP9_NUM_PROBABILITY_TABLE_BUF (IrisDecode_VP9_NUM_FRAME_INFO_BUF + 4)
 #define IrisDecode_VP9_PROB_TABLE_SIZE (3840)
@@ -96,11 +93,9 @@ return (n+a-1)/a;}
 #define IrisDecode_SIZE_AV1D_PROB_TABLE      22784
 #define IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_Y_TILE_HEIGHT (8)
 #define IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_UV_TILE_WIDTH (16)
-#define IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_UV_TILE_HEIGHT (8)
 #define IrisDecode_HFI_ALIGNMENT_4096      4096
 #define IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_Y_TILE_HEIGHT (4)
 #define IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_UV_TILE_WIDTH (24)
-#define IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_UV_TILE_HEIGHT (4)
 
 static inline GPU_U32 IrisDecode_size_h264d_hw_bin_buffer(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 num_vpp_pipes)
 {
@@ -766,25 +761,19 @@ static inline GPU_U32 IrisDecode_hfi_buffer_persist_h264d(void)
             IrisDecode_DMA_ALIGNMENT);
 }
 
-static inline GPU_U32 IrisDecode_hfi_buffer_persist_h265d(GPU_U32 rpu_enabled)
+static inline GPU_U32 IrisDecode_hfi_buffer_persist_h265d(void)
 {
     return IrisDecodeAlign((IrisDecode_SIZE_SLIST_BUF_H265 * IrisDecode_NUM_SLIST_BUF_H265 +
               IrisDecode_H265_NUM_FRM_INFO * IrisDecode_H265_DISPLAY_BUF_SIZE +
               IrisDecode_H265_NUM_TILE * sizeof(GPU_U32) +
-              IrisDecode_NUM_HW_PIC_BUF * (IrisDecode_SIZE_SEI_USERDATA + IrisDecode_SIZE_ARP) +
-              rpu_enabled * IrisDecode_NUM_HW_PIC_BUF * IrisDecode_SIZE_DOLBY_RPU_METADATA),
+              IrisDecode_NUM_HW_PIC_BUF * (IrisDecode_SIZE_SEI_USERDATA + IrisDecode_SIZE_ARP)),
              IrisDecode_DMA_ALIGNMENT);
-}
-
-static inline GPU_U32 IrisDecode_hfi_iris3_vp9d_comv_size(void)
-{
-    return (((8192 + 63) >> 6) * ((4320 + 63) >> 6) * 8 * 8 * 2 * 8);
 }
 
 static inline GPU_U32 IrisDecode_hfi_buffer_persist_vp9d(void)
 {
     return IrisDecodeAlign(IrisDecode_VP9_NUM_PROBABILITY_TABLE_BUF * IrisDecode_VP9_PROB_TABLE_SIZE, IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_hfi_iris3_vp9d_comv_size(), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecodeAlign(IrisDecodeCeil(8192, 64) * IrisDecodeCeil(4320, 64) * 8 * 8 * 2 * 8, IrisDecode_DMA_ALIGNMENT) +
         IrisDecodeAlign(IrisDecode_MAX_SUPERFRAME_HEADER_LEN, IrisDecode_DMA_ALIGNMENT) +
         IrisDecodeAlign(IrisDecode_VP9_UDC_HEADER_BUF_SIZE, IrisDecode_DMA_ALIGNMENT) +
         IrisDecodeAlign(IrisDecode_VP9_NUM_FRAME_INFO_BUF * IrisDecode_CCE_TILE_OFFSET_SIZE, IrisDecode_DMA_ALIGNMENT) +
@@ -792,120 +781,35 @@ static inline GPU_U32 IrisDecode_hfi_buffer_persist_vp9d(void)
         IrisDecode_HDR10_HIST_EXTRADATA_SIZE;
 }
 
-static inline GPU_U32 IrisDecode_hfi_buffer_persist_av1d(GPU_U32 max_width, GPU_U32 max_height, GPU_U32 total_ref_count)
+static inline GPU_U32 IrisDecode_hfi_buffer_persist_av1d(void)
 {
-    GPU_U32 comv_size, size;
-
-    comv_size =  IrisDecode_hfi_buffer_comv_av1d(max_width, max_height, total_ref_count);
-    size = IrisDecodeAlign((IrisDecode_SIZE_AV1D_SEQUENCE_HEADER * 2 + IrisDecode_SIZE_AV1D_METADATA +
-    IrisDecode_AV1D_NUM_HW_PIC_BUF * (IrisDecode_SIZE_AV1D_TILE_OFFSET + IrisDecode_SIZE_AV1D_QM + IrisDecode_SIZE_ARP) +
-    IrisDecode_AV1D_NUM_FRAME_HEADERS * (IrisDecode_SIZE_AV1D_FRAME_HEADER +
-    2 * IrisDecode_SIZE_AV1D_PROB_TABLE) + comv_size + IrisDecode_HDR10_HIST_EXTRADATA_SIZE +
-    IrisDecode_SIZE_AV1D_METADATA * IrisDecode_AV1D_NUM_HW_PIC_BUF), IrisDecode_DMA_ALIGNMENT);
-
-    return IrisDecodeAlign(size, IrisDecode_DMA_ALIGNMENT);
+    return IrisDecodeAlign(IrisDecode_SIZE_AV1D_SEQUENCE_HEADER * 2 + IrisDecode_SIZE_AV1D_METADATA +
+        IrisDecode_AV1D_NUM_HW_PIC_BUF * (IrisDecode_SIZE_AV1D_TILE_OFFSET + IrisDecode_SIZE_AV1D_QM +
+            IrisDecode_SIZE_ARP + IrisDecode_SIZE_AV1D_METADATA) +
+        IrisDecode_AV1D_NUM_FRAME_HEADERS * (IrisDecode_SIZE_AV1D_FRAME_HEADER + 2 * IrisDecode_SIZE_AV1D_PROB_TABLE) +
+        IrisDecode_HDR10_HIST_EXTRADATA_SIZE, IrisDecode_DMA_ALIGNMENT);
 }
 
-static inline GPU_U32 IrisDecode_size_av1d_ibc_nv12_ubwc(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_ubwc_metadata(GPU_U32 width, GPU_U32 height, GPU_U32 tile_width, GPU_U32 tile_height)
 {
-    GPU_U32 size;
-    GPU_U32 y_width_a = 128, y_height_a = 32;
-    GPU_U32 uv_width_a = 128, uv_height_a = 32;
-    GPU_U32 ybufsize, uvbufsize, y_width, y_height, uv_width, uv_height;
-    GPU_U32 y_meta_width_a = 64, y_meta_height_a = 16;
-    GPU_U32 uv_meta_width_a = 64, uv_meta_height_a = 16;
-    GPU_U32 meta_height, meta_stride, meta_size;
-    GPU_U32 tile_width_y = IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_Y_TILE_WIDTH;
-    GPU_U32 tile_height_y = IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_Y_TILE_HEIGHT;
-    GPU_U32 tile_width_uv = IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_UV_TILE_WIDTH;
-    GPU_U32 tile_height_uv = IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_UV_TILE_HEIGHT;
-
-    y_width = IrisDecodeAlign(frame_width, y_width_a);
-    y_height = IrisDecodeAlign(frame_height, y_height_a);
-    uv_width = IrisDecodeAlign(frame_width, uv_width_a);
-    uv_height = IrisDecodeAlign(((frame_height + 1) >> 1), uv_height_a);
-    ybufsize = IrisDecodeAlign((y_width * y_height), IrisDecode_HFI_ALIGNMENT_4096);
-    uvbufsize = IrisDecodeAlign(uv_width * uv_height, IrisDecode_HFI_ALIGNMENT_4096);
-    size = ybufsize + uvbufsize;
-    meta_stride = IrisDecodeAlign(((frame_width + (tile_width_y - 1)) / tile_width_y),
-                y_meta_width_a);
-    meta_height = IrisDecodeAlign(((frame_height + (tile_height_y - 1)) / tile_height_y),
-                y_meta_height_a);
-    meta_size = IrisDecodeAlign(meta_stride * meta_height, IrisDecode_HFI_ALIGNMENT_4096);
-    size += meta_size;
-    meta_stride = IrisDecodeAlign(((((frame_width + 1) >> 1) + (tile_width_uv - 1)) /
-                tile_width_uv),    uv_meta_width_a);
-    meta_height = IrisDecodeAlign(((((frame_height + 1) >> 1) + (tile_height_uv - 1)) /
-                tile_height_uv), uv_meta_height_a);
-    meta_size = IrisDecodeAlign(meta_stride * meta_height, IrisDecode_HFI_ALIGNMENT_4096);
-    size += meta_size;
-
-    return size;
+    GPU_U32 stride = IrisDecodeAlign(IrisDecodeCeil(width, tile_width), 64);
+    GPU_U32 lines = IrisDecodeAlign(IrisDecodeCeil(height, tile_height), 16);
+    return IrisDecodeAlign(stride * lines, IrisDecode_HFI_ALIGNMENT_4096);
 }
 
-static inline GPU_U32 IrisDecode_hfi_yuv420_tp10_calc_y_stride(GPU_U32 frame_width, GPU_U32 stride_multiple)
+static inline GPU_U32 IrisDecode_size_av1d_ibc_ubwc(GPU_U32 width, GPU_U32 height, int tp10)
 {
-    GPU_U32 stride;
-
-    stride = IrisDecodeAlign(frame_width, 192);
-    stride = IrisDecodeAlign(stride * 4 / 3, stride_multiple);
-
-    return stride;
-}
-
-static inline GPU_U32 IrisDecode_hfi_yuv420_tp10_calc_y_bufheight(GPU_U32 frame_height, GPU_U32 min_buf_height_multiple)
-{
-    return IrisDecodeAlign(frame_height, min_buf_height_multiple);
-}
-
-static inline GPU_U32 IrisDecode_hfi_yuv420_tp10_calc_uv_stride(GPU_U32 frame_width, GPU_U32 stride_multiple)
-{
-    GPU_U32 stride;
-
-    stride = IrisDecodeAlign(frame_width, 192);
-    stride = IrisDecodeAlign(stride * 4 / 3, stride_multiple);
-
-    return stride;
-}
-
-static inline GPU_U32 IrisDecode_hfi_yuv420_tp10_calc_uv_bufheight(GPU_U32 frame_height, GPU_U32 min_buf_height_multiple)
-{
-    return IrisDecodeAlign(((frame_height + 1) >> 1),    min_buf_height_multiple);
-}
-
-static inline GPU_U32 IrisDecode_size_av1d_ibc_tp10_ubwc(GPU_U32 frame_width, GPU_U32 frame_height)
-{
-    GPU_U32 size;
-    GPU_U32 y_width_a = 256, y_height_a = 16,
-        uv_width_a = 256, uv_height_a = 16;
-    GPU_U32 ybufsize, uvbufsize, y_width, y_height, uv_width, uv_height;
-    GPU_U32 y_meta_width_a = 64, y_meta_height_a = 16,
-        uv_meta_width_a = 64, uv_meta_height_a = 16;
-    GPU_U32 meta_height, meta_stride, meta_size;
-    GPU_U32 tile_width_y = IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_Y_TILE_WIDTH;
-    GPU_U32 tile_height_y = IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_Y_TILE_HEIGHT;
-    GPU_U32 tile_width_uv = IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_UV_TILE_WIDTH;
-    GPU_U32 tile_height_uv = IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_UV_TILE_HEIGHT;
-
-    y_width = IrisDecode_hfi_yuv420_tp10_calc_y_stride(frame_width, y_width_a);
-    y_height = IrisDecode_hfi_yuv420_tp10_calc_y_bufheight(frame_height, y_height_a);
-    uv_width = IrisDecode_hfi_yuv420_tp10_calc_uv_stride(frame_width, uv_width_a);
-    uv_height = IrisDecode_hfi_yuv420_tp10_calc_uv_bufheight(frame_height, uv_height_a);
-    ybufsize = IrisDecodeAlign(y_width * y_height, IrisDecode_HFI_ALIGNMENT_4096);
-    uvbufsize = IrisDecodeAlign(uv_width * uv_height, IrisDecode_HFI_ALIGNMENT_4096);
-    size = ybufsize + uvbufsize;
-    meta_stride = IrisDecodeAlign(((frame_width + (tile_width_y - 1)) / tile_width_y),
-                y_meta_width_a);
-    meta_height = IrisDecodeAlign(((frame_height + (tile_height_y - 1)) / tile_height_y),
-                y_meta_height_a);
-    meta_size = IrisDecodeAlign(meta_stride * meta_height, IrisDecode_HFI_ALIGNMENT_4096);
-    size += meta_size;
-    meta_stride = IrisDecodeAlign(((((frame_width + 1) >> 1) + (tile_width_uv - 1)) /
-                tile_width_uv), uv_meta_width_a);
-    meta_height = IrisDecodeAlign(((((frame_height + 1) >> 1) + (tile_height_uv - 1)) /
-                tile_height_uv), uv_meta_height_a);
-    meta_size = IrisDecodeAlign(meta_stride * meta_height, IrisDecode_HFI_ALIGNMENT_4096);
-    size += meta_size;
-
-    return size;
+    GPU_U32 stride = tp10 ? IrisDecodeAlign(IrisDecodeAlign(width, 192) * 4 / 3, 256) : IrisDecodeAlign(width, 128);
+    GPU_U32 height_alignment = tp10 ? 16 : 32;
+    GPU_U32 uv_width = (width + 1) >> 1, uv_height = (height + 1) >> 1;
+    GPU_U32 y_bytes = IrisDecodeAlign(stride * IrisDecodeAlign(height, height_alignment), IrisDecode_HFI_ALIGNMENT_4096);
+    GPU_U32 uv_bytes = IrisDecodeAlign(stride * IrisDecodeAlign(uv_height, height_alignment), IrisDecode_HFI_ALIGNMENT_4096);
+    GPU_U32 tile_height = tp10 ? IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_Y_TILE_HEIGHT :
+        IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_Y_TILE_HEIGHT;
+    GPU_U32 y_tile_width = tp10 ? IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_Y_TILE_WIDTH :
+        IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_Y_TILE_WIDTH;
+    GPU_U32 uv_tile_width = tp10 ? IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_UV_TILE_WIDTH :
+        IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_UV_TILE_WIDTH;
+    return y_bytes + uv_bytes + IrisDecode_ubwc_metadata(width, height, y_tile_width, tile_height) +
+        IrisDecode_ubwc_metadata(uv_width, uv_height, uv_tile_width, tile_height);
 }

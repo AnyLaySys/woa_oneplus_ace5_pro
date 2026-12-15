@@ -61,8 +61,7 @@ BatGaugeSample (
 Store:
     KeAcquireSpinLock (&Dev->Lock, &OldIrql);
     ULONGLONG Now = KeQueryInterruptTime () / 10000;
-    S.Online = Dev->Source.Valid && Dev->Source.Online && Dev->Source.TimeMs <= Now &&
-               Now - Dev->Source.TimeMs <= QCB_SOURCE_MAX_AGE_MS;
+    S.Online = BatSourceOnline(&Dev->Source,Now);
     Changed = (S.Online != Dev->Now.Online) || (S.Valid != Dev->Now.Valid) || (S.Soc != Dev->Now.Soc) ||
               (S.VoltageMv != Dev->Now.VoltageMv) || (S.RemainingMah != Dev->Now.RemainingMah) ||
               (S.FullMah != Dev->Now.FullMah) ||
@@ -83,11 +82,10 @@ BatPollThread (
 
     Timeout.QuadPart = -10000LL * BAT_POLL_MS;
     while (KeWaitForSingleObject (&Dev->StopEvent, Executive, KernelMode, FALSE, &Timeout) == STATUS_TIMEOUT) {
-        if (BatGaugeSample (Dev)) {
-            if (Dev->ClassData != NULL) {
-                (VOID)BatteryClassStatusNotify (Dev->ClassData);
-            }
+        if (BatGaugeSample (Dev) && Dev->ClassData != NULL) {
+            (VOID)BatteryClassStatusNotify (Dev->ClassData);
         }
+        BatPublishDisplay(Dev);
         if(!Dev->I2cReady)break;
     }
     PsTerminateSystemThread (STATUS_SUCCESS);
@@ -199,18 +197,11 @@ BatQueryInformation (
         return STATUS_SUCCESS;
 
     case BatteryTemperature:
-        if (BufferLength < sizeof (ULONG)) {
-            return STATUS_BUFFER_TOO_SMALL;
-        }
-        *(PULONG)Buffer = S.TempDeciK;
-        *ReturnedLength = sizeof (ULONG);
-        return STATUS_SUCCESS;
-
     case BatteryEstimatedTime:
         if (BufferLength < sizeof (ULONG)) {
             return STATUS_BUFFER_TOO_SMALL;
         }
-        *(PULONG)Buffer = BATTERY_UNKNOWN_TIME;
+        *(PULONG)Buffer = Level == BatteryTemperature ? S.TempDeciK : BATTERY_UNKNOWN_TIME;
         *ReturnedLength = sizeof (ULONG);
         return STATUS_SUCCESS;
 

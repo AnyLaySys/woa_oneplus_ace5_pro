@@ -69,10 +69,14 @@ static __inline BOOLEAN QchFastAdapter(const QCH_LINK *C)
 {
     return C->AdapterType==2 || (C->AdapterType>=0x80 && C->AdapterType<=0x82);
 }
+static __inline BOOLEAN QchBypassActive(const QCH_LINK *C)
+{
+    return (C->BypassState==QchBypassSupply && C->Running && C->LoadAt) ||
+           (C->BypassState==QchBypassReady && !C->Running && !C->CpActive && !C->LoadMos && !C->UfcsStarted && !C->PeerRunning);
+}
 static __inline ULONG QchActiveProtocol(const QCH_LINK *C)
 {
-    if(C->Selection==AlsChargeBypass && ((C->BypassState==QchBypassSupply && C->Running && C->LoadAt) ||
-       (C->BypassState==QchBypassReady && !C->Running && !C->CpActive && !C->LoadMos && !C->UfcsStarted && !C->PeerRunning)))return AlsChargeBypass;
+    if(C->Selection==AlsChargeBypass && QchBypassActive(C))return AlsChargeBypass;
     return C->Running && (C->Normal==1?C->Phase==120:C->LoadAt!=0)?QchProtocol(C):0;
 }
 static __inline ULONG QchTarget(const QCH_LINK *C)

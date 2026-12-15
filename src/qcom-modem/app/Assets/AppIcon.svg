@@ -1,67 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <desc>Segoe Fluent Icons: Phone (E717), Message (E8BD).</desc>
   <defs>
-    <linearGradient id="tileBg" x1="24" y1="52" x2="204" y2="236" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#48C6FF"/>
-      <stop offset=".48" stop-color="#1484E8"/>
-      <stop offset="1" stop-color="#084CAE"/>
+    <linearGradient id="tile" x2=".85" y2="1">
+      <stop stop-color="#48C6FF" />
+      <stop offset=".48" stop-color="#1484E8" />
+      <stop offset="1" stop-color="#084CAE" />
     </linearGradient>
-    <radialGradient id="tileGlow" cx="56" cy="76" r="148" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".24"/>
-      <stop offset=".55" stop-color="#FFFFFF" stop-opacity=".03"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="tileRim" x1="36" y1="52" x2="192" y2="236" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".5"/>
-      <stop offset=".45" stop-color="#FFFFFF" stop-opacity=".12"/>
-      <stop offset="1" stop-color="#042962" stop-opacity=".22"/>
+    <linearGradient id="rim" x2=".8" y2="1">
+      <stop stop-color="#FFF" stop-opacity=".44" />
+      <stop offset=".54" stop-color="#FFF" stop-opacity=".08" />
+      <stop offset="1" stop-color="#042962" stop-opacity=".24" />
     </linearGradient>
-    <linearGradient id="handsetFill" x1="-46" y1="-26" x2="44" y2="30" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset=".68" stop-color="#F1F8FF"/>
-      <stop offset="1" stop-color="#D2EBFF"/>
+    <linearGradient id="badge" x2=".8" y2="1">
+      <stop stop-color="#65E8E6" />
+      <stop offset=".54" stop-color="#22C4D3" />
+      <stop offset="1" stop-color="#0A96BB" />
     </linearGradient>
-    <linearGradient id="bubbleBg" x1="126" y1="20" x2="234" y2="118" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#6AF0EC"/>
-      <stop offset=".48" stop-color="#1EC6D4"/>
-      <stop offset="1" stop-color="#078CB6"/>
-    </linearGradient>
-    <radialGradient id="bubbleGlow" cx="148" cy="34" r="92" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".18"/>
-      <stop offset=".6" stop-color="#FFFFFF" stop-opacity=".02"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="bubbleRim" x1="130" y1="20" x2="228" y2="116" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".62"/>
-      <stop offset=".5" stop-color="#FFFFFF" stop-opacity=".15"/>
-      <stop offset="1" stop-color="#045972" stop-opacity=".2"/>
-    </linearGradient>
-    <filter id="tileShadow" x="-12%" y="-10%" width="124%" height="128%">
-      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#062B66" flood-opacity=".24"/>
-    </filter>
-    <filter id="handsetShadow" x="-24%" y="-24%" width="148%" height="156%">
-      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#053278" flood-opacity=".3"/>
-    </filter>
-    <filter id="bubbleShadow" x="-18%" y="-14%" width="136%" height="142%">
-      <feDropShadow dx="-2" dy="6" stdDeviation="6" flood-color="#05306B" flood-opacity=".28"/>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="145%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3.5" flood-color="#062B66" flood-opacity=".22" />
     </filter>
   </defs>
-
-  <g filter="url(#tileShadow)">
-    <rect x="20" y="52" width="184" height="184" rx="46" fill="url(#tileBg)"/>
-    <rect x="20" y="52" width="184" height="184" rx="46" fill="url(#tileGlow)"/>
-    <rect x="21" y="53" width="182" height="182" rx="45" fill="none" stroke="url(#tileRim)" stroke-width="2"/>
+  <g filter="url(#shadow)">
+    <rect x="20" y="40" width="196" height="196" rx="40" fill="url(#tile)" />
+    <rect x="21" y="41" width="194" height="194" rx="39" fill="none" stroke="url(#rim)" stroke-width="2" />
   </g>
-
-  <g transform="translate(101 153) rotate(45)" filter="url(#handsetShadow)">
-    <path d="M-56 -8 C-56 -19 -48 -26 -36 -26 L-29 -26 C-22 -26 -18 -21 -17 -13 C-16 -5 -12 -1 0 -1 C12 -1 16 -5 17 -13 C18 -21 22 -26 29 -26 L36 -26 C48 -26 56 -19 56 -8 C56 12 36 27 0 27 C-36 27 -56 12 -56 -8 Z" fill="url(#handsetFill)"/>
+  <g filter="url(#shadow)">
+    <path d="M256 1517Q256 1603 273.0 1680.0Q290 1757 328.0 1820.5Q366 1884 426.5 1932.5Q487 1981 573 2009Q612 2022 653.0 2035.0Q694 2048 736 2048Q773 2048 808.0 2037.0Q843 2026 873.0 2006.5Q903 1987 927.0 1959.0Q951 1931 966 1897Q972 1885 977 1873L1028 1757Q1039 1733 1049 1709Q1077 1647 1077 1578Q1077 1527 1064.0 1486.0Q1051 1445 1028.5 1409.5Q1006 1374 975.5 1342.5Q945 1311 910 1279Q894 1264 876.5 1249.5Q859 1235 845 1219Q839 1212 837.5 1203.5Q836 1195 836 1187Q836 1166 849.5 1126.0Q863 1086 885.0 1038.0Q907 990 935.0 939.5Q963 889 992.5 848.0Q1022 807 1050.5 781.0Q1079 755 1101 755Q1102 755 1103 755L1106 756Q1107 756 1108 756L1366 836Q1393 845 1421 845Q1467 845 1507.5 824.0Q1548 803 1574 765L1744 524Q1792 456 1792 374Q1792 329 1780.5 295.0Q1769 261 1748.5 232.0Q1728 203 1701.5 177.0Q1675 151 1645 123Q1582 64 1505.5 32.0Q1429 0 1342 0Q1257 0 1178 32Q1067 77 971.0 151.5Q875 226 792.0 317.5Q709 409 639.0 511.5Q569 614 512 715Q461 805 414.5 902.0Q368 999 333.0 1101.0Q298 1203 277.0 1307.5Q256 1412 256 1517ZM1664 374Q1664 417 1640 450L1469 691Q1451 717 1421 717Q1413 717 1404 714L1146 634Q1124 627 1098 627Q1063 627 1030.5 643.0Q998 659 971 681Q945 701 916.0 737.5Q887 774 857.5 819.5Q828 865 801.0 916.0Q774 967 753.0 1017.0Q732 1067 719.5 1111.5Q707 1156 707 1189Q707 1233 725.0 1265.5Q743 1298 770.0 1326.0Q797 1354 828.0 1379.0Q859 1404 886.0 1432.5Q913 1461 931.0 1496.0Q949 1531 949 1577Q949 1618 932 1657L849 1845Q835 1878 803.5 1899.0Q772 1920 736 1920Q704 1920 672.0 1908.5Q640 1897 611 1887Q546 1865 502.5 1829.0Q459 1793 433.0 1745.0Q407 1697 395.5 1640.0Q384 1583 384 1519Q384 1423 404.0 1326.0Q424 1229 457.0 1134.5Q490 1040 533.5 950.0Q577 860 624 778Q675 687 738.5 593.0Q802 499 877.0 414.0Q952 329 1039.5 260.0Q1127 191 1226 151Q1283 128 1342 128Q1388 128 1426.5 140.0Q1465 152 1499.0 173.0Q1533 194 1564.0 221.5Q1595 249 1625 281Q1644 301 1654.0 323.5Q1664 346 1664 374Z" transform="matrix(0.0507812500 0 0 -0.0507812500 66.0000000000 190.0000000000)" fill="#F4FBFF" />
   </g>
-
-  <g filter="url(#bubbleShadow)">
-    <path d="M150 20 H208 A28 28 0 0 1 236 48 V80 A28 28 0 0 1 208 108 H158 L134 123 C128.5 126.4 122 122.4 122 116 V48 A28 28 0 0 1 150 20 Z" fill="url(#bubbleBg)"/>
-    <path d="M150 20 H208 A28 28 0 0 1 236 48 V80 A28 28 0 0 1 208 108 H158 L134 123 C128.5 126.4 122 122.4 122 116 V48 A28 28 0 0 1 150 20 Z" fill="url(#bubbleGlow)"/>
-    <path d="M150 21 H208 A27 27 0 0 1 235 48 V80 A27 27 0 0 1 208 107 H157.7 L133.5 122.1 C128.7 125.1 123 121.6 123 116 V48 A27 27 0 0 1 150 21 Z" fill="none" stroke="url(#bubbleRim)" stroke-width="2"/>
+  <g filter="url(#shadow)">
+    <rect x="152" y="20" width="84" height="84" rx="22" fill="url(#badge)" />
+    <rect x="153" y="21" width="82" height="82" rx="21" fill="none" stroke="url(#rim)" stroke-width="2" />
+    <path d="M0 64Q0 90 8.5 118.0Q17 146 23 171Q40 242 59 312L83 406Q102 476 119 547Q60 657 30.0 777.0Q0 897 0 1022Q0 1163 36.5 1294.5Q73 1426 139.5 1540.0Q206 1654 299.5 1747.5Q393 1841 507.0 1908.0Q621 1975 752.0 2011.5Q883 2048 1024 2048Q1165 2048 1295.5 2011.5Q1426 1975 1540.0 1908.0Q1654 1841 1747.5 1748.0Q1841 1655 1908.0 1541.0Q1975 1427 2011.5 1296.5Q2048 1166 2048 1025Q2048 885 2011.5 754.5Q1975 624 1909.0 510.0Q1843 396 1750.0 302.0Q1657 208 1543.5 141.0Q1430 74 1300.0 37.0Q1170 0 1029 0Q905 0 785.0 28.5Q665 57 555 114L79 2Q69 0 64 0Q37 0 18.5 18.5Q0 37 0 64ZM1020 128Q1144 128 1259.0 160.0Q1374 192 1474.0 250.0Q1574 308 1656.5 389.5Q1739 471 1797.5 571.0Q1856 671 1888.0 786.0Q1920 901 1920 1025Q1920 1149 1888.0 1263.5Q1856 1378 1797.5 1477.0Q1739 1576 1657.0 1658.0Q1575 1740 1475.0 1798.0Q1375 1856 1260.5 1888.0Q1146 1920 1023 1920Q900 1920 785.5 1888.0Q671 1856 571.5 1798.0Q472 1740 390.5 1658.5Q309 1577 250.5 1478.0Q192 1379 160.0 1264.5Q128 1150 128 1027Q128 962 136.0 907.0Q144 852 159.0 799.5Q174 747 195.0 695.0Q216 643 243 586Q251 570 251 555Q251 544 245.0 514.0Q239 484 229.0 445.0Q219 406 207.5 361.0Q196 316 185.0 275.0Q174 234 165.0 200.5Q156 167 152 151Q220 167 286.5 183.0Q353 199 421 216Q455 224 492.0 235.0Q529 246 564 246Q572 246 579.0 243.5Q586 241 594 238Q648 213 698.5 192.5Q749 172 800.0 158.0Q851 144 905.0 136.0Q959 128 1020 128ZM704 1152Q678 1152 659.0 1171.0Q640 1190 640 1216Q640 1242 659.0 1261.0Q678 1280 704 1280H1344Q1370 1280 1389.0 1261.0Q1408 1242 1408 1216Q1408 1190 1389.0 1171.0Q1370 1152 1344 1152ZM704 768Q678 768 659.0 787.0Q640 806 640 832Q640 858 659.0 877.0Q678 896 704 896H1088Q1114 896 1133.0 877.0Q1152 858 1152 832Q1152 806 1133.0 787.0Q1114 768 1088 768Z" transform="matrix(0.0244140625 0 0 -0.0244140625 169.0000000000 87.0000000000)" fill="#FFF" />
   </g>
-
-  <rect x="148" y="48" width="62" height="10" rx="5" fill="#FFFFFF" opacity=".96"/>
-  <rect x="148" y="69" width="40" height="10" rx="5" fill="#FFFFFF" opacity=".82"/>
 </svg>

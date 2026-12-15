@@ -27,6 +27,8 @@ static const UCHAR ReportDescriptor[]={
     0x05,0x01,0x09,0x06,0xa1,0x01,0x85,S3910_KEYBOARD_ID,
     0x05,0x07,0x19,0xe0,0x29,0xe7,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x08,0x81,0x02,
     0x19,0x00,0x29,0x65,0x25,0x65,0x75,0x08,0x95,0x01,0x81,0x00,0xc0,
+    0x05,0x01,0x09,0x80,0xa1,0x01,0x85,S3910_WAKE_ID,0x09,0x83,
+    0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x01,0x81,0x02,0x75,0x07,0x81,0x03,0xc0,
 };
 #undef S3910_POINT
 static const ULONG MappedSizes[]={0x4000,0x4000,0x4000,0x60000,0x10000,0x20000,0x2000,0x2000};
@@ -70,6 +72,13 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER driver,PWDFDEVICE_INIT init) {
     if(NT_SUCCESS(status))status=WdfIoTargetCreate(device,WDF_NO_OBJECT_ATTRIBUTES,&d->Control);
     return NT_SUCCESS(status)?CreateTouchGuard(device):status;
 }
+static NTSTATUS DisplayChanged(LPCGUID setting,PVOID value,ULONG bytes,PVOID context) {
+    UNREFERENCED_PARAMETER(setting);
+    if(bytes!=sizeof(ULONG))return STATUS_INVALID_PARAMETER;
+    PDEVICE_CONTEXT d=context;
+    InterlockedExchange(&d->DisplayOff,*(ULONG UNALIGNED *)value==0);
+    return STATUS_SUCCESS;
+}
 NTSTATUS OnPrepareHardware(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST resources) {
     static const ULONG bases[]={0x00A90000,0x00A14000,0x0F130000,0x00100000,0x16520000,0x81C60000,0x0F1A1000,0x0B220000};
     PDEVICE_CONTEXT d=GetDeviceContext(device);d->MappedCount=0;
@@ -98,7 +107,10 @@ NTSTATUS OnPrepareHardware(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST resour
         d->MappedCount++;
     }
     WDFINTERRUPT interrupt;
-    return WdfInterruptCreate(device,&irq,WDF_NO_OBJECT_ATTRIBUTES,&interrupt);
+    NTSTATUS status=WdfInterruptCreate(device,&irq,WDF_NO_OBJECT_ATTRIBUTES,&interrupt);
+    static const GUID display={0x6fe69556,0x704a,0x47a0,{0x8f,0x24,0xc2,0x8d,0x93,0x6f,0xda,0x47}};
+    return NT_SUCCESS(status)?PoRegisterPowerSettingCallback(WdfDeviceWdmGetDeviceObject(device),
+        &display,DisplayChanged,d,&d->DisplayCallback):status;
 }
 static VOID SetInterrupt(PDEVICE_CONTEXT d,BOOLEAN enabled) {
     if(d->MappedCount<8)return;
@@ -146,6 +158,7 @@ static NTSTATUS Stop(PDEVICE_CONTEXT d) {
 NTSTATUS OnReleaseHardware(WDFDEVICE device,WDFCMRESLIST resources) {
     UNREFERENCED_PARAMETER(resources);
     PDEVICE_CONTEXT d=GetDeviceContext(device);
+    if(d->DisplayCallback){PoUnregisterPowerSettingCallback(d->DisplayCallback);d->DisplayCallback=NULL;}
     NTSTATUS status=Stop(d);if(!NT_SUCCESS(status))return status;
     for(ULONG i=0;i<d->MappedCount;i++) {
         MmUnmapIoSpace(d->MappedBase[i],MappedSizes[i]);d->MappedBase[i]=NULL;
@@ -211,13 +224,19 @@ static VOID FlushTouch(PDEVICE_CONTEXT d,UCHAR action) {
 static VOID FlushKeys(PDEVICE_CONTEXT d) {
     if(!d->Keys || (d->Keys==1 && KeQueryInterruptTime()<d->KeyDue))return;
     static const UCHAR keys[][2]={{3,0},{8,0x07},{8,0x2b},{9,0x50},{9,0x4f}};
-    UCHAR report[3]={d->Action==1?S3910_BUTTON_ID:S3910_KEYBOARD_ID,0,0};
-    if(d->Keys==2)RtlCopyMemory(report+1,keys[d->Action-1],sizeof(keys[0]));
-    if(SendReport(d,report,d->Action==1?2:3)){d->Keys--;d->KeyDue=KeQueryInterruptTime()+600000;}
+    UCHAR report[3]={S3910_KEYBOARD_ID,0,0};
+    if(d->Action==TAP_WAKE) {
+        report[0]=S3910_WAKE_ID;report[1]=d->Keys==2;
+    } else {
+        if(d->Action==1)report[0]=S3910_BUTTON_ID;
+        if(d->Keys==2)RtlCopyMemory(report+1,keys[d->Action-1],sizeof(keys[0]));
+    }
+    if(SendReport(d,report,report[0]==S3910_KEYBOARD_ID?3:2)){d->Keys--;d->KeyDue=KeQueryInterruptTime()+600000;}
 }
 static VOID ResetInput(PDEVICE_CONTEXT d) {
     if(d->Tap.Active || d->TouchPending!=TOUCH_READY){d->TouchPending=TOUCH_IDLE;ReleaseTouch(d,d->Tap.Active);}
     RtlZeroMemory(&d->Tap,sizeof(d->Tap));
+    RtlZeroMemory(&d->WakeTap,sizeof(d->WakeTap));d->WakePending=FALSE;
     if(d->Keys==2)d->Keys=0;
     d->KeyDue=0;FlushKeys(d);FlushTouch(d,0);
 }
@@ -282,27 +301,38 @@ static VOID InitializeTimer(WDFTIMER timer) {
 }
 static NTSTATUS SendControl(PDEVICE_CONTEXT d,PCWSTR path,ULONG code,ULONG *value,BOOLEAN output) {
     UNICODE_STRING name;RtlInitUnicodeString(&name,path);WDF_IO_TARGET_OPEN_PARAMS p;
-    WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&p,&name,output?GENERIC_READ:GENERIC_WRITE);p.ShareAccess=FILE_SHARE_READ|FILE_SHARE_WRITE;
+    WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&p,&name,output || !value?GENERIC_READ:GENERIC_WRITE);
+    p.ShareAccess=FILE_SHARE_READ|FILE_SHARE_WRITE;
     NTSTATUS status=WdfIoTargetOpen(d->Control,&p);if(!NT_SUCCESS(status))return status;
-    WDF_REQUEST_SEND_OPTIONS options;WDF_REQUEST_SEND_OPTIONS_INIT(&options,WDF_REQUEST_SEND_OPTION_TIMEOUT);
-    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&options,WDF_REL_TIMEOUT_IN_MS(10));
-    WDF_MEMORY_DESCRIPTOR buffer;WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&buffer,value,sizeof(*value));
-    status=WdfIoTargetSendIoctlSynchronously(d->Control,NULL,code,output?NULL:&buffer,output?&buffer:NULL,&options,NULL);
+    if(value) {
+        WDF_REQUEST_SEND_OPTIONS options;WDF_REQUEST_SEND_OPTIONS_INIT(&options,WDF_REQUEST_SEND_OPTION_TIMEOUT);
+        WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&options,WDF_REL_TIMEOUT_IN_MS(10));
+        WDF_MEMORY_DESCRIPTOR buffer;WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&buffer,value,sizeof(*value));
+        status=WdfIoTargetSendIoctlSynchronously(d->Control,NULL,code,output?NULL:&buffer,output?&buffer:NULL,&options,NULL);
+    } else status=WdfIoTargetSendInternalIoctlSynchronously(d->Control,NULL,code,NULL,NULL,NULL,NULL);
     WdfIoTargetClose(d->Control);return status;
 }
 static VOID Pulse(PDEVICE_CONTEXT d,ULONG voltage) {SendControl(d,L"\\Device\\QcomHaptics",QH_PULSE,&voltage,FALSE);}
-static VOID ReadRotation(PDEVICE_CONTEXT d) {
-    ULONG rotation=0;
-    if(NT_SUCCESS(SendControl(d,L"\\Device\\QcomGpu",GPU_IOCTL_DISPLAY_ROTATION,&rotation,TRUE)) && rotation>=1 && rotation<=4)
-        d->Rotation=(UCHAR)(rotation-1);
+static VOID ReadDisplay(PDEVICE_CONTEXT d) {
+    ULONG state=0;
+    NTSTATUS status=SendControl(d,L"\\Device\\QcomGpu",GPU_IOCTL_DISPLAY_STATE,&state,TRUE);
+    if(status==STATUS_INVALID_DEVICE_REQUEST || status==STATUS_DEVICE_NOT_READY)
+        status=SendControl(d,L"\\Device\\QcomGpu",GPU_IOCTL_DISPLAY_ROTATION,&state,TRUE);
+    if(!NT_SUCCESS(status))return;
+    d->Aod=(state&GPU_DISPLAY_AOD)!=0;
+    state&=~GPU_DISPLAY_AOD;
+    if(state>=1 && state<=4)d->Rotation=(UCHAR)(state-1);
 }
+static BOOLEAN DisplayOff(PDEVICE_CONTEXT d) {return ReadAcquire(&d->DisplayOff)!=0 || d->Aod;}
 static VOID ArmDeadline(PDEVICE_CONTEXT d) {
     if(!d->DeadlineTimer || !d->Ready || InterlockedCompareExchange(&d->Stopping,0,0))return;
     ULONGLONG now=KeQueryInterruptTime(),due=MAXULONGLONG;
     if(d->Keys==1 && d->KeyDue>now)due=d->KeyDue;
     TAP *tap=&d->Tap;
     if(tap->Edge && tap->Up)due=min(due,tap->Moved+TAP_OVERVIEW_DELAY);
-    for(UCHAR i=0;i<16;i++) {
+    for(ULONG pending=tap->Pending|tap->Edge;pending;pending&=pending-1) {
+        ULONG i;
+        BitScanForward(&i,pending);
         TAP_POINT *p=&tap->Points[i];
         if(tap->Edge==(1u<<i) && !tap->Up &&
             TapDistance(tap->AnchorX,p->X)<=512 && TapDistance(tap->AnchorY,p->Y)<=512)
@@ -313,7 +343,12 @@ static VOID ArmDeadline(PDEVICE_CONTEXT d) {
     else WdfTimerStart(d->DeadlineTimer,-(LONGLONG)(due>now?due-now:1));
 }
 static VOID ProcessInput(PDEVICE_CONTEXT d,ULONG pressed) {
-    ULONG consumed=d->Tap.Consumed,held=TapHold(&d->Tap,KeQueryInterruptTime());
+    ULONG consumed=d->Tap.Consumed,held=d->Tap.Active?TapHold(&d->Tap,KeQueryInterruptTime()):0;
+    if(held && !pressed)ReadDisplay(d);
+    if(DisplayOff(d)) {
+        if(d->Tap.Active)ResetInput(d);
+        ArmDeadline(d);return;
+    }
     if(d->Tap.Consumed!=consumed)ReleaseTouch(d,d->Tap.Active);
     UCHAR action=(UCHAR)((pressed|held)>>16);
     FlushTouch(d,action);
@@ -329,7 +364,7 @@ static ULONG ReadInput(PDEVICE_CONTEXT d) {
     ULONG pressed=0;
     NTSTATUS transfer=HspXfer(d->Spi,NULL,d->Reply,S3910_TOUCH_BYTES);
     if(NT_SUCCESS(transfer) && InterlockedCompareExchange(&d->Suppressed,0,0)) {
-        RtlZeroMemory(&d->Tap,sizeof(d->Tap));
+        RtlZeroMemory(&d->WakeTap,sizeof(d->WakeTap));
     } else if(NT_SUCCESS(transfer) && d->Reply[1]==0x11) {
         UCHAR count=d->Reply[2];
         if(count>=0x1f && (count-0x1f)%12==0) {
@@ -344,9 +379,23 @@ static ULONG ReadInput(PDEVICE_CONTEXT d) {
                     report.Points[i][2]=(UCHAR)x;report.Points[i][3]=(UCHAR)(x>>8);
                     report.Points[i][4]=(UCHAR)y;report.Points[i][5]=(UCHAR)(y>>8);
                 }
+                if(count && !d->Tap.Active && !d->WakeTap.Touching)ReadDisplay(d);
+                BOOLEAN displayOff=DisplayOff(d);
+                ULONGLONG now=KeQueryInterruptTime();
+                if(displayOff || d->WakeTap.Touching) {
+                    if(d->Tap.Active) {
+                        ResetInput(d);
+                        d->WakeTap.Touching=d->WakeTap.Rejected=count!=0;
+                    }
+                    if(WakeTap(&d->WakeTap,now,count,report.Points) && displayOff) {
+                        if(d->Aod){d->WakePending=TRUE;WdfWorkItemEnqueue(d->InputWork);}
+                        else if(!d->Keys){d->Action=TAP_WAKE;d->Keys=2;FlushKeys(d);}
+                    }
+                    return 0;
+                }
+                d->WakeTap.Up=0;
                 ULONG previous=d->Tap.Active;
-                if(count && !previous)ReadRotation(d);
-                pressed=TapUpdate(&d->Tap,KeQueryInterruptTime(),count,report.Points,d->PanelMaxX,d->PanelMaxY,d->Rotation);
+                pressed=TapUpdate(&d->Tap,now,count,report.Points,d->PanelMaxX,d->PanelMaxY,d->Rotation);
                 if(!previous && d->Tap.Edge && d->TouchPending!=TOUCH_REPLAY) {
                     d->TouchPending=TOUCH_DEFERRED;RtlCopyMemory(d->DeferredPoint,report.Points[0],sizeof(d->DeferredPoint));
                 }
@@ -377,6 +426,12 @@ static VOID InputWork(WDFWORKITEM work) {
     PDEVICE_CONTEXT d=GetDeviceContext(WdfWorkItemGetParentObject(work));
     WdfWaitLockAcquire(d->InputLock,NULL);
     if(d->Ready && !InterlockedCompareExchange(&d->Stopping,0,0)) {
+        if(d->WakePending) {
+            d->WakePending=FALSE;
+            if(d->Aod && !ReadAcquire(&d->Suppressed))
+                SendControl(d,L"\\Device\\QcomGpu",GPU_IOCTL_AOD_WAKE,NULL,FALSE);
+            ReadDisplay(d);
+        }
         FlushKeys(d);FlushTouch(d,0);ProcessInput(d,0);
     }
     WdfWaitLockRelease(d->InputLock);

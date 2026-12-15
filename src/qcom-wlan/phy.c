@@ -23,6 +23,14 @@ BOOLEAN WcnWidthAllowed(PWCN_DEVICE D,ULONG Center,ULONG Width)
     }
     return TRUE;
 }
+VOID WcnPhyChannelCenters(const WCN_JOIN_AP *A,struct ath12k_wmi_channel_params *Channel)
+{
+    Channel->band_center_freq1=A->CenterFrequency;
+    if(A->Eht&&A->Width==160){
+        Channel->band_center_freq2=A->CenterFrequency;
+        Channel->band_center_freq1=A->Frequency<A->CenterFrequency?A->CenterFrequency-40:A->CenterFrequency+40;
+    }
+}
 ULONG WcnPhyMode(const WCN_JOIN_AP *A)
 {
     BOOLEAN B=!WcnIs2g(A->Frequency);
@@ -59,7 +67,7 @@ static VOID Pmaps(PWCN_JOIN_AP A)
     }
     A->VhtMcs=Map;A->RateKbps=WcnPhyRate(A);
 }
-BOOLEAN WcnPhySelect(PWCN_DEVICE D,const UCHAR *F,ULONG N,PWCN_JOIN_AP A)
+BOOLEAN WcnPhySelect(PWCN_DEVICE D,const UCHAR *F,ULONG N,PWCN_JOIN_AP A,BOOLEAN PeerIsAp)
 {
     const UCHAR *Ht=NULL,*Op=NULL,*Vht=NULL,*Vo=NULL;ULONG I,L,Sec,Center,Wide=0;
     const WCN_RADIO_CAP *C=WcnRadioCaps(D);
@@ -103,7 +111,7 @@ BOOLEAN WcnPhySelect(PWCN_DEVICE D,const UCHAR *F,ULONG N,PWCN_JOIN_AP A)
             A->Sgi=A->Width>=80?!!((Jle32(Vht)&D->Ce.VhtCap)&(A->Width==160?64:32)):A->Sgi;
         }
     }
-    if(!WcnPhyAdvancedSelect(D,F,N,A))return FALSE;
+    if(!WcnPhyAdvancedSelect(D,F,N,A,PeerIsAp))return FALSE;
     for(I=A->CenterFrequency-A->Width/2+10;I<A->CenterFrequency+A->Width/2;I+=20){ULONG K;
         for(K=0;K<D->Scan.ChannelCount;K++)if(D->Scan.Channel[K].Frequency==I){
             if(D->Scan.Channel[K].Power<A->Power)A->Power=D->Scan.Channel[K].Power;if(D->Scan.Channel[K].Gain<A->Gain)A->Gain=D->Scan.Channel[K].Gain;
@@ -131,7 +139,7 @@ ULONG WcnPhyBuildIes(PWCN_DEVICE D,PWCN_JOIN_AP A,UCHAR *Out,BOOLEAN Ap)
         Cap&=~(7u<<16);Cap|=(ULONG)(A->Nss-1)<<16;if(A->Nss<2)Cap&=~128u;
         Cap|=D->Ce.VhtCap&(7u<<23);Jputle32(P+2,Cap);Jputle16(P+6,A->VhtMcs);Jputle16(P+10,A->VhtMcs);N+=14;
     }
-    I=WcnPhyAdvancedIes(D,A,Out+N);if((Ap||A->Tdls)&&I)Out[N+3]&=~6u; /* AP responder scheduling is not enabled by the STA role. */
+    I=WcnPhyAdvancedIes(D,A,Out+N,Ap);if((Ap||A->Tdls)&&I)Out[N+3]&=~6u; /* AP responder scheduling is not enabled by the STA role. */
     return N+I;
 }
 NTSTATUS WcnPhyWmm(PWCN_DEVICE D,PWCN_JOIN_AP A,ULONG Vdev)
@@ -165,7 +173,7 @@ NTSTATUS WcnPhyPeer(PWCN_DEVICE Dev,PWCN_JOIN_AP A,const UCHAR Peer[6],ULONG Vde
     }
     if(A->Vht){ULONG Max=(1u<<(13+((Jle32(A->VhtCap)>>23)&7)))-1;C->peer_flags|=0x02000000u|(A->Width>=80?0x04000000u:0)|(A->Width==160?0x40000000u:0);C->peer_vht_caps=Jle32(A->VhtCap);if(Max>C->peer_max_mpdu)C->peer_max_mpdu=Max;}
 
-    WcnPhyAdvancedPeer(Dev,A,C);
+    WcnPhyAdvancedPeer(A,C);
     if(A->Width==160)C->peer_bw_rxnss_override=0x80000000u|(A->Nss-1);
     Offset=sizeof(*C)/4;Wire[Offset++]=Jtlv(17,N);
     for(I=0;I<A->RateCount;I++)((UCHAR*)&Wire[Offset])[I]=A->Rates[I]&127;
@@ -173,7 +181,7 @@ NTSTATUS WcnPhyPeer(PWCN_DEVICE Dev,PWCN_JOIN_AP A,const UCHAR Peer[6],ULONG Vde
     RtlCopyMemory(&Wire[Offset],A->HtRates,A->HtRateCount);Offset+=N/4;
     V=(void*)&Wire[Offset];JHDR(V,S7_WMI_TAG_VHT_RATE_SET);Offset+=sizeof(*V)/4;
     if(A->Vht){V->rx_max_rate=Jle16(A->VhtCap+6);V->tx_max_rate=Jle16(A->VhtCap+10);V->rx_mcs_set=A->VhtMcs;V->tx_mcs_set=A->VhtMcs|0x01000000u;V->tx_max_mcs_nss=255;}
-    Offset+=WcnPhyAdvancedRates(Dev,A,Wire+Offset)/4;
+    Offset+=WcnPhyAdvancedRates(A,Wire+Offset)/4;
     return WcnWmiSend(Dev,S7_WMI_PEER_ASSOC_CMDID,Wire,Offset*4);
 }
 
@@ -187,6 +195,16 @@ ULONG WcnPhyOperationIes(PWCN_JOIN_AP A,UCHAR *Out)
         if(A->Width>=80)P[3]=(UCHAR)WcnFrequencyChannel(A->Width==160?A->CenterFrequency+(A->Frequency<A->CenterFrequency?-40:40):A->CenterFrequency);
         if(A->Width==160)P[4]=(UCHAR)WcnFrequencyChannel(A->CenterFrequency);Jputle16(P+5,65532);N+=7;}
     if(A->He){P=Out+N;P[0]=255;P[1]=7;P[2]=36;Jputle32(P+3,A->HeOps);Jputle16(P+7,65532);N+=9;}
-    if(A->Eht){P=Out+N;P[0]=255;P[1]=6;P[2]=106;P[3]=0;RtlFillMemory(P+4,4,0x11);N+=8;}
+    if(A->Eht){
+        ULONG Center=A->CenterFrequency;
+        P=Out+N;P[0]=255;P[1]=A->Punctured?11:9;P[2]=106;
+        P[3]=(UCHAR)(1|(A->Punctured?2:0)|(A->EhtOps&0x40u));
+        RtlFillMemory(P+4,4,0x11);
+        P[8]=A->Width==160?3:A->Width==80?2:A->Width==40?1:0;
+        P[9]=(UCHAR)WcnFrequencyChannel(A->Width==160?(A->Frequency<Center?Center-40:Center+40):Center);
+        P[10]=A->Width==160?(UCHAR)WcnFrequencyChannel(Center):0;
+        if(A->Punctured)Jputle16(P+11,A->Punctured);
+        N+=P[1]+2;
+    }
     return N;
 }

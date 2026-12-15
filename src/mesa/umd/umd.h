@@ -4,6 +4,7 @@
 #define D3D10DDI_MINOR_HEADER_VERSION 2
 #define VK_NO_PROTOTYPES
 #include <windows.h>
+#include <evntprov.h>
 #include <winternl.h>
 #include <d3d10_1.h>
 #include <d3d10umddi.h>
@@ -23,6 +24,8 @@
 #include <span>
 #include <string_view>
 #include "a830_host.h"
+#include "a830_shader.h"
+#include "a830_surface.h"
 #include "abi.h"
 #include "vkd3d_shader.h"
 #include "spirv.h"
@@ -31,18 +34,18 @@
  X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties2) \
  X(GetPhysicalDeviceFeatures2) X(GetPhysicalDeviceMemoryProperties) X(GetPhysicalDeviceQueueFamilyProperties) \
  X(GetPhysicalDeviceFormatProperties) X(GetPhysicalDeviceImageFormatProperties) X(CreateDevice) X(GetDeviceProcAddr) \
- X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(QueueSubmit) \
+ X(DestroyDevice) X(GetDeviceQueue) \
  X(CreateCommandPool) X(DestroyCommandPool) X(ResetCommandPool) X(AllocateCommandBuffers) \
- X(BeginCommandBuffer) X(EndCommandBuffer) X(CreateFence) X(DestroyFence) X(ResetFences) X(WaitForFences) X(GetFenceStatus) \
+ X(BeginCommandBuffer) X(EndCommandBuffer) \
  X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(BindBufferMemory) \
  X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements) X(BindImageMemory) X(GetImageSubresourceLayout) \
  X(AllocateMemory) X(FreeMemory) X(MapMemory) X(UnmapMemory) X(FlushMappedMemoryRanges) X(InvalidateMappedMemoryRanges) X(GetDeviceMemoryOpaqueCaptureAddress) \
  X(CreateImageView) X(DestroyImageView) X(CreateBufferView) X(DestroyBufferView) \
- X(CreateSampler) X(DestroySampler) X(CreateShaderModule) X(DestroyShaderModule) \
+ X(CreateSampler) X(DestroySampler) \
  X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) X(CreatePipelineLayout) X(DestroyPipelineLayout) \
  X(CreateDescriptorPool) X(DestroyDescriptorPool) X(ResetDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets) \
  X(CreateRenderPass) X(DestroyRenderPass) X(CreateFramebuffer) X(DestroyFramebuffer) \
- X(CreateGraphicsPipelines) X(CreateComputePipelines) X(DestroyPipeline) X(CreatePipelineCache) X(DestroyPipelineCache) \
+ X(CreateComputePipelines) X(DestroyPipeline) X(CreatePipelineCache) X(DestroyPipelineCache) \
  X(CmdPipelineBarrier) X(CmdCopyBuffer) X(CmdUpdateBuffer) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBlitImage) X(CmdResolveImage) \
  X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CmdClearAttachments) X(CmdBeginRenderPass) X(CmdEndRenderPass) \
  X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) \
@@ -58,7 +61,7 @@ struct Dispatch {
 #undef DECLARE
 };
 
-struct Adapter { HANDLE runtime; };
+struct Adapter { HANDLE runtime; UINT planes; bool overlay_scale; };
 enum GraphicsStage { Vertex, Fragment, Geometry, Hull, Domain, GraphicsStageCount };
 inline constexpr UINT Compute=GraphicsStageCount,ShaderStageCount=Compute+1;
 inline constexpr UINT UavSlots=8,UavImageBinding=288,UavBufferBinding=UavImageBinding+UavSlots,UavCounterBinding=UavBufferBinding+UavSlots;
@@ -74,6 +77,7 @@ struct Device;
 struct PresentImage;
 struct AccessState { VkPipelineStageFlags stages = 0; VkAccessFlags mask = 0; uint64_t used = 0; bool initialized = false; };
 struct Storage {
+ A830Surface surface{};
  VkBuffer buffer = VK_NULL_HANDLE;
  VkImage image = VK_NULL_HANDLE;
  VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -164,8 +168,12 @@ struct ShaderEqual {
  }
  bool operator()(const ShaderLookup &a,const ShaderKey &b) const{return (*this)(b,a);}
 };
+struct ShaderBytecode {
+ std::vector<uint32_t> words;
+ std::array<uint8_t,32> stage_key{};
+ bool keyed=false;
+};
 struct Shader {
- VkShaderModule module = VK_NULL_HANDLE,dual_module = VK_NULL_HANDLE;
  VkPipeline compute = VK_NULL_HANDLE;
  uint64_t id = 0;
  Shader *owner = nullptr,*previous = nullptr,*next = nullptr;
@@ -177,6 +185,11 @@ struct Shader {
  UINT so_rasterized_stream = 0;
  std::unique_ptr<StreamOutputDecl> so_decl;
  std::vector<uint32_t> spirv;
+ ShaderBytecode code,dual_code;
+ UINT native_code_tag=0;
+ std::array<std::pair<UINT,UINT>,3> native_sections{};
+ std::unique_ptr<a830::ShaderProgram> native_program;
+ GPU_ALLOCATION native_binary{};
  std::vector<ShaderOutputInfo> outputs;
 };
 struct Layout { std::vector<D3D10DDIARG_INPUT_ELEMENT_DESC> elements; UINT slots = 0; uint64_t id = 0; };
@@ -209,7 +222,7 @@ struct ImageLayoutHash {
    return hash;
  }
 };
-struct Sampler { VkSampler handle = VK_NULL_HANDLE; };
+struct Sampler { VkSampler handle = VK_NULL_HANDLE; bool native_clamp=false,native_linear=false; };
 struct Query { static constexpr UINT PoolSize=256; std::array<UINT64,11> totals{}; D3D10DDI_QUERY type{}; VkQueryType vktype = VK_QUERY_TYPE_OCCLUSION; UINT stream = 0; VkQueryPool pool = VK_NULL_HANDLE; bool ended = false, active = false, initialized = false; UINT count = 0; uint64_t serial = 0; };
 struct VertexBinding { Resource *resource = nullptr; UINT stride = 0, offset = 0; };
 struct Pipeline { VkPipeline handle; VkRenderPass pass; };
@@ -298,9 +311,9 @@ struct FramebufferCache {
  void clear(){views.clear();entries.clear();first=last=nullptr;}
 };
 struct BoundState {
- bool dynamic = false;
+ bool repeat_indexed=false;
  std::array<VkViewport,16> viewports{}; UINT viewport_count = 0;
- std::array<VkRect2D,16> scissors{}; UINT scissor_count = 0;
+ std::array<VkRect2D,16> scissors{};
  std::array<float,4> blend{}; UINT stencil = 0;
  std::array<VkBuffer,32> vertices{}; std::array<VkDeviceSize,32> offsets{};
  VkBuffer index = VK_NULL_HANDLE; VkDeviceSize index_offset = 0; VkIndexType index_type = VK_INDEX_TYPE_UINT16;
@@ -319,12 +332,38 @@ struct DescriptorCache {
    node.key()=key;node.mapped()=value;entries.insert(std::move(node));
  }
 };
+struct NativeVertexBinding {
+ Resource *resource{};
+ VkBuffer buffer{};
+ UINT stride{},offset{};
+ bool operator==(const NativeVertexBinding&) const = default;
+};
+struct NativeGraphicsBindings {
+ uint64_t vs{},ps{},layout{},raster{},blend{},target{},texture{};
+ Resource *target_resource{}, *texture_resource{};
+ std::array<NativeVertexBinding,2> vertices{};
+ std::array<VkBuffer,2> constants{};
+ std::array<Resource*,2> constant_resources{};
+ std::array<UINT,2> constant_first{},constant_count{};
+ std::array<uint32_t,6> viewport{};
+ std::array<uint32_t,4> blend_color{};
+ UINT sample_mask{},first{},count{};
+ bool linear{},strip{};
+ bool operator==(const NativeGraphicsBindings&) const = default;
+};
 struct Batch {
  VkCommandPool commands = VK_NULL_HANDLE;
  VkCommandBuffer cmd = VK_NULL_HANDLE;
- VkFence fence = VK_NULL_HANDLE;
  VkDescriptorPool descriptors = VK_NULL_HANDLE;
  uint64_t submitted = 0;
+ uint64_t native_fence = 0;
+ GPU_ALLOCATION graphics_commands{};
+ unsigned graphics_words=0;
+ bool graphics_tile=false;
+ NativeGraphicsBindings graphics_bindings{};
+ std::array<unsigned,4> graphics_scissor{};
+ std::vector<UINT> retired_binaries;
+ UINT allocated_descriptor_sets = 0;
  std::vector<Storage> temporary,renamed;
  std::vector<RetiredView> retired_views;
  std::vector<VkSampler> retired_samplers;
@@ -338,6 +377,25 @@ struct Batch {
  UINT constants_offset = 0;
 };
 struct Device : Batch {
+ UINT planes=1;
+ bool overlay_scale=false;
+ using SubmitGraphics=VkResult (VKAPI_PTR *)(VkQueue,const GPU_SUBMIT *,uint64_t *);
+ SubmitGraphics submit_graphics=nullptr;
+ using ImageSurface=bool (VKAPI_PTR *)(VkImage,A830Surface *);
+ ImageSurface image_surface=nullptr;
+ HANDLE allocation_handle=nullptr;
+ using DrawTriangles=void (VKAPI_PTR *)(VkCommandBuffer,bool,bool,UINT,UINT,INT);
+ DrawTriangles draw_triangles=nullptr;
+ using GraphicsPipeline=VkResult (VKAPI_PTR *)(VkDevice,VkPipelineCache,const VkGraphicsPipelineCreateInfo *,const uint8_t *const *,VkPipeline *);
+ using ShaderStageKey=void (VKAPI_PTR *)(const VkPipelineShaderStageCreateInfo *,uint8_t *);
+ GraphicsPipeline graphics_pipeline=nullptr;
+ ShaderStageKey shader_stage_key=nullptr;
+ using Submit=VkResult (VKAPI_PTR *)(VkQueue,VkCommandBuffer,uint64_t *);
+ using Completion=VkResult (VKAPI_PTR *)(VkDevice,uint64_t,uint64_t);
+ Submit native_submit=nullptr;
+ Completion native_completion=nullptr;
+ REGHANDLE draw_provider=0;
+ volatile LONG trace_draws=0;
  Batch pending;
  uint64_t next_submit = 1,completed = 0;
  VkPipeline bound_pipeline = VK_NULL_HANDLE;
@@ -348,7 +406,6 @@ struct Device : Batch {
  uint64_t next_shader = 1;
  bool pipeline_dirty = true,pipeline_indexed = false;
  Pipeline current_pipeline{};
- std::array<VkFormat,9> pipeline_formats{};
  BoundState bound;
  VkPipelineStageFlags export_stages = 0; VkAccessFlags export_access = 0;
  FramebufferCache framebuffers;
@@ -401,7 +458,7 @@ struct Device : Batch {
  std::unordered_map<ImageLayoutKey,std::array<UINT,2>,ImageLayoutHash> image_layouts;
  std::vector<VkClearRect> clear_rects;
  std::unordered_map<ShaderKey,Shader,ShaderHash,ShaderEqual> shader_cache;
- std::unordered_map<uint64_t,VkShaderModule> so_modules;
+ std::unordered_map<uint64_t,ShaderBytecode> so_shaders;
  Shader *evictable=nullptr;
  std::unordered_map<RenderPassKey,VkRenderPass,RenderPassHash> render_passes;
  std::array<Shader *,ShaderStageCount> shaders{};
@@ -497,7 +554,7 @@ bool shader_create(Device *, Shader *, const UINT *, const D3D10DDIARG_STAGE_IO_
 bool shader_create(Device *, Shader *, const UINT *, const D3D11_1DDIARG_STAGE_IO_SIGNATURES *, unsigned, const StreamOutputDecl * = nullptr);
 bool shader_create(Device *, Shader *, const UINT *, const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *, unsigned);
 bool shader_create_so_passthrough(Device *, Shader *, const StreamOutputDecl &);
-VkShaderModule shader_xfb_module(Device *, Shader *, Shader *);
+ShaderBytecode *shader_xfb_code(Device *, Shader *, Shader *);
 void shader_release(Device *,Shader *);
 bool initialize(Device *);
 void destroy(Device *);
@@ -524,3 +581,10 @@ void d3d11_functions(D3D11_1DDI_DEVICEFUNCS *);
 void d3d11_functions(D3DWDDM2_2DDI_DEVICEFUNCS *);
 namespace VideoDecode {void Clear(Device *,void *,const FLOAT *,const D3D10_DDI_RECT *,UINT);}
 HRESULT APIENTRY _ResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *);
+
+bool shader_compatibility_code(Device *,Shader&,unsigned);
+bool draw_native_graphics(Device *,UINT,UINT,bool&);
+void release_native_binary(Device *,Shader&);
+void release_graphics_batch(Device *,Batch&,bool);
+bool acquire_graphics_batch(Device *);
+bool submit_graphics_batch(Device *);

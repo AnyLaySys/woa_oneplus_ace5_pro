@@ -26,9 +26,9 @@ NTSTATUS GpuFirmware(HANDLE directory,PCWSTR name,ULONG maximum,PUCHAR *data,PUL
     }
     ZwClose(file);return status;
 }
-static NTSTATUS Allocate(GPU *g,GPU_BO *bo,ULONG vm,ULONG size,ULONGLONG address) {
+static NTSTATUS Allocate(GPU *g,GPU_BO *bo,ULONG size,ULONGLONG address) {
     NTSTATUS status=GpuAllocate(bo,size);
-    return NT_SUCCESS(status)?GpuMap(g,vm,bo,address):status;
+    return NT_SUCCESS(status)?GpuMap(g,1,bo,address):status;
 }
 static NTSTATUS Load(GPU *g) {
     PUCHAR data=NULL;ULONG size=0;
@@ -62,34 +62,50 @@ static VOID Queues(GPU *g) {
     }
 }
 static NTSTATUS Send(GPU *g,ULONG id,PULONG data,ULONG words) {
-
     if(!words || words>255)return STATUS_INVALID_PARAMETER;
     volatile HFI_TABLE *t=(PVOID)g->Hfi.Cpu;volatile HFI_QUEUE *tx=t->Queue,*rx=t->Queue+1;
     volatile ULONG *out=(PULONG)(g->Hfi.Cpu+4096),*in=(PULONG)(g->Hfi.Cpu+8192);
     ULONG at=tx->Write,space=(tx->Read-at-1)&1023,padded=(words+3)&~3u;
     if(at>=1024 || tx->Read>=1024 || space<padded)return STATUS_DEVICE_BUSY;
+    BOOLEAN interrupt=g->Stage>=7;
+    if(interrupt)KeClearEvent(&g->HfiReply);
+    rx->RxRequest=1;
     g->Sequence=(g->Sequence+1)%4095;data[0]=(g->Sequence<<20)|(words<<8)|id;
     for(ULONG i=0;i<padded;i++)out[(at+i)&1023]=i<words?data[i]:0xFAFAFAFA;
     KeMemoryBarrier();tx->Write=(at+padded)&1023;Gw(g,REG_A6XX_GMU_HOST2GMU_INTR_SET,1);
     ULONGLONG end=KeQueryInterruptTime()+10000000;
-    do {
+    BOOLEAN wait=interrupt;
+    for(;;) {
+        if(g->Fault && id!=33)return (NTSTATUS)g->Fault;
+        ULONGLONG now=KeQueryInterruptTime();
+        if(now>=end)return STATUS_IO_TIMEOUT;
+        if(wait) {
+            LARGE_INTEGER timeout={.QuadPart=-(LONGLONG)(end-now)};
+            if(KeWaitForSingleObject(&g->HfiReply,Executive,KernelMode,FALSE,&timeout)!=STATUS_SUCCESS)
+                return STATUS_IO_TIMEOUT;
+            if(g->Fault && id!=33)return (NTSTATUS)g->Fault;
+        }
         ULONG r=rx->Read,w=rx->Write;
         if(r>=1024 || w>=1024)return STATUS_DEVICE_PROTOCOL_ERROR;
-        if(r!=w) {
-            KeMemoryBarrier();
-            ULONG header=in[r],n=(header>>8)&255,available=(w-r)&1023;
-            if(n<3 || n>20 || ((n+3)&~3u)>available)return STATUS_DEVICE_PROTOCOL_ERROR;
-            ULONG original=in[(r+1)&1023],error=in[(r+2)&1023];
-
-            KeMemoryBarrier();rx->Read=(r+n+3)&~3u;rx->Read&=1023;
-            Gw(g,REG_A6XX_GMU_GMU2HOST_INTR_CLR,1);
-            if((header&255)==100)return STATUS_DEVICE_HARDWARE_ERROR;
-            if(((header>>16)&15)!=1 || original!=data[0])continue;
-            return error?STATUS_DEVICE_PROTOCOL_ERROR:STATUS_SUCCESS;
+        wait=FALSE;
+        if(r==w) {
+            if(interrupt) {
+                rx->RxRequest=1;
+                KeMemoryBarrier();
+                wait=rx->Write==w;
+            } else KeStallExecutionProcessor(10);
+            continue;
         }
-        KeStallExecutionProcessor(10);
-    } while(KeQueryInterruptTime()<end && (!g->Fault || id==33));
-    return g->Fault?(NTSTATUS)g->Fault:STATUS_IO_TIMEOUT;
+        KeMemoryBarrier();
+        ULONG header=in[r],n=(header>>8)&255,available=(w-r)&1023;
+        if(n<3 || n>20 || ((n+3)&~3u)>available)return STATUS_DEVICE_PROTOCOL_ERROR;
+        ULONG original=in[(r+1)&1023],error=in[(r+2)&1023];
+        KeMemoryBarrier();rx->Read=(r+n+3)&1020;
+        if(!interrupt)Gw(g,REG_A6XX_GMU_GMU2HOST_INTR_CLR,GMU_HFI_MSGQ);
+        if((header&255)==100)return STATUS_DEVICE_HARDWARE_ERROR;
+        if(((header>>16)&15)==1 && original==data[0])
+            return error?STATUS_DEVICE_PROTOCOL_ERROR:STATUS_SUCCESS;
+    }
 }
 static NTSTATUS Bandwidth(GPU *g,PULONG bw) {
     ULONG addr=0,aux=0,n=0;NTSTATUS status;
@@ -111,8 +127,8 @@ static NTSTATUS Bandwidth(GPU *g,PULONG bw) {
         for(ULONG j=1;j<bw[1];j++) {
             ULONG bandwidth=g->PerfCount?g->PerfBw[j]:2136718;
             ULONGLONG peak=i==2?0:((ULONGLONG)bandwidth*widths[i]*1000/((i?4:16)*units[i]));
-            ULONG vote=i==2?0:(ULONG)min(max(peak,1),0x3FFF);
-            bw[32+j*8+i]=commit|0x20000000|(vote<<14)|vote;
+            ULONG vote=i==2?(bandwidth>=10687500?4u:0u):(ULONG)min(max(peak,1),0x3FFF);
+            bw[32+j*8+i]=commit|0x20000000|(i==2?vote:((vote<<14)|vote));
         }
     }
     return STATUS_SUCCESS;
@@ -145,12 +161,25 @@ done:
     if(qmp)MmUnmapIoSpace(qmp,0x400);
     NTSTATUS released=PlatformLockRelease(&guard);return NT_SUCCESS(status)?released:status;
 }
+static NTSTATUS SetFrequency(GPU *g,ULONG index) {
+    ULONG message[]={0,1,index,index};
+    NTSTATUS status=Send(g,30,message,RTL_NUMBER_OF(message));
+    if(NT_SUCCESS(status))g->PerfIndex=index;
+    return status;
+}
+
+static ULONGLONG BusyCounter(GPU *g) {
+    ULONG high,low;
+    do { high=Gr(g,0x1fca1);low=Gr(g,0x1fca0); } while(high!=Gr(g,0x1fca1));
+    return ((ULONGLONG)high<<32)|low;
+}
+
 static NTSTATUS Configure(GPU *g) {
     PHYSICAL_ADDRESS fuseAddress;fuseAddress.QuadPart=0x221c8000;
     PUCHAR fuse=MmMapIoSpaceEx(fuseAddress,4096,PAGE_READONLY|PAGE_NOCACHE);
     if(!fuse)return STATUS_INSUFFICIENT_RESOURCES;
-    g->SpeedBin=GpuRead(fuse,0x138)&511;MmUnmapIoSpace(fuse,4096);
-    ULONG mask=GpuSpeedMask(g->SpeedBin);if(!mask)return STATUS_NOT_SUPPORTED;
+    ULONG mask=GpuSpeedMask(GpuRead(fuse,0x138)&511);MmUnmapIoSpace(fuse,4096);
+    if(!mask)return STATUS_NOT_SUPPORTED;
     ULONG cx=0,addr=0,aux=0,n=0;
     NTSTATUS status=GpuArc(g,"cx.lvl","mx.lvl",64,&cx);
     if(NT_SUCCESS(status))status=GpuDb(g,"mx.lvl",&addr,&aux,&n);
@@ -169,93 +198,126 @@ static NTSTATUS Configure(GPU *g) {
         g->PerfKhz[index]=opp->Khz;g->PerfBw[index]=opp->Bandwidth;
         if(opp->Acd){acd[2]|=1u<<index;acd[5+acd[4]++]=opp->Acd;}
     }
-    g->MaxKhz=g->FixedKhz=g->DownSamples=0;
-    g->ThermalLimit=g->PerfCount-1;g->ThermalAt=0;
-    g->TemperatureAverage=MINLONG;
+    g->MaxKhz=g->FixedKhz=0;
+    g->ThermalLimit=g->PerfCount-1;
     perf[3]=g->PerfCount;ULONG at=5+g->PerfCount*3;
     perf[at++]=2;perf[at++]=2;perf[at++]=0;perf[at++]=0;perf[at++]=cx;perf[at++]=500000;
     status=Send(g,15,perf,at);if(!NT_SUCCESS(status))return status;
     ULONG bw[160];status=Bandwidth(g,bw);if(!NT_SUCCESS(status))return status;
     status=Send(g,3,bw,RTL_NUMBER_OF(bw));if(!NT_SUCCESS(status))return status;
+    g->Ifpc=FALSE;
     if(acd[2]) {
         status=AcdPower();if(!NT_SUCCESS(status))return status;
         ULONG feature[]={0,12,1,0};status=Send(g,11,feature,RTL_NUMBER_OF(feature));if(!NT_SUCCESS(status))return status;
         status=Send(g,7,acd,RTL_NUMBER_OF(acd));if(!NT_SUCCESS(status))return status;
     }
+    ULONG ifpc[]={0,9,1,0x1680};
+    if(NT_SUCCESS(Send(g,11,ifpc,RTL_NUMBER_OF(ifpc))))g->Ifpc=TRUE;
     ULONG start[]={0,0};status=Send(g,14,start,2);
     if(NT_SUCCESS(status))status=Send(g,10,start,1);
-    if(NT_SUCCESS(status))status=GpuSetFrequency(g,1);
+    if(NT_SUCCESS(status))status=SetFrequency(g,1);
     if(NT_SUCCESS(status)) {
         Gw(g,REG_A6XX_GPU_GMU_AO_GPU_CX_BUSY_MASK,0xff000000u);
         Gw(g,0x1fc40,(Gr(g,0x1fc40)&~255u)|32);Gw(g,0x1fc10,1);
-        g->PerfLast=KeQueryInterruptTime();g->BusyLast=((ULONGLONG)Gr(g,0x1fca1)<<32)|Gr(g,0x1fca0);
     }
-    return status;
-}
-NTSTATUS GpuSetFrequency(GPU *g,ULONG index) {
-    if(KeGetCurrentIrql()!=PASSIVE_LEVEL || !index || index>=g->PerfCount)return STATUS_INVALID_PARAMETER;
-    ULONG message[]={0,1,index,index};NTSTATUS status=Send(g,30,message,4);
-
-    if(NT_SUCCESS(status)){g->PerfIndex=index;}
     return status;
 }
 LONG GpuTemperature(GPU *g) {
     LONG temperature=MINLONG;
     if(g->Thermal)for(ULONG i=1;i<=8;i++) {
-        ULONG raw=GpuRead(g->Thermal,0xA0+i*4);LONG value=((LONG)(raw<<20))>>20;
-        if((raw&(1u<<21)) && value>=-400)temperature=max(temperature,value);
+        ULONG raw=GpuRead(g->Thermal,0xA0+4*i);
+        LONG value=(LONG)(raw<<20)>>20;
+        if(raw!=MAXULONG && (raw&0x200000u) && value>=-400 && value<=2000)
+            temperature=max(temperature,value);
     }
     return temperature;
 }
-static VOID GovernLocked(GPU *g) {
-    if(!g->Online || !g->PerfCount || g->Fault)return;
-    ULONGLONG now=KeQueryInterruptTime(),elapsed=now-g->PerfLast;
-    if(elapsed<DVFS_SAMPLE_100NS)return;
-    ULONG high,low;do{high=Gr(g,0x1fca1);low=Gr(g,0x1fca0);}while(high!=Gr(g,0x1fca1));
-    ULONGLONG busy=((ULONGLONG)high<<32)|low,delta=busy>=g->BusyLast?busy-g->BusyLast:0,ticks=elapsed*192/100;
-    g->PerfLast=now;g->BusyLast=busy;
-    ULONG utilization=delta>=ticks?100:(ULONG)(delta*100/ticks);
+
+static VOID UpdateThermal(GPU *g,ULONGLONG now,ULONG maximum) {
+    g->ThermalLast=now;
     LONG temperature=GpuTemperature(g);
-    ULONG maximum=g->PerfCount-1;
-    if(g->MaxKhz)while(maximum>1 && g->PerfKhz[maximum]>g->MaxKhz)maximum--;
-    if(temperature==MINLONG)maximum=1;
-    else {
-        g->TemperatureAverage=DvfsTemperatureAverage(g->TemperatureAverage,temperature);
-        LONG avg=g->TemperatureAverage/8;
-        if(!g->ThermalLimit || g->ThermalLimit>maximum)g->ThermalLimit=maximum;
-        if(temperature>=1110){g->ThermalLimit=1;g->ThermalAt=now;}
-        else if(avg>=1050 || temperature>=1060) {
-            if(g->ThermalLimit>1 && (!g->ThermalAt || now-g->ThermalAt>=2700000ULL)){g->ThermalLimit--;g->ThermalAt=now;}
-        } else if(avg<=1010 && temperature<=1020) {
-            if(g->ThermalLimit<maximum && (!g->ThermalAt || now-g->ThermalAt>=5400000ULL)){g->ThermalLimit++;g->ThermalAt=now;}
-        }
-        maximum=g->ThermalLimit;
+    if(temperature==MINLONG || temperature>=1110) {
+        g->ThermalLimit=1;
+        g->TemperatureAverage=temperature==MINLONG?MINLONG:temperature*8;
+        g->ThermalStep=now;
+        return;
     }
-    KIRQL old;KeAcquireSpinLock(&g->RingLock,&old);
-    ULONGLONG completed=g->Memory.Cpu?*(volatile ULONGLONG *)g->Memory.Cpu:0;
-    BOOLEAN pending=g->Submitted>completed;
-    ULONGLONG lastSubmit=g->LastSubmitTime;
-    KeReleaseSpinLock(&g->RingLock,old);
-    if(!pending)g->PendingSince=0;
-    else if(!g->PendingSince || completed!=g->PendingCompleted)g->PendingSince=now;
-    g->PendingCompleted=completed;
-    BOOLEAN slow=pending && g->PendingSince && now-g->PendingSince>=DVFS_SAMPLE_100NS;
-    if(utilization>=63 || slow)g->RaisedAt=now;
-    BOOLEAN hold=DvfsHold(now,g->RaisedAt,pending,lastSubmit);
-    ULONG target=g->FixedKhz?GpuChooseLevel(g->PerfKhz,maximum,g->FixedKhz):
-        GpuResponsiveDemand(g->PerfKhz,g->PerfIndex,utilization,maximum,slow,hold);
-    target=DvfsDelayDown(target,g->PerfIndex,utilization,maximum,&g->DownSamples);
-    if(target!=g->PerfIndex) {
-        ULONG previous=g->PerfIndex;
-        NTSTATUS status=GpuSetFrequency(g,target);
-        if(!NT_SUCCESS(status))GpuSetFault(g,(ULONG)status);
-        else if(target>previous)g->RaisedAt=now;
+    g->TemperatureAverage=DvfsTemperatureAverage(g->TemperatureAverage,temperature);
+    LONG average=g->TemperatureAverage/8;
+    g->ThermalLimit=min(g->ThermalLimit,maximum);
+    if(average>=1050 || temperature>=1060) {
+        if(g->ThermalLimit>1 && (!g->ThermalStep || now-g->ThermalStep>=2700000)) {
+            --g->ThermalLimit;
+            g->ThermalStep=now;
+        }
+    } else if(average<=1010 && temperature<=1020 &&
+              g->ThermalLimit<maximum && (!g->ThermalStep || now-g->ThermalStep>=5400000)) {
+        ++g->ThermalLimit;
+        g->ThermalStep=now;
     }
 }
-VOID GpuGovern(GPU *g) {
+
+static ULONGLONG GovernLocked(GPU *g) {
+    if(!g->Online || !g->PerfCount || g->Fault)return 0;
+    ULONGLONG now=GpuNow(),due=0;
+    ULONG maximum=g->PerfCount-1;
+    if(g->MaxKhz)while(maximum>1 && g->PerfKhz[maximum]>g->MaxKhz)--maximum;
+    KIRQL old;
+    KeAcquireSpinLock(&g->RingLock,&old);
+    ULONGLONG completed=GpuCompleted(g);
+    BOOLEAN pending=g->Submitted>completed;
+    BOOLEAN active=g->GovernorActive;
+    if(active && !pending && g->IdleDue && now>=g->IdleDue) {
+        if(g->Ifpc)Gw(g,REG_A6XX_GMU_HOST2GMU_INTR_SET,1u<<31);
+        g->GovernorActive=FALSE;
+        active=FALSE;
+    }
+    KeReleaseSpinLock(&g->RingLock,old);
+    BOOLEAN start=active && !g->PerfLast;
+    BOOLEAN progress=completed!=g->LastCompleted;
+    g->LastCompleted=completed;
+    if(!g->ThermalLast || start || (active && now-g->ThermalLast>=1000000ULL))
+        UpdateThermal(g,now,maximum);
+    maximum=g->ThermalLimit;
+    ULONG floor=GpuChooseLevel(g->PerfKhz,maximum,342000);
+    ULONG target=min(g->PerfIndex,maximum);
+    if(!active) {
+        g->PerfLast=g->BusyLast=g->IdleDue=0;
+        target=floor;
+    } else {
+        if(start) {
+            g->PerfLast=now;
+            g->BusyLast=BusyCounter(g);
+            target=max(target,min(floor+5,maximum));
+        }
+        if(pending)g->IdleDue=0;
+        else if(!g->IdleDue || progress)g->IdleDue=now+900000;
+
+        ULONGLONG elapsed=now-g->PerfLast;
+        if(elapsed>=DVFS_SAMPLE_100NS) {
+            ULONGLONG busy=BusyCounter(g);
+            ULONGLONG delta=busy-g->BusyLast,ticks=elapsed*192/100;
+            ULONG load=delta>=ticks?100:(ULONG)(delta*100/ticks);
+            g->PerfLast=now;
+            g->BusyLast=busy;
+            target=max(floor,GpuBusyLevel(g->PerfKhz,target,load,maximum));
+        }
+        due=g->PerfLast+DVFS_SAMPLE_100NS;
+        if(g->IdleDue && g->IdleDue<due)due=g->IdleDue;
+    }
+    if(g->FixedKhz)target=GpuChooseLevel(g->PerfKhz,maximum,g->FixedKhz);
+    if(target!=g->PerfIndex) {
+        NTSTATUS status=SetFrequency(g,target);
+        if(!NT_SUCCESS(status)){GpuSetFault(g,(ULONG)status);return 0;}
+    }
+    return due;
+}
+
+ULONGLONG GpuGovern(GPU *g) {
     KeWaitForSingleObject(&g->PowerLock,Executive,KernelMode,FALSE,NULL);
-    GovernLocked(g);
+    ULONGLONG due=GovernLocked(g);
     KeReleaseMutex(&g->PowerLock,FALSE);
+    return due;
 }
 NTSTATUS GpuGmuStart(GPU *g) {
 
@@ -267,12 +329,12 @@ NTSTATUS GpuGmuStart(GPU *g) {
         if(!NT_SUCCESS(status))return status;
     }
     Gw(g,REG_A6XX_GMU_AHB_FENCE_STATUS_CLR,7);Gw(g,REG_A6XX_GMU_AO_AHB_FENCE_CTRL,0);
-    NTSTATUS status=Allocate(g,&g->Cache,1,0xFFC000,0x4000);
+    NTSTATUS status=Allocate(g,&g->Cache,0xFFC000,0x4000);
 
-    if(NT_SUCCESS(status))status=Allocate(g,&g->Dummy,1,0x4000,0x60000000);
-    if(NT_SUCCESS(status))status=Allocate(g,&g->Debug,1,0x7000,0x60400000);
-    if(NT_SUCCESS(status))status=Allocate(g,&g->Log,1,0x4000,0x60004000);
-    if(NT_SUCCESS(status))status=Allocate(g,&g->Hfi,1,0x4000,0x60008000);
+    if(NT_SUCCESS(status))status=Allocate(g,&g->Dummy,0x4000,0x60000000);
+    if(NT_SUCCESS(status))status=Allocate(g,&g->Debug,0x7000,0x60400000);
+    if(NT_SUCCESS(status))status=Allocate(g,&g->Log,0x4000,0x60004000);
+    if(NT_SUCCESS(status))status=Allocate(g,&g->Hfi,0x4000,0x60008000);
     if(!NT_SUCCESS(status))return status;
     Queues(g);status=Load(g);if(!NT_SUCCESS(status))return status;
     ULONG bw[160];status=Bandwidth(g,bw);if(!NT_SUCCESS(status))return status;
@@ -303,7 +365,7 @@ NTSTATUS GpuGmuStart(GPU *g) {
     g->Stage=4;
     Gw(g,REG_A6XX_GMU_GMU2HOST_INTR_CLR,0xFFFFFFFF);Gw(g,REG_A6XX_GMU_GMU2HOST_INTR_MASK,0xFFFFFFFC);
     Gw(g,REG_A6XX_GMU_AO_HOST_INTERRUPT_CLR,0xFFFFFFFF);
-    Gw(g,REG_A6XX_GMU_AO_HOST_INTERRUPT_MASK,~GMU_AO_FAULT_BITS);
+    Gw(g,REG_A6XX_GMU_AO_HOST_INTERRUPT_MASK,~GMU_AO_IRQ_MASK);
     Gw(g,REG_A6XX_GMU_HFI_CTRL_INIT,1);
     status=GpuPoll(g->Registers,REG_A6XX_GMU_HFI_CTRL_STATUS*4,1,1,100000);
     if(NT_SUCCESS(status)){status=Configure(g);}
@@ -312,6 +374,7 @@ NTSTATUS GpuGmuStart(GPU *g) {
 }
 VOID GpuGmuStop(GPU *g) {
     if(g->Stage>=4) {
+        Gw(g,REG_A8XX_GMU_GMU_PWR_COL_KEEPALIVE,0);
         ULONG slumber[]={0,0,0};Send(g,33,slumber,3);
         Gw(g,REG_A6XX_GMU_AHB_FENCE_STATUS_CLR,7);Gw(g,REG_A6XX_GMU_AO_AHB_FENCE_CTRL,0);
     }

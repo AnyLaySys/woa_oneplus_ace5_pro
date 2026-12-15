@@ -33,7 +33,7 @@ public partial class App : Application
         manager.NotificationInvoked += OnNotificationInvoked;
         try
         {
-            manager.Register("充电", new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.png")));
+            manager.Register("电池", new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.png")));
             notifications = manager;
         }
         catch (COMException) { manager.NotificationInvoked -= OnNotificationInvoked; }

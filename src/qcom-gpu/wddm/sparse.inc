@@ -67,6 +67,7 @@ static NTSTATUS ResetSparse(A830_BRIDGE *g,A830_CLIENT *c) {
     return STATUS_SUCCESS;
 }
 static NTSTATUS BindSparse(A830_BRIDGE *g,A830_CLIENT *c,ULONG count,const GPU_VA_BIND *binds,A830_SPARSE **selected) {
+    BOOLEAN replacing=FALSE,needFlush=FALSE;
     for(ULONG i=0;i<count;i++) {
         const GPU_VA_BIND *b=binds+i;A830_SPARSE *s=FindSparse(c,b->Handle);
         if(!s || !b->Size || ((b->Offset|b->BufferOffset|b->Size)&(PAGE_SIZE-1)) || b->Offset>s->Size || b->Size>s->Size-b->Offset || b->Buffer>GPU_MAX_BUFFERS)return STATUS_INVALID_PARAMETER;
@@ -75,21 +76,63 @@ static NTSTATUS BindSparse(A830_BRIDGE *g,A830_CLIENT *c,ULONG count,const GPU_V
             if(!bo->Mdl || GpuIsDeferred(&c->Deferred,b->Buffer-1,FALSE) || b->BufferOffset>bo->Size || b->Size>bo->Size-b->BufferOffset)return STATUS_INVALID_PARAMETER;
         } else if(b->BufferOffset)return STATUS_INVALID_PARAMETER;
         selected[i]=s;
+        if(s->Zero)needFlush=TRUE;
+        ULONG at=(ULONG)(b->Offset>>PAGE_SHIFT),pages=(ULONG)(b->Size>>PAGE_SHIFT);
+        if(!b->Buffer){replacing=TRUE;needFlush=TRUE;}
+        else for(ULONG p=0;!replacing && p<pages;p++)if(s->Pages[at+p]){replacing=TRUE;needFlush=TRUE;}
     }
-    NTSTATUS status=GpuWait(g->Hardware,g->Hardware->Submitted,10000000);
-    if(!NT_SUCCESS(status))return status;
+    if(replacing) {
+        GPU *hardware=g->Hardware;
+        ULONGLONG waitFence=(ULONGLONG)ReadAcquire64(&c->LastFence);
+        if(waitFence && hardware && !FenceComplete(hardware,waitFence)) {
+            InterlockedIncrement(&c->PendingRefs);
+            KeReleaseMutex(&g->Lock,FALSE);
+            NTSTATUS waited=GpuWait(hardware,waitFence,10000000);
+            KeWaitForSingleObject(&g->Lock,Executive,KernelMode,FALSE,NULL);
+            ReleaseClientRef(c);
+            if(!NT_SUCCESS(waited))return waited;
+            if(c->Draining || g->Hardware!=hardware || !hardware->Online)return STATUS_DEVICE_NOT_READY;
+            needFlush=FALSE;
+            for(ULONG i=0;i<count;i++) {
+                const GPU_VA_BIND *b=binds+i;A830_SPARSE *s=FindSparse(c,b->Handle);
+                if(!s || !b->Size || ((b->Offset|b->BufferOffset|b->Size)&(PAGE_SIZE-1)) || b->Offset>s->Size || b->Size>s->Size-b->Offset || b->Buffer>GPU_MAX_BUFFERS)return STATUS_INVALID_PARAMETER;
+                if(b->Buffer) {
+                    GPU_BO *bo=c->Buffers+b->Buffer-1;
+                    if(!bo->Mdl || GpuIsDeferred(&c->Deferred,b->Buffer-1,FALSE) || b->BufferOffset>bo->Size || b->Size>bo->Size-b->BufferOffset)return STATUS_INVALID_PARAMETER;
+                } else if(b->BufferOffset)return STATUS_INVALID_PARAMETER;
+                selected[i]=s;
+                if(s->Zero || !b->Buffer)needFlush=TRUE;
+                else {
+                    ULONG at=(ULONG)(b->Offset>>PAGE_SHIFT),pages=(ULONG)(b->Size>>PAGE_SHIFT);
+                    for(ULONG p=0;!needFlush && p<pages;p++)if(s->Pages[at+p])needFlush=TRUE;
+                }
+            }
+        }
+    }
+    GPU_MAP_RANGE local[64],*ranges=local;
+    if(count>RTL_NUMBER_OF(local)) {
+        ranges=ExAllocatePool2(POOL_FLAG_NON_PAGED|POOL_FLAG_UNINITIALIZED,(SIZE_T)count*sizeof(*ranges),GPU_TAG);
+        if(!ranges)return STATUS_INSUFFICIENT_RESOURCES;
+    }
     for(ULONG i=0;i<count;i++) {
         const GPU_VA_BIND *b=binds+i;A830_SPARSE *s=selected[i];
-        status=GpuMapRange(g->Hardware,0,s->Address+b->Offset,b->Size,b->Buffer?c->Buffers+b->Buffer-1:NULL,b->BufferOffset,s->Zero,FALSE);
-        if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return status;}
+        ranges[i].Address=s->Address+b->Offset;
+        ranges[i].Size=b->Size;
+        ranges[i].Buffer=b->Buffer?c->Buffers+b->Buffer-1:NULL;
+        ranges[i].Offset=b->BufferOffset;
+        ranges[i].Zero=s->Zero;
+    }
+    NTSTATUS status=GpuMapRanges(g->Hardware,0,ranges,count,needFlush);
+    if(ranges!=local)ExFreePoolWithTag(ranges,GPU_TAG);
+    if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return status;}
+    for(ULONG i=0;i<count;i++) {
+        const GPU_VA_BIND *b=binds+i;A830_SPARSE *s=selected[i];
         ULONG at=(ULONG)(b->Offset>>PAGE_SHIFT),pages=(ULONG)(b->Size>>PAGE_SHIFT);
         ULONGLONG first=((ULONGLONG)b->Buffer<<32)|(b->BufferOffset>>PAGE_SHIFT);
         DropSparseRefs(c,s->Pages+at,pages);
         if(b->Buffer){for(ULONG p=0;p<pages;p++)s->Pages[at+p]=first+p;c->SparseRefs[b->Buffer-1]+=pages;}
         else RtlZeroMemory(s->Pages+at,(SIZE_T)pages*sizeof(*s->Pages));
     }
-    status=GpuFlushMappings(g->Hardware,0);
-    if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return status;}
     CollectClientDeferred(g,c);return STATUS_SUCCESS;
 }
 static NTSTATUS SparseIo(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,ULONG outLength) {
@@ -107,7 +150,7 @@ static NTSTATUS SparseIo(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,U
         if(!c->SparseRefs){ExFreePoolWithTag(s,GPU_TAG);return STATUS_INSUFFICIENT_RESOURCES;}
         s->Address=Address(g,v.Size,v.Address);s->Size=v.Size;s->Zero=(v.Flags&1)!=0;
         if(!s->Address){ExFreePoolWithTag(s,GPU_TAG);return STATUS_INSUFFICIENT_RESOURCES;}
-        NTSTATUS status=GpuMapRange(g->Hardware,0,s->Address,s->Size,NULL,0,s->Zero,TRUE);
+        NTSTATUS status=GpuMapRange(g->Hardware,0,s->Address,s->Size,NULL,0,s->Zero,FALSE);
         if(!NT_SUCCESS(status)){FreeAddress(g,s->Address,s->Size);ExFreePoolWithTag(s,GPU_TAG);GpuStop(g->Hardware);return status;}
         s->Handle=0x40000000|++c->NextSparse;InsertTailList(&c->Sparse,&s->Entry);PushEntryList(SparseBucket(c,s->Handle),&s->HashEntry);
         GPU_VA_ALLOCATION allocation={s->Address,s->Size,s->Handle,0};RtlCopyMemory(data,&allocation,sizeof(allocation));

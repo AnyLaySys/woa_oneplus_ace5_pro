@@ -1,10 +1,79 @@
 #include "cpupower.h"
+#define TSENS_INT_ENABLE 0x04
+#define TSENS_INT_STATUS 0x08
+#define TSENS_INT_CLEAR  0x0c
+#define TSENS_INT_MASK   0x10
+#define TSENS_THRESHOLD  0x20
+#define TSENS_STATUS     0xa0
+
+static ULONG Read(ULONG domain,ULONG offset) {
+    return READ_REGISTER_ULONG((PULONG)(Sm.Thermal[domain]+offset));
+}
+static VOID Write(ULONG domain,ULONG offset,ULONG value) {
+    WRITE_REGISTER_ULONG((PULONG)(Sm.Thermal[domain]+offset),value);
+}
+
+static ULONG Sensors(ULONG domain) {
+    return domain?0x007e:0x7ffe;
+}
+static ULONG ThresholdMask(ULONG domain) {
+    ULONG sensors=Sensors(domain);
+    return sensors|(sensors<<16);
+}
+static VOID Clear(ULONG domain,ULONG mask) {
+    Write(domain,TSENS_INT_CLEAR,mask);
+    Write(domain,TSENS_INT_CLEAR,0);
+}
+
+static BOOLEAN ThermalIsr(PKINTERRUPT interrupt,PVOID context) {
+    UNREFERENCED_PARAMETER(interrupt);
+    ULONG domain=(ULONG)(ULONG_PTR)context;
+    ULONG mask=Read(domain,TSENS_INT_MASK);
+    if(!(Read(domain,TSENS_INT_STATUS)&~mask&ThresholdMask(domain)))return FALSE;
+    Write(domain,TSENS_INT_MASK,mask|ThresholdMask(domain));
+    Clear(domain,ThresholdMask(domain));
+    InterlockedExchange(&Sm.ThermalPending,1);
+    KeInsertQueueDpc(&Sm.WakeDpc,NULL,NULL);
+    return TRUE;
+}
+
+typedef struct {
+    ULONG Domain,Unmasked;
+} SM_THERMAL_ARM;
+
+static BOOLEAN ArmThermal(PVOID context) {
+    const SM_THERMAL_ARM *arm=context;
+    ULONG domain=arm->Domain;
+    ULONG mask=ThresholdMask(domain);
+    ULONG saved=Read(domain,TSENS_INT_MASK)&~mask;
+    Write(domain,TSENS_INT_MASK,saved|mask);
+    Clear(domain,mask);
+    Write(domain,TSENS_INT_MASK,saved|(mask&~arm->Unmasked));
+    return TRUE;
+}
+
+static VOID SetTrips(ULONG domain,ULONG high,BOOLEAN throttled,ULONG cool) {
+    ULONG sensors=Sensors(domain);
+    SM_THERMAL_ARM arm={domain,0};
+    /* Unmask the low trip only for sensors above it, until all have cooled. */
+    if(throttled)arm.Unmasked=sensors&~cool;
+    arm.Unmasked|=sensors<<16;
+    SM_THERMAL_ARM masked={domain,0};
+    KeSynchronizeExecution(Sm.Interrupts[domain+1],ArmThermal,&masked);
+    for(ULONG i=1;i<=(domain?6u:14u);i++) {
+        ULONG offset=TSENS_THRESHOLD+4*i;
+        ULONG value=(Read(domain,offset)&0xff000000u)|(high<<12)|1020;
+        Write(domain,offset,value);
+    }
+    KeSynchronizeExecution(Sm.Interrupts[domain+1],ArmThermal,&arm);
+}
+
 VOID SmThermalInitialize(VOID) {
     for(ULONG d=0;d<2;d++) {
         Sm.TemperatureAverage[d]=MINLONG;
         Sm.ThermalLimit[d]=SM_LEVEL_COUNT-1;
         PHYSICAL_ADDRESS p;p.QuadPart=0x0c228000ULL+d*0x1000;
-        Sm.Thermal[d]=MmMapIoSpaceEx(p,PAGE_SIZE,PAGE_READONLY|PAGE_NOCACHE);
+        Sm.Thermal[d]=MmMapIoSpaceEx(p,PAGE_SIZE,PAGE_READWRITE|PAGE_NOCACHE);
     }
 }
 VOID SmThermalClose(VOID) {
@@ -12,17 +81,25 @@ VOID SmThermalClose(VOID) {
         MmUnmapIoSpace(Sm.Thermal[d],PAGE_SIZE);Sm.Thermal[d]=NULL;
     }
 }
-VOID SmThermalUpdate(VOID) {
+BOOLEAN SmThermalUpdate(VOID) {
+    BOOLEAN sampleAgain=FALSE;
     ULONGLONG now=KeQueryInterruptTime();
     for(ULONG d=0;d<2;d++) {
         LONG temperature=MINLONG;
+        ULONG cool=0;
         if(Sm.Thermal[d])for(ULONG i=1;i<=(d?6u:14u);i++) {
-            ULONG raw=READ_REGISTER_ULONG((PULONG)(Sm.Thermal[d]+0xa0+4*i));
+            ULONG raw=Read(d,TSENS_STATUS+4*i);
             LONG value=(LONG)(raw<<20)>>20;
-            if(raw!=MAXULONG && (raw&0x200000u) && value>=-400 && value<=2000)
+            if(raw!=MAXULONG && (raw&0x200000u) && value>=-400 && value<=2000) {
                 temperature=max(temperature,value);
+                if(value<=1020)cool|=1u<<i;
+            }
         }
-        if(temperature==MINLONG){InterlockedExchange(&Sm.TemperatureAverage[d],MINLONG);continue;}
+        if(temperature==MINLONG) {
+            InterlockedExchange(&Sm.TemperatureAverage[d],MINLONG);
+            sampleAgain=TRUE;
+            continue;
+        }
         LONG average=DvfsTemperatureAverage(Sm.TemperatureAverage[d],temperature);
         InterlockedExchange(&Sm.TemperatureAverage[d],average);
         ULONG limit=(ULONG)Sm.ThermalLimit[d];
@@ -33,8 +110,53 @@ VOID SmThermalUpdate(VOID) {
             limit=SM_LEVEL_COUNT-1;Sm.ThermalAt[d]=0;
         }
         InterlockedExchange(&Sm.ThermalLimit[d],(LONG)limit);
+        BOOLEAN throttled=limit<SM_LEVEL_COUNT-1;
+        if(Sm.ThermalInterrupts)
+            SetTrips(d,temperature>=1110?2047:temperature>=1050?1110:1050,throttled,cool);
+        if(temperature>=1050 || average/8>=1050 ||
+           (throttled && temperature<=1020))sampleAgain=TRUE;
+    }
+    return sampleAgain;
+}
+
+NTSTATUS SmThermalConnect(PCM_PARTIAL_RESOURCE_DESCRIPTOR *resources) {
+    for(ULONG d=0;d<SM_DOMAIN_COUNT;d++) {
+        if(!Sm.Thermal[d])return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    for(ULONG d=0;d<SM_DOMAIN_COUNT;d++) {
+        Sm.ThermalMask[d]=Read(d,TSENS_INT_MASK);
+        Sm.ThermalEnable[d]=Read(d,TSENS_INT_ENABLE);
+        for(ULONG i=1;i<=(d?6u:14u);i++)
+            Sm.ThermalTrips[d][i]=Read(d,TSENS_THRESHOLD+4*i);
+        Write(d,TSENS_INT_MASK,Sm.ThermalMask[d]|ThresholdMask(d));
+        Clear(d,ThresholdMask(d));
+        NTSTATUS status=SmConnectInterrupt(resources[d],ThermalIsr,(PVOID)(ULONG_PTR)d,&Sm.Interrupts[d+1]);
+        if(!NT_SUCCESS(status)) {
+            Write(d,TSENS_INT_MASK,Sm.ThermalMask[d]);
+            SmThermalDisconnect();
+            return status;
+        }
+        Write(d,TSENS_INT_ENABLE,Sm.ThermalEnable[d]|3);
+    }
+    Sm.ThermalInterrupts=TRUE;
+    return STATUS_SUCCESS;
+}
+
+VOID SmThermalDisconnect(VOID) {
+    Sm.ThermalInterrupts=FALSE;
+    for(ULONG d=0;d<SM_DOMAIN_COUNT;d++) {
+        if(!Sm.Interrupts[d+1])continue;
+        SM_THERMAL_ARM masked={d,0};
+        KeSynchronizeExecution(Sm.Interrupts[d+1],ArmThermal,&masked);
+        SmDisconnectInterrupt(Sm.Interrupts[d+1]);
+        Sm.Interrupts[d+1]=NULL;
+        for(ULONG i=1;i<=(d?6u:14u);i++)
+            Write(d,TSENS_THRESHOLD+4*i,Sm.ThermalTrips[d][i]);
+        Write(d,TSENS_INT_ENABLE,Sm.ThermalEnable[d]);
+        Write(d,TSENS_INT_MASK,Sm.ThermalMask[d]);
     }
 }
+
 ULONG SmEffectiveCeiling(ULONG domain) {
     if(domain>=2 || Sm.Fault || Sm.TemperatureAverage[domain]==MINLONG)return 0;
     return (ULONG)Sm.ThermalLimit[domain];

@@ -71,7 +71,7 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
         c->FlipCaps.FlipOnVSyncMmIo=1;c->FlipCaps.FlipIndependent=1;
         c->MaxQueuedFlipOnVSync=1;
         c->SupportDirectFlip=TRUE;
-        c->SupportMultiPlaneOverlay=TRUE;c->MaxOverlayPlanes=1;
+        c->SupportMultiPlaneOverlay=TRUE;c->MaxOverlayPlanes=max(1u,a->DisplayTopology.OverlayCapacity);
         c->MaxQueuedMultiPlaneOverlayFlipVSync=1;
         c->MaxAllocationListSlotId=127;c->SchedulingCaps.MultiEngineAware=1;
         c->SchedulingCaps.PreemptionAware=1;c->SchedulingCaps.CancelCommandAware=1;
@@ -190,6 +190,17 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
         if(q->OutputDataSize<sizeof(ULONG))return STATUS_BUFFER_TOO_SMALL;
         if(q->OutputDataSize>=sizeof(A830_ADAPTER_INFO)) {
             A830_ADAPTER_INFO info={A830_ABI_VERSION,(3u)|((ULONG)a->Generation<<16),(ULONG)a->Failed,0x44050001};
+            if(a->DisplayTopology.OverlayCapacity==2)info.Flags|=A830_ADAPTER_DUAL_PLANE;
+            if(a->DisplayTopology.ScaleAvailable)info.Flags|=A830_ADAPTER_RGB_SCALE;
+            if(q->OutputDataSize==sizeof(A830_DISPLAY_TOPOLOGY) ||
+               q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,StretchQuality) ||
+               q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,ScalerVersion) ||
+               q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,AlphaQueries) || q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,OverlayCapacity) ||
+               q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,SupportQueries) ||
+               q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,SetPlaneCalls)){
+                A830_DISPLAY_TOPOLOGY topology=a->DisplayTopology;topology.Adapter=info;
+                RtlCopyMemory(q->pOutputData,&topology,q->OutputDataSize);return STATUS_SUCCESS;
+            }
             RtlCopyMemory(q->pOutputData,&info,sizeof(info));return STATUS_SUCCESS;
         }
         *(PULONG)q->pOutputData=A830_ABI_VERSION;return STATUS_SUCCESS;
@@ -229,10 +240,7 @@ NTSTATUS APIENTRY A830StandardAllocation(HANDLE adapter,DXGKARG_GETSTANDARDALLOC
     ULONGLONG limit=(r->Flags&1)?GPU_BUFFER_LIMIT:A830_SEGMENT_BYTES;
     if(adapter && (r->Flags&1) && ((A830_ADAPTER *)adapter)->Memory.Shared.Bytes<limit)
         limit=((A830_ADAPTER *)adapter)->Memory.Shared.Bytes;
-    if(!r->Width || !r->Height || r->Width>limit/4)return STATUS_INVALID_PARAMETER;
-    r->Pitch=(r->Width*4+255)&~255u;
-    if(r->Height>limit/r->Pitch)return STATUS_INVALID_PARAMETER;
-    r->Size=r->Pitch*r->Height;
+    if(!A830LinearRgbLayout(r,limit))return STATUS_INVALID_PARAMETER;
 
     if(p->pAllocationPrivateDriverData && p->AllocationPrivateDriverDataSize<dataSize)return STATUS_BUFFER_TOO_SMALL;
     p->AllocationPrivateDriverDataSize=dataSize;p->ResourcePrivateDriverDataSize=0;

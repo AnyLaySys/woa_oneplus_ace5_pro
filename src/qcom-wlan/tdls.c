@@ -157,7 +157,7 @@ static BOOLEAN Tphy(PWCN_DEVICE D,PWCN_JOIN J,TPEER *P,const UCHAR *Ies,ULONG N,
         RtlCopyMemory(B+K,Ies+I,L);K+=L;
     }
     M=WcnPhyOperationIes(&Operation,B+K);K+=M;A.Frequency=J->Ap.Frequency;A.Power=J->Ap.Power;A.Gain=J->Ap.Gain;A.ChannelFlags=J->Ap.ChannelFlags;A.BeaconInterval=J->Ap.BeaconInterval;A.Capability=Capability;
-    if(!A.RateCount||!WcnPhySelect(D,B,K,&A))return FALSE;
+    if(!A.RateCount||!WcnPhySelect(D,B,K,&A,FALSE))return FALSE;
     A.Auth=P->Secure?WCN_AUTH_PSK:WCN_AUTH_OPEN;A.Tdls=TRUE;A.Pmf=FALSE;A.Valid=TRUE;A.Eht=FALSE;RtlCopyMemory(A.Bssid,P->L.Ap.Bssid,6);P->L.Ap=A;WcnPhyLimitNss(D,&P->L,J->NssLimit);P->Aid=Aid;Ttarget(D,J,P);return TRUE;
 }
 static BOOLEAN Tnonce(UCHAR *N)

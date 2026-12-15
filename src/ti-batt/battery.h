@@ -71,7 +71,15 @@ typedef struct _BAT_DEVICE
     KSPIN_LOCK                 Lock;
     BAT_SNAPSHOT               Now;
     QCB_SOURCE                 Source;
+    PCALLBACK_OBJECT           DisplayChannel;
+    FAST_MUTEX                 DisplayLock;
 } BAT_DEVICE, *PBAT_DEVICE;
+
+static __forceinline BOOLEAN BatSourceOnline(const QCB_SOURCE *Source,ULONGLONG Now)
+{
+    return Source->Valid && Source->Online && Source->TimeMs <= Now &&
+           Now - Source->TimeMs <= QCB_SOURCE_MAX_AGE_MS;
+}
 
 VOID
 BatSnapshotGet (
@@ -89,6 +97,7 @@ BatI2cInit (
     _In_ PBAT_DEVICE Dev
     );
 
+VOID BatPublishDisplay(PBAT_DEVICE Dev);
 VOID BatI2cStop(PBAT_DEVICE Dev);
 NTSTATUS BatI2cTransfer(PBAT_DEVICE Dev,ULONG Opcode,ULONG Tx,UCHAR *Data,ULONG Length,BOOLEAN Stop);
 
@@ -105,19 +114,4 @@ BatMiniportStop (
 VOID
 BatPollThread (
     _In_ PVOID Context
-    );
-
-NTSTATUS
-BatHardwareInit (
-    _In_ PBAT_DEVICE Dev
-    );
-
-NTSTATUS
-BatHardwareStart (
-    _In_ PBAT_DEVICE Dev
-    );
-
-VOID
-BatHardwareStop (
-    _In_ PBAT_DEVICE Dev
     );

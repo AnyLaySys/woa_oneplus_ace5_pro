@@ -1,13 +1,5 @@
 #pragma once
 
-static __inline VOID A830FlushPageTable(PVOID table) {
-    struct { MDL Header; PFN_NUMBER Page; } mapping={0};
-    MmInitializeMdl(&mapping.Header,table,PAGE_SIZE);
-    mapping.Header.MdlFlags=MDL_PAGES_LOCKED|MDL_MAPPED_TO_SYSTEM_VA;mapping.Header.MappedSystemVa=table;
-    mapping.Page=(PFN_NUMBER)(MmGetPhysicalAddress(table).QuadPart>>12);
-    KeFlushIoBuffers(&mapping.Header,FALSE,TRUE);
-}
-
 typedef struct { ULONGLONG Root,Prefix,Table;BOOLEAN Valid; } A830_GPUVA_WALK;
 static __inline NTSTATUS A830ReadGpuPte(A830_ADAPTER *a,ULONGLONG root,ULONG index,PULONGLONG entry) {
     if(!root || (root&4095) || root>>44)return STATUS_INVALID_ADDRESS;
@@ -44,7 +36,7 @@ static __inline BOOLEAN A830GpuPte(const DXGK_PTE *p,ULONG level,ULONGLONG physi
     if(level) {
         *out=physical|3|(p->ReadOnly?0x4000000000000000ULL:0)|(p->NoExecute?0x1800000000000000ULL:0);
     } else {
-        *out=physical|(p->CacheCoherent?0xF47ULL:0xE43ULL)|(p->ReadOnly?0x80ULL:0)|
+        *out=physical|(p->CacheCoherent?0xF47ULL:0xE4FULL)|(p->ReadOnly?0x80ULL:0)|
             (p->NoExecute?0x60000000000000ULL:0);
     }
     return TRUE;

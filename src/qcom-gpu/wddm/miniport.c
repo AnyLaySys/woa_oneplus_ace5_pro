@@ -1,5 +1,6 @@
 #include "adapter.h"
 #include "../regs.h"
+#include "../../ti-batt/power.h"
 
 static BOOLEAN Barrier(PVOID context){UNREFERENCED_PARAMETER(context);return TRUE;}
 static VOID Synchronize(PVOID context) {
@@ -32,6 +33,22 @@ static VOID RegisterHardwareInfo(PDEVICE_OBJECT device) {
     ZwSetValueKey(key,&name,0,REG_QWORD,&wideBytes,sizeof(wideBytes));
     ZwClose(key);
 }
+static NTSTATUS AodEnergyChanged(LPCGUID guid,PVOID value,ULONG bytes,PVOID context) {
+    UNREFERENCED_PARAMETER(guid);
+    A830_ADAPTER *a=context;
+    if(bytes==sizeof(ULONG)) {
+        ULONG state=*(const ULONG *)value;
+        InterlockedExchange(&a->AodEnergySaver,state==1 || state==2);
+    }
+    return STATUS_SUCCESS;
+}
+static VOID AodBatteryChanged(PVOID context,PVOID value,PVOID reserved) {
+    UNREFERENCED_PARAMETER(reserved);
+    A830_ADAPTER *a=context;
+    LONG state=(LONG)(ULONG_PTR)value;
+    if(InterlockedExchange(&a->AodBatteryState,state)!=state &&
+       ReadAcquire8((volatile CHAR *)&a->AodActive))A830WakeDisplay(a);
+}
 static NTSTATUS Add(PDEVICE_OBJECT device,PVOID *context) {
     A830_ADAPTER *a=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*a),GPU_TAG);
     if(!a)return STATUS_INSUFFICIENT_RESOURCES;
@@ -41,13 +58,21 @@ static NTSTATUS Add(PDEVICE_OBJECT device,PVOID *context) {
     RegisterHardwareInfo(device);
 
     a->Hardware.Synchronize=Synchronize;a->Hardware.Host=a;
-    KeInitializeEvent(&a->Hardware.Event,SynchronizationEvent,FALSE);KeInitializeSpinLock(&a->Hardware.RingLock);
+    KeInitializeSpinLock(&a->Hardware.WaitLock);
+    InitializeListHead(&a->Hardware.FenceWaits);
+    KeInitializeEvent(&a->Hardware.HfiReply,SynchronizationEvent,FALSE);
+    KeInitializeSpinLock(&a->Hardware.RingLock);
     KeInitializeMutex(&a->Hardware.MappingLock,0);KeInitializeMutex(&a->Hardware.PowerLock,0);
     KeInitializeSpinLock(&a->QueueLock);KeInitializeMutex(&a->DisplayPowerLock,0);KeInitializeMutex(&a->PagingLock,0);
     KeInitializeEvent(&a->Wake,SynchronizationEvent,FALSE);InitializeListHead(&a->Pending);InitializeListHead(&a->Free);InitializeListHead(&a->Inflight);InitializeListHead(&a->Contexts);KeInitializeSpinLock(&a->ContextLock);
     KeInitializeDpc(&a->DisplayWake,DisplayWake,a);
     KeInitializeSpinLock(&a->CompletionNotifyLock);
     for(ULONG i=0;i<A830_QUEUE_DEPTH;i++)InsertTailList(&a->Free,&a->Jobs[i].Entry);
+    static const GUID energySaver={0x550e8400,0xe29b,0x41d4,{0xa7,0x16,0x44,0x66,0x55,0x44,0x00,0x00}};
+    if(!NT_SUCCESS(PoRegisterPowerSettingCallback(NULL,&energySaver,AodEnergyChanged,a,&a->AodEnergyRegistration)))
+        a->AodEnergyRegistration=NULL;
+    if(NT_SUCCESS(QcbDisplayChannel(&a->AodBatteryChannel)))
+        a->AodBatteryRegistration=ExRegisterCallback(a->AodBatteryChannel,AodBatteryChanged,a);
     a->Brightness=47;a->PanelBrightness=A830BacklightLevel(a->Brightness);*context=a;return STATUS_SUCCESS;
 }
 static VOID StopWorker(A830_ADAPTER *a) {
@@ -137,14 +162,20 @@ static NTSTATUS Start(PVOID context,PDXGK_START_INFO start,PDXGKRNL_INTERFACE dx
     return status;
 }
 static NTSTATUS Remove(PVOID context){
-    A830_ADAPTER *a=context;KeRemoveQueueDpc(&a->DisplayWake);KeFlushQueuedDpcs();
+    A830_ADAPTER *a=context;
+    if(a->AodBatteryRegistration)ExUnregisterCallback(a->AodBatteryRegistration);
+    if(a->AodBatteryChannel)ObDereferenceObject(a->AodBatteryChannel);
+    if(a->AodEnergyRegistration)PoUnregisterPowerSettingCallback(a->AodEnergyRegistration);
+    KeRemoveQueueDpc(&a->DisplayWake);KeFlushQueuedDpcs();
     A830BridgeRemove();
     IoFreeWorkItem(a->BrightnessWork);
+    if(a->AodFont)ExFreePoolWithTag(a->AodFont,GPU_TAG);
     ExFreePoolWithTag(a,GPU_TAG);return STATUS_SUCCESS;
 }
 static BOOLEAN Interrupt(PVOID context,ULONG message) {
     UNREFERENCED_PARAMETER(message);A830_ADAPTER *a=context;
     BOOLEAN handled=GpuInterrupt(&a->Hardware,0);
+    if(!handled && A830DpuInterrupt(a))return TRUE;
     if(!handled) {
         for(ULONG i=1;i<4+RTL_NUMBER_OF(a->Hardware.Vm);i++)if(GpuInterrupt(&a->Hardware,i))handled=TRUE;
     }
@@ -155,7 +186,10 @@ static BOOLEAN Interrupt(PVOID context,ULONG message) {
             InterlockedExchange64(&a->FaultFence,((LONG64)a->IrqRecords[slot].Node<<32)|a->IrqRecords[slot].Fence);
         }
     }
-    if(handled && !A830InterruptComplete(a))a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
+    if(handled && !A830InterruptComplete(a) &&
+       (a->Hardware.Fault || ReadNoFence(&a->Hardware.DpcSignals) ||
+        ReadNoFence(&a->Hardware.Waiters) || (a->GpuScanout && !a->Dpu)))
+        a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
     return handled;
 }
 static VOID Dpc(PVOID context) {
@@ -173,7 +207,7 @@ static VOID Dpc(PVOID context) {
         }
         KeReleaseSpinLock(&a->ContextLock,old);
     }
-    KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);
+    A830SchedulerDpc(a);
     if(InterlockedExchange(&a->SchedulerDpcPending,0))a->Dxgk.DxgkCbNotifyDpc(a->Dxgk.DeviceHandle);
 }
 static NTSTATUS Dispatch(PVOID context,ULONG source,PVIDEO_REQUEST_PACKET packet) {
@@ -287,7 +321,10 @@ static NTSTATUS APIENTRY Cancel(HANDLE adapter,const DXGKARG_CANCELCOMMAND *p) {
 static VOID ResetDevice(PVOID context) {
     A830_ADAPTER *a=context;A830SetFailure(a,STATUS_DEVICE_HARDWARE_ERROR);
     A830DpuRestoreRegisters(a);
-    if(a->Hardware.Powered && a->Hardware.Stage>=6){Gw(&a->Hardware,REG_A8XX_CP_SQE_CNTL,3);Gw(&a->Hardware,REG_A8XX_RBBM_INT_0_MASK,0);}
+    if(a->Hardware.Powered && a->Hardware.Stage>=6 &&
+       (!a->Hardware.Ifpc || (!Gr(&a->Hardware,REG_A6XX_GMU_AO_AHB_FENCE_CTRL) && !(Gr(&a->Hardware,REG_A8XX_GMU_PWR_CLK_STATUS)&3)))) {
+        Gw(&a->Hardware,REG_A8XX_CP_SQE_CNTL,3);Gw(&a->Hardware,REG_A8XX_RBBM_INT_0_MASK,0);
+    }
 }
 static NTSTATUS Interface(PVOID context,PQUERY_INTERFACE query) {
     static const GUID featureGuid={0x94bb3993,0xc6c3,0x4da7,{0x89,0x49,0xa1,0x13,0x82,0x32,0xe7,0x59}};
@@ -376,8 +413,8 @@ static NTSTATUS APIENTRY CreateContext(HANDLE device,DXGKARG_CREATECONTEXT *p) {
 
     }
     p->hContext=c;RtlZeroMemory(&p->ContextInfo,sizeof(p->ContextInfo));
-    p->ContextInfo.DmaBufferSize=A830_DMA_BYTES;p->ContextInfo.DmaBufferPrivateDataSize=sizeof(A830_DMA);
-    p->ContextInfo.Caps.NoPatchingRequired=c->Virtual || c->System;
+    p->ContextInfo.DmaBufferSize=A830_DMA_BYTES;p->ContextInfo.DmaBufferPrivateDataSize=sizeof(A830_PRESENT_DMA);
+    p->ContextInfo.Caps.NoPatchingRequired=c->Virtual || c->System || (!c->Node && c->Completion);
     p->ContextInfo.AllocationListSize=128;p->ContextInfo.PatchLocationListSize=128;
     return STATUS_SUCCESS;
 }

@@ -3,7 +3,7 @@
 
 #define SCANOUT_COUNT 9
 typedef struct { GPU_BO Buffer;BOOLEAN Used; } SCANOUT_SLOT;
-typedef struct { FAST_MUTEX Lock;BOOLEAN Closing;SCANOUT_SLOT Slots[SCANOUT_COUNT];GPU_BO Staging[2]; } SCANOUT_POOL;
+typedef struct { FAST_MUTEX Lock;BOOLEAN Closing;SCANOUT_SLOT Slots[SCANOUT_COUNT]; } SCANOUT_POOL;
 static NTSTATUS AllocateLow(GPU_BO *b,ULONG size) {
     PHYSICAL_ADDRESS low={0},high,skip={0};high.QuadPart=MAXULONG;
     if(!size || size>GPU_BUFFER_LIMIT || (size&(PAGE_SIZE-1)))return STATUS_INVALID_PARAMETER;
@@ -16,27 +16,14 @@ static NTSTATUS AllocateLow(GPU_BO *b,ULONG size) {
     if(!b->Physical || b->Physical>MAXULONG || size-1>MAXULONG-b->Physical){GpuFree(b);return STATUS_INVALID_ADDRESS;}
     RtlZeroMemory(b->Cpu,b->Size);return STATUS_SUCCESS;
 }
-BOOLEAN A830ScanoutStagingReady(PVOID context) {
-    A830_ADAPTER *a=context;SCANOUT_POOL *pool=a->ScanoutPool;
-    return pool && !pool->Closing && pool->Staging[0].Mdl && pool->Staging[1].Mdl;
-}
-NTSTATUS A830ScanoutStaging(PVOID context,ULONG index,GPU_BO *buffer) {
-    A830_ADAPTER *a=context;SCANOUT_POOL *pool=a->ScanoutPool;
-    if(index>=2 || !buffer || !A830ScanoutStagingReady(a))return STATUS_DEVICE_NOT_READY;
-    *buffer=pool->Staging[index];return STATUS_SUCCESS;
-}
 NTSTATUS A830ScanoutStart(PVOID context) {
     A830_ADAPTER *a=context;
-    if(a->ScanoutPool)return A830ScanoutStagingReady(a)?STATUS_SUCCESS:STATUS_DEVICE_BUSY;
+    if(a->ScanoutPool)return ((SCANOUT_POOL *)a->ScanoutPool)->Closing?STATUS_DEVICE_BUSY:STATUS_SUCCESS;
     SCANOUT_POOL *pool=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*pool),GPU_TAG);
     if(!pool)return STATUS_SUCCESS;
     ExInitializeFastMutex(&pool->Lock);
     ULONGLONG size=(ULONGLONG)((a->DisplayInfo.Width*4+255)&~255u)*((a->DisplayInfo.Height+63)&~63u);
     if(!size || size>GPU_BUFFER_LIMIT){ExFreePoolWithTag(pool,GPU_TAG);return STATUS_INVALID_PARAMETER;}
-    for(ULONG i=0;i<2;i++)if(!NT_SUCCESS(AllocateLow(pool->Staging+i,(ULONG)size))) {
-        for(ULONG j=0;j<2;j++)GpuFree(pool->Staging+j);
-        ExFreePoolWithTag(pool,GPU_TAG);return STATUS_SUCCESS;
-    }
     for(ULONG i=0;i<SCANOUT_COUNT;i++)if(!NT_SUCCESS(AllocateLow(&pool->Slots[i].Buffer,(ULONG)size)))break;
     a->ScanoutPool=pool;return STATUS_SUCCESS;
 }
@@ -66,7 +53,7 @@ BOOLEAN A830ScanoutFree(PVOID context,GPU_BO *buffer) {
     }
     BOOLEAN destroy=pool->Closing && !used;
     ExReleaseFastMutex(&pool->Lock);
-    if(destroy){for(ULONG i=0;i<2;i++)GpuFree(pool->Staging+i);a->ScanoutPool=NULL;ExFreePoolWithTag(pool,GPU_TAG);}
+    if(destroy){a->ScanoutPool=NULL;ExFreePoolWithTag(pool,GPU_TAG);}
     return found;
 }
 VOID A830ScanoutStop(PVOID context) {
@@ -74,5 +61,5 @@ VOID A830ScanoutStop(PVOID context) {
     BOOLEAN used=FALSE;ExAcquireFastMutex(&pool->Lock);pool->Closing=TRUE;
     for(ULONG i=0;i<SCANOUT_COUNT;i++)if(!pool->Slots[i].Used)GpuFree(&pool->Slots[i].Buffer);else used=TRUE;
     ExReleaseFastMutex(&pool->Lock);
-    if(!used){for(ULONG i=0;i<2;i++)GpuFree(pool->Staging+i);a->ScanoutPool=NULL;ExFreePoolWithTag(pool,GPU_TAG);}
+    if(!used){a->ScanoutPool=NULL;ExFreePoolWithTag(pool,GPU_TAG);}
 }

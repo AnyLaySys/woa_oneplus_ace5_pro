@@ -12,3 +12,14 @@ typedef struct _QCB_POWER {
 } QCB_POWER;
 C_ASSERT(sizeof(QCB_SOURCE)==16);
 C_ASSERT(sizeof(QCB_POWER)==64);
+
+#define QCB_DISPLAY_VALID 0x100u
+#define QCB_DISPLAY_CHARGING 0x200u
+#define QCB_DISPLAY_LEVEL 0xffu
+static __forceinline NTSTATUS QcbDisplayChannel(PCALLBACK_OBJECT *Channel)
+{
+    UNICODE_STRING Name=RTL_CONSTANT_STRING(L"\\Callback\\WoABatteryDisplay");
+    OBJECT_ATTRIBUTES Attributes;
+    InitializeObjectAttributes(&Attributes,&Name,OBJ_CASE_INSENSITIVE|OBJ_KERNEL_HANDLE|OBJ_PERMANENT,NULL,NULL);
+    return ExCreateCallback(Channel,&Attributes,TRUE,TRUE);
+}

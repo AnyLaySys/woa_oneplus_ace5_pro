@@ -52,7 +52,7 @@ static NTSTATUS SyncKernelMappingsLocked(A830_ADAPTER *a,A830_PROCESS *process,U
     if(NT_SUCCESS(status)) {
         BOOLEAN changed=FALSE;
         for(ULONG i=1;i<GPU_VA_END/0x40000000;i++)if(A830KernelRoot(i) && root[i]!=global[i]){root[i]=global[i];changed=TRUE;}
-        if(changed){KeMemoryBarrier();A830FlushPageTable(root);}
+        if(changed)KeMemoryBarrier();
         process->KernelRoot=physical;process->KernelVersion=version;process->KernelAdapterGeneration=generation;process->KernelMappingsValid=TRUE;
     }
     KeReleaseMutex(&a->Hardware.MappingLock,FALSE);
@@ -80,7 +80,7 @@ NTSTATUS APIENTRY A830CreateAllocation(HANDLE adapter,DXGKARG_CREATEALLOCATION *
         if(hasMode && !(r.Flags&A830_RESOURCE_PRIMARY))break;
         BOOLEAN shared=(r.Flags&1) || ((r.Flags&A830_RESOURCE_OWNED) && !(r.Flags&A830_RESOURCE_PRIMARY));
         ULONGLONG limit=shared?min(((A830_ADAPTER *)adapter)->Memory.Shared.Bytes,(ULONGLONG)GPU_BUFFER_LIMIT):A830_SEGMENT_BYTES;
-        if(r.Version!=A830_ABI_VERSION || !r.Size || r.Size>limit || (r.Flags&~7u) || r.Rotation>D3DDDI_ROTATION_270)break;
+        if(r.Version!=A830_ABI_VERSION || !r.Size || r.Size>limit || (r.Flags&~15u) || r.Rotation>D3DDDI_ROTATION_270)break;
         if(r.Flags&A830_RESOURCE_OWNED) {
             ULONG bytes=A830PixelBytes(r.Format);
             if(!bytes || !r.Width || !r.Height || r.Width>MAXULONG/bytes ||
@@ -133,7 +133,8 @@ NTSTATUS APIENTRY A830Escape(HANDLE adapter,const DXGKARG_ESCAPE *p) {
     }
     if(p->hContext && p->PrivateDriverDataSize==sizeof(A830_CONTEXT_QUERY) && p->pPrivateDriverData) {
         A830_CONTEXT_QUERY *query=p->pPrivateDriverData;A830_CONTEXT *c=p->hContext;
-        if(query->Version!=A830_ABI_VERSION || query->Reserved || c->Adapter!=a || c->Process!=PsGetCurrentProcess())return STATUS_INVALID_PARAMETER;
+        if(query->Version!=A830_ABI_VERSION || query->Reserved>1 || c->Adapter!=a || c->Process!=PsGetCurrentProcess())return STATUS_INVALID_PARAMETER;
+        if(query->Reserved==1)return A830ContextWaiterPage(c,&query->CompletionPage);
         query->CompletionPage=(ULONGLONG)c->CompletionMap;return query->CompletionPage?STATUS_SUCCESS:STATUS_INVALID_DEVICE_STATE;
     }
     if(!p->hDevice || !p->pPrivateDriverData || p->PrivateDriverDataSize!=sizeof(A830_ALLOCATION_ADDRESS))return STATUS_INVALID_PARAMETER;
@@ -241,7 +242,7 @@ static NTSTATUS UpdatePageTableLocked(A830_ADAPTER *a,const DXGK_BUILDPAGINGBUFF
     KeMemoryBarrier();
     volatile ULONGLONG *table=(PULONGLONG)p->PageTableAddress.CpuVirtual;
     for(ULONG i=0;i<p->NumPageTableEntries;i++)table[p->StartIndex+i]=root && A830KernelRoot(p->StartIndex+i)?global[p->StartIndex+i]:entries[i];
-    KeMemoryBarrier();A830FlushPageTable(p->PageTableAddress.CpuVirtual);if(root)KeReleaseMutex(&a->Hardware.MappingLock,FALSE);return STATUS_SUCCESS;
+    KeMemoryBarrier();if(root)KeReleaseMutex(&a->Hardware.MappingLock,FALSE);return STATUS_SUCCESS;
 }
 static NTSTATUS UpdatePageTable(A830_ADAPTER *a,const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE *p) {
     A830_PROCESS *process=p->hProcess;

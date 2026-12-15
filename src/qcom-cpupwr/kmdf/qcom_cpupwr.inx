@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/08/2026,26.12.8.0
+DriverVer=12/13/2026,26.12.13.6
 CatalogFile=qcom_cpupwr.cat
 PnpLockdown=1
 
@@ -17,6 +17,7 @@ qcom_cpupwr.sys=1
 [Manufacturer]
 %Provider%=Qualcomm,NT$ARCH$
 [Qualcomm.NT$ARCH$]
+%Service%=CpuPower,ACPI\HMRC8750
 %Service%=CpuPower,ROOT\QCOM_CPUPWR
 
 [CpuPower.NT]

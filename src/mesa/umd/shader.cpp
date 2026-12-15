@@ -3,7 +3,7 @@
 #include "../signature.h"
 
 static void shader_bind(Shader *out,Shader &entry) {
- out->module=entry.module;out->dual_module=entry.dual_module;out->id=entry.id;
+ out->id=entry.id;
  out->data=entry.data;out->owner=&entry;
  out->has_so=entry.has_so;out->so_passthrough=entry.so_passthrough;out->so_rasterized_stream=entry.so_rasterized_stream;
 }
@@ -60,52 +60,10 @@ static void read_geometry_signature(const UINT *code,Signature *inputs,Signature
    append_signature(input?*inputs:outputs,reg,mask,sys);
  }
 }
-template<class IO> static bool create_shader(Device *d,Shader *s,const UINT *code,const IO *io,unsigned stage,const StreamOutputDecl *so) {
- if(!code || code[1]<2 || code[1]>1048576){error(d,E_INVALIDARG);return false;}
- auto in_entries=copy_signature(io?io->pInputSignature:nullptr,io?io->NumInputSignatureEntries:0);
- auto out_entries=copy_signature(io?io->pOutputSignature:nullptr,io?io->NumOutputSignatureEntries:0);
- if(stage==Geometry || (stage!=Fragment && so && so->active())) {
-   read_geometry_signature(code,stage==Geometry?&in_entries:nullptr,out_entries);
-   if(so)for(const auto &entry:so->entries)if(entry.reg!=~0u)
-     append_signature(out_entries,entry.reg,entry.mask&0xfu,0);
- }
- auto input=A830Signature(in_entries.data(),(UINT)in_entries.size(),stage==1,false);
- auto output=A830Signature(out_entries.data(),(UINT)out_entries.size(),stage==1,true);
- std::vector<uint32_t> patch;
- if constexpr(std::is_same_v<IO,D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES>) {
-   patch=A830Signature(io?io->pPatchConstantSignature:nullptr,io?io->NumPatchConstantSignatureEntries:0,false,stage==Hull);
- }
- std::vector<ShaderOutputInfo> outputs;
- if(!out_entries.empty() && (stage==Vertex || stage==Domain || stage==Geometry)) {
-   outputs.reserve(out_entries.size());
-   for(const auto &e:out_entries)
-     outputs.push_back({e.Register,(uint32_t)e.SystemValue,e.Mask});
- }
- std::string so_key;
- if(so && so->active()) {
-   so_key.append((const char *)&so->rasterized_stream,sizeof(so->rasterized_stream));
-   so_key.append((const char *)so->strides.data(),sizeof(so->strides));
-   if(!so->entries.empty())so_key.append((const char *)so->entries.data(),so->entries.size()*sizeof(StreamOutputEntry));
- }
- UINT input_size=(UINT)input.size(),output_size=(UINT)output.size();
- bool dual=stage==1 && io && io->NumOutputSignatureEntries==2 && std::any_of(io->pOutputSignature,io->pOutputSignature+2,[](const auto &e){return e.Register==1 && (!e.SystemValue || e.SystemValue==64);});
- ShaderLookup lookup{{std::string_view((const char *)code,(size_t)code[1]*4),std::string_view((const char *)&stage,sizeof(stage)),std::string_view((const char *)&input_size,sizeof(input_size)),std::string_view((const char *)input.data(),input.size()*4),std::string_view((const char *)&output_size,sizeof(output_size)),std::string_view((const char *)output.data(),output.size()*4),std::string_view((const char *)&dual,sizeof(dual)),{},{}}};
- if(!patch.empty())lookup.parts[7]=std::string_view((const char *)patch.data(),patch.size()*4);
- if(!so_key.empty())lookup.parts[8]=so_key;
- lookup.digest=lookup.hash();auto cached=d->shader_cache.find(lookup);
- if(cached!=d->shader_cache.end()) {
-   auto &entry=cached->second;
-   if(!entry.references){if(entry.previous)entry.previous->next=entry.next;else d->evictable=entry.next;if(entry.next)entry.next->previous=entry.previous;entry.previous=entry.next=nullptr;}
-   entry.references++;shader_bind(s,entry);return true;
- }
- s->owned_data=std::make_unique<ShaderData>();s->data=s->owned_data.get();
- uint32_t code_tag=((code[0]>>4)&0xfu)>=5?0x58454853u:0x52444853u;
- vkd3d_shader_dxbc_section_desc sections[]={
-   {0x4e475349,{input.data(),input.size()*4}},{0x4e47534f,{output.data(),output.size()*4}},
-   {code_tag,{code,(size_t)code[1]*4}},{0x47534350,{patch.data(),patch.size()*4}}
- };
+static bool compile_translated(Device *d,Shader *s,unsigned stage,const vkd3d_shader_dxbc_section_desc *sections,
+    UINT section_count,const std::vector<ShaderOutputInfo>& outputs,const StreamOutputDecl *so,bool dual) {
  vkd3d_shader_code dxbc{},spirv{};
- int result=vkd3d_shader_serialize_dxbc(patch.empty()?3u:4u,sections,&dxbc,nullptr);
+ int result=vkd3d_shader_serialize_dxbc(section_count,sections,&dxbc,nullptr);
  if(result<0){error(d,E_FAIL);return false;}
  const vkd3d_shader_compile_option options[]={
    {VKD3D_SHADER_COMPILE_OPTION_TYPED_UAV,VKD3D_SHADER_COMPILE_OPTION_TYPED_UAV_READ_FORMAT_UNKNOWN},
@@ -159,7 +117,7 @@ template<class IO> static bool create_shader(Device *d,Shader *s,const UINT *cod
  std::vector<uint32_t> words((const uint32_t *)spirv.code,(const uint32_t *)spirv.code+spirv.size/4);
  vkd3d_shader_free_shader_code(&spirv);
  if(stage==Vertex || stage==Domain) {
-   s->spirv=words;
+   if(so && so->active())s->spirv=words;
    s->outputs=outputs;
  }
  if(so && so->active()) {
@@ -174,30 +132,124 @@ template<class IO> static bool create_shader(Device *d,Shader *s,const UINT *cod
  if(stage==Geometry && !Spirv::expand_geometry(words,d->properties.limits.maxGeometryOutputVertices,d->properties.limits.maxGeometryShaderInvocations)) {
    vkd3d_shader_free_shader_code(&dxbc);error(d,DXGI_ERROR_UNSUPPORTED);return false;
  }
- VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};mi.codeSize=words.size()*4;mi.pCode=words.data();
- bool okay=check(d,d->vk.CreateShaderModule(d->device,&mi,nullptr,&s->module));
- if(okay && dual) {
+ s->code.words=std::move(words);
+ if(dual) {
    target.dual_source_blending=true;spirv={};
    result=vkd3d_shader_compile(&ci,&spirv,nullptr);
-   if(result>=0){mi.codeSize=spirv.size;mi.pCode=(const UINT *)spirv.code;okay=check(d,d->vk.CreateShaderModule(d->device,&mi,nullptr,&s->dual_module));}
+   if(result>=0) {
+     const auto *begin=static_cast<const uint32_t *>(spirv.code);
+     s->dual_code.words.assign(begin,begin+spirv.size/sizeof(uint32_t));
+   }
    vkd3d_shader_free_shader_code(&spirv);
  }
  vkd3d_shader_free_shader_code(&dxbc);
- if(!okay){if(s->module)d->vk.DestroyShaderModule(d->device,s->module,nullptr);if(s->dual_module)d->vk.DestroyShaderModule(d->device,s->dual_module,nullptr);s->module=s->dual_module=VK_NULL_HANDLE;return false;}
+ if(result<0){error(d,DXGI_ERROR_UNSUPPORTED);return false;}
  for(auto *slots:{&s->data->cb,&s->data->samplers,&s->data->textures}){std::sort(slots->begin(),slots->end());slots->erase(std::unique(slots->begin(),slots->end()),slots->end());}
  for(UINT slot:s->data->cb)s->data->cb_mask|=1u<<slot;
  for(UINT slot:s->data->samplers)s->data->sampler_mask|=1u<<slot;
  for(UINT slot:s->data->textures)s->data->texture_mask[slot/64]|=1ull<<(slot%64);
+ return true;
+}
+
+bool shader_compatibility_code(Device *d,Shader& owner,unsigned stage) {
+ if(!owner.native_program || !owner.code.words.empty())return true;
+ const uint32_t tags[]={0x4e475349,0x4e47534f,owner.native_code_tag};
+ vkd3d_shader_dxbc_section_desc sections[3]{};
+ for(unsigned i=0;i<3;i++) {
+   const auto& part=owner.native_sections[i];
+   sections[i]={tags[i],{owner.key->bytes.data()+part.first,part.second}};
+ }
+ Shader translated;
+ ShaderData data;
+ translated.data=&data;
+ if(!compile_translated(d,&translated,stage,sections,3,owner.outputs,nullptr,false))return false;
+ owner.code=std::move(translated.code);
+ *owner.data=std::move(data);
+ d->descriptor_dirty[stage]=true;
+ return true;
+}
+
+template<class IO> static bool create_shader(Device *d,Shader *s,const UINT *code,const IO *io,unsigned stage,const StreamOutputDecl *so) {
+ if(!code || code[1]<2 || code[1]>1048576){error(d,E_INVALIDARG);return false;}
+ auto in_entries=copy_signature(io?io->pInputSignature:nullptr,io?io->NumInputSignatureEntries:0);
+ auto out_entries=copy_signature(io?io->pOutputSignature:nullptr,io?io->NumOutputSignatureEntries:0);
+ if(stage==Geometry || (stage!=Fragment && so && so->active())) {
+   read_geometry_signature(code,stage==Geometry?&in_entries:nullptr,out_entries);
+   if(so)for(const auto &entry:so->entries)if(entry.reg!=~0u)
+     append_signature(out_entries,entry.reg,entry.mask&0xfu,0);
+ }
+ auto input=A830Signature(in_entries.data(),(UINT)in_entries.size(),stage==1,false);
+ auto output=A830Signature(out_entries.data(),(UINT)out_entries.size(),stage==1,true);
+ std::vector<uint32_t> patch;
+ if constexpr(std::is_same_v<IO,D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES>) {
+   patch=A830Signature(io?io->pPatchConstantSignature:nullptr,io?io->NumPatchConstantSignatureEntries:0,false,stage==Hull);
+ }
+ std::vector<ShaderOutputInfo> outputs;
+ if(!out_entries.empty() && (stage==Vertex || stage==Domain || stage==Geometry)) {
+   outputs.reserve(out_entries.size());
+   for(const auto &e:out_entries)
+     outputs.push_back({e.Register,(uint32_t)e.SystemValue,e.Mask});
+ }
+ std::string so_key;
+ if(so && so->active()) {
+   so_key.append((const char *)&so->rasterized_stream,sizeof(so->rasterized_stream));
+   so_key.append((const char *)so->strides.data(),sizeof(so->strides));
+   if(!so->entries.empty())so_key.append((const char *)so->entries.data(),so->entries.size()*sizeof(StreamOutputEntry));
+ }
+ UINT input_size=(UINT)input.size(),output_size=(UINT)output.size();
+ bool dual=stage==1 && io && io->NumOutputSignatureEntries==2 && std::any_of(io->pOutputSignature,io->pOutputSignature+2,[](const auto &e){return e.Register==1 && (!e.SystemValue || e.SystemValue==64);});
+ ShaderLookup lookup{{std::string_view((const char *)code,(size_t)code[1]*4),std::string_view((const char *)&stage,sizeof(stage)),std::string_view((const char *)&input_size,sizeof(input_size)),std::string_view((const char *)input.data(),input.size()*4),std::string_view((const char *)&output_size,sizeof(output_size)),std::string_view((const char *)output.data(),output.size()*4),std::string_view((const char *)&dual,sizeof(dual)),{},{}}};
+ if(!patch.empty())lookup.parts[7]=std::string_view((const char *)patch.data(),patch.size()*4);
+ if(!so_key.empty())lookup.parts[8]=so_key;
+ lookup.digest=lookup.hash();auto cached=d->shader_cache.find(lookup);
+ if(cached!=d->shader_cache.end()) {
+   auto &entry=cached->second;
+   if(!entry.references){if(entry.previous)entry.previous->next=entry.next;else d->evictable=entry.next;if(entry.next)entry.next->previous=entry.previous;entry.previous=entry.next=nullptr;}
+   entry.references++;shader_bind(s,entry);return true;
+ }
+ s->owned_data=std::make_unique<ShaderData>();s->data=s->owned_data.get();
+ uint32_t code_tag=((code[0]>>4)&0xfu)>=5?0x58454853u:0x52444853u;
+ vkd3d_shader_dxbc_section_desc sections[]={
+   {0x4e475349,{input.data(),input.size()*4}},{0x4e47534f,{output.data(),output.size()*4}},
+   {code_tag,{code,(size_t)code[1]*4}},{0x47534350,{patch.data(),patch.size()*4}}
+ };
+ bool native_eligible=d->allocation_handle && (stage==Vertex || stage==Fragment) &&
+     (code[0]>>16)==(stage==Vertex?1u:0u) && !dual && (!so || !so->active()) &&
+     std::all_of(in_entries.begin(),in_entries.end(),[](const auto& e){
+         return !e.SystemValue && e.RegisterComponentType==D3D10_SB_REGISTER_COMPONENT_FLOAT32;
+     }) && std::all_of(out_entries.begin(),out_entries.end(),[stage](const auto& e){
+         return e.RegisterComponentType==D3D10_SB_REGISTER_COMPONENT_FLOAT32 &&
+                (!e.SystemValue || (stage==Vertex ? e.SystemValue==1 : e.SystemValue==64));
+     });
+ a830::ShaderProgram native;
+ if(native_eligible && a830::compileShader({code,code[1]},native)) {
+   s->native_program=std::make_unique<a830::ShaderProgram>(std::move(native));
+   s->native_code_tag=code_tag;
+   if(s->native_program->constantVectors){s->data->cb={0};s->data->cb_mask=1;}
+   if(s->native_program->samplesTexture){
+     s->data->samplers={0};s->data->sampler_mask=1;
+     s->data->textures={0};s->data->texture_mask[0]=1;
+   }
+   s->outputs=std::move(outputs);
+ } else if(!compile_translated(d,s,stage,sections,patch.empty()?3u:4u,outputs,so,dual))return false;
  if(d->shader_cache.size()>=512 && d->evictable) {
    Shader *old=d->evictable;d->evictable=old->next;if(d->evictable)d->evictable->previous=nullptr;
-   d->vk.DestroyShaderModule(d->device,old->module,nullptr);if(old->dual_module)d->vk.DestroyShaderModule(d->device,old->dual_module,nullptr);
    if(old->compute) {
      if((d->recording || d->submitted || d->pending.submitted) && begin(d))d->retired_pipelines.push_back(old->compute);
      else d->vk.DestroyPipeline(d->device,old->compute,nullptr);
    }
+   release_native_binary(d,*old);
    d->shader_cache.erase(*old->key);
  }
- ShaderKey key{{},lookup.digest};size_t bytes=0;for(auto part:lookup.parts)bytes+=part.size();key.bytes.reserve(bytes);for(auto part:lookup.parts)key.bytes.append(part);
+ ShaderKey key{{},lookup.digest};size_t bytes=0;for(auto part:lookup.parts)bytes+=part.size();key.bytes.reserve(bytes);
+ for(unsigned i=0;i<lookup.parts.size();++i) {
+   auto part=lookup.parts[i];
+   if(s->native_program && (i==0 || i==3 || i==5)) {
+     auto index=i==0?2:i==3?0:1;
+     s->native_sections[index]={unsigned(key.bytes.size()),unsigned(part.size())};
+   }
+   key.bytes.append(part);
+ }
  s->id=d->next_shader++;s->references=1;auto entry=d->shader_cache.emplace(std::move(key),std::move(*s));entry.first->second.key=&entry.first->first;shader_bind(s,entry.first->second);return true;
 }
 bool shader_create_so_passthrough(Device *d,Shader *s,const StreamOutputDecl &so) {
@@ -207,23 +259,19 @@ bool shader_create_so_passthrough(Device *d,Shader *s,const StreamOutputDecl &so
  s->so_decl=std::make_unique<StreamOutputDecl>(so);
  return true;
 }
-VkShaderModule shader_xfb_module(Device *d,Shader *base,Shader *so_shader) {
- if(!base || !base->owner || !so_shader || !so_shader->so_decl || base->owner->spirv.empty()){error(d,DXGI_ERROR_UNSUPPORTED);return VK_NULL_HANDLE;}
+ShaderBytecode *shader_xfb_code(Device *d,Shader *base,Shader *so_shader) {
+ if(!base || !base->owner || !so_shader || !so_shader->so_decl){error(d,DXGI_ERROR_UNSUPPORTED);return nullptr;}
  uint64_t key=(base->id<<32)|(so_shader->id&0xffffffffull);
- auto found=d->so_modules.find(key);
- if(found!=d->so_modules.end())return found->second;
- std::vector<uint32_t> words=base->owner->spirv;
+ auto found=d->so_shaders.find(key);
+ if(found!=d->so_shaders.end())return &found->second;
+ std::vector<uint32_t> words=base->owner->spirv.empty()?base->owner->code.words:base->owner->spirv;
  if(!Spirv::apply_xfb(words,false,base->owner->outputs,*so_shader->so_decl,
                       d->xfb_properties.maxTransformFeedbackBuffers,
                       d->xfb_properties.maxTransformFeedbackStreams,
                       d->xfb_properties.maxTransformFeedbackBufferDataStride)) {
-   error(d,DXGI_ERROR_UNSUPPORTED);return VK_NULL_HANDLE;
+   error(d,DXGI_ERROR_UNSUPPORTED);return nullptr;
  }
- VkShaderModule mod=VK_NULL_HANDLE;
- VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};mi.codeSize=words.size()*4;mi.pCode=words.data();
- if(!check(d,d->vk.CreateShaderModule(d->device,&mi,nullptr,&mod)))return VK_NULL_HANDLE;
- d->so_modules.emplace(key,mod);
- return mod;
+ return &d->so_shaders.emplace(key,ShaderBytecode{std::move(words)}).first->second;
 }
 void shader_release(Device *d,Shader *s) {
  if(s->owner && !--s->owner->references){auto entry=s->owner;entry->previous=nullptr;entry->next=d->evictable;if(d->evictable)d->evictable->previous=entry;d->evictable=entry;}

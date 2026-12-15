@@ -451,7 +451,7 @@ static VOID DecodeSizes(IRIS *v,ULONG sizes[6]) {
         sizes[1]=IrisDecode_hfi_buffer_comv_h265d(w,h,n);
         sizes[2]=IrisDecode_hfi_buffer_non_comv_h265d(w,h,4);
         sizes[3]=IrisDecode_hfi_buffer_line_h265d(w,h,1,4);
-        sizes[4]=IrisDecode_hfi_buffer_persist_h265d(0);
+        sizes[4]=IrisDecode_hfi_buffer_persist_h265d();
     } else if(v->Codec==5) {
         sizes[0]=IrisDecode_hfi_buffer_bin_vp9d(w,h,4);
         sizes[3]=IrisDecode_hfi_buffer_line_vp9d(w,h,n,1,4);
@@ -460,8 +460,8 @@ static VOID DecodeSizes(IRIS *v,ULONG sizes[6]) {
         sizes[0]=IrisDecode_hfi_buffer_bin_av1d(w,h,4);
         sizes[1]=IrisDecode_hfi_buffer_comv_av1d(w,h,n);
         sizes[3]=IrisDecode_hfi_buffer_line_av1d(w,h,1,4);
-        sizes[4]=IrisDecode_hfi_buffer_persist_av1d(0,0,0);
-        sizes[5]=max(IrisDecode_size_av1d_ibc_nv12_ubwc(w,h),IrisDecode_size_av1d_ibc_tp10_ubwc(w,h));
+        sizes[4]=IrisDecode_hfi_buffer_persist_av1d();
+        sizes[5]=max(IrisDecode_size_av1d_ibc_ubwc(w,h,FALSE),IrisDecode_size_av1d_ibc_ubwc(w,h,TRUE));
     }
 }
 static NTSTATUS DecodeClock(IRIS *v) {
@@ -568,7 +568,7 @@ static NTSTATUS DecodeOutputStart(IRIS *v) {
     ULONG stride=v->Stride/(v->BitDepth==10?2:1);
     ULONG lines[]={stride<<16|v->Scanline,stride<<16|(v->Scanline/2)};
     if(NT_SUCCESS(status))status=Send(v,0x03000104,0,13,session,2,lines,sizeof(lines),NULL);
-    ULONG dpbSize=v->BitDepth==10?IrisDecode_size_av1d_ibc_tp10_ubwc(v->Width,v->Height):IrisDecode_size_av1d_ibc_nv12_ubwc(v->Width,v->Height);
+    ULONG dpbSize=IrisDecode_size_av1d_ibc_ubwc(v->Width,v->Height,v->BitDepth==10);
     for(ULONG i=0;NT_SUCCESS(status) && i<v->DpbCount;i++) {
         status=IrisMemoryAllocate(&v->Core->Memory[1],v->Dpb+i,dpbSize,
             (v->Codec==1 || v->Codec==7) && v->Width*v->Height>4096u*2160);

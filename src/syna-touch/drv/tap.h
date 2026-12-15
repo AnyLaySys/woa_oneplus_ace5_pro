@@ -5,6 +5,7 @@
 #define TAP_OVERVIEW_DELAY 90000
 #define TAP_PREVIOUS (4u<<16)
 #define TAP_NEXT (5u<<16)
+#define TAP_WAKE 6u
 typedef struct { ULONGLONG Started;ULONG X,Y; } TAP_POINT;
 typedef struct {
     TAP_POINT Points[16];
@@ -13,6 +14,29 @@ typedef struct {
     BOOLEAN Rejected,Up;
 } TAP;
 static ULONG TapDistance(ULONG a,ULONG b) {return a>b?a-b:b-a;}
+typedef struct {
+    ULONGLONG Down,Up;
+    ULONG X,Y;
+    BOOLEAN Touching,Rejected;
+} WAKE_TAP;
+static BOOLEAN WakeTap(WAKE_TAP *tap,ULONGLONG now,UCHAR count,const UCHAR points[][6]) {
+    if(count) {
+        ULONG x=points[0][2]|((ULONG)points[0][3]<<8),y=points[0][4]|((ULONG)points[0][5]<<8);
+        if(!tap->Touching) {
+            tap->Touching=TRUE;tap->Down=now;tap->Rejected=FALSE;
+            if(!tap->Up || now-tap->Up>3000000 ||
+               TapDistance(x,tap->X)>1800 || TapDistance(y,tap->Y)>1800)tap->Up=0;
+            tap->X=x;tap->Y=y;
+        }
+        if(count!=1 || TapDistance(x,tap->X)>900 || TapDistance(y,tap->Y)>900)tap->Rejected=TRUE;
+        return FALSE;
+    }
+    if(!tap->Touching)return FALSE;
+    tap->Touching=FALSE;
+    if(tap->Rejected || now-tap->Down>1800000){tap->Up=0;return FALSE;}
+    if(tap->Up){tap->Up=0;return TRUE;}
+    tap->Up=now;return FALSE;
+}
 static VOID TapRotate(ULONG *x,ULONG *y,UCHAR rotation) {
     ULONG a=*x,b=*y;
     switch(rotation) {

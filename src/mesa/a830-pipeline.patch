@@ -1,0 +1,82 @@
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -250,6 +250,7 @@
+ 
+ struct tu_pipeline_builder
+ {
++   const uint8_t *const *stage_keys;
+    struct tu_device *device;
+    void *mem_ctx;
+    struct vk_pipeline_cache *cache;
+@@ -1552,7 +1553,8 @@
+                 nir_shader *const *nir,
+                 const struct tu_pipeline_layout *layout,
+                 const struct tu_shader_key *keys,
+-                VkGraphicsPipelineLibraryFlagsEXT state)
++                VkGraphicsPipelineLibraryFlagsEXT state,
++                const tu_pipeline_builder *builder)
+ {
+    blake3_hasher ctx;
+ 
+@@ -1562,7 +1564,11 @@
+       _mesa_blake3_update(&ctx, layout->blake3, sizeof(layout->blake3));
+ 
+    for (int i = 0; i < MESA_SHADER_STAGES; ++i) {
+-      if (stages[i] || nir[i]) {
++      if (builder->stage_keys && stages[i] && !nir[i]) {
++         const auto index = stages[i] - builder->create_info->pStages;
++         _mesa_blake3_update(&ctx, builder->stage_keys[index], BLAKE3_KEY_LEN);
++         _mesa_blake3_update(&ctx, &keys[i], sizeof(keys[i]));
++      } else if (stages[i] || nir[i]) {
+          tu_hash_stage(&ctx, pipeline_flags, stages[i], nir[i], &keys[i]);
+       }
+    }
+@@ -1950,7 +1956,7 @@
+ 
+    unsigned char pipeline_blake3[BLAKE3_KEY_LEN];
+    tu_hash_shaders(pipeline_blake3, builder->create_flags, stage_infos, nir,
+-                   &builder->layout, keys, builder->state);
++                   &builder->layout, keys, builder->state, builder);
+ 
+    unsigned char nir_blake3[BLAKE3_KEY_LEN + 1];
+    memcpy(nir_blake3, pipeline_blake3, sizeof(pipeline_blake3));
+@@ -4849,7 +4855,8 @@
+                             const VkGraphicsPipelineCreateInfo *pCreateInfo,
+                             VkPipelineCreateFlags2KHR flags,
+                             const VkAllocationCallbacks *pAllocator,
+-                            VkPipeline *pPipeline)
++                            VkPipeline *pPipeline,
++                            const uint8_t *const *stage_keys = nullptr)
+ {
+    VK_FROM_HANDLE(tu_device, dev, device);
+    VK_FROM_HANDLE(vk_pipeline_cache, cache, pipelineCache);
+@@ -4859,6 +4866,7 @@
+    struct tu_pipeline_builder builder;
+    tu_pipeline_builder_init_graphics(&builder, dev, cache,
+                                      pCreateInfo, flags, pAllocator);
++   builder.stage_keys = stage_keys;
+ 
+    struct tu_pipeline *pipeline = NULL;
+    VkResult result = tu_pipeline_builder_build<CHIP>(&builder, &pipeline);
+@@ -5288,3 +5296,21 @@
+ 
+    return incomplete_text ? VK_INCOMPLETE : vk_outarray_status(&out);
+ }
++
++#ifdef _WIN32
++extern "C" __declspec(dllexport) void VKAPI_CALL
++A830ShaderStageKey(const VkPipelineShaderStageCreateInfo *stage, uint8_t *key)
++{
++   static_assert(BLAKE3_KEY_LEN == 32);
++   vk_pipeline_hash_shader_stage(0, stage, nullptr, key);
++}
++
++extern "C" __declspec(dllexport) VkResult VKAPI_CALL
++A830GraphicsPipeline(VkDevice device, VkPipelineCache cache,
++                     const VkGraphicsPipelineCreateInfo *info,
++                     const uint8_t *const *stage_keys, VkPipeline *pipeline)
++{
++   return tu_graphics_pipeline_create<A8XX>(device, cache, info, 0,
++                                            nullptr, pipeline, stage_keys);
++}
++#endif

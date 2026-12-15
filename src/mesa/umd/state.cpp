@@ -78,6 +78,10 @@ void APIENTRY CreateSampler(D3D10DDI_HDEVICE h,const D3D10_DDI_SAMPLER_DESC *p,D
  ci.mipmapMode=D3D10_DDI_DECODE_MIP_FILTER(p->Filter)==D3D10_DDI_FILTER_TYPE_LINEAR?VK_SAMPLER_MIPMAP_MODE_LINEAR:VK_SAMPLER_MIPMAP_MODE_NEAREST;ci.addressModeU=address(p->AddressU);ci.addressModeV=address(p->AddressV);ci.addressModeW=address(p->AddressW);
  ci.mipLodBias=p->MipLODBias;ci.anisotropyEnable=D3D10_DDI_DECODE_IS_ANISOTROPIC_FILTER(p->Filter);ci.maxAnisotropy=(float)p->MaxAnisotropy;ci.compareEnable=D3D10_DDI_DECODE_IS_COMPARISON_FILTER(p->Filter);ci.compareOp=(VkCompareOp)(p->ComparisonFunc-1);ci.minLod=p->MinLOD;ci.maxLod=p->MaxLOD;
  ci.borderColor=p->BorderColor[3]==0?VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK:p->BorderColor[0]==1?VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE:VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+ s->native_linear=p->Filter==D3D10_DDI_FILTER_MIN_MAG_LINEAR_MIP_POINT || p->Filter==D3D10_DDI_FILTER_MIN_MAG_MIP_LINEAR;
+ s->native_clamp=(s->native_linear || p->Filter==D3D10_DDI_FILTER_MIN_MAG_MIP_POINT) &&
+     p->AddressU==D3D10_DDI_TEXTURE_ADDRESS_CLAMP && p->AddressV==D3D10_DDI_TEXTURE_ADDRESS_CLAMP &&
+     p->MinLOD<=0 && p->MaxLOD>=0 && p->MipLODBias==0;
  check(d,d->vk.CreateSampler(d->device,&ci,nullptr,&s->handle));
 }
 void APIENTRY DestroySampler(D3D10DDI_HDEVICE h,D3D10DDI_HSAMPLER hs){Device *d=dev(h);Sampler *s=object<Sampler>(hs);if(s->handle){if((d->recording || d->submitted || d->pending.submitted) && begin(d))d->retired_samplers.push_back(s->handle);else d->vk.DestroySampler(d->device,s->handle,nullptr);}s->~Sampler();}
@@ -87,8 +91,8 @@ void APIENTRY CreateElementLayout(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATEELE
 void APIENTRY DestroyElementLayout(D3D10DDI_HDEVICE,D3D10DDI_HELEMENTLAYOUT l){object<Layout>(l)->~Layout();}
 void APIENTRY IaSetInputLayout(D3D10DDI_HDEVICE h,D3D10DDI_HELEMENTLAYOUT l){Device *d=dev(h);Layout *p=object<Layout>(l);d->pipeline_dirty|=d->layout!=p;d->layout=p;}
 void APIENTRY IaSetTopology(D3D10DDI_HDEVICE h,D3D10_DDI_PRIMITIVE_TOPOLOGY t){Device *d=dev(h);d->pipeline_dirty|=d->topology!=t;d->topology=t;}
-void APIENTRY IaSetVertexBuffers(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HRESOURCE *r,const UINT *strides,const UINT *offsets){Device *d=dev(h);if(first>32 || count>32-first){error(d,E_INVALIDARG);return;}for(UINT i=0;i<count;i++){UINT slot=first+i;Resource *p=res(r[i]);d->pipeline_dirty|=d->layout && (d->layout->slots&(1u<<slot)) && d->vertices[slot].stride!=strides[i];d->vertices[slot]={p,strides[i],offsets[i]};if(p)d->vertex_mask|=1u<<slot;else d->vertex_mask&=~(1u<<slot);}}
-void APIENTRY IaSetIndexBuffer(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE r,DXGI_FORMAT f,UINT offset){Device *d=dev(h);d->indices=res(r);d->index_size=f==DXGI_FORMAT_R16_UINT?2:4;d->index_offset=offset;}
+void APIENTRY IaSetVertexBuffers(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HRESOURCE *r,const UINT *strides,const UINT *offsets){Device *d=dev(h);d->bound.repeat_indexed=false;if(first>32 || count>32-first){error(d,E_INVALIDARG);return;}for(UINT i=0;i<count;i++){UINT slot=first+i;Resource *p=res(r[i]);d->pipeline_dirty|=d->layout && (d->layout->slots&(1u<<slot)) && d->vertices[slot].stride!=strides[i];d->vertices[slot]={p,strides[i],offsets[i]};if(p)d->vertex_mask|=1u<<slot;else d->vertex_mask&=~(1u<<slot);}}
+void APIENTRY IaSetIndexBuffer(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE r,DXGI_FORMAT f,UINT offset){Device *d=dev(h);d->bound.repeat_indexed=false;d->indices=res(r);d->index_size=f==DXGI_FORMAT_R16_UINT?2:4;d->index_offset=offset;}
 void APIENTRY Draw(D3D10DDI_HDEVICE h,UINT count,UINT first){draw(dev(h),count,first,0,1,0,false);}
 void APIENTRY DrawIndexed(D3D10DDI_HDEVICE h,UINT count,UINT first,INT bias){draw(dev(h),count,first,bias,1,0,true);}
 void APIENTRY DrawInstanced(D3D10DDI_HDEVICE h,UINT count,UINT instances,UINT first,UINT first_instance){draw(dev(h),count,first,0,instances,first_instance,false);}

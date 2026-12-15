@@ -27,10 +27,10 @@ static VOID Worker(PVOID context) {
         WdfInterruptAcquireLock(c->Interrupt);
         ULONG pending=c->Pending;c->Pending=0;
         if(c->Stopping){WdfInterruptReleaseLock(c->Interrupt);break;}
+        if(!pending){WdfInterruptReleaseLock(c->Interrupt);continue;}
         for(ULONG i=0;i<2;i++)if(pending&(1u<<i))c->Demand[i]=DdrDemand(c->Bytes[i]);
         ULONG level=DdrLevel((ULONGLONG)c->Demand[0]+c->Demand[1]);
         WdfInterruptReleaseLock(c->Interrupt);
-        if(!pending)continue;
         NTSTATUS status=level==c->Level?STATUS_SUCCESS:DdrPowerSet(c,level);
         WdfInterruptAcquireLock(c->Interrupt);
         if(!NT_SUCCESS(status)){c->Stopping=1;Disable(c);}

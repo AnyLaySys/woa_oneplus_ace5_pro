@@ -11,6 +11,7 @@
 #define S3910_REPORT_ID 0x54
 #define S3910_BUTTON_ID 0x55
 #define S3910_KEYBOARD_ID 0x56
+#define S3910_WAKE_ID 0x57
 #define S3910_CONTACTS 10
 #define S3910_TOUCH_BYTES 160
 typedef struct { UCHAR Id,Points[S3910_CONTACTS][6],Count; } TOUCH_REPORT;
@@ -41,6 +42,10 @@ typedef struct {
     UCHAR Reply[S3910_TOUCH_BYTES];
     WDFIOTARGET Control;
     UCHAR Rotation;
+    PVOID DisplayCallback;
+    volatile LONG DisplayOff;
+    BOOLEAN Aod,WakePending;
+    WAKE_TAP WakeTap;
     WDFDEVICE Guard;
     volatile LONG Suppressed;
     UCHAR Action,Keys;

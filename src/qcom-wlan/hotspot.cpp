@@ -167,9 +167,7 @@ static void Hphy(HOTSPOT *H)
         }
         for(ULONG F=A->CenterFrequency-A->Width/2+10;F<A->CenterFrequency+A->Width/2;F+=20)for(ULONG I=0;I<D->Scan.ChannelCount;I++)if(D->Scan.Channel[I].Frequency==F){
             if(D->Scan.Channel[I].Power<A->Power)A->Power=D->Scan.Channel[I].Power;if(D->Scan.Channel[I].Gain<A->Gain)A->Gain=D->Scan.Channel[I].Gain;break;}
-        A->Eht=A->He&&C->EhtValid;
-        for(ULONG M=0;M<2;M++)for(ULONG I=0;I<3;I++){ULONG V=C->EhtMcs[B][M+1]>>(I*8),K=(V&15)<((V>>4)&15)?V&15:(V>>4)&15;if(K>A->Nss)K=A->Nss;A->EhtMcs[M][I]=(UCHAR)(K|(K<<4));}
-        if(!A->EhtMcs[A->Width==160?1:0][0])A->Eht=FALSE;
+        WcnPhyLocalEht(C,B,A);
     }
     A->Sgi=A->Vht&&A->Width>=80?!!(D->Ce.VhtCap&(A->Width==160?64:32)):!!(D->Ce.HtCap&(A->Width==40?0x800:2));
     A->HtRateCount=(UCHAR)(A->Ht?A->Nss*8:0);for(ULONG I=0;I<A->HtRateCount;I++)A->HtRates[I]=(UCHAR)I;
@@ -380,7 +378,7 @@ bool HotspotCommand(S8 *S,WIFIREQUEST R,const WDI_MESSAGE_HEADER &Header,UINT16 
 static NTSTATUS HstartRequest(HOTSPOT *H,BOOLEAN Restart)
 {
     auto D=H->D;auto B=H->Wire;RtlZeroMemory(B,sizeof(H->Wire));auto C=(wmi_vdev_start_request_cmd*)B;JHDR(C,88);C->vdev_id=1;C->beacon_interval=H->BeaconPeriod;C->dtim_period=H->Dtim;C->ssid.ssid_len=H->SsidLength;RtlCopyMemory(C->ssid.ssid,H->Ssid,H->SsidLength);C->preferred_tx_streams=C->preferred_rx_streams=D->Ce.NumRfChains;C->mbssid_flags=1;
-        auto Ch=(ath12k_wmi_channel_params*)(C+1);JHDR(Ch,80);Ch->mhz=H->Frequency;Ch->band_center_freq1=H->Radio.CenterFrequency;Ch->info=H->Radio.PhyMode|(H->Radio.Ht?1u<<11:0)|(H->Radio.Vht?1u<<12:0)|(H->Radio.He?1u<<17:0)|((H->Radio.Width==40&&H->Radio.CenterFrequency>H->Frequency)?1u<<6:0);C->he_ops=H->Radio.HeOps&0xffffff;if(H->Radio.Eht)C->punct_bitmap=0xffffffffu;ULONG Power=H->Radio.Power*2,Gain=H->Radio.Gain*2;if(Power>127)Power=127;if(Gain>127)Gain=127;Ch->reg_info_1=(Power<<8)|(Power<<16);Ch->reg_info_2=Gain|(Power<<8);auto E=(ULONG*)(Ch+1);*E=Jtlv(18,0);NTSTATUS St=WcnWmiSend(D,Restart?0x5004u:0x5003u,B,(ULONG)((UCHAR*)(E+1)-(UCHAR*)B));if(NT_SUCCESS(St)){H->StartSent=TRUE;H->Stopped=FALSE;}return St;
+        auto Ch=(ath12k_wmi_channel_params*)(C+1);JHDR(Ch,80);Ch->mhz=H->Frequency;WcnPhyChannelCenters(&H->Radio,Ch);Ch->info=H->Radio.PhyMode|(H->Radio.Ht?1u<<11:0)|(H->Radio.Vht?1u<<12:0)|(H->Radio.He?1u<<17:0)|((H->Radio.Width==40&&H->Radio.CenterFrequency>H->Frequency)?1u<<6:0);C->he_ops=H->Radio.HeOps&0xffffff;if(H->Radio.Eht)C->punct_bitmap=0xffffffffu;ULONG Power=H->Radio.Power*2,Gain=H->Radio.Gain*2;if(Power>127)Power=127;if(Gain>127)Gain=127;Ch->reg_info_1=(Power<<8)|(Power<<16);Ch->reg_info_2=Gain|(Power<<8);auto E=(ULONG*)(Ch+1);*E=Jtlv(18,0);NTSTATUS St=WcnWmiSend(D,Restart?0x5004u:0x5003u,B,(ULONG)((UCHAR*)(E+1)-(UCHAR*)B));if(NT_SUCCESS(St)){H->StartSent=TRUE;H->Stopped=FALSE;}return St;
 }
 static NTSTATUS HstartStep(HOTSPOT *H)
 {
@@ -589,7 +587,7 @@ static void HmgmtRx(HOTSPOT *H,const UCHAR *P,ULONG N)
         for(ULONG I=0;I<H->RateCount;I++){if((H->Rates[I]&128)&&!(RateMask&(1u<<I)))return;if(RateMask&(1u<<I)){UCHAR Rate=H->Rates[I]&127;H->Current->ClientPhy.Rates[H->Current->ClientPhy.RateCount++]=Rate;}}if(!H->Current->ClientPhy.RateCount)return;
         auto Phy=&H->Current->ClientPhy;Phy->Frequency=H->Frequency;Phy->Auth=H->Current->Provisioning?WCN_AUTH_OPEN:H->Current->Auth;
         if(Len>1536)return;auto Synthetic=(UCHAR*)H->Wire;RtlZeroMemory(Synthetic,36);RtlCopyMemory(Synthetic+36,F+28,Len-28);ULONG SizePhy=Len+8;SizePhy+=WcnPhyOperationIes(&H->Radio,Synthetic+SizePhy);
-        if(!WcnPhySelect(H->D,Synthetic,SizePhy,Phy))return;
+        if(!WcnPhySelect(H->D,Synthetic,SizePhy,Phy,FALSE))return;
 
         WDI_INDICATION_AP_ASSOCIATION_REQUEST_PARAMETERS A;RtlCopyMemory(A.IncomingRequestInfo.AssocRequestParams.PeerMacAddress.Address,H->Current->Client,6);A.IncomingRequestInfo.AssocRequestFrame.SimpleAssign((UCHAR*)F+24,Len-24);auto S=(S8*)H->D->Stage8;WDI_MESSAGE_HEADER Header={};Header.PortId=(WDI_PORT_ID)H->Go->Port;UCHAR *Out=nullptr;ULONG Size=0;
         if(GenerateWdiIndicationApAssociationRequestReceivedFromIhv(&A,0,&S->Tlv,&Size,&Out)==NDIS_STATUS_SUCCESS){S8Indicate(S,&Header,WDI_INDICATION_AP_ASSOCIATION_REQUEST_RECEIVED,STATUS_SUCCESS,Out,Size,true);FreeGenerated(Out);}return;}

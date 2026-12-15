@@ -20,7 +20,31 @@ static bool Supported(const D3D11_1DDI_VIDEO_DECODER_DESC &p){bool large=Codec(p
 static UINT PictureSize(const GUID &guid){switch(Codec(guid)){case 1:return sizeof(DXVA_PicParams_H264);case 3:return sizeof(DXVA_PicParams_HEVC);case 5:return sizeof(DXVA_PicParams_VP9);default:return 0;}}
 static UINT MatrixSize(const GUID &guid){return Codec(guid)==1?sizeof(DXVA_Qmatrix_H264):sizeof(DXVA_Qmatrix_HEVC);}
 static HRESULT Io(HANDLE gpu,DWORD code,const void *data=nullptr,DWORD bytes=0,void *output=nullptr,DWORD capacity=0){DWORD used=0;return DeviceIoControl(gpu,code,const_cast<void *>(data),bytes,output,capacity,&used,nullptr)?S_OK:HRESULT_FROM_WIN32(GetLastError());}
-struct Output {Resource *resource;UINT sub;GUID profile;};
+struct Output {
+ Resource *resource;
+ UINT sub;
+ GUID profile;
+ uint64_t generation=0;
+ GPU_DECODE_SURFACE surface{};
+
+ HRESULT ResolveSurface(Device *d) {
+  Storage &storage=resource->storage;
+  if(!storage.address || !(resource->bind&D3D11_DDI_BIND_DECODER))return DXGI_ERROR_UNSUPPORTED;
+  if(generation==resource->generation && surface.Address==storage.address)return S_OK;
+  VkImageSubresource plane{VK_IMAGE_ASPECT_PLANE_0_BIT,sub%resource->levels,sub/resource->levels};
+  VkSubresourceLayout y{},uv{};
+  d->vk.GetImageSubresourceLayout(d->device,storage.image,&plane,&y);
+  plane.aspectMask=VK_IMAGE_ASPECT_PLANE_1_BIT;
+  d->vk.GetImageSubresourceLayout(d->device,storage.image,&plane,&uv);
+  UINT lines=(resource->height+63)&~63u;
+  if(!y.rowPitch || y.rowPitch>UINT_MAX || y.rowPitch!=uv.rowPitch || uv.size<y.rowPitch*lines/2)return DXGI_ERROR_UNSUPPORTED;
+  uint64_t size=y.rowPitch*(lines+lines/2);
+  if(size>UINT_MAX)return E_OUTOFMEMORY;
+  surface={storage.address,y.offset,uv.offset,(UINT)size,(UINT)y.rowPitch,lines,0};
+  generation=resource->generation;
+  return S_OK;
+ }
+};
 struct Decoder {
  D3D11_1DDI_VIDEO_DECODER_DESC desc{};
  GPU_DECODE_CONFIG config{};
@@ -28,7 +52,8 @@ struct Decoder {
  Output *target=nullptr;
  union {DXVA_PicParams_HEVC picture{};DXVA_PicParams_H264 avc;DXVA_PicParams_VP9 vp9;};
  union {DXVA_Qmatrix_HEVC matrix{};DXVA_Qmatrix_H264 avcMatrix;};
- std::vector<uint8_t> bitstream,control,input,avcParameters;
+ std::vector<uint8_t> bitstream,control,input;
+ H264Stream::Parameters avcParameters;
  uint64_t sequence=0;
  DXVA_Status_H264 status[512]{};
  UINT statusRead=0,statusCount=0;
@@ -73,20 +98,13 @@ struct Decoder {
    HRESULT hr=Io(gpu,GPU_IOCTL_DECODE_OPEN,&config,sizeof(config));if(FAILED(hr))return hr;opened=true;
   }
   Resource *r=target->resource;Storage &storage=r->storage;
-  if(!storage.address || !(r->bind&D3D11_DDI_BIND_DECODER))return DXGI_ERROR_UNSUPPORTED;
-  VkImageSubresource sub{VK_IMAGE_ASPECT_PLANE_0_BIT,target->sub%r->levels,target->sub/r->levels};
-  VkSubresourceLayout y{},uv{};d->vk.GetImageSubresourceLayout(d->device,storage.image,&sub,&y);
-  sub.aspectMask=VK_IMAGE_ASPECT_PLANE_1_BIT;d->vk.GetImageSubresourceLayout(d->device,storage.image,&sub,&uv);
-  if(!y.rowPitch || y.rowPitch!=uv.rowPitch || uv.size<y.rowPitch*((r->height+63)&~63u)/2 || y.rowPitch>UINT_MAX)return DXGI_ERROR_UNSUPPORTED;
-  UINT lines=(r->height+63)&~63u;uint64_t size=y.rowPitch*(lines+lines/2);
-  if(size>UINT_MAX)return E_OUTOFMEMORY;
-  GPU_DECODE_SURFACE surface{storage.address,y.offset,uv.offset,(UINT)size,(UINT)y.rowPitch,lines,0};
+  HRESULT hr=target->ResolveSurface(d);if(FAILED(hr))return hr;
   AccessState *state=storage.subresources.empty()?nullptr:&storage.subresources[target->sub];
   if(!(state?state->initialized:storage.initialized))access(d,storage,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_WRITE_BIT,false,0,1,target->sub,1);
   if(!wait_for(d,state?state->used:storage.used,true))return d->failure;
-  auto *header=(GPU_DECODE_FRAME *)input.data();header->Surface=surface;header->Input={++sequence,(UINT)(input.size()-sizeof(*header)),0};
+  auto *header=(GPU_DECODE_FRAME *)input.data();header->Surface=target->surface;header->Input={++sequence,(UINT)(input.size()-sizeof(*header)),0};
   UINT bytes=width*height*3/2*(config.BitDepth==10?2:1);GPU_DECODE_OUTPUT frame{};
-  HRESULT hr=Io(gpu,GPU_IOCTL_DECODE_FRAME,input.data(),(DWORD)input.size(),&frame,sizeof(frame));if(FAILED(hr))return hr;
+  hr=Io(gpu,GPU_IOCTL_DECODE_FRAME,input.data(),(DWORD)input.size(),&frame,sizeof(frame));if(FAILED(hr))return hr;
   if(frame.Time!=sequence || frame.Bytes!=bytes || frame.Width!=width || frame.Height!=height || frame.BitDepth!=config.BitDepth)return E_FAIL;
   if(state)*state={VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_WRITE_BIT,0,true};
   else {storage.stages=VK_PIPELINE_STAGE_HOST_BIT;storage.access=VK_ACCESS_HOST_WRITE_BIT;storage.used=0;storage.initialized=true;}
@@ -144,11 +162,13 @@ static HRESULT APIENTRY Begin(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE h,const D3D11_
  if(decoder->target || !target || p->ContentKeySize || target->profile!=decoder->desc.Guid || target->resource->width<decoder->desc.SampleWidth || target->resource->height<decoder->desc.SampleHeight)return E_INVALIDARG;
  decoder->target=target;decoder->hasPicture=false;if(Codec(decoder->desc.Guid)==1)memset(&decoder->avcMatrix,16,sizeof(decoder->avcMatrix));decoder->bitstream.clear();decoder->control.clear();return S_OK;
 }
-static HRESULT APIENTRY Submit(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE decoderHandle,UINT count,const D3D11_1DDI_VIDEO_DECODER_BUFFER_DESC *buffers){
+static bool encrypted(const D3D11_1DDI_VIDEO_DECODER_BUFFER_DESC &p){return p.IVSize || p.PartialEncryption;}
+static bool encrypted(const D3DWDDM2_0DDI_VIDEO_DECODER_BUFFER_DESC1 &p){return p.IVSize || p.SubSampleMappingCount;}
+template<class Buffer> static HRESULT APIENTRY Submit(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE decoderHandle,UINT count,const Buffer *buffers){
  Device *d=dev(h);auto *decoder=object<Decoder>(decoderHandle);if(!decoder->target || !count || !buffers)return E_INVALIDARG;
  try{for(UINT i=0;i<count;i++){
   const auto &p=buffers[i];Resource *r=res(p.hResource);
-  if(!r || !r->storage.buffer || !r->storage.map || p.DataOffset>r->width || !p.DataSize || p.DataSize>r->width-p.DataOffset || p.IVSize || p.PartialEncryption)return E_INVALIDARG;
+  if(!r || !r->storage.buffer || !r->storage.map || p.DataOffset>r->width || !p.DataSize || p.DataSize>r->width-p.DataOffset || encrypted(p))return E_INVALIDARG;
   if(!wait_for(d,r->storage.used,true) || !sync_memory(d,r->storage,true,p.DataOffset,p.DataSize))return d->failure;
   const auto *data=(const uint8_t *)r->storage.map+p.DataOffset;
   if(p.BufferType==D3D11_1DDI_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS){if(p.DataSize!=PictureSize(decoder->desc.Guid))return E_INVALIDARG;memcpy(&decoder->picture,data,p.DataSize);decoder->hasPicture=true;}
@@ -157,7 +177,8 @@ static HRESULT APIENTRY Submit(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE decoderHand
  }return S_OK;}catch(const std::bad_alloc &){return E_OUTOFMEMORY;}
 }
 static void APIENTRY End(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE handle){
- auto *decoder=object<Decoder>(handle);HRESULT hr=E_FAIL;try{hr=decoder->Frame(dev(h));}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}decoder->target=nullptr;if(FAILED(hr))error(dev(h),hr);
+ auto *decoder=object<Decoder>(handle);HRESULT hr=E_FAIL;try{hr=decoder->Frame(dev(h));}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}decoder->target=nullptr;
+ if(FAILED(hr)){decoder->avcParameters.encoded.clear();error(dev(h),hr);}
 }
 static HRESULT APIENTRY Extension(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE h,const D3D11_1DDIARG_VIDEODECODEREXTENSION *p){
  auto *decoder=object<Decoder>(h);
@@ -168,7 +189,7 @@ static HRESULT APIENTRY Extension(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE h,const D3
  for(UINT i=0;i<count;i++)((DXVA_Status_H264 *)p->pPrivateOutputData)[i]=decoder->status[(decoder->statusRead+i)%std::size(decoder->status)];
  decoder->statusRead=(decoder->statusRead+count)%std::size(decoder->status);decoder->statusCount-=count;return S_OK;
 }
-static void Functions(D3D11_1DDI_VIDEODEVICEFUNCS *f){
+template<class Table> static void Functions(Table *f){
  f->pfnVideoDecoderExtension=Extension;
  f->pfnGetVideoDecoderProfileCount=ProfileCount;f->pfnGetVideoDecoderProfile=Profile;f->pfnCheckVideoDecoderFormat=Format;f->pfnGetVideoDecoderConfigCount=ConfigCount;f->pfnGetVideoDecoderConfig=Config;
  f->pfnGetVideoDecoderBufferTypeCount=BufferCount;f->pfnGetVideoDecoderBufferInfo=BufferInfo;f->pfnCalcPrivateVideoDecoderSize=Size;f->pfnCreateVideoDecoder=Create;f->pfnDestroyVideoDecoder=Destroy;

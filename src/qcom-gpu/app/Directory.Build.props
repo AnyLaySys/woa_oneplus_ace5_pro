@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)..\..\..\out\scr-off-app\bin\</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\..\out\scr-off-app\obj\</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

@@ -29,8 +29,10 @@ static ALS_CHARGE_CONTROL_DATA ChargeState(const QCH_LINK *C,ULONGLONG Now)
     BOOLEAN Online=ChargeOnline(C,Now);
     BOOLEAN Visible=Online || (C->Connection && Now<C->SwitchUntil);
     ULONG Busy=Visible?(C->Probe || ProtocolRequest.Action==AlsChargeDetect?1u:ProtocolRequest.Action || Now<C->SwitchUntil?2u:0u):0;
+    ULONG Active=0;
+    if(Online)Active=QchBypassActive(C)?AlsChargeBypass:QchActiveProtocol(C);
     ALS_CHARGE_CONTROL_DATA State={ALS_CHARGE_CONTROL_ABI,Visible?C->Connection:0,Visible?C->Supported:0,Visible?C->Tested:0,
-        Online?QchActiveProtocol(C):0,Visible?C->Selection:0,Busy};
+        Active,Visible?C->Selection:0,Busy};
     return State;
 }
 static VOID ChargeSignal(VOID)

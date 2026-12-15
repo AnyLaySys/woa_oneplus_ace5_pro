@@ -8,11 +8,15 @@ VOID GpuWrite(PUCHAR base,ULONG offset,ULONG value) {
     WRITE_REGISTER_ULONG((PULONG)(base+offset),value);
 }
 NTSTATUS GpuPoll(PUCHAR base,ULONG offset,ULONG mask,ULONG value,ULONG timeout) {
-    ULONGLONG end=KeQueryInterruptTime()+(ULONGLONG)timeout*10;
+    for(ULONG spin=0;spin<8;spin++) {
+        if((GpuRead(base,offset)&mask)==value)return STATUS_SUCCESS;
+        YieldProcessor();
+    }
+    ULONGLONG end=GpuNow()+(ULONGLONG)timeout*10;
     do {
         if((GpuRead(base,offset)&mask)==value)return STATUS_SUCCESS;
         KeStallExecutionProcessor(10);
-    } while(KeQueryInterruptTime()<end);
+    } while(GpuNow()<end);
     return STATUS_IO_TIMEOUT;
 }
 VOID GpuUnbind(GPU *g) {
@@ -49,17 +53,37 @@ BOOLEAN GpuInterrupt(GPU *g,ULONG index) {
     if(index>=4+RTL_NUMBER_OF(g->Vm))return FALSE;
     if(index==0) {
         if(g->Stage<6)return FALSE;
-        value=Gr(g,REG_A8XX_RBBM_INT_0_STATUS);
-        if(value){Gw(g,REG_A8XX_RBBM_INT_CLEAR_CMD,value);}
+        if(g->Ifpc) {
+            if((Gr(g,REG_A6XX_GMU_AO_AHB_FENCE_CTRL) || (Gr(g,REG_A8XX_GMU_PWR_CLK_STATUS)&3)) &&
+               !(Gr(g,REG_A6XX_GMU_RBBM_INT_UNMASKED_STATUS)&A8XX_RBBM_INT_0_MASK))return FALSE;
+            Gw(g,REG_A8XX_GMU_GMU_PWR_COL_KEEPALIVE,1);
+            BOOLEAN clear=FALSE;
+            for(ULONG i=0;i<100;i++) {
+                if(!Gr(g,REG_A6XX_GMU_AO_AHB_FENCE_CTRL)){clear=TRUE;break;}
+                KeStallExecutionProcessor(1);
+            }
+            if(clear && !(Gr(g,REG_A8XX_GMU_PWR_CLK_STATUS)&3)) {
+                value=Gr(g,REG_A8XX_RBBM_INT_0_STATUS);
+                if(value)Gw(g,REG_A8XX_RBBM_INT_CLEAR_CMD,value);
+            }
+            Gw(g,REG_A8XX_GMU_GMU_PWR_COL_KEEPALIVE,0);
+        } else {
+            value=Gr(g,REG_A8XX_RBBM_INT_0_STATUS);
+            if(value)Gw(g,REG_A8XX_RBBM_INT_CLEAR_CMD,value);
+        }
     } else if(index==1) {
         if(g->Stage<4)return FALSE;
         value=Gr(g,REG_A6XX_GMU_GMU2HOST_INTR_INFO)&3;
-        if(value)Gw(g,REG_A6XX_GMU_GMU2HOST_INTR_CLR,value);
+        if(value) {
+            Gw(g,REG_A6XX_GMU_GMU2HOST_INTR_CLR,value);
+            if(value&GMU_HFI_MSGQ)InterlockedOr(&g->DpcSignals,GPU_WAKE_HFI);
+        }
     } else if(index==2) {
         if(g->Stage<4)return FALSE;
         value=Gr(g,REG_A6XX_GMU_AO_HOST_INTERRUPT_STATUS)&GMU_AO_INTERRUPT_STATUS_BITS;
         if(value) {
             Gw(g,REG_A6XX_GMU_AO_HOST_INTERRUPT_CLR,value);
+            if(value&(1u<<3))Gw(g,REG_A6XX_GMU_AHB_FENCE_STATUS_CLR,7);
             if(value&GMU_AO_FAULT_BITS)GpuSetFault(g,(ULONG)STATUS_DEVICE_HARDWARE_ERROR);
         }
     } else {
@@ -82,15 +106,16 @@ BOOLEAN GpuInterrupt(GPU *g,ULONG index) {
     return TRUE;
 }
 VOID GpuDpc(GPU *g) {
-
-    KeSetEvent(&g->Event,IO_NO_INCREMENT,FALSE);
+    LONG signals=InterlockedExchange(&g->DpcSignals,0);
+    GpuNotifyWaiters(g);
+    if((signals&GPU_WAKE_HFI) || g->Fault)KeSetEvent(&g->HfiReply,IO_NO_INCREMENT,FALSE);
 }
 NTSTATUS GpuTimestamp(GPU *g,PULONGLONG counter) {
     if(!g->Online || !g->Powered)return STATUS_DEVICE_NOT_READY;
     for(ULONG i=0;i<8;i++) {
-        ULONG high=Gr(g,REG_A8XX_CP_ALWAYS_ON_COUNTER+1);
-        ULONG low=Gr(g,REG_A8XX_CP_ALWAYS_ON_COUNTER);
-        if(high==Gr(g,REG_A8XX_CP_ALWAYS_ON_COUNTER+1)) {
+        ULONG high=Gr(g,REG_A8XX_GMU_ALWAYS_ON_COUNTER_H);
+        ULONG low=Gr(g,REG_A8XX_GMU_ALWAYS_ON_COUNTER_L);
+        if(high==Gr(g,REG_A8XX_GMU_ALWAYS_ON_COUNTER_H)) {
             *counter=((ULONGLONG)high<<32)|low;return STATUS_SUCCESS;
         }
     }

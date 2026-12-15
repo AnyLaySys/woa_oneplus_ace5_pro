@@ -866,7 +866,7 @@ index b9d586f..61deea7 100644
  
      if (!*gpuVAStart)
 -        Logger::warn("GetResourceHandleGPUVirtualAddressAndSize() addr==0 - unexpected"); // ... but not explicitly a failure; continue
-+        DXVK_LOG_WARN("GetResourceHandleGPUVirtualAddressAndSize() addr==0 - unexpected"); // ... but not explicitly a failure; continue
++        DXVK_LOG_WARN("GetResourceHandleGPUVirtualAddressAndSize() addr==0 - unexpected");
  
      return true;
    }
@@ -3715,22 +3715,29 @@ index b9d586f..61deea7 100644
        return E_NOINTERFACE;
 --- a/src/d3d9/d3d9_shader_validator.cpp
 +++ b/src/d3d9/d3d9_shader_validator.cpp
-@@ -65,11 +65,11 @@
-     // to return the correct token length in many cases, and as such dwordLength
-     // will not be equal to cdw in many situations that are expected to pass validation
-     //
+@@ -60,21 +60,6 @@
+ 
+     if (isEndToken)
+       return ValidateEndToken(pFile, Line, pdwInst, cdw);
+-
+-    // TODO: DxsoDecodeContext::decodeInstructionLength() does not currently appear
+-    // to return the correct token length in many cases, and as such dwordLength
+-    // will not be equal to cdw in many situations that are expected to pass validation
+-    //
 -    /*Logger::debug(str::format("IDirect3DShaderValidator9::Instruction: opcode ", instContext.instruction.opcode));
-+    /*DXVK_LOG_DEBUG(str::format("IDirect3DShaderValidator9::Instruction: opcode ", instContext.instruction.opcode));
-     // + 1 to account for the opcode...
-     uint32_t dwordLength = instContext.instruction.tokenLength + 1;
+-    // + 1 to account for the opcode...
+-    uint32_t dwordLength = instContext.instruction.tokenLength + 1;
 -    Logger::debug(str::format("IDirect3DShaderValidator9::Instruction: cdw ", cdw));
 -    Logger::debug(str::format("IDirect3DShaderValidator9::Instruction: dwordLength ", dwordLength));
-+    DXVK_LOG_DEBUG(str::format("IDirect3DShaderValidator9::Instruction: cdw ", cdw));
-+    DXVK_LOG_DEBUG(str::format("IDirect3DShaderValidator9::Instruction: dwordLength ", dwordLength));
-     if (unlikely(cdw != dwordLength)) {
-       return ErrorCallback(pFile, Line, 0x2,
-         D3D9ShaderValidatorMessage::BadInstructionLength,
-@@ -162,7 +162,7 @@
+-    if (unlikely(cdw != dwordLength)) {
+-      return ErrorCallback(pFile, Line, 0x2,
+-        D3D9ShaderValidatorMessage::BadInstructionLength,
+-        str::format("Instruction length specified for instruction (", cdw, ") does not match the token count encountered (", dwordLength, "). Aborting validation."));
+-    }*/
+ 
+     // a maximum of 10 inputs are supported with PS 3.0 (validation required by The Void)
+     if (m_isPixelShader && m_majorVersion == 3) {
+@@ -162,7 +147,7 @@
      m_state = D3D9ShaderValidatorState::ValidatingInstructions;
  
      const char* shaderTypeOutput = m_isPixelShader ? "PS" : "VS";
@@ -3739,7 +3746,7 @@ index b9d586f..61deea7 100644
                                shaderTypeOutput, " version ", m_majorVersion, ".", m_minorVersion));
  
      return D3D_OK;
-@@ -196,7 +196,7 @@
+@@ -196,7 +181,7 @@
  
      // TODO: Consider switching this to debug, once we're
      // confident the implementation doesn't cause any issues
@@ -3748,7 +3755,7 @@ index b9d586f..61deea7 100644
  
      // Log instruction that caused the error as raw bytecode
      if (Logger::logLevel() <= LogLevel::Debug && pInstr && InstrLength) {
-@@ -208,7 +208,7 @@
+@@ -208,7 +193,7 @@
          instMsg << (i + 1 == InstrLength ? "]" : "");
        }
  
@@ -5225,25 +5232,26 @@ index b9d586f..61deea7 100644
        break;
      }
    }
-@@ -1285,7 +1285,7 @@
+@@ -1285,8 +1285,6 @@
        }
  
        default: {
 -        //Logger::warn(str::format("emitGetOperandPtr: unhandled reg type: ", reg.id.type));
-+        //DXVK_LOG_WARN(str::format("emitGetOperandPtr: unhandled reg type: ", reg.id.type));
- 
+-
          DxsoRegisterPointer nullPointer = { };
          return nullPointer;
-@@ -1780,7 +1780,7 @@
+       }
+@@ -1779,9 +1777,6 @@
+         ctx.dst.mask,
          ctx.dst.centroid);
      }
-     else {
+-    else {
 -      //Logger::warn(str::format("DxsoCompiler::emitDcl: unhandled register type ", id.type));
-+      //DXVK_LOG_WARN(str::format("DxsoCompiler::emitDcl: unhandled register type ", id.type));
-     }
+-    }
    }
  
-@@ -2313,7 +2313,7 @@
+   void DxsoCompiler::emitDef(const DxsoInstructionContext& ctx) {
+@@ -2313,7 +2308,7 @@
            typeId, emitRegisterLoad(src[0], mask).id);
          break;
        default:
@@ -5252,7 +5260,7 @@ index b9d586f..61deea7 100644
          return;
      }
  
-@@ -2368,7 +2368,7 @@
+@@ -2368,7 +2363,7 @@
          componentCount = 4;
          break;
        default:
@@ -5261,7 +5269,7 @@ index b9d586f..61deea7 100644
          return;
      }
  
-@@ -3560,7 +3560,7 @@
+@@ -3560,7 +3555,7 @@
  
      // We generated a bad shader, let's not make it even worse.
      if (positionPtr == 0) {

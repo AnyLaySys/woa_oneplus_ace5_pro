@@ -50,7 +50,7 @@ BOOLEAN WcnJoinCandidate(PWCN_DEVICE Dev,const UCHAR *F,ULONG N,ULONG Frequency,
     else{A.Pmf=Pmf;if(!Rsn||!WcnRsnAcceptAkm(Rsn+2,Rsn[1],Auth,Akm,&A.Pmf))return FALSE;}
     A.Capability=Jle16(F+34);A.BeaconInterval=Jle16(F+32);
     if(!(A.Capability&1)||!A.BeaconInterval||(F[16]&1))return FALSE;
-    if(!WcnPhySelect(Dev,F,N,&A))return FALSE;
+    if(!WcnPhySelect(Dev,F,N,&A,TRUE))return FALSE;
     if((NeedHt&&!A.Ht)||(NeedVht&&!A.Vht)||(NeedHe&&!A.He)||(NeedEht&&!A.Eht))return FALSE;
     RtlCopyMemory(A.Bssid,F+16,6);A.Rssi=Rssi;A.Valid=TRUE;A.Auth=Auth;A.Akm=Akm;*Out=A;return TRUE;
 }
@@ -69,7 +69,8 @@ static NTSTATUS Jstart(PWCN_DEVICE Dev,PWCN_JOIN J,BOOLEAN Restart)
     C->he_ops=A->He?A->HeOps&0xffffffu:0;
     if(A->Eht)C->punct_bitmap=~(ULONG)A->Punctured;
     C->ssid.ssid_len=J->SsidLength;RtlCopyMemory(C->ssid.ssid,J->Ssid,J->SsidLength);
-    Ch=(void*)(C+1);JHDR(Ch,S6_WMI_TAG_CHANNEL);Ch->mhz=A->Frequency;Ch->band_center_freq1=A->CenterFrequency;
+    Ch=(void*)(C+1);JHDR(Ch,S6_WMI_TAG_CHANNEL);Ch->mhz=A->Frequency;
+    WcnPhyChannelCenters(A,Ch);
     Ch->info=(1u<<9)|A->PhyMode|(A->Ht?(1u<<11):0)|(A->Vht?(1u<<12):0)|(A->He?(1u<<17):0)|(A->Dfs?(1u<<10):0)|((A->Width==40&&A->CenterFrequency>A->Frequency)?(1u<<6):0);
     Power=A->Power*2;if(Power>127)Power=127;Gain=A->Gain*2;if(Gain>127)Gain=127;
     Ch->reg_info_1=(Power<<8)|(Power<<16);Ch->reg_info_2=Gain|(Power<<8);

@@ -15,8 +15,9 @@ namespace Battery.App;
 public sealed partial class MainWindow : Window
 {
     private const uint Detect = 8;
+    private const uint BypassMode = 64;
     private const uint FastModes = 2 | 4;
-    private readonly (ToggleButton Button, uint Mode)[] options;
+    private readonly (ToggleButton Button, uint Mode, string NotificationLabel)[] options;
     private ChargeDevice? device;
     private ChargeDevice.Snapshot state;
     private (uint Connection, uint Mode) notified;
@@ -50,7 +51,13 @@ public sealed partial class MainWindow : Window
         Root.ActualThemeChanged += (_, _) => UpdateTitleBarTheme();
         UpdateTitleBarTheme();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-        options = [(Normal, 1), (Ufcs, 4), (Vooc, 2), (Bypass, 64)];
+        options =
+        [
+            (Normal, 1, "慢充"),
+            (Ufcs, 4, "融合"),
+            (Vooc, 2, "超闪"),
+            (Bypass, BypassMode, "旁路")
+        ];
         var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         double scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
         int width = Math.Min((int)(720 * scale), work.Width);
@@ -198,7 +205,7 @@ public sealed partial class MainWindow : Window
 
     private void Select(object sender, RoutedEventArgs args)
     {
-        foreach (var (button, mode) in options)
+        foreach (var (button, mode, _) in options)
         {
             if (!ReferenceEquals(sender, button)) continue;
             SelectMode(state.Control.Connection, mode);
@@ -212,7 +219,7 @@ public sealed partial class MainWindow : Window
         string? error = connection == 0 || connection != current.Connection ? "充电器已变更" :
             (current.Supported & mode) == 0 ? "未能确认协议" :
             current.Busy != 0 ? "等待操作完成" : null;
-        if (error is null && current.Active != mode)
+        if (error is null && (current.Active != mode || (mode == BypassMode && current.Target != mode)))
         {
             if (device is not null && device.Request(connection, mode, out var control)) state.Control = control;
             else error = "切换协议失败";
@@ -234,7 +241,7 @@ public sealed partial class MainWindow : Window
     internal void ActivateNotification(AppNotificationActivatedEventArgs args)
     {
         if (args.Arguments.TryGetValue("mode", out var action) && uint.TryParse(action, out uint mode) &&
-            mode is 1 or 2 or 4 or 64 && args.Arguments.TryGetValue("connection", out var value) && uint.TryParse(value, out uint connection))
+            Array.Exists(options, option => option.Mode == mode) && args.Arguments.TryGetValue("connection", out var value) && uint.TryParse(value, out uint connection))
         {
             Refresh();
             SelectMode(connection, mode, true);
@@ -251,7 +258,7 @@ public sealed partial class MainWindow : Window
     private void Render(string? message = null)
     {
         var control = state.Control;
-        foreach (var (button, mode) in options)
+        foreach (var (button, mode, _) in options)
         {
             bool supported = (control.Supported & mode) != 0;
             button.IsEnabled = supported && control.Busy == 0;
@@ -259,7 +266,7 @@ public sealed partial class MainWindow : Window
             AutomationProperties.SetHelpText(button, supported ? "已确认支持" :
                 (control.Tested & mode) != 0 ? "未检测到支持" : "尚未确认支持");
         }
-        Probe.Visibility = control.Active is not (0 or 64) && (control.Tested & FastModes) != FastModes ? Visibility.Visible : Visibility.Collapsed;
+        Probe.Visibility = control.Active is not (0 or BypassMode) && (control.Tested & FastModes) != FastModes ? Visibility.Visible : Visibility.Collapsed;
         Probe.IsEnabled = control.Busy == 0;
         Reconnect.Visibility = device is null ? Visibility.Visible : Visibility.Collapsed;
 
@@ -267,9 +274,9 @@ public sealed partial class MainWindow : Window
         string? charging = active is null ? null : $"正在{active}";
         Status.Text = message ?? (control.Connection == 0 ? "未连接至电源" :
             control.Busy == 1 ? "检测其他协议" : control.Busy == 2 ? "正在切换协议" :
-            control.Active == 64 ? "正在旁路供电" : state.Hold == 3 ? "等待降温复充" : state.Hold == 2 ? "电池电量已满" : charging ?? "检测当前协议");
-        bool activeSupply = charging is not null && control.Connection != 0 && control.Busy == 0 && (control.Active == 64 || state.Hold is not (2 or 3));
-        bool chargingActive = activeSupply && control.Active != 64;
+            control.Active == BypassMode ? "正在旁路供电" : state.Hold == 3 ? "等待降温复充" : state.Hold == 2 ? "电池电量已满" : charging ?? "检测当前协议");
+        bool activeSupply = charging is not null && control.Connection != 0 && control.Busy == 0 && (control.Active == BypassMode || state.Hold is not (2 or 3));
+        bool chargingActive = activeSupply && control.Active != BypassMode;
         Gauge.Update(state.Valid != 0 ? (int)Math.Min(state.Soc, 100) : null, chargingActive, state.Hold == 2);
         var notificationKey = activeSupply ? (control.Connection, control.Active) : notified;
         string notificationTitle = activeSupply ? charging! : Status.Text;
@@ -294,7 +301,7 @@ public sealed partial class MainWindow : Window
                 if (notified != key || notificationSupported != next.Supported)
                 {
                     var builder = new AppNotificationBuilder().AddText("{progressStatus}", new AppNotificationTextProperties().SetMaxLines(1));
-                    foreach (var (label, mode) in new (string, uint)[] { ("慢充", 1), ("融合", 4), ("超闪", 2), ("旁路", 64) })
+                    foreach (var (_, mode, label) in options)
                         if ((next.Supported & mode) != 0)
                             builder.AddButton(new AppNotificationButton(label).AddArgument("mode", mode.ToString())
                                 .AddArgument("connection", next.Connection.ToString()));

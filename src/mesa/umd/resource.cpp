@@ -114,6 +114,9 @@ void create_resource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE *p,D3D1
      A830_PRIMARY_RESOURCE payload{};
      A830_RESOURCE &data=payload.Resource;
      data={A830_ABI_VERSION,0,r->width,r->height,(r->width*bytes+255)&~255u,native,A830_RESOURCE_OWNED|(primary?A830_RESOURCE_PRIMARY:0u)};
+     if(d->planes>1 && (primary || (r->bind&D3D10_DDI_BIND_PRESENT)) &&
+        (native==D3DDDIFMT_A8R8G8B8 || native==D3DDDIFMT_A8B8G8R8))
+       data.Flags|=A830_RESOURCE_OVERLAY;
      data.Rotation=D3DDDI_ROTATION_IDENTITY;
      if(primary) {
        if(primary->ModeDesc.Rotation && !(primary->Flags&DXGI_DDI_PRIMARY_NONPREROTATED))

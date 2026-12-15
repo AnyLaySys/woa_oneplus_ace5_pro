@@ -9,35 +9,44 @@
 #define GPU_BUFFER_LIMIT GPU_MAX_BUFFER_SIZE
 #define GPU_MAX_COMMANDS 256
 #define GPU_PERF_LEVELS 16
+#define GPU_RING_WORDS 8192u
+#define GPU_RING_FENCES 256u
 typedef struct GPU_BO GPU_BO;
-struct GPU_BO { PMDL Mdl; PUCHAR Cpu; ULONGLONG Physical,Address; ULONG Size; BOOLEAN Contiguous,Cached; };
+struct GPU_BO { PMDL Mdl; PUCHAR Cpu; ULONGLONG Physical,Address; ULONG Size; BOOLEAN Contiguous,Cached,Pinned,NoLlc; };
 typedef struct { GPU_BO Tables; ULONG Used,Bank; ULONGLONG RootGeneration; } GPU_VM;
 typedef struct { GPU_BO *Buffer; ULONG Offset,Words; } GPU_COMMAND;
 typedef struct { ULONGLONG Address; ULONG Words; } GPU_IB;
 typedef VOID (*GPU_SYNCHRONIZE)(PVOID context);
+enum { GPU_WAKE_HFI=1 };
 typedef struct {
     PUCHAR Registers,Gcc,Rsc,Db,Thermal,LlcBcast,LlcBcastAnd;
     GPU_VM Vm[2];
     GPU_BO Cache,Dummy,Debug,Log,Hfi,Sqe,Aqe,Ring,Memory,Prr,StatusBuffer;
-    KEVENT Event;
+    KEVENT HfiReply;
+    KSPIN_LOCK WaitLock;
+    LIST_ENTRY FenceWaits;
+    PKEVENT volatile GovernorWake;
+    volatile LONG DpcSignals;
+    volatile LONG Waiters;
+    BOOLEAN GovernorActive;
     GPU_SYNCHRONIZE Synchronize;
     PVOID Host;
     ULONG Stage,Fault,Sequence,WriteIndex,ReadIndex,ClockMask,Gdscr,LlcMask;
+    ULONG FenceIndices[GPU_RING_FENCES];
     ULONGLONG Submitted;
     KSPIN_LOCK RingLock;
     KMUTEX MappingLock,PowerLock;
-    BOOLEAN Online,Powered,GmuResetReleased,Llc;
+    BOOLEAN Online,Powered,GmuResetReleased,Llc,Ifpc;
     ULONG CbBase;
-    ULONG SpeedBin,PerfCount,PerfIndex,FixedKhz,MaxKhz;
+    ULONG PerfCount,PerfIndex,FixedKhz,MaxKhz;
     ULONG PerfKhz[GPU_PERF_LEVELS],PerfBw[GPU_PERF_LEVELS];
-    ULONGLONG PerfLast,BusyLast;
-    ULONG ThermalLimit,DownSamples;
-    ULONGLONG ThermalAt;
+    ULONGLONG PerfLast,BusyLast,IdleDue,LastCompleted;
+    ULONGLONG ThermalLast,ThermalStep;
     LONG TemperatureAverage;
+    ULONG ThermalLimit;
     BOOLEAN LastContextValid;
     ULONGLONG LastContextCookie;
     ULONGLONG LastRoot;
-    ULONGLONG LastSubmitTime,PendingSince,PendingCompleted,RaisedAt;
     GPU_MULTIMEDIA_RAIL MultimediaRails[2];
 } GPU;
 static __forceinline VOID GpuSetFault(GPU *g,ULONG fault) {
@@ -48,6 +57,11 @@ NTSTATUS GpuBind(GPU *gpu,PHYSICAL_ADDRESS registers,ULONG length);
 VOID GpuUnbind(GPU *gpu);
 BOOLEAN GpuInterrupt(GPU *gpu,ULONG index);
 VOID GpuDpc(GPU *gpu);
+VOID GpuNotifyWaiters(GPU *gpu);
+static __forceinline VOID GpuWakeGovernor(GPU *g) {
+    PKEVENT event=g->GovernorWake;
+    if(event)KeSetEvent(event,IO_NO_INCREMENT,FALSE);
+}
 NTSTATUS GpuTimestamp(GPU *gpu,PULONGLONG counter);
 ULONG GpuRead(PUCHAR base,ULONG offset);
 VOID GpuWrite(PUCHAR base,ULONG offset,ULONG value);
@@ -55,12 +69,17 @@ NTSTATUS GpuPoll(PUCHAR base,ULONG offset,ULONG mask,ULONG value,ULONG timeout);
 NTSTATUS GpuAllocate(GPU_BO *bo,ULONG size);
 NTSTATUS GpuAllocateCached(GPU_BO *bo,ULONG size);
 NTSTATUS GpuAllocateContiguous(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache,ULONGLONG maximum,ULONG boundary);
+NTSTATUS GpuAllocateClient(GPU_BO *bo,ULONG size,BOOLEAN cached);
+NTSTATUS GpuPin(GPU_BO *bo,PVOID address,ULONG size);
 VOID GpuFree(GPU_BO *bo);
 NTSTATUS GpuMap(GPU *gpu,ULONG vm,GPU_BO *bo,ULONGLONG address);
 VOID GpuUnmap(GPU *gpu,ULONG vm,GPU_BO *bo);
 VOID GpuUnmapBatch(GPU *gpu,ULONG vm,GPU_BO *const *buffers,ULONG count);
+typedef struct { ULONGLONG Address,Size,Offset; GPU_BO *Buffer; BOOLEAN Zero; } GPU_MAP_RANGE;
 NTSTATUS GpuMapRange(GPU *gpu,ULONG vm,ULONGLONG address,ULONGLONG size,GPU_BO *bo,ULONGLONG offset,BOOLEAN zero,BOOLEAN flush);
+NTSTATUS GpuMapRanges(GPU *gpu,ULONG vm,const GPU_MAP_RANGE *ranges,ULONG count,BOOLEAN flush);
 NTSTATUS GpuFlushMappings(GPU *gpu,ULONG vm);
+NTSTATUS GpuFlushRange(GPU *gpu,ULONG vm,ULONGLONG address,ULONGLONG size);
 NTSTATUS GpuMmuStart(GPU *gpu);
 VOID GpuMmuStop(GPU *gpu);
 NTSTATUS GpuPower(GPU *gpu,BOOLEAN enable);
@@ -74,15 +93,24 @@ NTSTATUS GpuStart(GPU *gpu);
 VOID GpuStop(GPU *gpu);
 NTSTATUS GpuSubmit(GPU *gpu,GPU_BO *bo,ULONG offset,ULONG words);
 NTSTATUS GpuSubmitBatch(GPU *gpu,const GPU_COMMAND *entries,ULONG count);
-NTSTATUS GpuSubmitContextBatch(GPU *gpu,const GPU_COMMAND *entries,ULONG count,ULONGLONG cookie);
-NTSTATUS GpuSubmitRootBatch(GPU *gpu,const GPU_IB *entries,ULONG count,ULONGLONG root,ULONGLONG cookie);
-NTSTATUS GpuSubmitPreparedBatch(GPU *gpu,const GPU_IB *entries,ULONG count,ULONGLONG root,ULONGLONG cookie);
+NTSTATUS GpuSubmitRootBatch(GPU *gpu,const GPU_IB *entries,ULONG count,ULONGLONG root,ULONGLONG cookie,PULONGLONG fence);
+NTSTATUS GpuSubmitPreparedBatch(GPU *gpu,const GPU_IB *entries,ULONG count,ULONGLONG root,ULONGLONG cookie,PULONGLONG fence);
 NTSTATUS GpuWait(GPU *gpu,ULONGLONG fence,ULONGLONG timeout);
+static __forceinline ULONG GpuCompleted(const GPU *g) {
+    PUCHAR memory=g->Memory.Cpu;
+    if(!memory)return 0;
+    ULONG br=(ULONG)ReadAcquire((volatile LONG *)memory);
+    ULONG bv=(ULONG)ReadAcquire((volatile LONG *)(memory+8));
+    return min(br,bv);
+}
+static __forceinline ULONGLONG GpuNow(VOID) {
+    ULONGLONG counter;
+    return KeQueryInterruptTimePrecise(&counter);
+}
 VOID GpuSmc(ULONGLONG *registers);
 NTSTATUS GpuGmuStart(GPU *gpu);
 VOID GpuGmuStop(GPU *gpu);
-NTSTATUS GpuSetFrequency(GPU *gpu,ULONG index);
-VOID GpuGovern(GPU *gpu);
+ULONGLONG GpuGovern(GPU *gpu);
 LONG GpuTemperature(GPU *gpu);
 static __forceinline ULONG Gr(GPU *g,ULONG word) { return GpuRead(g->Registers,word*4); }
 static __forceinline VOID Gw(GPU *g,ULONG word,ULONG value) { GpuWrite(g->Registers,word*4,value); }

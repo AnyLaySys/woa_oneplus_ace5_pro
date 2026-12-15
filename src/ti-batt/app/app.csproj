@@ -4,8 +4,8 @@
     <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
     <RootNamespace>Battery.App</RootNamespace>
-    <AssemblyName>Charging</AssemblyName>
-    <Product>Charging</Product>
+    <AssemblyName>Battery</AssemblyName>
+    <Product>Battery</Product>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
     <Platforms>ARM64</Platforms>

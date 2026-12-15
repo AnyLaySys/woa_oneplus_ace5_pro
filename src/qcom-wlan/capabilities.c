@@ -35,16 +35,15 @@ const WCN_RADIO_CAP *WcnRadioCaps(PWCN_DEVICE D)
 }
 ULONG WcnMaximumRate(PWCN_DEVICE D)
 {
-    const WCN_RADIO_CAP *C=WcnRadioCaps(D);WCN_JOIN_AP A={0};ULONG B,I,M,R,Max=54000;
+    const WCN_RADIO_CAP *C=WcnRadioCaps(D);WCN_JOIN_AP A={0};ULONG B,R,Max=54000;
     if(!C||!D->Ce.NumRfChains||D->Ce.NumRfChains>2)return Max;
     A.He=TRUE;A.Nss=D->Ce.NumRfChains;
     for(B=0;B<2;B++){
         if(!(C->Bands&(1u<<B))||!C->HeMcs[B])continue;
         A.HeMcs[0]=(USHORT)C->HeMcs[B];A.HeMcs[1]=(USHORT)(C->HeMcs[B]>>16);
         A.Width=(UCHAR)(B?((C->WidthCode[1]>=3&&(C->HePhy[1][0]&8)&&(A.HeMcs[1]&3)!=3)?160:80):((C->HePhy[0][0]&2)?40:20));
-        M=A.Width==160?1:0;A.Eht=C->EhtValid;
-        for(I=0;I<3;I++){ULONG V=(C->EhtMcs[B][M+1]>>(I*8))&255,Count=(V&15)<(V>>4)?V&15:V>>4;if(Count>A.Nss)Count=A.Nss;A.EhtMcs[M][I]=(UCHAR)(Count|(Count<<4));}
-        if(!A.EhtMcs[M][0])A.Eht=FALSE;R=WcnPhyAdvancedRate(&A);if(R>Max)Max=R;
+        WcnPhyLocalEht(C,B,&A);
+        R=WcnPhyAdvancedRate(&A);if(R>Max)Max=R;
     }
     return Max;
 }

@@ -1,0 +1,134 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8409,7 +8409,7 @@
+    }
+ }
+ 
+-template <chip CHIP>
++template <chip CHIP, bool composition = false>
+ static VkResult
+ tu6_draw_common(struct tu_cmd_buffer *cmd,
+                 struct tu_cs *cs,
+@@ -8450,21 +8450,21 @@
+    rp->drawcall_bandwidth_per_sample_sum +=
+       cmd->state.bandwidth.color_bandwidth_per_sample;
+ 
+-   /* add depth memory bandwidth cost */
+-   const uint32_t depth_bandwidth = cmd->state.bandwidth.depth_cpp_per_sample;
+-   if (cmd->vk.dynamic_graphics_state.ds.depth.write_enable)
+-      rp->drawcall_bandwidth_per_sample_sum += depth_bandwidth;
+-   if (cmd->vk.dynamic_graphics_state.ds.depth.test_enable)
+-      rp->drawcall_bandwidth_per_sample_sum += depth_bandwidth;
+-
+-   /* add stencil memory bandwidth cost */
+-   const uint32_t stencil_bandwidth =
+-      cmd->state.bandwidth.stencil_cpp_per_sample;
+-   if (cmd->vk.dynamic_graphics_state.ds.stencil.test_enable)
+-      rp->drawcall_bandwidth_per_sample_sum += stencil_bandwidth * 2;
+-
+-   if (cmd->state.dirty & TU_CMD_DIRTY_FS)
+-      tu_flush_dynamic_input_attachments(cmd);
++   if constexpr (!composition) {
++      const uint32_t depth_bandwidth = cmd->state.bandwidth.depth_cpp_per_sample;
++      if (cmd->vk.dynamic_graphics_state.ds.depth.write_enable)
++         rp->drawcall_bandwidth_per_sample_sum += depth_bandwidth;
++      if (cmd->vk.dynamic_graphics_state.ds.depth.test_enable)
++         rp->drawcall_bandwidth_per_sample_sum += depth_bandwidth;
++
++      const uint32_t stencil_bandwidth =
++         cmd->state.bandwidth.stencil_cpp_per_sample;
++      if (cmd->vk.dynamic_graphics_state.ds.stencil.test_enable)
++         rp->drawcall_bandwidth_per_sample_sum += stencil_bandwidth * 2;
++
++      if (cmd->state.dirty & TU_CMD_DIRTY_FS)
++         tu_flush_dynamic_input_attachments(cmd);
++   }
+ 
+    tu_emit_cache_flush_renderpass<CHIP>(cmd);
+ 
+@@ -8498,7 +8498,7 @@
+          cmd->vk.dynamic_graphics_state.ia.primitive_restart_index));
+    }
+ 
+-   if (cmd->device->physical_device->info->props.has_rt_workaround &&
++   if (!composition && cmd->device->physical_device->info->props.has_rt_workaround &&
+        cmd->state.program.uses_ray_intersection) {
+       tu_set_render_mode<CHIP>(cs, { .shader_uses_rt = true });
+    }
+@@ -8523,7 +8523,7 @@
+                tess_params->output_lower_left));
+    }
+ 
+-   if (((cmd->state.dirty & (TU_CMD_DIRTY_TES | TU_CMD_DIRTY_TCS)) ||
++   if (!composition && ((cmd->state.dirty & (TU_CMD_DIRTY_TES | TU_CMD_DIRTY_TCS)) ||
+         BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
+                     MESA_VK_DYNAMIC_TS_PATCH_CONTROL_POINTS)) &&
+        cmd->state.shaders[MESA_SHADER_TESS_CTRL]->variant) {
+@@ -8977,6 +8977,32 @@
+    trace_end_draw(&cmd->rp_trace, cs);
+ }
+ TU_GENX(tu_CmdDrawIndexed);
++
++#ifdef _WIN32
++extern "C" __declspec(dllexport) void VKAPI_CALL
++A830DrawTris(VkCommandBuffer commandBuffer, bool indexed, bool strip,
++             uint32_t count, uint32_t first, int32_t baseVertex)
++{
++   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   struct tu_cs *cs = &cmd->draw_cs;
++   tu6_emit_vs_params(cmd, 0, indexed ? (uint32_t)baseVertex : first, 0);
++   tu6_draw_common<A8XX, true>(cmd, cs, indexed, count);
++
++   uint32_t initiator = CP_DRAW_INDX_OFFSET_0_PRIM_TYPE(strip ? DI_PT_TRISTRIP : DI_PT_TRILIST) |
++                        CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(indexed ? DI_SRC_SEL_DMA : DI_SRC_SEL_AUTO_INDEX) |
++                        CP_DRAW_INDX_OFFSET_0_INDEX_SIZE((enum a4xx_index_size)cmd->state.index_size) |
++                        CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY);
++   tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, indexed ? 7 : 3);
++   tu_cs_emit(cs, initiator);
++   tu_cs_emit(cs, 1);
++   tu_cs_emit(cs, count);
++   if (indexed) {
++      tu_cs_emit(cs, first);
++      tu_cs_emit_qw(cs, cmd->state.index_va);
++      tu_cs_emit(cs, cmd->state.max_index_count);
++   }
++}
++#endif
+ 
+ template <chip CHIP>
+ VKAPI_ATTR void VKAPI_CALL
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -683,3 +683,32 @@
+       tu_drm_submitqueue_close(queue->device, queue);
+ }
+ 
++
++#ifdef _WIN32
++VkResult tu_windows_submit_streams(tu_queue *, const tu_cs &, const tu_cs *, uint64_t *);
++
++extern "C" __declspec(dllexport) VkResult VKAPI_CALL
++A830Submit(VkQueue queueHandle, VkCommandBuffer commandBuffer, uint64_t *fence)
++{
++   VK_FROM_HANDLE(tu_queue, queue, queueHandle);
++   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   auto device = queue->device;
++   *fence = 0;
++   if (cmd->device != device || cmd->state.suspend_resume != SR_NONE ||
++       cmd->usage_flags != VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)
++      return VK_ERROR_INITIALIZATION_FAILED;
++
++   mtx_lock(&device->submit_mutex);
++   VkResult result = resolve_vis_stream_patchpoints(queue, nullptr, nullptr, &cmd, 1);
++   if (result == VK_SUCCESS)
++      result = resolve_cb_control_patchpoints(queue, nullptr, nullptr, &cmd, 1);
++   if (result == VK_SUCCESS) {
++      const tu_cs *tune = device->autotune->on_submit(&cmd, 1);
++      result = tu_windows_submit_streams(queue, cmd->cs, tune, fence);
++      if (result == VK_SUCCESS)
++         device->submit_count++;
++   }
++   mtx_unlock(&device->submit_mutex);
++   return result;
++}
++#endif
