@@ -29,6 +29,7 @@ typedef struct {
     volatile LONG DpcSignals;
     volatile LONG Waiters;
     BOOLEAN GovernorActive;
+    volatile CHAR GxAwake;
     GPU_SYNCHRONIZE Synchronize;
     PVOID Host;
     ULONG Stage,Fault,Sequence,WriteIndex,ReadIndex,ClockMask,Gdscr,LlcMask;
@@ -41,6 +42,7 @@ typedef struct {
     ULONG PerfCount,PerfIndex,FixedKhz,MaxKhz;
     ULONG PerfKhz[GPU_PERF_LEVELS],PerfBw[GPU_PERF_LEVELS];
     ULONGLONG PerfLast,BusyLast,IdleDue,LastCompleted;
+    ULONGLONG WatchdogFence,WatchdogDue;
     ULONGLONG ThermalLast,ThermalStep;
     LONG TemperatureAverage;
     ULONG ThermalLimit;
@@ -71,6 +73,7 @@ NTSTATUS GpuAllocateCached(GPU_BO *bo,ULONG size);
 NTSTATUS GpuAllocateContiguous(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache,ULONGLONG maximum,ULONG boundary);
 NTSTATUS GpuAllocateClient(GPU_BO *bo,ULONG size,BOOLEAN cached);
 NTSTATUS GpuPin(GPU_BO *bo,PVOID address,ULONG size);
+ULONG GpuHugePhase(const GPU_BO *bo);
 VOID GpuFree(GPU_BO *bo);
 NTSTATUS GpuMap(GPU *gpu,ULONG vm,GPU_BO *bo,ULONGLONG address);
 VOID GpuUnmap(GPU *gpu,ULONG vm,GPU_BO *bo);

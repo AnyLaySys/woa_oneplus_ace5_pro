@@ -174,25 +174,28 @@ static ULONGLONG BusyCounter(GPU *g) {
     return ((ULONGLONG)high<<32)|low;
 }
 
+#define GPU_DVFS_SAMPLE_100NS 40000
 static NTSTATUS Configure(GPU *g) {
     PHYSICAL_ADDRESS fuseAddress;fuseAddress.QuadPart=0x221c8000;
     PUCHAR fuse=MmMapIoSpaceEx(fuseAddress,4096,PAGE_READONLY|PAGE_NOCACHE);
     if(!fuse)return STATUS_INSUFFICIENT_RESOURCES;
     ULONG mask=GpuSpeedMask(GpuRead(fuse,0x138)&511);MmUnmapIoSpace(fuse,4096);
     if(!mask)return STATUS_NOT_SUPPORTED;
-    ULONG cx=0,addr=0,aux=0,n=0;
+    ULONG cx=0,cx650=0,addr=0,aux=0,n=0;
     NTSTATUS status=GpuArc(g,"cx.lvl","mx.lvl",64,&cx);
+    BOOLEAN hasCx650=NT_SUCCESS(status) && NT_SUCCESS(GpuArc(g,"cx.lvl","mx.lvl",128,&cx650));
     if(NT_SUCCESS(status))status=GpuDb(g,"mx.lvl",&addr,&aux,&n);
     if(!NT_SUCCESS(status))return status;
-    ULONG perf[64]={0,0,1,0,3,0,0xFFFFFFFF,0},acd[37]={0,1,0,1,0};g->PerfCount=1;
+    ULONG perf[80]={0,0,1,0,3,0,0xFFFFFFFF,0},acd[37]={0,1,0,1,0};g->PerfCount=1;
     for(ULONG i=0;i<RTL_NUMBER_OF(GpuOpps);i++)if(GpuOpps[i].Mask&mask) {
         const GPU_OPP *opp=GpuOpps+i;ULONG gx=0,mxindex=MAXULONG;
-        status=GpuArc(g,"gfx.lvl","gmxc.lvl",opp->Level,&gx);if(!NT_SUCCESS(status))return status;
+        status=GpuArc(g,"gfx.lvl","gmxc.lvl",opp->Level,&gx);
+        if(!NT_SUCCESS(status)){if(opp->Khz>1100000){status=STATUS_SUCCESS;continue;}return status;}
         for(ULONG j=0;j<n/2;j++) {
             USHORT v=(USHORT)(GpuRead(g->Db,(aux+j*2)&~3u)>>(((aux+j*2)&3)*8));
             if(v>=opp->Level){mxindex=j;break;}
         }
-        if(mxindex==MAXULONG || g->PerfCount>=GPU_PERF_LEVELS)return STATUS_NOT_SUPPORTED;
+        if(mxindex==MAXULONG || g->PerfCount>=GPU_PERF_LEVELS){if(opp->Khz>1100000)continue;return STATUS_NOT_SUPPORTED;}
         ULONG index=g->PerfCount++,at=5+index*3;
         perf[at]=gx;perf[at+1]=0xFFFC000|(mxindex<<8)|255;perf[at+2]=opp->Khz;
         g->PerfKhz[index]=opp->Khz;g->PerfBw[index]=opp->Bandwidth;
@@ -200,9 +203,19 @@ static NTSTATUS Configure(GPU *g) {
     }
     g->MaxKhz=g->FixedKhz=0;
     g->ThermalLimit=g->PerfCount-1;
-    perf[3]=g->PerfCount;ULONG at=5+g->PerfCount*3;
-    perf[at++]=2;perf[at++]=2;perf[at++]=0;perf[at++]=0;perf[at++]=cx;perf[at++]=500000;
-    status=Send(g,15,perf,at);if(!NT_SUCCESS(status))return status;
+    perf[3]=g->PerfCount;ULONG cxAt=5+g->PerfCount*3,at=cxAt;
+    if(hasCx650) {
+        perf[at++]=3;perf[at++]=2;perf[at++]=0;perf[at++]=0;perf[at++]=cx;perf[at++]=500000;perf[at++]=cx650;perf[at++]=650000;
+        status=Send(g,15,perf,at);
+        if(!NT_SUCCESS(status)) {
+            at=cxAt;perf[at++]=2;perf[at++]=2;perf[at++]=0;perf[at++]=0;perf[at++]=cx;perf[at++]=500000;
+            status=Send(g,15,perf,at);
+        }
+    } else {
+        perf[at++]=2;perf[at++]=2;perf[at++]=0;perf[at++]=0;perf[at++]=cx;perf[at++]=500000;
+        status=Send(g,15,perf,at);
+    }
+    if(!NT_SUCCESS(status))return status;
     ULONG bw[160];status=Bandwidth(g,bw);if(!NT_SUCCESS(status))return status;
     status=Send(g,3,bw,RTL_NUMBER_OF(bw));if(!NT_SUCCESS(status))return status;
     g->Ifpc=FALSE;
@@ -236,25 +249,8 @@ LONG GpuTemperature(GPU *g) {
 static VOID UpdateThermal(GPU *g,ULONGLONG now,ULONG maximum) {
     g->ThermalLast=now;
     LONG temperature=GpuTemperature(g);
-    if(temperature==MINLONG || temperature>=1110) {
-        g->ThermalLimit=1;
-        g->TemperatureAverage=temperature==MINLONG?MINLONG:temperature*8;
-        g->ThermalStep=now;
-        return;
-    }
-    g->TemperatureAverage=DvfsTemperatureAverage(g->TemperatureAverage,temperature);
-    LONG average=g->TemperatureAverage/8;
-    g->ThermalLimit=min(g->ThermalLimit,maximum);
-    if(average>=1050 || temperature>=1060) {
-        if(g->ThermalLimit>1 && (!g->ThermalStep || now-g->ThermalStep>=2700000)) {
-            --g->ThermalLimit;
-            g->ThermalStep=now;
-        }
-    } else if(average<=1010 && temperature<=1020 &&
-              g->ThermalLimit<maximum && (!g->ThermalStep || now-g->ThermalStep>=5400000)) {
-        ++g->ThermalLimit;
-        g->ThermalStep=now;
-    }
+    if(temperature!=MINLONG)g->TemperatureAverage=DvfsTemperatureAverage(g->TemperatureAverage,temperature);
+    g->ThermalLimit=maximum;
 }
 
 static ULONGLONG GovernLocked(GPU *g) {
@@ -262,17 +258,41 @@ static ULONGLONG GovernLocked(GPU *g) {
     ULONGLONG now=GpuNow(),due=0;
     ULONG maximum=g->PerfCount-1;
     if(g->MaxKhz)while(maximum>1 && g->PerfKhz[maximum]>g->MaxKhz)--maximum;
+    BOOLEAN releaseOob=FALSE;
     KIRQL old;
     KeAcquireSpinLock(&g->RingLock,&old);
     ULONGLONG completed=GpuCompleted(g);
     BOOLEAN pending=g->Submitted>completed;
     BOOLEAN active=g->GovernorActive;
     if(active && !pending && g->IdleDue && now>=g->IdleDue) {
-        if(g->Ifpc)Gw(g,REG_A6XX_GMU_HOST2GMU_INTR_SET,1u<<31);
-        g->GovernorActive=FALSE;
-        active=FALSE;
+        WriteRelease8(&g->GxAwake,FALSE);
+        releaseOob=TRUE;
     }
     KeReleaseSpinLock(&g->RingLock,old);
+    if(releaseOob) {
+        if(g->Ifpc && g->Synchronize)g->Synchronize(g->Host);
+        KeAcquireSpinLock(&g->RingLock,&old);
+        completed=GpuCompleted(g);
+        pending=g->Submitted>completed;
+        if(g->GovernorActive && !pending && g->IdleDue && now>=g->IdleDue) {
+            if(g->Ifpc)Gw(g,REG_A6XX_GMU_HOST2GMU_INTR_SET,1u<<31);
+            g->GovernorActive=FALSE;
+            active=FALSE;
+        } else if(g->GovernorActive) {
+            WriteRelease8(&g->GxAwake,TRUE);
+        }
+        KeReleaseSpinLock(&g->RingLock,old);
+    }
+    if(pending) {
+        if(completed!=g->WatchdogFence || !g->WatchdogDue) {
+            g->WatchdogFence=completed;
+            g->WatchdogDue=now+50000000ULL;
+        } else if(now>=g->WatchdogDue) {
+            GpuSetFault(g,(ULONG)STATUS_IO_TIMEOUT);
+            GpuNotifyWaiters(g);
+            return 0;
+        }
+    } else g->WatchdogDue=0;
     BOOLEAN start=active && !g->PerfLast;
     BOOLEAN progress=completed!=g->LastCompleted;
     g->LastCompleted=completed;
@@ -288,13 +308,13 @@ static ULONGLONG GovernLocked(GPU *g) {
         if(start) {
             g->PerfLast=now;
             g->BusyLast=BusyCounter(g);
-            target=max(target,min(floor+5,maximum));
+            target=max(target,GpuChooseLevel(g->PerfKhz,maximum,832000));
         }
         if(pending)g->IdleDue=0;
         else if(!g->IdleDue || progress)g->IdleDue=now+900000;
 
         ULONGLONG elapsed=now-g->PerfLast;
-        if(elapsed>=DVFS_SAMPLE_100NS) {
+        if(elapsed>=GPU_DVFS_SAMPLE_100NS) {
             ULONGLONG busy=BusyCounter(g);
             ULONGLONG delta=busy-g->BusyLast,ticks=elapsed*192/100;
             ULONG load=delta>=ticks?100:(ULONG)(delta*100/ticks);
@@ -302,7 +322,7 @@ static ULONGLONG GovernLocked(GPU *g) {
             g->BusyLast=busy;
             target=max(floor,GpuBusyLevel(g->PerfKhz,target,load,maximum));
         }
-        due=g->PerfLast+DVFS_SAMPLE_100NS;
+        due=g->PerfLast+GPU_DVFS_SAMPLE_100NS;
         if(g->IdleDue && g->IdleDue<due)due=g->IdleDue;
     }
     if(g->FixedKhz)target=GpuChooseLevel(g->PerfKhz,maximum,g->FixedKhz);
