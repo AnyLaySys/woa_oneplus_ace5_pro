@@ -157,30 +157,16 @@ static VkResult prepare_image(VkDevice handle,void *const *buffers,uint32_t coun
 static VkResult acquire_image(VkDevice handle,void *const *buffers,uint32_t count,
                              uint32_t acquired,uint32_t *selected,uint64_t *fence) {
    VK_FROM_HANDLE(tu_device, dev, handle);auto state=(windows_wsi *)dev->windows_wsi;
+   auto ctx=(windows_context *)dev->windows_context;
    EnterCriticalSection(&state->lock);
    VkResult result=select_image(state,buffers,count,selected);
    if(result==VK_SUCCESS && (acquired&(1u<<*selected)))result=VK_NOT_READY;
-   if(result==VK_SUCCESS && !state->acquire_buffer) {
-      uint32_t bytes=4;GPU_ALLOCATION allocation;
-      if(!a830_ioctl(dev->windows_handle,GPU_IOCTL_ALLOC,&bytes,sizeof(bytes),&allocation,sizeof(allocation)))
-         result=VK_ERROR_OUT_OF_DEVICE_MEMORY;
-      else {
-         state->acquire_buffer=allocation.Handle;
-         if(!allocation.Map) {
-            a830_ioctl(dev->windows_handle,GPU_IOCTL_FREE,&state->acquire_buffer,sizeof(state->acquire_buffer),nullptr,0);
-            state->acquire_buffer=0;result=VK_ERROR_MEMORY_MAP_FAILED;
-         }
-         else {
-            *(uint32_t *)(uintptr_t)allocation.Map=pm4_pkt7_hdr(CP_NOP,0);
-            MemoryBarrier();
-         }
-      }
-   }
    if(result==VK_SUCCESS)result=handoff_image(dev,state);
    if(result==VK_SUCCESS) {
-      GPU_SUBMIT marker={state->acquire_buffer,0,1,0};
-      result=(VkResult)a830_context_submit((windows_context *)dev->windows_context,&marker,1,fence);
-      if(result!=VK_SUCCESS)result=vk_device_set_lost(&dev->vk,nullptr);
+      AcquireSRWLockShared(&ctx->submit_lock);
+      uint64_t cur=ctx->submitted;
+      ReleaseSRWLockShared(&ctx->submit_lock);
+      *fence=cur?cur:UINT64_MAX;
    }
    LeaveCriticalSection(&state->lock);
    return result;
@@ -202,6 +188,10 @@ static VkResult signal_present(tu_device *dev) {
    auto ctx=(windows_context *)dev->windows_context;
    auto state=(windows_wsi *)dev->windows_wsi;
    AcquireSRWLockExclusive(&ctx->submit_lock);
+   if(a830_context_sync_wddm_locked(ctx)) {
+      ReleaseSRWLockExclusive(&ctx->submit_lock);
+      return vk_device_set_lost(&dev->vk,nullptr);
+   }
    NTSTATUS status=fence_signal(ctx,state->ready,++state->ready_serial);
    ReleaseSRWLockExclusive(&ctx->submit_lock);
    if(status>=0)status=fence_wait(state->context,state->present_ready,state->ready_serial);

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * gh.h - internal declarations for qcom_gunyah.sys.
+ * gh.h - internal declarations for qcom_gh.sys.
  *
  * Layering:
  *

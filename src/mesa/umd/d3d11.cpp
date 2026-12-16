@@ -117,7 +117,7 @@ void APIENTRY DestroyUnorderedAccessView(D3D10DDI_HDEVICE h,D3D11DDI_HUNORDEREDA
  for(auto &bound:d->pixel_uavs)if(bound==u)bound=nullptr;
  view_destroy(d,&u->view);
  if(u->counter.buffer) {
-   if((d->recording || d->submitted || d->pending.submitted) && begin(d)) {
+   if((d->recording || any_submitted(d)) && begin(d)) {
      if(u->counter_view)d->retired_views.push_back({VK_NULL_HANDLE,u->counter_view});
      d->temporary.push_back(std::move(u->counter));
    } else {
@@ -282,7 +282,7 @@ static void APIENTRY Discard(D3D10DDI_HDEVICE h,D3D11DDI_HANDLETYPE type,void *h
  if(count || !handle)return;Resource *r=nullptr;
  if(type==D3D10DDI_HT_RESOURCE)r=(Resource *)handle;
  else if(type==D3D10DDI_HT_RENDERTARGETVIEW || type==D3D10DDI_HT_DEPTHSTENCILVIEW || type==D3D10DDI_HT_SHADERRESOURCEVIEW)r=((View *)handle)->resource;
- if(r && r->levels==1 && r->layers==1 && r->storage.image){end_pass(dev(h));r->storage.discarded=r->storage.aspects;}
+ if(r && r->levels==1 && r->layers==1 && r->storage.image){end_pass(dev(h));drop_pending_clear(dev(h),&r->storage);r->storage.discarded=r->storage.aspects;}
 }
 static void APIENTRY CheckDirectFlipSupport(D3D10DDI_HDEVICE,D3D10DDI_HRESOURCE app,D3D10DDI_HRESOURCE desktop,UINT flags,BOOL *supported) {
  Resource *a=res(app),*b=res(desktop);

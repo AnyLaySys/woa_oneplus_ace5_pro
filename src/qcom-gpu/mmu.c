@@ -5,8 +5,10 @@ static NTSTATUS Allocate(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache,BOOLEAN
     if(!size || size>GPU_BUFFER_LIMIT)return STATUS_INVALID_BUFFER_SIZE;
     size=(size+4095)&~4095u;
     PHYSICAL_ADDRESS low={0},high,skip={0};high.QuadPart=0xFFFFFFFFFFF;
-    ULONG flags=MM_ALLOCATE_FULLY_REQUIRED|(size>=0x200000?MM_ALLOCATE_PREFER_CONTIGUOUS:0);
-    bo->Mdl=MmAllocatePagesForMdlEx(low,high,skip,size,cache,flags);
+    BOOLEAN large=size>=0x200000;
+    ULONG flags=MM_ALLOCATE_FULLY_REQUIRED|(large?MM_ALLOCATE_PREFER_CONTIGUOUS:0);
+    bo->Mdl=MmAllocatePagesForMdlEx(low,high,skip,size,cache,flags|(large?MM_ALLOCATE_FAST_LARGE_PAGES:0));
+    if(!bo->Mdl && large)bo->Mdl=MmAllocatePagesForMdlEx(low,high,skip,size,cache,flags);
     if(!bo->Mdl)return STATUS_INSUFFICIENT_RESOURCES;
     if(kernelMap) {
         bo->Cpu=MmMapLockedPagesSpecifyCache(bo->Mdl,KernelMode,cache,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute);
@@ -60,6 +62,26 @@ NTSTATUS GpuPin(GPU_BO *bo,PVOID address,ULONG size) {
     bo->Physical=(ULONGLONG)pages[0]<<PAGE_SHIFT;
     bo->Cached=bo->Pinned=TRUE;
     return STATUS_SUCCESS;
+}
+ULONG GpuHugePhase(const GPU_BO *bo) {
+    if(bo->Size<0x200000)return MAXULONG;
+    const PFN_NUMBER *pfn=MmGetMdlPfnArray(bo->Mdl);
+    ULONG pages=bo->Size>>PAGE_SHIFT;
+    for(ULONG i=0;i+512<=pages;) {
+        PFN_NUMBER base=pfn[i];
+        ULONG rem=(ULONG)(base&511u);
+        if(rem) {
+            ULONG step=512u-rem;
+            if(i+step+512>pages)break;
+            if(pfn[i+step]==base+step)i+=step;
+            else {i++;continue;}
+        }
+        base=pfn[i];
+        BOOLEAN run=TRUE;
+        for(ULONG j=1;j<512;j++)if(pfn[i+j]!=base+j){i+=j;run=FALSE;break;}
+        if(run)return (ULONG)((512u-(i&511u))&511u);
+    }
+    return MAXULONG;
 }
 VOID GpuFree(GPU_BO *bo) {
     if(!bo->Mdl)return;

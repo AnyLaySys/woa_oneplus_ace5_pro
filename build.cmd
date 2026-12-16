@@ -3,8 +3,8 @@ setlocal EnableExtensions DisableDelayedExpansion
 for %%I in ("%~dp0.") do set "ROOT=%%~fI"
 set "WOA_ROOT=%ROOT%"
 set "WOA_BUILD_ENTRY=%~f0"
-set "DRIVERS=qcom-gunyah qcom-smmu qcom-cpupwr qcom-ddrpwr qcom-audio ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
-set "APP_TARGETS=ir-remote battery-app modem-app scr-off-app"
+set "DRIVERS=qcom-gh qcom-smmu qcom-cpupwr qcom-ddrpwr qcom-audio ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
+set "APP_TARGETS=ir-remote battery-app modem-app scr-off-app emulation-app"
 set "VS=C:\Program Files\Microsoft Visual Studio\18\Insiders"
 set "MSB=%VS%\MSBuild\Current\Bin\MSBuild.exe"
 set "KIT_VERSION=10.0.26100.0"
@@ -22,6 +22,7 @@ if /i "%~1"=="app" goto build_app
 if /i "%~1"=="battery-app" goto build_battery_app
 if /i "%~1"=="modem-app" goto build_modem_app
 if /i "%~1"=="scr-off-app" goto build_scr_off_app
+if /i "%~1"=="emulation-app" goto build_emulation_app
 if /i "%~1"=="ollama" goto build_ollama
 if /i "%~1"=="sdcpp" goto build_sdcpp
 
@@ -215,6 +216,10 @@ exit /b %errorlevel%
 
 :build_scr_off_app
 call :publish_app "qcom-gpu" "scr-off"
+exit /b %errorlevel%
+
+:build_emulation_app
+call :publish_app "qcom-gh" "emulation"
 exit /b %errorlevel%
 
 :publish_app
@@ -981,8 +986,8 @@ endian = 'little'
 [properties]
 needs_exe_wrapper = true
 [built-in options]
-c_args = []
-cpp_args = []
+c_args = ['/clang:-mcpu=oryon-1', '/clang:-flto=thin']
+cpp_args = ['/clang:-mcpu=oryon-1', '/clang:-flto=thin']
 c_link_args = {link!r}
 cpp_link_args = {link!r}
 """)
@@ -1093,6 +1098,8 @@ def build_umd(arch, compiler, link):
                 source / 'include', local, root / 'src/qcom-gpu/wddm', wddm_umd, umd]
     args = ['/nologo', '/O2', '/MT' if arch == 'x64' else '/MD', '/DNDEBUG', '/D_CRT_SECURE_NO_WARNINGS', '/D_USE_MATH_DEFINES',
             '/DLIBVKD3D_SHADER_SOURCE', '/DVKD3D_NO_TRACE_MESSAGES', '/DVKD3D_NO_DEBUG_MESSAGES', '/DVKD3D_NO_ERROR_MESSAGES', '/DUSE_GCC_ATOMIC_BUILTINS', '/w']
+    if arch == 'arm64':
+        args += ['/clang:-mcpu=oryon-1', '/clang:-flto=thin']
     args += ['/I' + str(path) for path in includes]
     files = list(shader.glob('*.c'))
     files += [umd_build / (name + suffix) for name in ['hlsl', 'preproc'] for suffix in ['.tab.c', '.yy.c']]
@@ -1129,7 +1136,8 @@ def build_codec(name, arch, compiler, link):
     directory = output / (name + '-' + arch)
     directory.mkdir(parents=True, exist_ok=True)
     obj = directory / (name + '.obj')
-    run(*compiler, '/nologo', '/O2', '/MT' if arch == 'x64' else '/MD', '/EHsc', '/std:c++17', '/W4', '/WX',
+    codec_opt = ['/clang:-mcpu=oryon-1', '/clang:-flto=thin'] if arch == 'arm64' else []
+    run(*compiler, '/nologo', '/O2', *codec_opt, '/MT' if arch == 'x64' else '/MD', '/EHsc', '/std:c++17', '/W4', '/WX',
         '/DNDEBUG', '/DUNICODE', '/D_UNICODE', '/c', local / (name + '.cpp'), '/Fo' + str(obj))
     definition = directory / (name + '.def')
     write(definition, 'EXPORTS\nDllGetClassObject\nDllCanUnloadNow\n')
@@ -1144,7 +1152,7 @@ build_codec('encoder', 'arm64', compiler, link)
 build_codec('decoder', 'arm64', compiler, link)
 copy(shader_source / 'COPYING', package / 'COPYING.vkd3d')
 cross_x64 = output / 'cross-x64.ini'
-write(cross_x64, cross.read_text().replace('aarch64', 'x86_64').replace("'arm64'", "'x86_64'").replace('/arm64', '/x64'))
+write(cross_x64, cross.read_text().replace("'/clang:-mcpu=oryon-1', '/clang:-flto=thin'", '').replace('aarch64', 'x86_64').replace("'arm64'", "'x86_64'").replace('/arm64', '/x64'))
 options_x64 = [option.replace('a830_gl_arm64', 'a830_gl_x64') for option in options] + ['-Db_vscrt=mt']
 build_x64 = output / 'x64'
 build_mesa(build_x64, cross_x64, options_x64, 'src/freedreno/vulkan/vulkan_freedreno.dll', 'src/gallium/targets/wgl/a830_gl_x64.dll')
@@ -1213,8 +1221,9 @@ for arch, config in [('arm64', cross), ('x64', cross_x64)]:
     write(dxgi_cross, config.read_text().replace('windres =', 'rc ='))
     directory = output / ('dxvk-' + arch)
     setup = ['--reconfigure'] if (directory / 'build.ninja').exists() else []
+    dxvk_cpp = ['/EHsc', '/DDXVK_NO_LOG', '/clang:-Wno-pragma-pack'] + (['/clang:-mcpu=oryon-1', '/clang:-flto=thin'] if arch == 'arm64' else [])
     run('meson', 'setup', *setup, directory, dxgi_source, '--cross-file', dxgi_cross,
-        "-Dcpp_args=['/EHsc', '/DDXVK_NO_LOG', '/clang:-Wno-pragma-pack']",
+        '-Dcpp_args=' + repr(dxvk_cpp),
         '--buildtype', 'release', '-Db_ndebug=true', '-Db_vscrt=mt', '-Denable_d3d8=false', '-Denable_d3d9=false',
         '-Denable_d3d10=false', '-Denable_d3d11=false')
     run('ninja', '-C', directory, '-j', min(os.cpu_count() or 1, 8), 'src/dxgi/dxgi.dll')

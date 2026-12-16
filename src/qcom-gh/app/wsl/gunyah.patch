@@ -1,0 +1,669 @@
+diff --git a/src/linux/init/main.cpp b/src/linux/init/main.cpp
+index 4732a38..4e005d9 100644
+--- a/src/linux/init/main.cpp
++++ b/src/linux/init/main.cpp
+@@ -865,6 +865,11 @@ Return Value:
+ --*/
+ 
+ {
++    if (Lun == 0 && getenv("WSL_GUNYAH"))
++    {
++        return DEVFS_PATH "/vda";
++    }
++
+     auto DeviceName = GetLunDeviceName(Lun);
+ 
+     return std::format("{}/{}", DEVFS_PATH, DeviceName.c_str());
+@@ -3347,6 +3352,21 @@ try
+         // Start the guest network service.
+         //
+ 
++        if (getenv("WSL_GUNYAH"))
++        {
++            const timespec now{static_cast<time_t>(EarlyConfig->GunyahBootTime), 0};
++            if (now.tv_sec > 0 && clock_settime(CLOCK_REALTIME, &now) < 0)
++            {
++                LOG_ERROR("Failed to set Gunyah guest clock, {}", errno);
++            }
++
++            StartWorkerProcess("udhcpc", [] {
++                constexpr auto busybox = "/usr/bin/busybox";
++                execl(busybox, busybox, "udhcpc", "-f", "-i", "eth0", "-s", "/usr/sbin/gunyah-dhcp", nullptr);
++                LOG_ERROR("Failed to start Gunyah DHCP client, {}", errno);
++            });
++        }
++
+         if (StartGuestNetworkService(SocketFd.get(), std::move(DnsTunnelingSocketFd), EarlyConfig->DnsTunnelingIpAddress) < 0)
+         {
+             return -1;
+diff --git a/src/shared/inc/lxinitshared.h b/src/shared/inc/lxinitshared.h
+index 8d9e07a..d73899d 100644
+--- a/src/shared/inc/lxinitshared.h
++++ b/src/shared/inc/lxinitshared.h
+@@ -1344,6 +1344,7 @@ typedef struct _LX_MINI_INIT_EARLY_CONFIG_MESSAGE
+     unsigned int KernelModulesDeviceId;
+     unsigned int HostnameOffset;
+     unsigned int KernelModulesListOffset;
++    int64_t GunyahBootTime;
+     char Buffer[];
+ 
+     PRETTY_PRINT(
+diff --git a/src/windows/common/IVirtualMachineBackend.h b/src/windows/common/IVirtualMachineBackend.h
+index c6b945c..ada0592 100644
+--- a/src/windows/common/IVirtualMachineBackend.h
++++ b/src/windows/common/IVirtualMachineBackend.h
+@@ -46,7 +46,8 @@ inline constexpr HRESULT c_notSupported = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED
+ enum class BackendKind
+ {
+     Hcs,
+-    OpenVmm
++    OpenVmm,
++    Gunyah
+ };
+ 
+ struct VmInstanceId
+diff --git a/src/windows/common/VirtualMachineBackend.cpp b/src/windows/common/VirtualMachineBackend.cpp
+index 8b05387..f157b18 100644
+--- a/src/windows/common/VirtualMachineBackend.cpp
++++ b/src/windows/common/VirtualMachineBackend.cpp
+@@ -103,6 +103,7 @@ std::unique_ptr<IVirtualMachineBackend> CreateVirtualMachineBackend(BackendKind
+ {
+     switch (Kind)
+     {
++    case BackendKind::Gunyah:
+     case BackendKind::OpenVmm:
+         THROW_HR(wsl::windows::common::vm::c_notSupported);
+ 
+@@ -117,6 +118,7 @@ VmPlatformCapabilities QueryVirtualMachineBackendCapabilities(BackendKind Kind)
+ {
+     switch (Kind)
+     {
++    case BackendKind::Gunyah:
+     case BackendKind::OpenVmm:
+         THROW_HR(wsl::windows::common::vm::c_notSupported);
+ 
+diff --git a/src/windows/common/hvsocket.cpp b/src/windows/common/hvsocket.cpp
+index 0dd0081..cc02c00 100644
+--- a/src/windows/common/hvsocket.cpp
++++ b/src/windows/common/hvsocket.cpp
+@@ -14,11 +14,37 @@ Abstract:
+ 
+ #include "precomp.h"
+ #include <mutex>
++#include <afunix.h>
+ #include "socket.hpp"
+ #include "hvsocket.hpp"
+ #pragma hdrstop
+ 
+ namespace {
++std::mutex gunyahMutex;
++std::vector<std::pair<GUID, std::wstring>> gunyahEndpoints;
++
++wil::unique_socket ConnectGunyah(const GUID& vmId, uint32_t port)
++{
++    SOCKADDR_UN address{};
++    address.sun_family = AF_UNIX;
++    {
++        std::lock_guard lock{gunyahMutex};
++        auto endpoint = std::ranges::find_if(gunyahEndpoints, [&](const auto& entry) { return IsEqualGUID(entry.first, vmId); });
++        if (endpoint == gunyahEndpoints.end())
++        {
++            return {};
++        }
++        THROW_LAST_ERROR_IF(!WideCharToMultiByte(CP_UTF8, 0, endpoint->second.c_str(), -1,
++            address.sun_path, sizeof(address.sun_path), nullptr, nullptr));
++    }
++    wil::unique_socket result{WSASocketW(AF_UNIX, SOCK_STREAM, 0, nullptr, 0, WSA_FLAG_OVERLAPPED)};
++    THROW_WIN32_IF(static_cast<DWORD>(WSAGetLastError()), !result);
++    THROW_WIN32_IF(static_cast<DWORD>(WSAGetLastError()), connect(result.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR);
++    auto data = std::as_bytes(std::span{&port, 1});
++    wsl::windows::common::socket::Send(result.get(), gsl::span(reinterpret_cast<const gsl::byte*>(data.data()), data.size()));
++    return result;
++}
++
+ void InitializeSocketAddress(_In_ const GUID& VmId, _In_ unsigned long Port, _Out_ PSOCKADDR_HV Address)
+ {
+     RtlZeroMemory(Address, sizeof(*Address));
+@@ -37,6 +63,18 @@ void InitializeWildcardSocketAddress(_Out_ PSOCKADDR_HV Address)
+ }
+ } // namespace
+ 
++void wsl::windows::common::hvsocket::RegisterGunyah(const GUID& vmId, std::wstring path)
++{
++    std::lock_guard lock{gunyahMutex};
++    gunyahEndpoints.emplace_back(vmId, std::move(path));
++}
++
++void wsl::windows::common::hvsocket::UnregisterGunyah(const GUID& vmId)
++{
++    std::lock_guard lock{gunyahMutex};
++    std::erase_if(gunyahEndpoints, [&](const auto& entry) { return IsEqualGUID(entry.first, vmId); });
++}
++
+ wil::unique_socket wsl::windows::common::hvsocket::Connect(
+     _In_ const GUID& VmId, _In_ unsigned long Port, _In_opt_ HANDLE ExitHandle, _In_opt_ ULONG Timeout, _In_ const std::source_location& Location)
+ {
+@@ -46,6 +84,10 @@ wil::unique_socket wsl::windows::common::hvsocket::Connect(
+ wil::unique_socket wsl::windows::common::hvsocket::Connect(
+     _In_ const GUID& VmId, _In_ unsigned long Port, _In_ gsl::span<const HANDLE> ExitHandles, _In_opt_ ULONG Timeout, _In_ const std::source_location& Location)
+ {
++    if (auto socket = ConnectGunyah(VmId, Port))
++    {
++        return socket;
++    }
+     OVERLAPPED Overlapped{};
+     const wil::unique_event OverlappedEvent(wil::EventOptions::ManualReset);
+     Overlapped.hEvent = OverlappedEvent.get();
+diff --git a/src/windows/common/hvsocket.hpp b/src/windows/common/hvsocket.hpp
+index d2c26cc..851289f 100644
+--- a/src/windows/common/hvsocket.hpp
++++ b/src/windows/common/hvsocket.hpp
+@@ -33,6 +33,8 @@ wil::unique_socket Connect(
+     ULONG Timeout = 30000,
+     const std::source_location& Location = std::source_location::current());
+ 
++void RegisterGunyah(const GUID& vmId, std::wstring path);
++void UnregisterGunyah(const GUID& vmId);
+ wil::unique_socket Create();
+ 
+ wil::unique_socket Listen(_In_ const GUID& VmId, _In_ unsigned long Port, _In_ int Backlog = -1);
+diff --git a/src/windows/service/exe/GunyahVirtualMachineBackend.h b/src/windows/service/exe/GunyahVirtualMachineBackend.h
+new file mode 100755
+index 0000000..287170c
+--- /dev/null
++++ b/src/windows/service/exe/GunyahVirtualMachineBackend.h
+@@ -0,0 +1,213 @@
++#pragma once
++
++#include <afunix.h>
++#include "IVirtualMachineBackend.h"
++#include "hvsocket.hpp"
++
++class GunyahVirtualMachineBackend final : public IVirtualMachineBackend
++{
++public:
++    GunyahVirtualMachineBackend(VmInstanceId identity, std::filesystem::path directory, std::filesystem::path disk) :
++        m_directory(std::move(directory)), m_disk(std::move(disk))
++    {
++        {
++            const auto user = wil::impersonate_token(identity.UserToken.get());
++            wil::unique_hfile access{CreateFileW(m_disk.c_str(), GENERIC_READ | GENERIC_WRITE,
++                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
++            THROW_LAST_ERROR_IF(!access);
++        }
++        m_description.Identity = std::move(identity);
++        m_description.Backend = BackendKind::Gunyah;
++        m_description.Memory.SizeBytes = 4ull << 30;
++        m_description.Processor.Count = 4;
++        m_description.Boot.Method = VmBootMethod::LinuxDirect;
++        m_endpoint = m_directory / wsl::shared::string::GuidToString<wchar_t>(m_description.Identity.VmId);
++    }
++
++    ~GunyahVirtualMachineBackend() noexcept override
++    {
++        if (m_process && WaitForSingleObject(m_process.get(), 0) == WAIT_TIMEOUT)
++        {
++            TerminateProcess(m_process.get(), 1);
++            WaitForSingleObject(m_process.get(), 5000);
++        }
++        if (m_watcher.joinable())
++        {
++            m_watcher.join();
++        }
++        if (m_registered)
++        {
++            wsl::windows::common::hvsocket::UnregisterGunyah(m_description.Identity.VmId);
++        }
++        DeleteFileW((m_endpoint.wstring() + L".in").c_str());
++        DeleteFileW((m_endpoint.wstring() + L".out").c_str());
++    }
++
++    VmPlatformCapabilities GetCapabilities() const override { return {BackendKind::Gunyah, {}}; }
++    VmDescription GetDescription() const override { return m_description; }
++    VmState GetState() const override
++    {
++        if (!m_process)
++        {
++            return VmState::Created;
++        }
++        return m_exit.is_signaled() ? VmState::Stopped : VmState::Running;
++    }
++    VmTerminationInformation GetTerminationReason() const override { return m_termination; }
++    wil::shared_event GetTerminationEvent() const override { return m_exit; }
++    wil::shared_event GetCrashEvent() const override { return m_crash; }
++    std::optional<std::filesystem::path> GetCrashLogPath() const override { return std::nullopt; }
++
++    void Start() override
++    {
++        auto exe = m_directory / L"qemu-system-aarch64.exe";
++        auto command = std::format(
++            L"\"{}\" -accel gunyah -machine virt -m 4G -kernel kernel -initrd initrd.img -dtb guest.dtb "
++            L"-drive \"file={},format=vhdx,if=none,id=dr0\" -device virtio-blk-device,drive=dr0 "
++            L"-netdev tap,id=net0 -device virtio-net-device,netdev=net0 -nographic -vsock-unix \"{}\"",
++            exe.wstring(), m_disk.wstring(), m_endpoint.wstring());
++
++        SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};
++        wil::unique_hfile log{CreateFileW((m_directory / L"vmm.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ,
++                                         &attributes, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)};
++        THROW_LAST_ERROR_IF(!log);
++        wil::unique_hfile input{CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ, &attributes, OPEN_EXISTING,
++                                           FILE_ATTRIBUTE_NORMAL, nullptr)};
++        THROW_LAST_ERROR_IF(!input);
++
++        STARTUPINFOEXW startup{};
++        startup.StartupInfo.cb = sizeof(startup);
++        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
++        startup.StartupInfo.hStdInput = input.get();
++        startup.StartupInfo.hStdOutput = startup.StartupInfo.hStdError = log.get();
++        SIZE_T bytes = 0;
++        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
++        std::vector<std::byte> storage(bytes);
++        startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
++        THROW_IF_WIN32_BOOL_FALSE(InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &bytes));
++        auto attributesCleanup = wil::scope_exit([&] { DeleteProcThreadAttributeList(startup.lpAttributeList); });
++        HANDLE inherited[] = {input.get(), log.get()};
++        THROW_IF_WIN32_BOOL_FALSE(UpdateProcThreadAttribute(
++            startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr));
++
++        PROCESS_INFORMATION process{};
++        THROW_IF_WIN32_BOOL_FALSE(CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE,
++            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, m_directory.c_str(), &startup.StartupInfo, &process));
++        m_process.reset(process.hProcess);
++        wil::unique_handle thread{process.hThread};
++
++        m_watcher = std::thread([this] {
++            WaitForSingleObject(m_process.get(), INFINITE);
++            DWORD status = 1;
++            GetExitCodeProcess(m_process.get(), &status);
++            m_termination.Reason = status ? VmTerminationReason::Unknown : VmTerminationReason::Shutdown;
++            m_termination.Details = std::format(L"Gunyah VMM exit code {}", status);
++            m_exit.SetEvent();
++            NotifyTerminated(m_description.Identity);
++        });
++    }
++
++    void Terminate() override
++    {
++        if (m_process && WaitForSingleObject(m_process.get(), 0) == WAIT_TIMEOUT)
++        {
++            THROW_IF_WIN32_BOOL_FALSE(TerminateProcess(m_process.get(), 1));
++        }
++    }
++
++    VmGuestListener CreateGuestListener(GuestServicePort port) override
++    {
++        THROW_HR_IF(E_NOTIMPL, port.Value != LX_INIT_UTILITY_VM_INIT_PORT);
++        auto address = Address(L".in");
++        wil::unique_socket socket{WSASocketW(AF_UNIX, SOCK_STREAM, 0, nullptr, 0, WSA_FLAG_OVERLAPPED)};
++        THROW_LAST_ERROR_IF(!socket);
++        CheckSocket(bind(socket.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)));
++        CheckSocket(listen(socket.get(), SOMAXCONN));
++        wsl::windows::common::hvsocket::RegisterGunyah(m_description.Identity.VmId, m_endpoint.wstring() + L".out");
++        m_registered = true;
++        return VmGuestListener{std::move(socket)};
++    }
++
++    wil::unique_socket ConnectGuest(GuestServicePort port) override
++    {
++        return wsl::windows::common::hvsocket::Connect(m_description.Identity.VmId, port.Value, m_exit.get());
++    }
++
++    VmDiskAttachment AttachDisk(const VmDiskRequest& request) override
++    {
++        const auto* disk = std::get_if<VmVirtualDiskSource>(&request.Source);
++        THROW_HR_IF(E_NOTIMPL, !disk || request.UserDisk || request.ReadOnly);
++        THROW_HR_IF(E_ACCESSDENIED, !IsDiskPath(disk->Path, m_disk));
++        return Disk();
++    }
++    std::vector<VmDiskAttachment> GetAttachedDisks() const override { return {Disk()}; }
++    void DetachDisk(VmDiskId) override { Unsupported(); }
++    VmPersistentMemoryDevice AddPersistentMemory(const VmPersistentMemoryRequest&) override { Unsupported(); }
++    VmGpuAttachment AddGpu(const VmGpuRequest&) override { Unsupported(); }
++    VmFileSystemDevice CreateFileSystemDevice(const VmFileSystemDeviceRequest&) override { Unsupported(); }
++    std::optional<VmFileSystemDevice> GetFileSystemDevice(const VmFileSystemDevicePredicate&) const override { return {}; }
++    VmFileSystemDevice GetFileSystemDeviceStatus(VmDeviceId) override { Unsupported(); }
++    VmFileSystemShare AddFileSystemShare(VmDeviceId, const VmFileSystemShareRequest&) override { Unsupported(); }
++    std::optional<VmFileSystemShare> GetFileSystemShare(const VmFileSystemSharePredicate&) const override { return {}; }
++    void RemoveFileSystemShare(VmShareId) override { Unsupported(); }
++    VmSharedMemoryDevice AddSharedMemory(const VmSharedMemoryRequest&) override { Unsupported(); }
++    void ConfigureGuestDma(const VmGuestDmaRequest&) override { Unsupported(); }
++    void RemoveDevice(VmDeviceId) override { Unsupported(); }
++    VmNetworkAttachment AddNetworkAdapter(const VmNetworkAdapterRequest&) override { Unsupported(); }
++    void UpdateNetworkAdapter(VmDeviceId, const VmNetworkConfiguration&) override { Unsupported(); }
++    void RemoveNetworkAdapter(VmDeviceId) override { Unsupported(); }
++    VmPortBinding BindPort(VmDeviceId, const VmPortBindingRequest&) override { Unsupported(); }
++    void UnbindPort(VmPortBindingId) override { Unsupported(); }
++    IpAddress CreateVirtualAddress(VmDeviceId, const IpAddress&) override { Unsupported(); }
++    void CreateDnsRecord(VmDeviceId, const VmDnsRecord&) override { Unsupported(); }
++
++    static bool IsDiskPath(const std::filesystem::path& disk, const std::filesystem::path& expected)
++    {
++        auto view = [](const std::filesystem::path& path) {
++            std::wstring_view value{path.native()};
++            if (value.starts_with(LR"(\\?\)"))
++            {
++                value.remove_prefix(4);
++            }
++            return value;
++        };
++        auto left = view(disk);
++        auto right = view(expected);
++        return CompareStringOrdinal(left.data(), static_cast<int>(left.size()),
++            right.data(), static_cast<int>(right.size()), TRUE) == CSTR_EQUAL;
++    }
++
++    static void CheckSocket(int result)
++    {
++        if (result == SOCKET_ERROR)
++        {
++            THROW_WIN32(static_cast<DWORD>(WSAGetLastError()));
++        }
++    }
++
++private:
++    [[noreturn]] static void Unsupported() { THROW_HR(E_NOTIMPL); }
++
++    SOCKADDR_UN Address(PCWSTR suffix) const
++    {
++        SOCKADDR_UN address{};
++        address.sun_family = AF_UNIX;
++        auto path = m_endpoint.wstring() + suffix;
++        THROW_LAST_ERROR_IF(!WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1,
++            address.sun_path, sizeof(address.sun_path), nullptr, nullptr));
++        return address;
++    }
++
++    VmDiskAttachment Disk() const
++    {
++        return {{m_description.Identity, 1}, {0, 0}, false, false, m_disk.wstring(), false};
++    }
++
++    std::filesystem::path m_directory, m_disk, m_endpoint;
++    VmDescription m_description{};
++    VmTerminationInformation m_termination{};
++    wil::shared_event m_exit{wil::EventOptions::ManualReset}, m_crash{wil::EventOptions::ManualReset};
++    wil::unique_handle m_process;
++    std::thread m_watcher;
++    bool m_registered = false;
++};
+diff --git a/src/windows/service/exe/LxssUserSession.cpp b/src/windows/service/exe/LxssUserSession.cpp
+index 76128d3..1080269 100644
+--- a/src/windows/service/exe/LxssUserSession.cpp
++++ b/src/windows/service/exe/LxssUserSession.cpp
+@@ -13,6 +13,7 @@ Abstract:
+ --*/
+ 
+ #include "precomp.h"
++#include "GunyahVirtualMachineBackend.h"
+ #include "Localization.h"
+ #include "LxssUserSession.h"
+ #include "LxssInstance.h"
+@@ -2871,7 +2872,7 @@ std::shared_ptr<LxssRunningInstance> LxssUserSessionImpl::_CreateInstance(_In_op
+                 else
+                 {
+                     // Ensure the VM has been created.
+-                    _CreateVm();
++                    _CreateVm(configuration.VhdFilePath);
+                     instance = m_utilityVm->CreateInstance(
+                         instanceId, configuration, LxMiniInitMessageLaunchInit, m_utilityVm->GetConfig().KernelBootTimeout, defaultUid, clientKey);
+                 }
+@@ -3142,7 +3143,7 @@ try
+ CATCH_LOG();
+ 
+ _Requires_exclusive_lock_held_(m_instanceLock)
+-void LxssUserSessionImpl::_CreateVm()
++void LxssUserSessionImpl::_CreateVm(const std::filesystem::path& disk)
+ {
+     ExecutionContext context(Context::CreateVm);
+     THROW_HR_IF(RPC_E_DISCONNECTED, m_disableNewInstanceCreation);
+@@ -3150,6 +3151,45 @@ void LxssUserSessionImpl::_CreateVm()
+     // An operation may resume after session shutdown while waiting for a distribution to exit.
+     THROW_HR_IF(RPC_E_DISCONNECTED, m_disableNewInstanceCreation);
+ 
++    std::filesystem::path gunyahDisk;
++    if (!disk.empty())
++    {
++        const auto directory = wsl::windows::common::wslutil::GetBasePath() / L"Gunyah";
++        for (const auto& candidate : {directory / L"ext4.vhdx", directory / L"Distro" / L"ext4.vhdx"})
++        {
++            if (GunyahVirtualMachineBackend::IsDiskPath(disk, candidate))
++            {
++                gunyahDisk = candidate;
++                break;
++            }
++        }
++
++        if (gunyahDisk.empty())
++        {
++            const auto root = directory / L"Distros";
++            const auto slot = disk.parent_path().filename().wstring();
++            const auto folder = root / slot;
++            const auto candidate = folder / L"ext4.vhdx";
++            auto attributesMatch = [](const std::filesystem::path& path, DWORD type) {
++                const auto attributes = GetFileAttributesW(path.c_str());
++                return attributes != INVALID_FILE_ATTRIBUTES &&
++                       (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == type;
++            };
++            if (slot.size() == 32 && slot.find_first_not_of(L"0123456789abcdefABCDEF") == std::wstring::npos &&
++                GunyahVirtualMachineBackend::IsDiskPath(disk, candidate) &&
++                attributesMatch(root, FILE_ATTRIBUTE_DIRECTORY) &&
++                attributesMatch(folder, FILE_ATTRIBUTE_DIRECTORY) && attributesMatch(candidate, 0))
++            {
++                gunyahDisk = candidate;
++            }
++        }
++
++        if (m_utilityVm && m_utilityVm->GetGunyahDisk() != gunyahDisk)
++        {
++            THROW_HR_WITH_USER_ERROR(WSL_E_DISTRO_NOT_STOPPED, L"Run wsl.exe --shutdown before switching virtual machine disks.");
++        }
++    }
++
+     if (!m_utilityVm)
+     {
+ 
+@@ -3183,7 +3223,7 @@ void LxssUserSessionImpl::_CreateVm()
+         };
+ 
+         // Create the utility VM and register for callbacks.
+-        m_utilityVm = WslCoreVm::Create(m_userToken, std::move(config), vmId, std::move(initializeDrvFs));
++        m_utilityVm = WslCoreVm::Create(m_userToken, std::move(config), vmId, std::move(initializeDrvFs), gunyahDisk);
+ 
+         if (const auto tracker = m_httpProxyStateTracker)
+         {
+@@ -3877,7 +3917,7 @@ LxssUserSessionImpl::_RunUtilityVmSetup(_In_ const LXSS_DISTRO_CONFIGURATION& Co
+ 
+     // Ensure that the Linux utility VM has been created.
+     std::lock_guard lock(m_instanceLock);
+-    _CreateVm();
++    _CreateVm(Configuration.VhdFilePath);
+ 
+     WI_SetFlagIf(ExportFlags, LXSS_EXPORT_DISTRO_FLAGS_VERBOSE, SetVersion && m_utilityVm->GetConfig().SetVersionDebug);
+ 
+diff --git a/src/windows/service/exe/LxssUserSession.h b/src/windows/service/exe/LxssUserSession.h
+index 99813b3..19d6248 100644
+--- a/src/windows/service/exe/LxssUserSession.h
++++ b/src/windows/service/exe/LxssUserSession.h
+@@ -611,7 +611,7 @@ private:
+     /// Ensures that the utility VM has been created.
+     /// </summary>
+     _Requires_exclusive_lock_held_(m_instanceLock)
+-    void _CreateVm();
++    void _CreateVm(const std::filesystem::path& disk = {});
+ 
+     /// <summary>
+     /// Deletes distribution filesystem.
+diff --git a/src/windows/service/exe/WslCoreVm.cpp b/src/windows/service/exe/WslCoreVm.cpp
+index f9e6562..2ff24bf 100644
+--- a/src/windows/service/exe/WslCoreVm.cpp
++++ b/src/windows/service/exe/WslCoreVm.cpp
+@@ -15,6 +15,7 @@ Abstract:
+ #include "precomp.h"
+ #include "WslCoreVm.h"
+ #include "HcsVirtualMachineBackend.h"
++#include "GunyahVirtualMachineBackend.h"
+ #include "GuestDeviceManager.h"
+ #include "WslCoreNetworkingSupport.h"
+ #include <lxfsshares.h>
+@@ -86,11 +87,12 @@ WslCoreVm::WslCoreVm(_In_ wsl::core::Config&& VmConfig, _In_ InitializeDrvFsCall
+ }
+ 
+ std::unique_ptr<WslCoreVm> WslCoreVm::Create(
+-    _In_ const wil::shared_handle& UserToken, _In_ wsl::core::Config&& VmConfig, _In_ const GUID& VmId, _In_ InitializeDrvFsCallback InitializeDrvFs)
++    _In_ const wil::shared_handle& UserToken, _In_ wsl::core::Config&& VmConfig, _In_ const GUID& VmId, _In_ InitializeDrvFsCallback InitializeDrvFs, const std::filesystem::path& disk)
+ {
+     THROW_HR_IF(E_INVALIDARG, !InitializeDrvFs);
+ 
+     auto newInstance = std::unique_ptr<WslCoreVm>{new WslCoreVm{std::move(VmConfig), std::move(InitializeDrvFs)}};
++    newInstance->m_gunyahDisk = disk;
+     try
+     {
+         const auto startTimeMs = GetTickCount64();
+@@ -187,6 +189,24 @@ void WslCoreVm::Initialize(const GUID& VmId, const wil::shared_handle& UserToken
+     }
+     CATCH_LOG();
+ 
++    if (!m_gunyahDisk.empty())
++    {
++        m_vmConfig.EnableVirtio = false;
++        m_vmConfig.EnableVirtioFs = false;
++        m_vmConfig.EnableVirtio9p = false;
++        m_vmConfig.EnableGpuSupport = false;
++        m_vmConfig.EnableGuiApps = false;
++        m_vmConfig.EnableHostFileSystemAccess = false;
++        m_vmConfig.EnableDebugConsole = false;
++        m_vmConfig.DebugConsoleLogFile.clear();
++        m_vmConfig.EnableDnsTunneling = false;
++        m_vmConfig.EnableLocalhostRelay = false;
++        m_vmConfig.EnableNestedVirtualization = false;
++        m_vmConfig.MaxCrashDumpCount = -1;
++        m_vmConfig.NetworkingMode = NetworkingMode::None;
++        m_vmConfig.SwiotlbSizeBytes = 0;
++    }
++
+     // If a private kernel was not specified, use the default.
+     m_defaultKernel = m_vmConfig.KernelPath.empty();
+     if (m_defaultKernel)
+@@ -346,11 +366,17 @@ void WslCoreVm::Initialize(const GUID& VmId, const wil::shared_handle& UserToken
+ 
+     // Create the utility VM through the backend. WslCoreVm owns WSL protocol and product policy;
+     // the backend owns HCS configuration and the compute-system lifetime.
+-    auto backendRequest = GenerateBackendRequest(VmId);
++    if (m_gunyahDisk.empty())
+     {
++        auto backendRequest = GenerateBackendRequest(VmId);
+         SlowOperationWatcher slowOperation{"HcsCreateSystem"};
+         m_backend = HcsVirtualMachineBackend::Create(backendRequest);
+     }
++    else
++    {
++        m_backend = std::make_unique<GunyahVirtualMachineBackend>(VmInstanceId{VmId, m_userToken},
++            m_installPath / L"Gunyah", m_gunyahDisk);
++    }
+     m_vmCrashEvent = m_backend->GetCrashEvent();
+     m_runtimeId = m_backend->GetDescription().Identity.VmId;
+     WI_ASSERT(IsEqualGUID(VmId, m_runtimeId));
+@@ -597,7 +623,10 @@ void WslCoreVm::Initialize(const GUID& VmId, const wil::shared_handle& UserToken
+     //
+     // N.B. This must be done before sending the initial configuration message because some guest
+     //      behavior is determined by the networking mode.
+-    ValidateNetworkingMode();
++    if (m_gunyahDisk.empty())
++    {
++        ValidateNetworkingMode();
++    }
+ 
+     // Send the early configuration message.
+     wsl::shared::MessageWriter<LX_MINI_INIT_EARLY_CONFIG_MESSAGE> message(LxMiniInitMessageEarlyConfig);
+@@ -616,9 +645,21 @@ void WslCoreVm::Initialize(const GUID& VmId, const wil::shared_handle& UserToken
+     message.WriteString(message->KernelModulesListOffset, m_vmConfig.KernelModulesList);
+     message->DnsTunnelingIpAddress = m_vmConfig.DnsTunnelingIpAddress.value_or(0);
+ 
++    if (!m_gunyahDisk.empty())
++    {
++        message->GunyahBootTime = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
++    }
++
+     auto transaction = m_miniInitChannel.StartTransaction();
+     transaction.Send<LX_MINI_INIT_EARLY_CONFIG_MESSAGE>(message.Span());
+ 
++    if (!m_gunyahDisk.empty())
++    {
++        AcceptConnection(m_vmConfig.KernelBootTimeout);
++        InitializeGuest();
++        return;
++    }
++
+     {
+         ExecutionContext context(Context::ConfigureNetworking);
+ 
+@@ -921,6 +962,28 @@ WslCoreVm::~WslCoreVm() noexcept
+ 
+ wil::unique_socket WslCoreVm::AcceptConnection(_In_ DWORD ReceiveTimeout, _In_ const std::source_location& Location) const
+ {
++    if (!m_gunyahDisk.empty())
++    {
++        const auto deadline = GetTickCount64() + m_vmConfig.KernelBootTimeout;
++        WSAPOLLFD poll{m_guestListener.Socket.get(), POLLRDNORM, 0};
++        while (!m_terminatingEvent.is_signaled() && GetTickCount64() < deadline)
++        {
++            const auto ready = WSAPoll(&poll, 1, 100);
++            GunyahVirtualMachineBackend::CheckSocket(ready);
++            if (ready)
++            {
++                wil::unique_socket socket{accept(poll.fd, nullptr, nullptr)};
++                GunyahVirtualMachineBackend::CheckSocket(socket ? 0 : SOCKET_ERROR);
++                if (ReceiveTimeout)
++                {
++                    GunyahVirtualMachineBackend::CheckSocket(setsockopt(socket.get(), SOL_SOCKET, SO_RCVTIMEO,
++                        reinterpret_cast<const char*>(&ReceiveTimeout), sizeof(ReceiveTimeout)));
++                }
++                return socket;
++            }
++        }
++        THROW_HR(m_terminatingEvent.is_signaled() ? E_ABORT : HRESULT_FROM_WIN32(WAIT_TIMEOUT));
++    }
+     auto socket = wsl::windows::common::socket::CancellableAccept(
+                       m_guestListener.Socket.get(), m_vmConfig.KernelBootTimeout, m_terminatingEvent.get(), Location)
+                       .value_or(wil::unique_socket{});
+@@ -1255,6 +1318,10 @@ std::shared_ptr<LxssRunningInstance> WslCoreVm::CreateInstanceInternal(
+     // N.B. If the system distro is enabled the share will still be created since
+     //      GUI apps require access to the Windows file system in order to launch mstsc.
+     LXSS_DISTRO_CONFIGURATION localConfig = Configuration;
++    if (!m_gunyahDisk.empty())
++    {
++        localConfig.Flags &= ~(LXSS_DISTRO_FLAGS_ENABLE_INTEROP | LXSS_DISTRO_FLAGS_APPEND_NT_PATH);
++    }
+     WI_ClearFlagIf(localConfig.Flags, LXSS_DISTRO_FLAGS_ENABLE_DRIVE_MOUNTING, !m_vmConfig.EnableHostFileSystemAccess);
+ 
+     // Establish a communication channel with the init daemon.
+diff --git a/src/windows/service/exe/WslCoreVm.h b/src/windows/service/exe/WslCoreVm.h
+index 7f28c6e..5bdde61 100644
+--- a/src/windows/service/exe/WslCoreVm.h
++++ b/src/windows/service/exe/WslCoreVm.h
+@@ -55,7 +55,7 @@ public:
+     using InitializeDrvFsCallback = std::function<LX_INIT_DRVFS_MOUNT(HANDLE)>;
+ 
+     static std::unique_ptr<WslCoreVm> Create(
+-        _In_ const wil::shared_handle& UserToken, _In_ wsl::core::Config&& VmConfig, _In_ const GUID& VmId, _In_ InitializeDrvFsCallback InitializeDrvFs);
++        _In_ const wil::shared_handle& UserToken, _In_ wsl::core::Config&& VmConfig, _In_ const GUID& VmId, _In_ InitializeDrvFsCallback InitializeDrvFs, const std::filesystem::path& disk = {});
+ 
+     ~WslCoreVm() noexcept;
+ 
+@@ -95,6 +95,8 @@ public:
+ 
+     const wsl::core::Config& GetConfig() const noexcept;
+ 
++    const std::filesystem::path& GetGunyahDisk() const noexcept { return m_gunyahDisk; }
++
+     GUID GetRuntimeId() const;
+ 
+     int GetVmIdleTimeout() const;
+@@ -244,6 +246,7 @@ private:
+     int m_pageReportingOrder;
+     WslTraceLoggingClient m_traceClient;
+     std::filesystem::path m_rootFsPath;
++    std::filesystem::path m_gunyahDisk;
+     std::filesystem::path m_tempPath;
+     wil::shared_handle m_userToken;
+     wil::unique_handle m_restrictedToken;

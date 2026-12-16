@@ -8,6 +8,7 @@
 #define GPU_WINDOW 0xE0000
 #define GPU_BUFFER_LIMIT GPU_MAX_BUFFER_SIZE
 #define GPU_MAX_COMMANDS 256
+#define GPU_MAX_DIRECT_WAITERS 256
 #define GPU_PERF_LEVELS 16
 #define GPU_RING_WORDS 8192u
 #define GPU_RING_FENCES 256u
@@ -25,6 +26,9 @@ typedef struct {
     KEVENT HfiReply;
     KSPIN_LOCK WaitLock;
     LIST_ENTRY FenceWaits;
+    LIST_ENTRY DirectWaits;
+    volatile LONG *volatile DirectFlags[GPU_MAX_DIRECT_WAITERS];
+    volatile LONG DirectFlagLimit;
     PKEVENT volatile GovernorWake;
     volatile LONG DpcSignals;
     volatile LONG Waiters;
@@ -42,7 +46,7 @@ typedef struct {
     ULONG PerfCount,PerfIndex,FixedKhz,MaxKhz;
     ULONG PerfKhz[GPU_PERF_LEVELS],PerfBw[GPU_PERF_LEVELS];
     ULONGLONG PerfLast,BusyLast,IdleDue,LastCompleted;
-    ULONGLONG WatchdogFence,WatchdogDue;
+    ULONGLONG WatchdogDue;
     ULONGLONG ThermalLast,ThermalStep;
     LONG TemperatureAverage;
     ULONG ThermalLimit;
@@ -59,7 +63,11 @@ NTSTATUS GpuBind(GPU *gpu,PHYSICAL_ADDRESS registers,ULONG length);
 VOID GpuUnbind(GPU *gpu);
 BOOLEAN GpuInterrupt(GPU *gpu,ULONG index);
 VOID GpuDpc(GPU *gpu);
+typedef struct { LIST_ENTRY Entry; PKEVENT Event; volatile LONG *Flag; ULONG Slot; } GPU_DIRECT_WAIT;
 VOID GpuNotifyWaiters(GPU *gpu);
+NTSTATUS GpuRegisterDirectWait(GPU *gpu,GPU_DIRECT_WAIT *wait);
+VOID GpuUnregisterDirectWait(GPU *gpu,GPU_DIRECT_WAIT *wait);
+BOOLEAN GpuDirectWaiterArmed(const GPU *gpu);
 static __forceinline VOID GpuWakeGovernor(GPU *g) {
     PKEVENT event=g->GovernorWake;
     if(event)KeSetEvent(event,IO_NO_INCREMENT,FALSE);

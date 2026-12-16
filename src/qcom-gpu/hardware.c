@@ -53,7 +53,7 @@ BOOLEAN GpuInterrupt(GPU *g,ULONG index) {
     if(index>=4+RTL_NUMBER_OF(g->Vm))return FALSE;
     if(index==0) {
         if(g->Stage<6)return FALSE;
-        if(g->Ifpc) {
+        if(g->Ifpc && !ReadAcquire8(&g->GxAwake)) {
             if((Gr(g,REG_A6XX_GMU_AO_AHB_FENCE_CTRL) || (Gr(g,REG_A8XX_GMU_PWR_CLK_STATUS)&3)) &&
                !(Gr(g,REG_A6XX_GMU_RBBM_INT_UNMASKED_STATUS)&A8XX_RBBM_INT_0_MASK))return FALSE;
             Gw(g,REG_A8XX_GMU_GMU_PWR_COL_KEEPALIVE,1);
@@ -71,6 +71,8 @@ BOOLEAN GpuInterrupt(GPU *g,ULONG index) {
             value=Gr(g,REG_A8XX_RBBM_INT_0_STATUS);
             if(value)Gw(g,REG_A8XX_RBBM_INT_CLEAR_CMD,value);
         }
+        if(value && g->StatusBuffer.Cpu && g->Memory.Cpu)
+            InterlockedExchange64((volatile LONG64 *)&((GPU_STATUS *)g->StatusBuffer.Cpu)->Completed,(LONG64)GpuCompleted(g));
     } else if(index==1) {
         if(g->Stage<4)return FALSE;
         value=Gr(g,REG_A6XX_GMU_GMU2HOST_INTR_INFO)&3;

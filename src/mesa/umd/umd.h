@@ -45,7 +45,7 @@
  X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) X(CreatePipelineLayout) X(DestroyPipelineLayout) \
  X(CreateDescriptorPool) X(DestroyDescriptorPool) X(ResetDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets) \
  X(CreateRenderPass) X(DestroyRenderPass) X(CreateFramebuffer) X(DestroyFramebuffer) \
- X(CreateComputePipelines) X(DestroyPipeline) X(CreatePipelineCache) X(DestroyPipelineCache) \
+ X(CreateComputePipelines) X(DestroyPipeline) X(CreatePipelineCache) X(DestroyPipelineCache) X(GetPipelineCacheData) \
  X(CmdPipelineBarrier) X(CmdCopyBuffer) X(CmdUpdateBuffer) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBlitImage) X(CmdResolveImage) \
  X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CmdClearAttachments) X(CmdBeginRenderPass) X(CmdEndRenderPass) \
  X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) \
@@ -86,6 +86,7 @@ struct Storage {
  void *map = nullptr;
  bool coherent = false;
  bool readback = false;
+ bool host_visible = true;
  bool initialized = false;
  uint64_t used = 0;
  VkBufferUsageFlags usage = 0;
@@ -98,6 +99,9 @@ struct Storage {
  UINT levels = 1;
  std::vector<AccessState> subresources;
  VkImageAspectFlags discarded = 0;
+ VkImageAspectFlags clear_pending = 0;
+ VkClearValue clear_value{};
+ UINT clear_level = 0, clear_layer = 0, clear_layers = 0;
 };
 struct Mapping { Storage staging; UINT sub = 0, mode = 0, row = 0, slice = 0; uint64_t pending = 0; };
 struct View;
@@ -229,6 +233,7 @@ struct Pipeline { VkPipeline handle; VkRenderPass pass; };
 struct RenderPassKey {
  std::array<VkFormat,9> formats;
  std::array<VkImageAspectFlags,9> discarded;
+ std::array<VkImageAspectFlags,9> cleared;
  UINT targets;
  VkSampleCountFlagBits samples;
  bool operator==(const RenderPassKey &) const = default;
@@ -239,6 +244,7 @@ struct RenderPassHash {
    auto add=[&](size_t value){hash^=value+0x9e3779b9u+(hash<<6)+(hash>>2);};
    for(auto value:key.formats)add((size_t)value);
    for(auto value:key.discarded)add((size_t)value);
+   for(auto value:key.cleared)add((size_t)value);
    return hash;
  }
 };
@@ -392,11 +398,16 @@ struct Device : Batch {
  ShaderStageKey shader_stage_key=nullptr;
  using Submit=VkResult (VKAPI_PTR *)(VkQueue,VkCommandBuffer,uint64_t *);
  using Completion=VkResult (VKAPI_PTR *)(VkDevice,uint64_t,uint64_t);
+ using SyncWddm=VkResult (VKAPI_PTR *)(VkDevice);
  Submit native_submit=nullptr;
  Completion native_completion=nullptr;
+ SyncWddm sync_wddm=nullptr;
  REGHANDLE draw_provider=0;
  volatile LONG trace_draws=0;
- Batch pending;
+ static constexpr UINT PendingBatches=3;
+ Batch pending[PendingBatches];
+ size_t loaded_cache_size=0;
+ std::vector<Storage *> pending_clears;
  uint64_t next_submit = 1,completed = 0;
  VkPipeline bound_pipeline = VK_NULL_HANDLE;
  std::array<VkDescriptorSet,ShaderStageCount> bound_sets{};
@@ -508,9 +519,29 @@ static inline Device *dev(D3D10DDI_HDEVICE h) { return object<Device>(h); }
 static inline Device *dev(DXGI_DDI_HDEVICE h) { return reinterpret_cast<Device *>(h); }
 static inline Resource *res(D3D10DDI_HRESOURCE h) { return object<Resource>(h); }
 static inline Resource *res(DXGI_DDI_HRESOURCE h) { return reinterpret_cast<Resource *>(h); }
+static inline bool any_submitted(const Device *d) {
+ if(d->submitted)return true;
+ for(const auto &b:d->pending)if(b.submitted)return true;
+ return false;
+}
+static inline Batch &latest_batch(Device *d) {
+ Batch *best=static_cast<Batch *>(d);
+ for(auto &b:d->pending)if(b.submitted>best->submitted)best=&b;
+ return *best;
+}
+static inline void advance_batch(Device *d) {
+ Batch oldest=std::move(d->pending[Device::PendingBatches-1]);
+ for(UINT i=Device::PendingBatches-1;i>0;i--)d->pending[i]=std::move(d->pending[i-1]);
+ d->pending[0]=std::move(static_cast<Batch &>(*d));
+ static_cast<Batch &>(*d)=std::move(oldest);
+}
 void error(Device *, HRESULT);
 bool check(Device *, VkResult);
 bool flush(Device *,bool = false);
+bool wddm_sync(Device *);
+void flush_pending_clear(Device *,Storage &);
+void flush_all_clears(Device *);
+void drop_pending_clear(Device *,Storage *);
 bool ready(Device *,uint64_t);
 bool predicate_allows(Device *);
 bool prepare_queries(Device *,bool);
@@ -518,8 +549,8 @@ void copy_region(Device *,Resource *,UINT,UINT,UINT,UINT,Resource *,UINT,const D
 bool wait_for(Device *,uint64_t,bool);
 bool begin(Device *);
 void end_pass(Device *);
-VkRenderPass render_pass(Device *,const std::array<VkFormat,9> &,UINT,VkSampleCountFlagBits,const std::array<VkImageAspectFlags,9> & = {});
-bool begin_pass(Device *,VkRenderPass,std::span<const VkImageView>,const std::array<VkFormat,9> &,UINT,UINT,UINT,UINT,VkSampleCountFlagBits);
+VkRenderPass render_pass(Device *,const std::array<VkFormat,9> &,UINT,VkSampleCountFlagBits,const std::array<VkImageAspectFlags,9> & = {},const std::array<VkImageAspectFlags,9> & = {});
+bool begin_pass(Device *,VkRenderPass,std::span<const VkImageView>,const std::array<VkFormat,9> &,UINT,UINT,UINT,UINT,VkSampleCountFlagBits,const VkClearValue * = nullptr,UINT = 0);
 void access(Device *,Storage &,VkPipelineStageFlags,VkAccessFlags,bool = false,UINT = 0,UINT = VK_REMAINING_MIP_LEVELS,UINT = 0,UINT = VK_REMAINING_ARRAY_LAYERS);
 static inline bool planar(DXGI_FORMAT f){return f==DXGI_FORMAT_NV12 || f==DXGI_FORMAT_P010;}
 bool block_compressed(DXGI_FORMAT);
@@ -527,7 +558,7 @@ bool typeless(DXGI_FORMAT);
 VkFormat format(DXGI_FORMAT);
 unsigned pixel_bytes(DXGI_FORMAT);
 VkImageAspectFlags aspects(DXGI_FORMAT);
-bool buffer_create(Device *, Storage &, VkDeviceSize, VkBufferUsageFlags, bool readback = false);
+bool buffer_create(Device *, Storage &, VkDeviceSize, VkBufferUsageFlags, bool readback = false, bool host_visible = true);
 bool buffer_rename(Device *,Resource *);
 void storage_destroy(Device *, Storage &);
 void buffer_recycle(Device *,Storage &);

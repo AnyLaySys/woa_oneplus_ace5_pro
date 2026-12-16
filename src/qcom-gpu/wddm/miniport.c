@@ -60,6 +60,7 @@ static NTSTATUS Add(PDEVICE_OBJECT device,PVOID *context) {
     a->Hardware.Synchronize=Synchronize;a->Hardware.Host=a;
     KeInitializeSpinLock(&a->Hardware.WaitLock);
     InitializeListHead(&a->Hardware.FenceWaits);
+    InitializeListHead(&a->Hardware.DirectWaits);
     KeInitializeEvent(&a->Hardware.HfiReply,SynchronizationEvent,FALSE);
     KeInitializeSpinLock(&a->Hardware.RingLock);
     KeInitializeMutex(&a->Hardware.MappingLock,0);KeInitializeMutex(&a->Hardware.PowerLock,0);
@@ -174,8 +175,10 @@ static NTSTATUS Remove(PVOID context){
 }
 static BOOLEAN Interrupt(PVOID context,ULONG message) {
     UNREFERENCED_PARAMETER(message);A830_ADAPTER *a=context;
+    BOOLEAN awake=ReadAcquire8(&a->Hardware.GxAwake);
+    if(!awake && A830DpuInterrupt(a))return TRUE;
     BOOLEAN handled=GpuInterrupt(&a->Hardware,0);
-    if(!handled && A830DpuInterrupt(a))return TRUE;
+    if(awake && !handled && A830DpuInterrupt(a))return TRUE;
     if(!handled) {
         for(ULONG i=1;i<4+RTL_NUMBER_OF(a->Hardware.Vm);i++)if(GpuInterrupt(&a->Hardware,i))handled=TRUE;
     }
@@ -188,7 +191,8 @@ static BOOLEAN Interrupt(PVOID context,ULONG message) {
     }
     if(handled && !A830InterruptComplete(a) &&
        (a->Hardware.Fault || ReadNoFence(&a->Hardware.DpcSignals) ||
-        ReadNoFence(&a->Hardware.Waiters) || (a->GpuScanout && !a->Dpu)))
+        ReadNoFence(&a->Hardware.Waiters) || GpuDirectWaiterArmed(&a->Hardware) ||
+        (a->GpuScanout && !a->Dpu)))
         a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
     return handled;
 }

@@ -159,7 +159,7 @@ static const DPU_PIPE_DESCRIPTION PipeDescriptions[]={
     {0x28000,1u<<24,1u<<2},{0x2a000,1u<<25,1u<<3},
     {0x2c000,1u<<13,1u<<4},{0x2e000,1u<<14,1u<<5}
 };
-typedef struct { ULONG Base,OriginalAddress,OriginalStride,Row,Column,OffsetPitch,Offset,OriginalFormat,OriginalUnpack,OriginalColor[11],Format;BOOLEAN Hdr; } DPU_PIPE;
+typedef struct { ULONG Base,OriginalAddress,OriginalStride,Row,Column,OffsetPitch,Offset,OriginalFormat,OriginalUnpack,OriginalSrcXy,OriginalOpMode,OriginalUbwcCtrl,OriginalFetchConfig,OriginalColor[11],Format;BOOLEAN Hdr; } DPU_PIPE;
 typedef struct { ULONG Base,Mask; } DPU_CTL;
 #define DPU_VIG2_BASE 0x8000u
 #define DPU_VIG2_ACTIVE (1u<<18)
@@ -1139,6 +1139,8 @@ static NTSTATUS Start(A830_ADAPTER *a) {
         DPU_PIPE *pipe=d->Pipes+d->PipeCount++;
         pipe->Base=base;pipe->OriginalAddress=address;pipe->OriginalStride=stride;
         pipe->OriginalFormat=Read(d,base+0x30);pipe->OriginalUnpack=Read(d,base+0x34);
+        pipe->OriginalSrcXy=Read(d,base+0x08);pipe->OriginalOpMode=Read(d,base+0x38);
+        pipe->OriginalUbwcCtrl=Read(d,base+0x44);pipe->OriginalFetchConfig=Read(d,base+0x48);
         pipe->Format=a->DisplayInfo.ColorFormat;
         for(ULONG j=0;j<RTL_NUMBER_OF(pipe->OriginalColor);j++)pipe->OriginalColor[j]=Read(d,base+0x700+j*4);
         pipe->Offset=(ULONG)((ULONGLONG)address-firmware);
@@ -1345,8 +1347,14 @@ VOID A830DpuRestoreRegisters(PVOID context) {
     RestoreTransaction(d);
     for(ULONG i=0;i<d->PipeCount;i++) {
         Write(d,d->Pipes[i].Base+0x14,d->Pipes[i].OriginalAddress);
+        Write(d,d->Pipes[i].Base+0x1c,0);
+        Write(d,d->Pipes[i].Base+0x08,d->Pipes[i].OriginalSrcXy);
         Write(d,d->Pipes[i].Base+0x24,d->Pipes[i].OriginalStride);
+        Write(d,d->Pipes[i].Base+0x28,0);
         Write(d,d->Pipes[i].Base+0x30,d->Pipes[i].OriginalFormat);Write(d,d->Pipes[i].Base+0x34,d->Pipes[i].OriginalUnpack);
+        Write(d,d->Pipes[i].Base+0x38,d->Pipes[i].OriginalOpMode);
+        Write(d,d->Pipes[i].Base+0x44,d->Pipes[i].OriginalUbwcCtrl);
+        Write(d,d->Pipes[i].Base+0x48,d->Pipes[i].OriginalFetchConfig);
         for(ULONG j=1;j<RTL_NUMBER_OF(d->Pipes[i].OriginalColor);j++)Write(d,d->Pipes[i].Base+0x700+j*4,d->Pipes[i].OriginalColor[j]);
         Write(d,d->Pipes[i].Base+0x700,d->Pipes[i].OriginalColor[0]);
     }

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * driver.c - qcom_gunyah.sys: a WDM driver that exposes Gunyah to Windows user mode.
+ * driver.c - qcom_gh.sys: a WDM driver that exposes Gunyah to Windows user mode.
  *
  * The driver is deliberately small and does not try to be a virtualisation
  * framework. It provides exactly the primitives a VMM running on Windows

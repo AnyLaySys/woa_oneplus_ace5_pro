@@ -28,9 +28,10 @@ static VOID ClearSparseBatch(A830_BRIDGE *g,A830_SPARSE *const *sparse,ULONG cou
     if(!count || !g->Hardware || !g->Hardware->Online)return;
     for(ULONG i=0;i<count;i++) {
         NTSTATUS status=GpuMapRange(g->Hardware,0,sparse[i]->Address,sparse[i]->Size,NULL,0,FALSE,FALSE);
-        if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return;}
+        if(!NT_SUCCESS(status)){GpuSetFault(g->Hardware,(ULONG)status);return;}
     }
-    if(!NT_SUCCESS(GpuFlushMappings(g->Hardware,0)))GpuStop(g->Hardware);
+    NTSTATUS status=GpuFlushMappings(g->Hardware,0);
+    if(!NT_SUCCESS(status))GpuSetFault(g->Hardware,(ULONG)status);
 }
 static VOID ReleaseSparseList(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN releasedOnly) {
     PLIST_ENTRY head=releasedOnly?&c->ReleasedSparse:&c->Sparse;
@@ -85,13 +86,11 @@ static NTSTATUS BindSparse(A830_BRIDGE *g,A830_CLIENT *c,ULONG count,const GPU_V
         GPU *hardware=g->Hardware;
         ULONGLONG waitFence=(ULONGLONG)ReadAcquire64(&c->LastFence);
         if(waitFence && hardware && !FenceComplete(hardware,waitFence)) {
-            InterlockedIncrement(&c->PendingRefs);
-            KeReleaseMutex(&g->Lock,FALSE);
+            KeReleaseMutex(&c->ClientLock,FALSE);
             NTSTATUS waited=GpuWait(hardware,waitFence,10000000);
-            KeWaitForSingleObject(&g->Lock,Executive,KernelMode,FALSE,NULL);
-            ReleaseClientRef(c);
+            KeWaitForSingleObject(&c->ClientLock,Executive,KernelMode,FALSE,NULL);
             if(!NT_SUCCESS(waited))return waited;
-            if(c->Draining || g->Hardware!=hardware || !hardware->Online)return STATUS_DEVICE_NOT_READY;
+            if(ReadAcquire8((volatile CHAR *)&c->Draining) || g->Hardware!=hardware || !hardware->Online)return STATUS_DEVICE_NOT_READY;
             needFlush=FALSE;
             for(ULONG i=0;i<count;i++) {
                 const GPU_VA_BIND *b=binds+i;A830_SPARSE *s=FindSparse(c,b->Handle);
@@ -124,7 +123,7 @@ static NTSTATUS BindSparse(A830_BRIDGE *g,A830_CLIENT *c,ULONG count,const GPU_V
     }
     NTSTATUS status=GpuMapRanges(g->Hardware,0,ranges,count,needFlush);
     if(ranges!=local)ExFreePoolWithTag(ranges,GPU_TAG);
-    if(!NT_SUCCESS(status)){GpuStop(g->Hardware);return status;}
+    if(!NT_SUCCESS(status)){GpuSetFault(g->Hardware,(ULONG)status);return status;}
     for(ULONG i=0;i<count;i++) {
         const GPU_VA_BIND *b=binds+i;A830_SPARSE *s=selected[i];
         ULONG at=(ULONG)(b->Offset>>PAGE_SHIFT),pages=(ULONG)(b->Size>>PAGE_SHIFT);
@@ -133,7 +132,7 @@ static NTSTATUS BindSparse(A830_BRIDGE *g,A830_CLIENT *c,ULONG count,const GPU_V
         if(b->Buffer){for(ULONG p=0;p<pages;p++)s->Pages[at+p]=first+p;c->SparseRefs[b->Buffer-1]+=pages;}
         else RtlZeroMemory(s->Pages+at,(SIZE_T)pages*sizeof(*s->Pages));
     }
-    CollectClientDeferred(g,c);return STATUS_SUCCESS;
+    CollectClientDeferred(g,c,FALSE,1);return STATUS_SUCCESS;
 }
 static NTSTATUS SparseIo(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,ULONG outLength) {
     PVOID data=request->AssociatedIrp.SystemBuffer;
@@ -148,10 +147,10 @@ static NTSTATUS SparseIo(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,U
         A830_SPARSE *s=ExAllocatePool2(POOL_FLAG_NON_PAGED,bytes,GPU_TAG);if(!s)return STATUS_INSUFFICIENT_RESOURCES;
         if(!c->SparseRefs)c->SparseRefs=ExAllocatePool2(POOL_FLAG_NON_PAGED,GPU_MAX_BUFFERS*sizeof(ULONG),GPU_TAG);
         if(!c->SparseRefs){ExFreePoolWithTag(s,GPU_TAG);return STATUS_INSUFFICIENT_RESOURCES;}
-        s->Address=Address(g,v.Size,v.Address);s->Size=v.Size;s->Zero=(v.Flags&1)!=0;
+        s->Address=Address(g,v.Size,v.Address,v.Size>=0x200000?0:MAXULONG);s->Size=v.Size;s->Zero=(v.Flags&1)!=0;
         if(!s->Address){ExFreePoolWithTag(s,GPU_TAG);return STATUS_INSUFFICIENT_RESOURCES;}
         NTSTATUS status=GpuMapRange(g->Hardware,0,s->Address,s->Size,NULL,0,s->Zero,FALSE);
-        if(!NT_SUCCESS(status)){FreeAddress(g,s->Address,s->Size);ExFreePoolWithTag(s,GPU_TAG);GpuStop(g->Hardware);return status;}
+        if(!NT_SUCCESS(status)){FreeAddress(g,s->Address,s->Size);ExFreePoolWithTag(s,GPU_TAG);GpuSetFault(g->Hardware,(ULONG)status);return status;}
         s->Handle=0x40000000|++c->NextSparse;InsertTailList(&c->Sparse,&s->Entry);PushEntryList(SparseBucket(c,s->Handle),&s->HashEntry);
         GPU_VA_ALLOCATION allocation={s->Address,s->Size,s->Handle,0};RtlCopyMemory(data,&allocation,sizeof(allocation));
         request->IoStatus.Information=sizeof(allocation);return STATUS_SUCCESS;
@@ -159,7 +158,7 @@ static NTSTATUS SparseIo(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,U
     if(code==GPU_IOCTL_VA_RELEASE && inLength==sizeof(ULONG) && !outLength) {
         A830_SPARSE *s=FindSparse(c,*(PULONG)data);if(!s)return STATUS_INVALID_HANDLE;
         s->Released=TRUE;InsertTailList(&c->ReleasedSparse,&s->ReleaseEntry);c->Deferred.Pending++;InterlockedIncrement(&g->DeferredPending);QueueClientDeferred(g,c);if(c->Deferred.Fence<g->Hardware->Submitted)c->Deferred.Fence=g->Hardware->Submitted;
-        CollectClientDeferred(g,c);return STATUS_SUCCESS;
+        CollectClientDeferred(g,c,FALSE,1);return STATUS_SUCCESS;
     }
     if(code!=GPU_IOCTL_VA_BIND || !inLength || inLength%sizeof(GPU_VA_BIND) || outLength)return STATUS_INVALID_PARAMETER;
     ULONG count=inLength/sizeof(GPU_VA_BIND);A830_SPARSE *local[64],**selected=local;

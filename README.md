@@ -4,18 +4,18 @@
 
 ## 支持清单
 
-🟢原生屏幕🟢多指触控🟢GPU驱动\
-🟢屏幕投放🟢音频输出🟢音频输入\
-🟢物理按键🟡指纹识别🟢振动反馈\
+🟢原生屏幕🟢息屏显示🟢屏幕投放\
+🟢多指触控🟢物理按键🟢振动反馈\
+🟢GPU驱动🟢NPU推理🟢硬件仿真\
+🟢CPU调频🟢内存调频🟢电量显示\
+🟢融合闪充🟢旁路供电🟢OTG连接\
+🟢音频输出🟢音频输入🟢蓝牙连接\
 🟢摄像功能🟢闪光控制🟢红外遥控\
-🟢无线网络🟢蜂窝通信🟢卫星定位\
-🟢蓝牙连接🟢近场通信🟢OTG连接\
-🟢电量显示🟢超级闪充🟢旁路供电\
-🟢CPU调频🟢GPU调频🟢内存调频\
-🟢NPU推理🟢三轴加速🟢三轴陀螺\
-🟢三轴磁场🟢重力向量🟢线性加速\
-🟢屏幕朝向🟢磁北航向🟢地磁姿态\
-🟢相对姿态🟢绝对姿态🟢霍尔感应\
+🟢无线网络🟢蜂窝通信🟢近场通信\
+🟢卫星定位🟢磁北航向🟢地磁姿态\
+🟢三轴加速🟢三轴陀螺🟢三轴磁场\
+🟢重力向量🟢线性加速🟢屏幕朝向\
+🟢绝对姿态🟢相对姿态🟢霍尔感应\
 🟢接近感应🟢光照感应🟢色温感应
 
 ## 安装与更新
@@ -44,11 +44,11 @@ pnputil /add-driver ".\out\drv\*.inf" /subdirs /install
 
 ## 构建
 
-驱动需要 Visual Studio 18 Insiders、ARM64 C++ 工具链和 WDK `10.0.26100.0`。GPU 和 NPU 需要 WSL，GPU 默认使用 `Ubuntu-26.10`，可用 `WOA_WSL_DISTRO` 覆盖。电池、通信和息屏应用面向 .NET 8。
+驱动需要 Visual Studio 18 Insiders、ARM64 C++ 工具链和 WDK `10.0.26100.0`。GPU 和 NPU 需要 WSL，GPU 默认使用 `Ubuntu-26.10`，可用 `WOA_WSL_DISTRO` 覆盖。电池、通信、息屏和仿真应用面向 .NET 8。
 
 签名证书及私钥放在当前用户的 `My` 证书存储区，可用 `WOA_SIGN_CERT` 指定指纹。`qcom-audio` 需要 16 字节的 `fw/charge/credential.bin`，`qcom-modem` 需要 `fw/modem/firmware.bin` 和 `fw/modem/rfs.bin`。
 
-`.\build.cmd all` 构建驱动至 `out/drv/<组件>`，`.\build.cmd app` 构建下表前四项。单独构建时指定目标，完整用法见 `.\build.cmd --help`。
+`.\build.cmd all` 构建驱动至 `out/drv/<组件>`，`.\build.cmd app` 构建下表前五项。单独构建时指定目标，完整用法见 `.\build.cmd --help`。
 
 | 应用 | 构建目标 | 输出目录 |
 | --- | --- | --- |
@@ -56,6 +56,7 @@ pnputil /add-driver ".\out\drv\*.inf" /subdirs /install
 | 电池 | `battery-app` | `out/app/battery` |
 | 通信 | `modem-app` | `out/app/modem` |
 | 息屏 | `scr-off-app` | `out/app/scr-off` |
+| [仿真](src/qcom-gh/app/wsl/README.md) | `emulation-app` | `out/app/emulation` |
 | Ollama | `ollama` | `out/qcom-npu/ollama/package` |
 | stable-diffusion.cpp | `sdcpp` | `out/qcom-npu/sdcpp/package` |
 

@@ -54,26 +54,26 @@ static VkPrimitiveTopology topology(D3D10_DDI_PRIMITIVE_TOPOLOGY t) {
  default:return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;}
 }
 template<class T> static void key_append(std::string &key,const T &v){key.append((const char *)&v,sizeof(v));}
-VkRenderPass render_pass(Device *d,const std::array<VkFormat,9> &formats,UINT targets,VkSampleCountFlagBits samples,const std::array<VkImageAspectFlags,9> &discarded) {
+VkRenderPass render_pass(Device *d,const std::array<VkFormat,9> &formats,UINT targets,VkSampleCountFlagBits samples,const std::array<VkImageAspectFlags,9> &discarded,const std::array<VkImageAspectFlags,9> &cleared) {
  if(targets>8){error(d,E_INVALIDARG);return VK_NULL_HANDLE;}
- RenderPassKey key{formats,discarded,targets,samples};
+ RenderPassKey key{formats,discarded,cleared,targets,samples};
  auto found=d->render_passes.find(key);if(found!=d->render_passes.end())return found->second;
  std::array<VkAttachmentDescription,9> attachments;std::array<VkAttachmentReference,8> colors;UINT attachment_count=0;
  for(UINT i=0;i<targets;i++) {
    VkAttachmentReference ref{VK_ATTACHMENT_UNUSED,VK_IMAGE_LAYOUT_GENERAL};
-   if(formats[i]!=VK_FORMAT_UNDEFINED){ref.attachment=attachment_count;attachments[attachment_count++]={0,formats[i],samples,discarded[i]?VK_ATTACHMENT_LOAD_OP_DONT_CARE:VK_ATTACHMENT_LOAD_OP_LOAD,VK_ATTACHMENT_STORE_OP_STORE,VK_ATTACHMENT_LOAD_OP_DONT_CARE,VK_ATTACHMENT_STORE_OP_DONT_CARE,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL};}
+   if(formats[i]!=VK_FORMAT_UNDEFINED){ref.attachment=attachment_count;VkAttachmentLoadOp op=cleared[i]?VK_ATTACHMENT_LOAD_OP_CLEAR:discarded[i]?VK_ATTACHMENT_LOAD_OP_DONT_CARE:VK_ATTACHMENT_LOAD_OP_LOAD;attachments[attachment_count++]={0,formats[i],samples,op,VK_ATTACHMENT_STORE_OP_STORE,VK_ATTACHMENT_LOAD_OP_DONT_CARE,VK_ATTACHMENT_STORE_OP_DONT_CARE,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL};}
    colors[i]=ref;
  }
  VkAttachmentReference depth{VK_ATTACHMENT_UNUSED,VK_IMAGE_LAYOUT_GENERAL};bool has_depth=formats[8]!=VK_FORMAT_UNDEFINED;
- if(has_depth){depth.attachment=attachment_count;attachments[attachment_count++]={0,formats[8],samples,discarded[8]&VK_IMAGE_ASPECT_DEPTH_BIT?VK_ATTACHMENT_LOAD_OP_DONT_CARE:VK_ATTACHMENT_LOAD_OP_LOAD,VK_ATTACHMENT_STORE_OP_STORE,discarded[8]&VK_IMAGE_ASPECT_STENCIL_BIT?VK_ATTACHMENT_LOAD_OP_DONT_CARE:VK_ATTACHMENT_LOAD_OP_LOAD,VK_ATTACHMENT_STORE_OP_STORE,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL};}
+ if(has_depth){depth.attachment=attachment_count;VkAttachmentLoadOp dop=cleared[8]&VK_IMAGE_ASPECT_DEPTH_BIT?VK_ATTACHMENT_LOAD_OP_CLEAR:discarded[8]&VK_IMAGE_ASPECT_DEPTH_BIT?VK_ATTACHMENT_LOAD_OP_DONT_CARE:VK_ATTACHMENT_LOAD_OP_LOAD;VkAttachmentLoadOp sop=cleared[8]&VK_IMAGE_ASPECT_STENCIL_BIT?VK_ATTACHMENT_LOAD_OP_CLEAR:discarded[8]&VK_IMAGE_ASPECT_STENCIL_BIT?VK_ATTACHMENT_LOAD_OP_DONT_CARE:VK_ATTACHMENT_LOAD_OP_LOAD;attachments[attachment_count++]={0,formats[8],samples,dop,VK_ATTACHMENT_STORE_OP_STORE,sop,VK_ATTACHMENT_STORE_OP_STORE,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL};}
  VkSubpassDescription sub{};sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;sub.colorAttachmentCount=targets;sub.pColorAttachments=colors.data();sub.pDepthStencilAttachment=has_depth?&depth:nullptr;
  VkRenderPassCreateInfo ci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};ci.attachmentCount=attachment_count;ci.pAttachments=attachments.data();ci.subpassCount=1;ci.pSubpasses=&sub;
  VkRenderPass pass=VK_NULL_HANDLE;if(!check(d,d->vk.CreateRenderPass(d->device,&ci,nullptr,&pass)))return VK_NULL_HANDLE;
  d->render_passes.emplace(key,pass);return pass;
 }
-bool begin_pass(Device *d,VkRenderPass pass,std::span<const VkImageView> views,const std::array<VkFormat,9> &formats,UINT width,UINT height,UINT layers,UINT targets,VkSampleCountFlagBits samples) {
+bool begin_pass(Device *d,VkRenderPass pass,std::span<const VkImageView> views,const std::array<VkFormat,9> &formats,UINT width,UINT height,UINT layers,UINT targets,VkSampleCountFlagBits samples,const VkClearValue *clear_values,UINT clear_count) {
  if(d->render_pass) {
-   if(d->pass_targets==targets && d->pass_layers==layers && d->pass_samples==samples && d->pass_formats==formats &&
+   if(!clear_count && d->pass_targets==targets && d->pass_layers==layers && d->pass_samples==samples && d->pass_formats==formats &&
       std::equal(d->pass_views.begin(),d->pass_views.end(),views.begin(),views.end()))return true;
    end_pass(d);
  }
@@ -88,7 +88,7 @@ bool begin_pass(Device *d,VkRenderPass pass,std::span<const VkImageView> views,c
    if(d->framebuffers.size()>=256){auto old=d->framebuffers.find(*d->framebuffers.front().key);d->retired_framebuffers.push_back(old->second.handle);d->framebuffers.erase(old);}
    d->framebuffers.insert(key,fb);
  }
- VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};rp.renderPass=pass;rp.framebuffer=fb;rp.renderArea.extent={width,height};
+ VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};rp.renderPass=pass;rp.framebuffer=fb;rp.renderArea.extent={width,height};rp.clearValueCount=clear_count;rp.pClearValues=clear_values;
  d->vk.CmdBeginRenderPass(d->cmd,&rp,VK_SUBPASS_CONTENTS_INLINE);d->render_pass=true;d->pass_views.assign(views.begin(),views.end());d->pass_formats=formats;d->pass_targets=targets;d->pass_layers=layers;d->pass_samples=samples;return true;
 }
 static View *sampled_view(Device *d,UINT stage,UINT slot,bool texel) {
@@ -154,7 +154,7 @@ static __declspec(noinline) bool allocate_descriptors(Device *d,UINT stage,const
 static inline void draw_access(Device *d,Storage &s,VkPipelineStageFlags stages,VkAccessFlags mask,
                                bool attachment=false,UINT level=0,UINT levels=VK_REMAINING_MIP_LEVELS,
                                UINT layer=0,UINT layers=VK_REMAINING_ARRAY_LAYERS) {
- if(s.used==d->next_submit && !s.external && s.subresources.empty() && s.stages==stages && s.access==mask &&
+ if(s.used==d->next_submit && !s.external && s.subresources.empty() && !s.clear_pending && s.stages==stages && s.access==mask &&
     (!s.image || s.initialized) && (attachment ? d->render_pass : !s.discarded))return;
  access(d,s,stages,mask,attachment,level,levels,layer,layers);
 }
@@ -501,12 +501,27 @@ bool draw(Device *d,UINT count,UINT first,INT bias,UINT instances,UINT first_ins
  if(indexed){if(!d->indices){end_pass(d);error(d,E_INVALIDARG);return false;}draw_access(d,d->indices->storage,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,VK_ACCESS_INDEX_READ_BIT);}
  for(UINT i=0;i<d->target_count;i++)if(d->targets[i])draw_access(d,d->targets[i]->resource->storage,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,true,d->targets[i]->level,1,d->targets[i]->layer,d->targets[i]->layers);
  if(d->depth_view)draw_access(d,d->depth_view->resource->storage,VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,true,d->depth_view->level,1,d->depth_view->layer,d->depth_view->layers);
- std::array<VkImageAspectFlags,9> discarded{};bool discard=false;
- for(UINT i=0;i<d->target_count;i++)if(d->targets[i]){discarded[i]=d->targets[i]->resource->storage.discarded&VK_IMAGE_ASPECT_COLOR_BIT;discard|=discarded[i]!=0;}
- if(d->depth_view){discarded[8]=d->depth_view->resource->storage.discarded;discard|=discarded[8]!=0;}
+ std::array<VkImageAspectFlags,9> discarded{},cleared{};std::array<VkClearValue,9> clear_values{};bool special=false;UINT att=0;
+ for(UINT i=0;i<d->target_count;i++)if(d->targets[i]) {
+   Storage &s=d->targets[i]->resource->storage;
+   if((s.clear_pending&VK_IMAGE_ASPECT_COLOR_BIT) && s.clear_level==d->targets[i]->level && s.clear_layer==d->targets[i]->layer && s.clear_layers==d->targets[i]->layers) {
+     cleared[i]=VK_IMAGE_ASPECT_COLOR_BIT;clear_values[att]=s.clear_value;drop_pending_clear(d,&s);special=true;
+   } else {
+     discarded[i]=s.discarded&VK_IMAGE_ASPECT_COLOR_BIT;special|=discarded[i]!=0;
+   }
+   att++;
+ }
+ if(d->depth_view) {
+   Storage &s=d->depth_view->resource->storage;
+   if(s.clear_pending && s.clear_level==d->depth_view->level && s.clear_layer==d->depth_view->layer && s.clear_layers==d->depth_view->layers) {
+     cleared[8]=s.clear_pending;clear_values[att]=s.clear_value;drop_pending_clear(d,&s);special=true;
+   }
+   discarded[8]=s.discarded&~cleared[8];special|=discarded[8]!=0;
+   att++;
+ }
  VkRenderPass pass=pipeline.pass;
- if(discard){pass=render_pass(d,formats,d->target_count,d->draw_samples,discarded);if(!pass)return false;end_pass(d);}
- if(!d->render_pass && !begin_pass(d,pass,views,formats,width,height,d->draw_layers,d->target_count,d->draw_samples))return false;
+ if(special){pass=render_pass(d,formats,d->target_count,d->draw_samples,discarded,cleared);if(!pass)return false;end_pass(d);}
+ if(!d->render_pass && !begin_pass(d,pass,views,formats,width,height,d->draw_layers,d->target_count,d->draw_samples,special?clear_values.data():nullptr,special?att:0))return false;
  for(UINT i=0;i<d->target_count;i++)if(d->targets[i])d->targets[i]->resource->storage.discarded=0;
  if(d->depth_view)d->depth_view->resource->storage.discarded=0;
  if(d->bound_pipeline!=pipeline.handle){d->vk.CmdBindPipeline(d->cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline.handle);d->bound_pipeline=pipeline.handle;}

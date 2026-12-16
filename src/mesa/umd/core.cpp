@@ -158,13 +158,13 @@ static UINT memory_type(Device *d,UINT bits,VkMemoryPropertyFlags wanted) {
  for(UINT i=0;i<d->memory.memoryTypeCount;i++)if((bits&(1u<<i)) && (d->memory.memoryTypes[i].propertyFlags&wanted)==wanted)return i;
  return ~0u;
 }
-bool buffer_create(Device *d,Storage &s,VkDeviceSize size,VkBufferUsageFlags usage,bool readback) {
+bool buffer_create(Device *d,Storage &s,VkDeviceSize size,VkBufferUsageFlags usage,bool readback,bool host_visible) {
  VkBufferUsageFlags required=usage|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
  auto best=d->buffer_order.end();
  auto first=std::lower_bound(d->buffer_order.begin(),d->buffer_order.end(),std::max<VkDeviceSize>(size,256),[&](uint16_t slot,VkDeviceSize capacity){return d->buffer_cache[slot].capacity<capacity;});
  for(auto it=first;it!=d->buffer_order.end() && d->buffer_cache[*it].capacity<=std::max<VkDeviceSize>(4096,size*2);++it) {
    auto &entry=d->buffer_cache[*it];
-   if(entry.size>std::max<VkDeviceSize>(4096,size*2) || (entry.usage&required)!=required || entry.readback!=readback)continue;
+   if(entry.size>std::max<VkDeviceSize>(4096,size*2) || (entry.usage&required)!=required || entry.readback!=readback || entry.host_visible!=host_visible)continue;
    if(best==d->buffer_order.end() || entry.size<d->buffer_cache[*best].size)best=it;
  }
  if(best!=d->buffer_order.end()) {
@@ -174,21 +174,28 @@ bool buffer_create(Device *d,Storage &s,VkDeviceSize size,VkBufferUsageFlags usa
  VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};ci.size=std::max<VkDeviceSize>(size,256);ci.usage=usage|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
  if(!check(d,d->vk.CreateBuffer(d->device,&ci,nullptr,&s.buffer)))return false;
  VkMemoryRequirements req;d->vk.GetBufferMemoryRequirements(d->device,s.buffer,&req);
- UINT type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|(readback?VK_MEMORY_PROPERTY_HOST_CACHED_BIT:VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
- if(type==~0u)type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
- if(type==~0u)type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+ UINT type=~0u;
+ if(host_visible) {
+   type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|(readback?VK_MEMORY_PROPERTY_HOST_CACHED_BIT:VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
+   if(type==~0u)type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+   if(type==~0u)type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+ } else {
+   type=memory_type(d,req.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+   if(type==~0u)type=memory_type(d,req.memoryTypeBits,0);
+ }
  if(type==~0u){error(d,E_OUTOFMEMORY);return false;}
  VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=req.size;ai.memoryTypeIndex=type;
- s.size=req.size;s.capacity=ci.size;s.usage=ci.usage;s.memory_type=type;s.readback=readback;s.coherent=!!(d->memory.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
- return check(d,d->vk.AllocateMemory(d->device,&ai,nullptr,&s.memory)) &&
-   check(d,d->vk.BindBufferMemory(d->device,s.buffer,s.memory,0)) &&
-   check(d,d->vk.MapMemory(d->device,s.memory,0,VK_WHOLE_SIZE,0,&s.map));
+ s.size=req.size;s.capacity=ci.size;s.usage=ci.usage;s.memory_type=type;s.readback=readback;s.host_visible=host_visible;
+ s.coherent=!!(d->memory.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+ if(!check(d,d->vk.AllocateMemory(d->device,&ai,nullptr,&s.memory)) ||
+    !check(d,d->vk.BindBufferMemory(d->device,s.buffer,s.memory,0)))return false;
+ return !host_visible || check(d,d->vk.MapMemory(d->device,s.memory,0,VK_WHOLE_SIZE,0,&s.map));
 }
 bool buffer_rename(Device *d,Resource *r) {
  if(r->storage.used<=d->completed)return true;
  if(!begin(d))return false;
  Storage next;
- if(!buffer_create(d,next,r->width,r->storage.usage,r->storage.readback)){storage_destroy(d,next);return false;}
+ if(!buffer_create(d,next,r->width,r->storage.usage,r->storage.readback,r->storage.host_visible)){storage_destroy(d,next);return false;}
  d->transient_bytes+=r->storage.size;d->renamed.push_back(std::move(r->storage));r->storage=std::move(next);r->generation++;resource_changed(d,r);return true;
 }
 void storage_destroy(Device *d,Storage &s) {
@@ -199,7 +206,7 @@ void storage_destroy(Device *d,Storage &s) {
  s={};
 }
 void buffer_recycle(Device *d,Storage &s) {
- if(s.buffer && s.map && s.size<=16777216 && d->buffer_cache_bytes+s.size<=67108864 && d->buffer_order.size()<384) {
+ if(s.buffer && s.size<=16777216 && d->buffer_cache_bytes+s.size<=67108864 && d->buffer_order.size()<384) {
    s.used=0;s.stages=0;s.access=0;d->buffer_cache_bytes+=s.size;UINT slot=d->buffer_free_count?d->buffer_free[--d->buffer_free_count]:d->buffer_next++;auto position=std::lower_bound(d->buffer_order.begin(),d->buffer_order.end(),s.capacity,[&](uint16_t index,VkDeviceSize capacity){return d->buffer_cache[index].capacity<capacity;});d->buffer_cache[slot]=std::move(s);d->buffer_order.insert(position,(uint16_t)slot);s={};
  } else storage_destroy(d,s);
 }
@@ -230,11 +237,15 @@ Storage *upload_space(Device *d,VkDeviceSize size,VkDeviceSize &offset) {
 }
 bool ready(Device *d,uint64_t serial) {
  if(serial<=d->completed)return true;
- for(Batch *b:{static_cast<Batch *>(d),&d->pending})if(b->submitted>d->completed) {
-   VkResult result=d->native_completion(d->device,b->native_fence,0);
-   if(result==VK_SUCCESS)d->completed=std::max(d->completed,b->submitted);
+ auto poll=[&](Batch &b) {
+   if(b.submitted<=d->completed)return true;
+   VkResult result=d->native_completion(d->device,b.native_fence,0);
+   if(result==VK_SUCCESS)d->completed=std::max(d->completed,b.submitted);
    else if(result!=VK_NOT_READY){check(d,result);return false;}
- }
+   return true;
+ };
+ if(!poll(*d))return false;
+ for(auto &b:d->pending)if(!poll(b))return false;
  return serial<=d->completed;
 }
 static bool retire(Device *d,Batch &b) {
@@ -256,6 +267,32 @@ static bool retire(Device *d,Batch &b) {
  b.blit_constants.storage.used=0;b.blit_constants.storage.stages=0;b.blit_constants.storage.access=0;
  return check(d,d->vk.ResetCommandPool(d->device,b.commands,0)) && check(d,d->vk.ResetDescriptorPool(d->device,b.descriptors,0));
 }
+void drop_pending_clear(Device *d,Storage *s) {
+ if(!s)return;
+ s->clear_pending=0;
+ auto &v=d->pending_clears;
+ v.erase(std::remove(v.begin(),v.end(),s),v.end());
+}
+void flush_pending_clear(Device *d,Storage &s) {
+ if(!s.clear_pending)return;
+ VkImageAspectFlags mask=s.clear_pending;
+ VkClearValue value=s.clear_value;
+ UINT lv=s.clear_level,ly=s.clear_layer,lys=s.clear_layers;
+ drop_pending_clear(d,&s);
+ access(d,s,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,false,lv,1,ly,lys);
+ VkImageSubresourceRange range{mask,lv,1,ly,lys};
+ if(mask&VK_IMAGE_ASPECT_COLOR_BIT)
+   d->vk.CmdClearColorImage(d->cmd,s.image,VK_IMAGE_LAYOUT_GENERAL,&value.color,1,&range);
+ else
+   d->vk.CmdClearDepthStencilImage(d->cmd,s.image,VK_IMAGE_LAYOUT_GENERAL,&value.depthStencil,1,&range);
+}
+void flush_all_clears(Device *d) {
+ while(!d->pending_clears.empty()) {
+   Storage *s=d->pending_clears.back();
+   d->pending_clears.pop_back();
+   if(s->clear_pending)flush_pending_clear(d,*s);
+ }
+}
 bool acquire_graphics_batch(Device *d) {
  if(!flush(d))return false;
  return retire(d,*d);
@@ -263,7 +300,7 @@ bool acquire_graphics_batch(Device *d) {
 bool begin(Device *d) {
  if(FAILED(d->failure) || (d->graphics_words && !submit_graphics_batch(d)))return false;
  if(d->recording)return true;
- if(d->pending.submitted && ready(d,d->pending.submitted) && !retire(d,d->pending))return false;
+ for(auto &b:d->pending)if(b.submitted && ready(d,b.submitted) && !retire(d,b))return false;
  if(!retire(d,*d))return false;
  d->bound_pipeline=VK_NULL_HANDLE;d->bound_sets={};d->bound_offsets={};d->bound={};
  VkCommandBufferBeginInfo ci{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ci.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -274,6 +311,8 @@ void end_pass(Device *d) {
  d->vk.CmdEndRenderPass(d->cmd);d->render_pass=false;d->bound.repeat_indexed=false;d->pass_views.clear();
 }
 void access(Device *d,Storage &s,VkPipelineStageFlags stages,VkAccessFlags mask,bool attachment,UINT level,UINT levels,UINT layer,UINT layers) {
+ if(s.clear_pending && (!attachment || s.clear_level!=level || s.clear_layer!=layer || s.clear_layers!=layers))
+   flush_pending_clear(d,s);
  if(!begin(d))return;
  if(stages&VK_PIPELINE_STAGE_TRANSFER_BIT)end_pass(d);
  const VkAccessFlags writes=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT|VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT|VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT;
@@ -316,6 +355,7 @@ void access(Device *d,Storage &s,VkPipelineStageFlags stages,VkAccessFlags mask,
 }
 bool flush(Device *d,bool wait) {
  if(FAILED(d->failure) || (d->graphics_words && !submit_graphics_batch(d)))return false;
+ if(!d->pending_clears.empty())flush_all_clears(d);
  if(d->recording) {
    end_pass(d);
    if(d->export_stages) {
@@ -326,16 +366,24 @@ bool flush(Device *d,bool wait) {
    d->recording=false;
    if(!check(d,d->native_submit(d->queue,d->cmd,&d->native_fence)))return false;
    d->submitted=d->next_submit++;
-   std::swap(static_cast<Batch &>(*d),d->pending);
+   advance_batch(d);
  }
- return !wait || (retire(d,d->pending) && retire(d,*d));
+ if(!wait)return true;
+ for(int i=(int)Device::PendingBatches-1;i>=0;i--)if(!retire(d,d->pending[i]))return false;
+ return retire(d,*d);
+}
+bool wddm_sync(Device *d) {
+ return !d->sync_wddm || check(d,d->sync_wddm(d->device));
 }
 bool wait_for(Device *d,uint64_t serial,bool wait) {
  if(FAILED(d->failure))return false;
  if(serial==d->next_submit && !flush(d))return false;
  if(ready(d,serial))return true;
  if(FAILED(d->failure))return false;
- if(wait)for(Batch *b:{static_cast<Batch *>(d),&d->pending})if(b->submitted==serial)return retire(d,*b);
+ if(wait) {
+   if(d->submitted==serial)return retire(d,*d);
+   for(auto &b:d->pending)if(b.submitted==serial)return retire(d,b);
+ }
  d->errors.pfnSetErrorCb(d->core,DXGI_DDI_ERR_WASSTILLDRAWING);return false;
 }
 static VkImageCreateInfo image_info(Resource *r,bool linear) {
@@ -453,7 +501,7 @@ void view_destroy(Device *d,View *v) {
       if(begin(d))d->retired_framebuffers.push_back(it->second.handle);else d->vk.DestroyFramebuffer(d->device,it->second.handle,nullptr);
      d->framebuffers.erase(it);
    }
-   if((d->recording || d->submitted || d->pending.submitted) && begin(d))d->retired_views.push_back({v->image,v->buffer});
+   if((d->recording || any_submitted(d)) && begin(d))d->retired_views.push_back({v->image,v->buffer});
    else {if(v->image)d->vk.DestroyImageView(d->device,v->image,nullptr);if(v->buffer)d->vk.DestroyBufferView(d->device,v->buffer,nullptr);}
  }
  v->image=VK_NULL_HANDLE;v->buffer=VK_NULL_HANDLE;v->generation=0;view_changed(d,v);
@@ -517,7 +565,7 @@ bool view_create(Device *d,View *v,bool sampled,bool flat) {
  }
  v->generation=r->generation;view_changed(d,v);return true;
 }
-static HRESULT WINAPI host_create(void *user,HANDLE event,HANDLE *context,void **page) {
+static HRESULT WINAPI host_create(void *user,HANDLE event,HANDLE *context,void **page,void **waiter) {
  Device *d=(Device *)user;A830_CONTEXT_DATA data={A830_ABI_VERSION,0,(GPU_U64)(uintptr_t)event,0};
  D3DDDICB_CREATECONTEXT c{};c.EngineAffinity=1;c.pPrivateDriverData=&data;c.PrivateDriverDataSize=sizeof(data);
  HRESULT hr=d->callbacks.pfnCreateContextCb(d->runtime,&c);if(FAILED(hr))return hr;
@@ -527,6 +575,11 @@ static HRESULT WINAPI host_create(void *user,HANDLE event,HANDLE *context,void *
    hr=d->callbacks.pfnEscapeCb(d->adapter,&e);if(FAILED(hr))return hr;data.CompletionPage=q.CompletionPage;
  }
  *page=(void *)(uintptr_t)data.CompletionPage;
+ if(waiter) {
+   *waiter=nullptr;
+   A830_CONTEXT_QUERY wq={A830_ABI_VERSION,1,0};D3DDDICB_ESCAPE we{};we.hDevice=d->runtime;we.hContext=d->context;we.pPrivateDriverData=&wq;we.PrivateDriverDataSize=sizeof(wq);
+   if(SUCCEEDED(d->callbacks.pfnEscapeCb(d->adapter,&we)) && wq.CompletionPage)*waiter=(void *)(uintptr_t)wq.CompletionPage;
+ }
  A830_COMPLETION status;
  return a830_read_completion((volatile A830_COMPLETION *)*page,&status) && !status.Status?S_OK:DXGI_ERROR_DEVICE_REMOVED;
 }
@@ -572,6 +625,7 @@ bool initialize(Device *d) {
  d->shader_stage_key=reinterpret_cast<Device::ShaderStageKey>(GetProcAddress(d->module,"A830ShaderStageKey"));
  d->native_submit=reinterpret_cast<Device::Submit>(GetProcAddress(d->module,"A830Submit"));
  d->native_completion=reinterpret_cast<Device::Completion>(GetProcAddress(d->module,"A830Completion"));
+ d->sync_wddm=reinterpret_cast<Device::SyncWddm>(GetProcAddress(d->module,"A830SyncWddm"));
  EventRegister(&DrawProvider,enable_draw_trace,d,&d->draw_provider);
  auto gpa=(PFN_vkGetInstanceProcAddr)GetProcAddress(d->module,"vk_icdGetInstanceProcAddr");
  if(!gpa)gpa=(PFN_vkGetInstanceProcAddr)GetProcAddress(d->module,"vkGetInstanceProcAddr");
@@ -672,14 +726,41 @@ bool initialize(Device *d) {
  constexpr UINT max_sets=1536;
  VkDescriptorPoolSize sizes[]={{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,max_sets},{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,max_sets*15},{VK_DESCRIPTOR_TYPE_SAMPLER,max_sets*16},{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,max_sets*128},{VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,max_sets*128},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,max_sets*UavSlots},{VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,max_sets*2*UavSlots}};
  VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pool.maxSets=max_sets;pool.poolSizeCount=(UINT)std::size(sizes);pool.pPoolSizes=sizes;
- for(Batch *b:{static_cast<Batch *>(d),&d->pending}) {
+ auto init_batch=[&](Batch &b) {
    VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pci.queueFamilyIndex=family;
-   if(!check(d,d->vk.CreateCommandPool(d->device,&pci,nullptr,&b->commands)))return false;
-   VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};cai.commandPool=b->commands;cai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;cai.commandBufferCount=1;
-   if(!check(d,d->vk.AllocateCommandBuffers(d->device,&cai,&b->cmd)))return false;
-   if(!check(d,d->vk.CreateDescriptorPool(d->device,&pool,nullptr,&b->descriptors)))return false;
+   if(!check(d,d->vk.CreateCommandPool(d->device,&pci,nullptr,&b.commands)))return false;
+   VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};cai.commandPool=b.commands;cai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;cai.commandBufferCount=1;
+   if(!check(d,d->vk.AllocateCommandBuffers(d->device,&cai,&b.cmd)))return false;
+   if(!check(d,d->vk.CreateDescriptorPool(d->device,&pool,nullptr,&b.descriptors)))return false;
+   return true;
+ };
+ if(!init_batch(*d))return false;
+ for(auto &b:d->pending)if(!init_batch(b))return false;
+ std::vector<uint8_t> cache_blob;
+ {
+   WCHAR dir[MAX_PATH];
+   DWORD len=GetEnvironmentVariableW(L"LOCALAPPDATA",dir,MAX_PATH-48);
+   if(len && len<MAX_PATH-48) {
+     wcscat(dir,L"\\QcomGpu\\d3d11_pso.bin");
+     HANDLE f=CreateFileW(dir,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+     if(f!=INVALID_HANDLE_VALUE) {
+       LARGE_INTEGER sz{};
+       if(GetFileSizeEx(f,&sz) && sz.QuadPart>0 && sz.QuadPart<=33554432) {
+         cache_blob.resize((size_t)sz.QuadPart);
+         DWORD got=0;
+         if(!ReadFile(f,cache_blob.data(),(DWORD)cache_blob.size(),&got,nullptr) || got!=cache_blob.size())cache_blob.clear();
+       }
+       CloseHandle(f);
+     }
+   }
  }
- VkPipelineCacheCreateInfo cache{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};d->vk.CreatePipelineCache(d->device,&cache,nullptr,&d->pipeline_cache);
+ d->loaded_cache_size=cache_blob.size();
+ VkPipelineCacheCreateInfo cache{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+ cache.initialDataSize=cache_blob.size();cache.pInitialData=cache_blob.empty()?nullptr:cache_blob.data();
+ if(d->vk.CreatePipelineCache(d->device,&cache,nullptr,&d->pipeline_cache)!=VK_SUCCESS && !cache_blob.empty()) {
+   cache.initialDataSize=0;cache.pInitialData=nullptr;d->loaded_cache_size=0;
+   d->vk.CreatePipelineCache(d->device,&cache,nullptr,&d->pipeline_cache);
+ }
  if(!buffer_create(d,d->dummy_buffer,65536,VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT))return false;
  if(d->transform_feedback && !buffer_create(d,d->dummy_xfb_buffer,256,VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT))return false;
  d->dummy_image.width=d->dummy_image.height=1;d->dummy_image.dimension=D3D10DDIRESOURCE_TEXTURE2D;d->dummy_image.format=DXGI_FORMAT_R8G8B8A8_UNORM;d->dummy_image.vkformat=VK_FORMAT_R8G8B8A8_UNORM;
@@ -700,26 +781,52 @@ void destroy(Device *d) {
  if(d->draw_provider)EventUnregister(d->draw_provider);
  if(d->device) {
    if(!flush(d,true)) {
-     uint64_t last=std::max(d->native_fence,d->pending.native_fence);
+     uint64_t last=d->native_fence;
+     for(auto &b:d->pending)last=std::max(last,b.native_fence);
      if(last)d->native_completion(d->device,last,UINT64_MAX);
+   }
+   if(d->pipeline_cache && d->vk.GetPipelineCacheData) {
+     size_t sz=0;
+     if(d->vk.GetPipelineCacheData(d->device,d->pipeline_cache,&sz,nullptr)==VK_SUCCESS && sz>d->loaded_cache_size && sz<=33554432) {
+       WCHAR dir[MAX_PATH],dst[MAX_PATH],tmp[MAX_PATH];
+       DWORD len=GetEnvironmentVariableW(L"LOCALAPPDATA",dir,MAX_PATH-64);
+       if(len && len<MAX_PATH-64) {
+         wcscat(dir,L"\\QcomGpu");
+         CreateDirectoryW(dir,nullptr);
+         swprintf_s(dst,L"%ls\\d3d11_pso.bin",dir);
+         swprintf_s(tmp,L"%ls\\d3d11_pso.%lu.tmp",dir,(unsigned long)GetCurrentProcessId());
+         std::vector<uint8_t> blob(sz);
+         if(d->vk.GetPipelineCacheData(d->device,d->pipeline_cache,&sz,blob.data())==VK_SUCCESS && sz) {
+           HANDLE f=CreateFileW(tmp,GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+           if(f!=INVALID_HANDLE_VALUE) {
+             DWORD wrote=0;
+             BOOL ok=WriteFile(f,blob.data(),(DWORD)sz,&wrote,nullptr) && wrote==sz;
+             CloseHandle(f);
+             if(!ok || !MoveFileExW(tmp,dst,MOVEFILE_REPLACE_EXISTING))DeleteFileW(tmp);
+           }
+         }
+       }
+     }
    }
    for(auto &p:d->shader_cache){auto &s=p.second;release_native_binary(d,s);if(s.compute)d->vk.DestroyPipeline(d->device,s.compute,nullptr);}
    d->so_shaders.clear();
    for(auto &p:d->render_passes)d->vk.DestroyRenderPass(d->device,p.second,nullptr);
    for(auto &p:d->pipelines){d->vk.DestroyPipeline(d->device,p.second.handle,nullptr);}
-   for(Batch *b:{static_cast<Batch *>(d),&d->pending}) {
-     release_graphics_batch(d,*b,true);
-     for(auto f:b->retired_framebuffers)d->vk.DestroyFramebuffer(d->device,f,nullptr);
-     for(auto pipeline:b->retired_pipelines)d->vk.DestroyPipeline(d->device,pipeline,nullptr);
-     for(auto &s:b->temporary)storage_destroy(d,s);
-     for(auto &s:b->renamed)storage_destroy(d,s);
-     storage_destroy(d,b->upload);storage_destroy(d,b->blit_constants.storage);
-     for(auto &v:b->retired_views){if(v.image)d->vk.DestroyImageView(d->device,v.image,nullptr);if(v.buffer)d->vk.DestroyBufferView(d->device,v.buffer,nullptr);}
-     for(auto sampler:b->retired_samplers)d->vk.DestroySampler(d->device,sampler,nullptr);
-     for(auto query:b->retired_queries)d->vk.DestroyQueryPool(d->device,query,nullptr);
-     if(b->descriptors)d->vk.DestroyDescriptorPool(d->device,b->descriptors,nullptr);
-     if(b->commands)d->vk.DestroyCommandPool(d->device,b->commands,nullptr);
-   }
+   auto destroy_batch=[&](Batch &b) {
+     release_graphics_batch(d,b,true);
+     for(auto f:b.retired_framebuffers)d->vk.DestroyFramebuffer(d->device,f,nullptr);
+     for(auto pipeline:b.retired_pipelines)d->vk.DestroyPipeline(d->device,pipeline,nullptr);
+     for(auto &s:b.temporary)storage_destroy(d,s);
+     for(auto &s:b.renamed)storage_destroy(d,s);
+     storage_destroy(d,b.upload);storage_destroy(d,b.blit_constants.storage);
+     for(auto &v:b.retired_views){if(v.image)d->vk.DestroyImageView(d->device,v.image,nullptr);if(v.buffer)d->vk.DestroyBufferView(d->device,v.buffer,nullptr);}
+     for(auto sampler:b.retired_samplers)d->vk.DestroySampler(d->device,sampler,nullptr);
+     for(auto query:b.retired_queries)d->vk.DestroyQueryPool(d->device,query,nullptr);
+     if(b.descriptors)d->vk.DestroyDescriptorPool(d->device,b.descriptors,nullptr);
+     if(b.commands)d->vk.DestroyCommandPool(d->device,b.commands,nullptr);
+   };
+   destroy_batch(*d);
+   for(auto &b:d->pending)destroy_batch(b);
    for(auto &f:d->framebuffers)d->vk.DestroyFramebuffer(d->device,f.second.handle,nullptr);d->framebuffers.clear();
    for(auto slot:d->buffer_order)storage_destroy(d,d->buffer_cache[slot]);
    for(auto &s:d->image_cache)storage_destroy(d,s);

@@ -3,8 +3,8 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/15/2026,26.12.15.2
-CatalogFile=qcom_gunyah.cat
+DriverVer=12/15/2026,26.12.15.3
+CatalogFile=qcom_gh.cat
 PnpLockdown=1
 
 [DestinationDirs]
@@ -14,27 +14,27 @@ DriverCopy=13
 1=%Device%,,,
 
 [SourceDisksFiles]
-qcom_gunyah.sys=1
+qcom_gh.sys=1
 
 [Manufacturer]
 %Manufacturer%=Qualcomm,NT$ARCH$
 
 [Qualcomm.NT$ARCH$]
-%Device%=qcom_gunyah,ROOT\QCOM_GUNYAH
+%Device%=qcom_gh,ROOT\QCOM_GUNYAH
 
-[qcom_gunyah.NT]
+[qcom_gh.NT]
 CopyFiles=DriverCopy
 
 [DriverCopy]
-qcom_gunyah.sys
+qcom_gh.sys
 
-[qcom_gunyah.NT.HW]
+[qcom_gh.NT.HW]
 AddReg=DeviceSecurity
 
 [DeviceSecurity]
 HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)"
 
-[qcom_gunyah.NT.Services]
+[qcom_gh.NT.Services]
 AddService=qcom_gunyah,0x00000002,GunyahService
 
 [GunyahService]
@@ -42,7 +42,7 @@ DisplayName=%Device%
 ServiceType=1
 StartType=3
 ErrorControl=1
-ServiceBinary=%13%\qcom_gunyah.sys
+ServiceBinary=%13%\qcom_gh.sys
 
 [Strings]
 Provider="AnyLaySys"

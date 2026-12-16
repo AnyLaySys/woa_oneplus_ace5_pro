@@ -180,17 +180,16 @@ static NTSTATUS Configure(GPU *g) {
     PUCHAR fuse=MmMapIoSpaceEx(fuseAddress,4096,PAGE_READONLY|PAGE_NOCACHE);
     if(!fuse)return STATUS_INSUFFICIENT_RESOURCES;
     ULONG mask=GpuSpeedMask(GpuRead(fuse,0x138)&511);MmUnmapIoSpace(fuse,4096);
-    if(!mask)return STATUS_NOT_SUPPORTED;
     ULONG cx=0,cx650=0,addr=0,aux=0,n=0;
     NTSTATUS status=GpuArc(g,"cx.lvl","mx.lvl",64,&cx);
     BOOLEAN hasCx650=NT_SUCCESS(status) && NT_SUCCESS(GpuArc(g,"cx.lvl","mx.lvl",128,&cx650));
     if(NT_SUCCESS(status))status=GpuDb(g,"mx.lvl",&addr,&aux,&n);
     if(!NT_SUCCESS(status))return status;
-    ULONG perf[80]={0,0,1,0,3,0,0xFFFFFFFF,0},acd[37]={0,1,0,1,0};g->PerfCount=1;
+    ULONG perf[5+3*GPU_PERF_LEVELS+8]={0,0,1,0,3,0,0xFFFFFFFF,0},acd[37]={0,1,0,1,0};g->PerfCount=1;
     for(ULONG i=0;i<RTL_NUMBER_OF(GpuOpps);i++)if(GpuOpps[i].Mask&mask) {
         const GPU_OPP *opp=GpuOpps+i;ULONG gx=0,mxindex=MAXULONG;
         status=GpuArc(g,"gfx.lvl","gmxc.lvl",opp->Level,&gx);
-        if(!NT_SUCCESS(status)){if(opp->Khz>1100000){status=STATUS_SUCCESS;continue;}return status;}
+        if(!NT_SUCCESS(status)){if(opp->Khz>1100000)continue;return status;}
         for(ULONG j=0;j<n/2;j++) {
             USHORT v=(USHORT)(GpuRead(g->Db,(aux+j*2)&~3u)>>(((aux+j*2)&3)*8));
             if(v>=opp->Level){mxindex=j;break;}
@@ -203,17 +202,13 @@ static NTSTATUS Configure(GPU *g) {
     }
     g->MaxKhz=g->FixedKhz=0;
     g->ThermalLimit=g->PerfCount-1;
-    perf[3]=g->PerfCount;ULONG cxAt=5+g->PerfCount*3,at=cxAt;
-    if(hasCx650) {
-        perf[at++]=3;perf[at++]=2;perf[at++]=0;perf[at++]=0;perf[at++]=cx;perf[at++]=500000;perf[at++]=cx650;perf[at++]=650000;
-        status=Send(g,15,perf,at);
-        if(!NT_SUCCESS(status)) {
-            at=cxAt;perf[at++]=2;perf[at++]=2;perf[at++]=0;perf[at++]=0;perf[at++]=cx;perf[at++]=500000;
-            status=Send(g,15,perf,at);
-        }
-    } else {
-        perf[at++]=2;perf[at++]=2;perf[at++]=0;perf[at++]=0;perf[at++]=cx;perf[at++]=500000;
-        status=Send(g,15,perf,at);
+    perf[3]=g->PerfCount;ULONG at=5+g->PerfCount*3;
+    const ULONG cxLevels[]={3,2,0,0,cx,500000,cx650,650000};
+    RtlCopyMemory(perf+at,cxLevels,sizeof(cxLevels));
+    if(hasCx650)status=Send(g,15,perf,at+RTL_NUMBER_OF(cxLevels));
+    if(!hasCx650 || !NT_SUCCESS(status)) {
+        perf[at]=2;
+        status=Send(g,15,perf,at+6);
     }
     if(!NT_SUCCESS(status))return status;
     ULONG bw[160];status=Bandwidth(g,bw);if(!NT_SUCCESS(status))return status;
@@ -249,8 +244,23 @@ LONG GpuTemperature(GPU *g) {
 static VOID UpdateThermal(GPU *g,ULONGLONG now,ULONG maximum) {
     g->ThermalLast=now;
     LONG temperature=GpuTemperature(g);
-    if(temperature!=MINLONG)g->TemperatureAverage=DvfsTemperatureAverage(g->TemperatureAverage,temperature);
-    g->ThermalLimit=maximum;
+    ULONG limit=g->ThermalLimit?min(g->ThermalLimit,maximum):maximum;
+    if(temperature==MINLONG){g->ThermalLimit=limit;return;}
+    g->TemperatureAverage=DvfsTemperatureAverage(g->TemperatureAverage,temperature);
+    LONG filtered=g->TemperatureAverage/8;
+    ULONG floor=GpuChooseLevel(g->PerfKhz,maximum,342000);
+    if(temperature>=1110 || filtered>=1100) {
+        if(!g->ThermalStep || now-g->ThermalStep>=12000000ULL) {
+            if(limit>floor)--limit;
+            g->ThermalStep=now;
+        }
+    } else if(filtered<=1090 && limit<maximum) {
+        if(!g->ThermalStep || now-g->ThermalStep>=9000000ULL) {
+            ++limit;
+            g->ThermalStep=now;
+        }
+    }
+    g->ThermalLimit=limit;
 }
 
 static ULONGLONG GovernLocked(GPU *g) {
@@ -258,16 +268,13 @@ static ULONGLONG GovernLocked(GPU *g) {
     ULONGLONG now=GpuNow(),due=0;
     ULONG maximum=g->PerfCount-1;
     if(g->MaxKhz)while(maximum>1 && g->PerfKhz[maximum]>g->MaxKhz)--maximum;
-    BOOLEAN releaseOob=FALSE;
     KIRQL old;
     KeAcquireSpinLock(&g->RingLock,&old);
     ULONGLONG completed=GpuCompleted(g);
     BOOLEAN pending=g->Submitted>completed;
     BOOLEAN active=g->GovernorActive;
-    if(active && !pending && g->IdleDue && now>=g->IdleDue) {
-        WriteRelease8(&g->GxAwake,FALSE);
-        releaseOob=TRUE;
-    }
+    BOOLEAN releaseOob=active && !pending && g->IdleDue && now>=g->IdleDue;
+    if(releaseOob)WriteRelease8(&g->GxAwake,FALSE);
     KeReleaseSpinLock(&g->RingLock,old);
     if(releaseOob) {
         if(g->Ifpc && g->Synchronize)g->Synchronize(g->Host);
@@ -283,9 +290,9 @@ static ULONGLONG GovernLocked(GPU *g) {
         }
         KeReleaseSpinLock(&g->RingLock,old);
     }
+    BOOLEAN progress=completed!=g->LastCompleted;
     if(pending) {
-        if(completed!=g->WatchdogFence || !g->WatchdogDue) {
-            g->WatchdogFence=completed;
+        if(progress || !g->WatchdogDue) {
             g->WatchdogDue=now+50000000ULL;
         } else if(now>=g->WatchdogDue) {
             GpuSetFault(g,(ULONG)STATUS_IO_TIMEOUT);
@@ -294,7 +301,6 @@ static ULONGLONG GovernLocked(GPU *g) {
         }
     } else g->WatchdogDue=0;
     BOOLEAN start=active && !g->PerfLast;
-    BOOLEAN progress=completed!=g->LastCompleted;
     g->LastCompleted=completed;
     if(!g->ThermalLast || start || (active && now-g->ThermalLast>=1000000ULL))
         UpdateThermal(g,now,maximum);

@@ -235,7 +235,7 @@ template<class IO> static bool create_shader(Device *d,Shader *s,const UINT *cod
  if(d->shader_cache.size()>=512 && d->evictable) {
    Shader *old=d->evictable;d->evictable=old->next;if(d->evictable)d->evictable->previous=nullptr;
    if(old->compute) {
-     if((d->recording || d->submitted || d->pending.submitted) && begin(d))d->retired_pipelines.push_back(old->compute);
+     if((d->recording || any_submitted(d)) && begin(d))d->retired_pipelines.push_back(old->compute);
      else d->vk.DestroyPipeline(d->device,old->compute,nullptr);
    }
    release_native_binary(d,*old);

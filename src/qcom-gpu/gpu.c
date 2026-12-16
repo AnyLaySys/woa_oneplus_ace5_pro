@@ -22,14 +22,49 @@ static NTSTATUS Idle(GPU *g) {
 typedef struct { LIST_ENTRY Entry; KEVENT Event; } GPU_FENCE_WAIT;
 
 VOID GpuNotifyWaiters(GPU *g) {
-    if(!ReadAcquire(&g->Waiters))return;
     KIRQL old;
     KeAcquireSpinLock(&g->WaitLock,&old);
     for(PLIST_ENTRY entry=g->FenceWaits.Flink;entry!=&g->FenceWaits;entry=entry->Flink) {
         GPU_FENCE_WAIT *wait=CONTAINING_RECORD(entry,GPU_FENCE_WAIT,Entry);
         KeSetEvent(&wait->Event,IO_NO_INCREMENT,FALSE);
     }
+    BOOLEAN wakeAll=!g->Online || g->Fault!=0;
+    for(PLIST_ENTRY entry=g->DirectWaits.Flink;entry!=&g->DirectWaits;entry=entry->Flink) {
+        GPU_DIRECT_WAIT *wait=CONTAINING_RECORD(entry,GPU_DIRECT_WAIT,Entry);
+        if(wakeAll || ReadAcquire(wait->Flag)>0)
+            KeSetEvent(wait->Event,IO_NO_INCREMENT,FALSE);
+    }
     KeReleaseSpinLock(&g->WaitLock,old);
+}
+NTSTATUS GpuRegisterDirectWait(GPU *g,GPU_DIRECT_WAIT *wait) {
+    KIRQL old;
+    KeAcquireSpinLock(&g->WaitLock,&old);
+    ULONG slot=MAXULONG;
+    for(ULONG i=0;i<GPU_MAX_DIRECT_WAITERS;i++)if(!g->DirectFlags[i]){slot=i;break;}
+    if(slot==MAXULONG){KeReleaseSpinLock(&g->WaitLock,old);return STATUS_INSUFFICIENT_RESOURCES;}
+    wait->Slot=slot;
+    WritePointerRelease((PVOID volatile *)&g->DirectFlags[slot],(PVOID)wait->Flag);
+    LONG limit=ReadNoFence(&g->DirectFlagLimit);
+    if((LONG)(slot+1)>limit)WriteRelease(&g->DirectFlagLimit,(LONG)(slot+1));
+    InsertTailList(&g->DirectWaits,&wait->Entry);
+    KeReleaseSpinLock(&g->WaitLock,old);
+    return STATUS_SUCCESS;
+}
+VOID GpuUnregisterDirectWait(GPU *g,GPU_DIRECT_WAIT *wait) {
+    KIRQL old;
+    KeAcquireSpinLock(&g->WaitLock,&old);
+    RemoveEntryList(&wait->Entry);
+    WritePointerRelease((PVOID volatile *)&g->DirectFlags[wait->Slot],NULL);
+    KeReleaseSpinLock(&g->WaitLock,old);
+    if(g->Synchronize)g->Synchronize(g->Host);
+}
+BOOLEAN GpuDirectWaiterArmed(const GPU *g) {
+    LONG limit=ReadAcquire(&g->DirectFlagLimit);
+    for(LONG i=0;i<limit;i++) {
+        volatile LONG *flag=(volatile LONG *)ReadPointerAcquire((PVOID const volatile *)&g->DirectFlags[i]);
+        if(flag && ReadNoFence(flag)>0)return TRUE;
+    }
+    return FALSE;
 }
 
 NTSTATUS GpuWait(GPU *g,ULONGLONG fence,ULONGLONG timeout) {
@@ -144,6 +179,7 @@ NTSTATUS GpuSubmitPreparedBatch(GPU *g,const GPU_IB *entries,ULONG count,ULONGLO
         Gw(g,REG_A6XX_GMU_AHB_FENCE_STATUS_CLR,1);
     }
     g->GovernorActive=TRUE;
+    WriteRelease8(&g->GxAwake,TRUE);
     if(n) {
         Emit(g,GpuContextPacket(CP_THREAD_CONTROL,1));Emit(g,0x80000001);
         for(ULONG i=0;i<n;i++)Emit(g,contextWords[i]);
@@ -288,10 +324,14 @@ static NTSTATUS Core(GPU *g) {
 }
 static NTSTATUS StartLocked(GPU *g) {
     KIRQL contextIrql;KeAcquireSpinLock(&g->RingLock,&contextIrql);g->LastContextValid=FALSE;g->LastContextCookie=g->LastRoot=0;KeReleaseSpinLock(&g->RingLock,contextIrql);
-    if(g->StatusBuffer.Cpu)InterlockedIncrement((volatile LONG *)&((GPU_STATUS *)g->StatusBuffer.Cpu)->Generation);
+    if(g->StatusBuffer.Cpu) {
+        InterlockedExchange64((volatile LONG64 *)&((GPU_STATUS *)g->StatusBuffer.Cpu)->Completed,0);
+        InterlockedIncrement((volatile LONG *)&((GPU_STATUS *)g->StatusBuffer.Cpu)->Generation);
+    }
     GpuSetFault(g,0);g->Submitted=0;g->Sequence=0;g->GmuResetReleased=FALSE;g->Ifpc=FALSE;
-    g->GovernorActive=FALSE;
+    g->GovernorActive=FALSE;g->GxAwake=FALSE;
     g->PerfLast=g->BusyLast=g->IdleDue=g->LastCompleted=0;
+    g->WatchdogDue=0;
     g->ThermalLast=g->ThermalStep=0;
     g->TemperatureAverage=MINLONG;
     g->Stage=1;
@@ -307,7 +347,7 @@ static NTSTATUS StartLocked(GPU *g) {
     return status;
 }
 static VOID StopLocked(GPU *g) {
-    KIRQL old;KeAcquireSpinLock(&g->RingLock,&old);g->Online=FALSE;KeReleaseSpinLock(&g->RingLock,old);
+    KIRQL old;KeAcquireSpinLock(&g->RingLock,&old);g->Online=FALSE;WriteRelease8(&g->GxAwake,FALSE);KeReleaseSpinLock(&g->RingLock,old);
     GpuNotifyWaiters(g);
     if(g->Powered && g->Stage>=6) {
         Gw(g,REG_A8XX_GMU_GMU_PWR_COL_KEEPALIVE,0);

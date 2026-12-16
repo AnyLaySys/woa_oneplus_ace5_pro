@@ -62,7 +62,8 @@ void create_resource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE *p,D3D1
    if(p->MiscFlags&D3D11_DDI_RESOURCE_MISC_DRAWINDIRECT_ARGS)usage|=VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
    if(p->BindFlags&D3D11_DDI_BIND_UNORDERED_ACCESS)usage|=VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
    if(d->transform_feedback && (p->BindFlags&D3D10_DDI_BIND_STREAM_OUTPUT))usage|=VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
-   if(!buffer_create(d,r->storage,r->width,usage,!!(p->MapFlags&D3D10_DDI_CPU_ACCESS_READ)))return;
+   bool host_visible=(p->MapFlags!=0) || (p->Usage==D3D10_DDI_USAGE_DYNAMIC) || (p->Usage==D3D10_DDI_USAGE_STAGING);
+   if(!buffer_create(d,r->storage,r->width,usage,!!(p->MapFlags&D3D10_DDI_CPU_ACCESS_READ),host_visible))return;
  } else {
    r->height=std::max(1u,r->height);r->depth=std::max(1u,r->depth);
    if(p->BindFlags&D3D10_DDI_BIND_DEPTH_STENCIL) {
@@ -181,12 +182,18 @@ void APIENTRY OpenResource(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *p,
 }
 void APIENTRY DestroyResource(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr) {
  Device *d=dev(h);Resource *r=res(hr);
+ drop_pending_clear(d,&r->storage);
  for(auto &slot:d->so_targets)if(slot==r)slot=nullptr;
- if(r->allocation)flush(d,true);
+ if(r->allocation)flush(d,false);
  for(auto *views:{&r->blit_sources,&r->blit_targets})for(auto &v:*views)view_destroy(d,&v);
  if(r->storage.external)d->shared_access.erase(r->storage.address);
  uint64_t used=std::max(std::max(r->storage.used,r->mapping.staging.used),r->so_counter.used);
- Batch *batch=d->recording?d:used>d->completed?(d->pending.submitted==used?&d->pending:static_cast<Batch *>(d)):nullptr;
+ Batch *batch=d->recording?d:nullptr;
+ if(!batch && used>d->completed) {
+   batch=&latest_batch(d);
+   for(auto &b:d->pending)if(b.submitted==used){batch=&b;break;}
+   if(d->submitted==used)batch=static_cast<Batch *>(d);
+ }
  if(batch){batch->temporary.push_back(std::move(r->mapping.staging));batch->temporary.push_back(std::move(r->storage));if(r->so_counter.buffer)batch->temporary.push_back(std::move(r->so_counter));r->mapping.staging={};r->storage={};r->so_counter={};}
  else {storage_recycle(d,r->mapping.staging);storage_recycle(d,r->storage);if(r->so_counter.buffer)storage_recycle(d,r->so_counter);}
  if(r->resident && r->allocation && d->callbacks.pfnEvictCb) {
@@ -210,11 +217,13 @@ void APIENTRY ResourceMap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UINT sub,D3D1
  Device *d=dev(h);Resource *r=res(hr);memset(out,0,sizeof(*out));bool wait=!(flags&D3D10_DDI_MAP_FLAG_DONOTWAIT);
  if(r->samples!=VK_SAMPLE_COUNT_1_BIT){error(d,E_INVALIDARG);return;}
  if(r->storage.buffer) {
+   if(!r->storage.map){error(d,E_INVALIDARG);return;}
    if(mode==D3D10_DDI_MAP_WRITE_DISCARD){if(!buffer_rename(d,r))return;}
    else if(mode!=D3D10_DDI_MAP_WRITE_NOOVERWRITE && !wait_for(d,r->storage.used,wait))return;
    if((mode==D3D10_DDI_MAP_READ || mode==D3D10_DDI_MAP_READWRITE) && !sync_memory(d,r->storage,true))return;
    out->pData=r->storage.map;out->RowPitch=out->DepthPitch=r->width;r->mapping.mode=mode;return;
  }
+ if(r->storage.clear_pending)flush_pending_clear(d,r->storage);
  if(sub>=r->levels*r->layers){error(d,E_INVALIDARG);return;}
  Mapping &m=r->mapping;
  if(m.pending) {
@@ -262,6 +271,17 @@ static void update_subresource(Device *d,Resource *r,UINT sub,const D3D10_DDI_BO
    UINT x=box?box->left:0,size=box?box->right-box->left:r->width;
    if(x>r->width || size>r->width-x){error(d,E_INVALIDARG);return;}
    if(!size)return;
+   if(!r->storage.map) {
+     if(!((x|size)&3) && size<=65536) {
+       access(d,r->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);d->vk.CmdUpdateBuffer(d->cmd,r->storage.buffer,x,size,data);return;
+     }
+     VkDeviceSize offset;Storage *staging=upload_space(d,size,offset);if(!staging)return;
+     memcpy((char *)staging->map+offset,data,size);if(!sync_memory(d,*staging,false,offset,size))return;
+     access(d,*staging,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);access(d,r->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+     VkBufferCopy copy{offset,x,size};d->vk.CmdCopyBuffer(d->cmd,staging->buffer,r->storage.buffer,1,&copy);
+     if(d->transient_bytes>=67108864)flush(d);
+     return;
+   }
    if(!x && size==r->width){if(!buffer_rename(d,r))return;}
    else if((r->storage.used>d->completed) && !((x|size)&3) && size<=65536) {
      access(d,r->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);d->vk.CmdUpdateBuffer(d->cmd,r->storage.buffer,x,size,data);return;
@@ -292,6 +312,7 @@ void image_upload(Device *d,Resource *r,UINT sub,const D3D10_DDI_BOX *box,const 
  UINT rows=bc?(height+3)/4:(height+(planar(r->format)?height/2:0));
  UINT row=(bc?(w+3)/4:w)*pixel_bytes(r->format);if(!pitch)pitch=row;if(!slice)slice=pitch*rows;
  if(pitch<row){error(d,E_INVALIDARG);return;}
+ if(r->storage.clear_pending)flush_pending_clear(d,r->storage);
  VkDeviceSize size=(VkDeviceSize)row*rows*depth,offset=0;Storage *staging=nullptr;
  bool direct=r->storage.map && r->storage.used<=d->completed;
  VkDeviceSize target_pitch=row,target_slice=(VkDeviceSize)row*rows;char *mapped;
@@ -415,11 +436,42 @@ bool clear_attachment(Device *d,View *v,const VkClearAttachment &value) {
 }
 void APIENTRY ClearRenderTargetView(D3D10DDI_HDEVICE h,D3D10DDI_HRENDERTARGETVIEW hv,FLOAT color[4]) {
  if(!predicate_allows(dev(h)))return;
- Device *d=dev(h);View *v=object<View>(hv);if(!view_create(d,v))return;VkClearAttachment clear{};clear.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;memcpy(clear.clearValue.color.float32,color,16);if(clear_attachment(d,v,clear))return;access(d,v->resource->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,false,v->level,1,v->layer,v->layers);VkClearColorValue c;memcpy(c.float32,color,sizeof(c.float32));VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT,v->level,1,v->layer,v->layers};
- d->vk.CmdClearColorImage(d->cmd,v->resource->storage.image,VK_IMAGE_LAYOUT_GENERAL,&c,1,&range);
+ Device *d=dev(h);View *v=object<View>(hv);if(!view_create(d,v))return;
+ VkClearAttachment clear{};clear.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;memcpy(clear.clearValue.color.float32,color,16);
+ if(clear_attachment(d,v,clear))return;
+ Storage &s=v->resource->storage;
+ if(!d->render_pass && s.image && v->layers==1 && format(v->format)==v->resource->vkformat && !planar(v->resource->format)) {
+   if(s.clear_pending && (s.clear_level!=v->level || s.clear_layer!=v->layer || s.clear_layers!=v->layers))flush_pending_clear(d,s);
+   if(!s.clear_pending)d->pending_clears.push_back(&s);
+   s.clear_pending=VK_IMAGE_ASPECT_COLOR_BIT;
+   memcpy(s.clear_value.color.float32,color,16);
+   s.clear_level=v->level;s.clear_layer=v->layer;s.clear_layers=v->layers;s.discarded=0;
+   return;
+ }
+ drop_pending_clear(d,&s);
+ access(d,s,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,false,v->level,1,v->layer,v->layers);
+ VkClearColorValue c;memcpy(c.float32,color,sizeof(c.float32));VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT,v->level,1,v->layer,v->layers};
+ d->vk.CmdClearColorImage(d->cmd,s.image,VK_IMAGE_LAYOUT_GENERAL,&c,1,&range);
 }
 void APIENTRY ClearDepthStencilView(D3D10DDI_HDEVICE h,D3D10DDI_HDEPTHSTENCILVIEW hv,UINT flags,FLOAT depth,UINT8 stencil) {
  if(!predicate_allows(dev(h)))return;
- Device *d=dev(h);View *v=object<View>(hv);if(!view_create(d,v))return;VkClearAttachment clear{};clear.aspectMask=(flags&D3D10_DDI_CLEAR_DEPTH?VK_IMAGE_ASPECT_DEPTH_BIT:0u)|(flags&D3D10_DDI_CLEAR_STENCIL?VK_IMAGE_ASPECT_STENCIL_BIT:0u);clear.clearValue.depthStencil={depth,stencil};if(clear_attachment(d,v,clear))return;access(d,v->resource->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,false,v->level,1,v->layer,v->layers);VkClearDepthStencilValue value{depth,stencil};VkImageSubresourceRange range{0,v->level,1,v->layer,v->layers};if(flags&D3D10_DDI_CLEAR_DEPTH)range.aspectMask|=VK_IMAGE_ASPECT_DEPTH_BIT;if(flags&D3D10_DDI_CLEAR_STENCIL)range.aspectMask|=VK_IMAGE_ASPECT_STENCIL_BIT;
- d->vk.CmdClearDepthStencilImage(d->cmd,v->resource->storage.image,VK_IMAGE_LAYOUT_GENERAL,&value,1,&range);
+ Device *d=dev(h);View *v=object<View>(hv);if(!view_create(d,v))return;
+ VkImageAspectFlags mask=(flags&D3D10_DDI_CLEAR_DEPTH?VK_IMAGE_ASPECT_DEPTH_BIT:0u)|(flags&D3D10_DDI_CLEAR_STENCIL?VK_IMAGE_ASPECT_STENCIL_BIT:0u);
+ if(!mask)return;
+ VkClearAttachment clear{};clear.aspectMask=mask;clear.clearValue.depthStencil={depth,stencil};
+ if(clear_attachment(d,v,clear))return;
+ Storage &s=v->resource->storage;
+ if(!d->render_pass && s.image && v->layers==1) {
+   if(s.clear_pending && (s.clear_level!=v->level || s.clear_layer!=v->layer || s.clear_layers!=v->layers))flush_pending_clear(d,s);
+   if(!s.clear_pending)d->pending_clears.push_back(&s);
+   s.clear_pending|=mask;
+   if(mask&VK_IMAGE_ASPECT_DEPTH_BIT)s.clear_value.depthStencil.depth=depth;
+   if(mask&VK_IMAGE_ASPECT_STENCIL_BIT)s.clear_value.depthStencil.stencil=stencil;
+   s.clear_level=v->level;s.clear_layer=v->layer;s.clear_layers=v->layers;s.discarded&=~mask;
+   return;
+ }
+ if(s.clear_pending)flush_pending_clear(d,s);
+ access(d,s,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,false,v->level,1,v->layer,v->layers);
+ VkClearDepthStencilValue value{depth,stencil};VkImageSubresourceRange range{mask,v->level,1,v->layer,v->layers};
+ d->vk.CmdClearDepthStencilImage(d->cmd,s.image,VK_IMAGE_LAYOUT_GENERAL,&value,1,&range);
 }

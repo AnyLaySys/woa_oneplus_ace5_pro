@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=Display
 ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/15/2026,26.12.15.12
+DriverVer=12/15/2026,26.12.15.15
 CatalogFile=qcom_gpu.cat
 PnpLockdown=1
 [DestinationDirs]
@@ -141,7 +141,6 @@ Device="Qualcomm Adreno 830"
 Disk="AnyLaySys GPU Driver"
 EncoderName="Qualcomm Iris H.264 Encoder"
 EncoderClsid="{A9D65645-996B-4AF7-8E31-6E1DCD74A529}"
-SystemH264EncoderClsid="{6CA50344-051A-4DED-9779-A43305165E35}"
 EncoderMft="SOFTWARE\Classes\MediaFoundation\Transforms\a9d65645-996b-4af7-8e31-6e1dcd74a529"
 DecoderName="Qualcomm Iris Video Decoder"
 DecoderClsid="{21C12DBB-5D71-4C39-8AE9-8F38412A8301}"

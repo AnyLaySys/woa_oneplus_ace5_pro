@@ -38,7 +38,7 @@ void APIENTRY CreateQuery(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATEQUERY *p,D3
    check(d,d->vk.CreateQueryPool(d->device,&ci,nullptr,&q->pool));
  } else if(q->type!=D3D10DDI_QUERY_EVENT && q->type!=D3D10DDI_QUERY_TIMESTAMPDISJOINT)error(d,DXGI_ERROR_UNSUPPORTED);
 }
-void APIENTRY DestroyQuery(D3D10DDI_HDEVICE h,D3D10DDI_HQUERY hq){Device *d=dev(h);Query *q=object<Query>(hq);if(d->predicate==q)d->predicate=nullptr;if(q->pool){if((d->recording || d->submitted || d->pending.submitted) && begin(d))d->retired_queries.push_back(q->pool);else d->vk.DestroyQueryPool(d->device,q->pool,nullptr);}d->active_queries.erase(std::remove(d->active_queries.begin(),d->active_queries.end(),q),d->active_queries.end());q->~Query();}
+void APIENTRY DestroyQuery(D3D10DDI_HDEVICE h,D3D10DDI_HQUERY hq){Device *d=dev(h);Query *q=object<Query>(hq);if(d->predicate==q)d->predicate=nullptr;if(q->pool){if((d->recording || any_submitted(d)) && begin(d))d->retired_queries.push_back(q->pool);else d->vk.DestroyQueryPool(d->device,q->pool,nullptr);}d->active_queries.erase(std::remove(d->active_queries.begin(),d->active_queries.end(),q),d->active_queries.end());q->~Query();}
 void APIENTRY QueryBegin(D3D10DDI_HDEVICE h,D3D10DDI_HQUERY hq) {
  Device *d=dev(h);Query *q=object<Query>(hq);
  UINT reset=q->initialized?q->count:Query::PoolSize;q->ended=false;

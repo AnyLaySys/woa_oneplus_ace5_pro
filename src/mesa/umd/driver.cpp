@@ -290,7 +290,7 @@ HRESULT APIENTRY _Present(DXGI_DDI_ARG_PRESENT *p) {
  Device *d=dev(p->hDevice);Resource *r=res(p->hSurfaceToPresent);if(!r || !r->allocation)return E_INVALIDARG;
  Resource *dst=p->hDstResource?res(p->hDstResource):nullptr;
  if(!make_resident(d,r) || (dst && !make_resident(d,dst)))return FAILED(d->failure)?d->failure:E_FAIL;
- if(!flush(d))return FAILED(d->failure)?d->failure:E_FAIL;
+ if(!flush(d) || !wddm_sync(d))return FAILED(d->failure)?d->failure:E_FAIL;
  DXGIDDICB_PRESENT present{};present.hSrcAllocation=r->allocation;if(dst)present.hDstAllocation=dst->allocation;present.hContext=d->context;present.pDXGIContext=p->pDXGIContext;
  EnterCriticalSection(&d->lock);HRESULT hr=d->present->pfnPresentCb(d->runtime,&present);LeaveCriticalSection(&d->lock);
  if(SUCCEEDED(hr))sync_display_rotation(d);
@@ -328,7 +328,7 @@ static HRESULT APIENTRY _PresentOverlay(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY *p
    if(plane.Enabled) {
      Resource *r=res(plane.hResource);
      if(!r || !r->allocation || plane.SubResourceIndex)return E_INVALIDARG;
-     if(!make_resident(d,r) || !flush(d))return FAILED(d->failure)?d->failure:E_FAIL;
+     if(!make_resident(d,r) || !flush(d) || !wddm_sync(d))return FAILED(d->failure)?d->failure:E_FAIL;
      present.AllocationInfoCount=1;
      present.AllocationInfo[0]={r->allocation,plane.SubResourceIndex};
    }
@@ -491,7 +491,7 @@ static HRESULT APIENTRY _PresentOverlayModern(DXGI1_6_1_DDI_ARG_PRESENTMULTIPLAN
    allocations[i]=r->allocation;
    info[i].ContextCount=1;info[i].pContextList=&context;info[i].pAllocationList=&allocations[i];
  }
- if(p->PresentPlaneCount && !flush(d))return FAILED(d->failure)?d->failure:E_FAIL;
+ if(p->PresentPlaneCount && (!flush(d) || !wddm_sync(d)))return FAILED(d->failure)?d->failure:E_FAIL;
  DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY1 present{p->pDXGIContext,p->PresentPlaneCount,
    p->PresentPlaneCount?planeInfo:nullptr};
  EnterCriticalSection(&d->lock);

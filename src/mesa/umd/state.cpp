@@ -84,7 +84,7 @@ void APIENTRY CreateSampler(D3D10DDI_HDEVICE h,const D3D10_DDI_SAMPLER_DESC *p,D
      p->MinLOD<=0 && p->MaxLOD>=0 && p->MipLODBias==0;
  check(d,d->vk.CreateSampler(d->device,&ci,nullptr,&s->handle));
 }
-void APIENTRY DestroySampler(D3D10DDI_HDEVICE h,D3D10DDI_HSAMPLER hs){Device *d=dev(h);Sampler *s=object<Sampler>(hs);if(s->handle){if((d->recording || d->submitted || d->pending.submitted) && begin(d))d->retired_samplers.push_back(s->handle);else d->vk.DestroySampler(d->device,s->handle,nullptr);}s->~Sampler();}
+void APIENTRY DestroySampler(D3D10DDI_HDEVICE h,D3D10DDI_HSAMPLER hs){Device *d=dev(h);Sampler *s=object<Sampler>(hs);if(s->handle){if((d->recording || any_submitted(d)) && begin(d))d->retired_samplers.push_back(s->handle);else d->vk.DestroySampler(d->device,s->handle,nullptr);}s->~Sampler();}
 
 SIZE_T APIENTRY CalcPrivateElementLayoutSize(D3D10DDI_HDEVICE,const D3D10DDIARG_CREATEELEMENTLAYOUT *){return sizeof(Layout);}
 void APIENTRY CreateElementLayout(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATEELEMENTLAYOUT *p,D3D10DDI_HELEMENTLAYOUT hl,D3D10DDI_HRTELEMENTLAYOUT){auto *l=new(hl.pDrvPrivate) Layout{};l->elements.assign(p->pVertexElements,p->pVertexElements+p->NumElements);std::string key(1,0);append_state(key,p->NumElements);for(const auto &e:l->elements){if(e.InputSlot<32)l->slots|=1u<<e.InputSlot;append_state(key,e.InputSlot);append_state(key,e.AlignedByteOffset);append_state(key,e.Format);append_state(key,e.InputSlotClass);append_state(key,e.InstanceDataStepRate);append_state(key,e.InputRegister);}l->id=state_id(dev(h),std::move(key));}

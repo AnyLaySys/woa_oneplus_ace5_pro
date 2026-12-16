@@ -178,6 +178,11 @@ VkResult tu_windows_wsi_signal_acquire(VkDevice handle,uint64_t acquired,VkSemap
    VK_FROM_HANDLE(tu_device, dev, handle);
    auto ctx=(windows_context *)dev->windows_context;
    if(!ctx || !acquired)return vk_device_set_lost(&dev->vk,nullptr);
+   if(acquired==UINT64_MAX) {
+      if(semaphore){VK_FROM_HANDLE(vk_semaphore, sem, semaphore);vk_semaphore_reset_temporary(&dev->vk,sem);sync_signal(&dev->vk,&sem->permanent,0);}
+      if(ready){VK_FROM_HANDLE(vk_fence, fence, ready);vk_fence_reset_temporary(&dev->vk,fence);sync_signal(&dev->vk,&fence->permanent,0);}
+      return VK_SUCCESS;
+   }
    if(semaphore) {
       VK_FROM_HANDLE(vk_semaphore, sem, semaphore);vk_semaphore_reset_temporary(&dev->vk,sem);
       sync_point((windows_sync *)&sem->permanent,ctx,acquired);
@@ -472,6 +477,13 @@ A830Completion(VkDevice device,uint64_t fence,uint64_t timeout) {
    if(!timeout)return static_cast<VkResult>(a830_context_status(ctx,fence));
    return static_cast<VkResult>(a830_context_wait(ctx,fence,timeout));
 }
+extern "C" __declspec(dllexport) VkResult VKAPI_CALL
+A830SyncWddm(VkDevice device) {
+   VK_FROM_HANDLE(tu_device,dev,device);
+   auto ctx=static_cast<windows_context *>(dev->windows_context);
+   if(!ctx || !ctx->page)return VK_ERROR_DEVICE_LOST;
+   return a830_context_sync_wddm(ctx)==0?VK_SUCCESS:vk_device_set_lost(&dev->vk,nullptr);
+}
 static VkResult queue_wait(tu_queue *queue,uint32_t fence,uint64_t timeout) {
    if(fence==UINT32_MAX)return VK_SUCCESS;
    auto ctx=(windows_context *)queue->device->windows_context;
@@ -495,8 +507,7 @@ static VkResult queue_submit(tu_queue *queue,void *data,struct vk_sync_wait *wai
    if(bind_count) {
       if(!ctx)return VK_ERROR_DEVICE_LOST;
       AcquireSRWLockExclusive(&ctx->submit_lock);
-      VkResult result=(VkResult)a830_context_wait(ctx,ctx->submitted,UINT64_MAX);
-      if(result==VK_SUCCESS && !a830_ioctl(dev->windows_handle,GPU_IOCTL_VA_BIND,submit->binds.data,(DWORD)submit->binds.size,nullptr,0))result=VK_ERROR_DEVICE_LOST;
+      VkResult result=a830_ioctl(dev->windows_handle,GPU_IOCTL_VA_BIND,submit->binds.data,(DWORD)submit->binds.size,nullptr,0)?VK_SUCCESS:VK_ERROR_DEVICE_LOST;
       ReleaseSRWLockExclusive(&ctx->submit_lock);
       if(result!=VK_SUCCESS)return result;
    }
@@ -557,7 +568,6 @@ VkResult tu_knl_windows_load(tu_instance *instance) {
    instance->knl=&windows_knl;
    VkResult result=tu_physical_device_init(device,instance);
    if(result!=VK_SUCCESS){CloseHandle(handle);vk_free(&instance->vk.alloc,device);return result;}
-   device->dev_info.props.has_fs_tex_prefetch=false;
    auto &ext=device->vk.supported_extensions;
    DWORD bytes;
    ext.KHR_external_memory_win32=DeviceIoControl(handle,GPU_IOCTL_PIN,nullptr,0,nullptr,0,&bytes,nullptr);

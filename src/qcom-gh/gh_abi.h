@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * gh_abi.h - shared ABI between qcom_gunyah.sys (kernel driver) and user mode.
+ * gh_abi.h - shared ABI between qcom_gh.sys (kernel driver) and user mode.
  *
  * This header is deliberately freestanding: it is included by both the WDM
  * driver (compiled against the WDK) and by the VMM (compiled against the

@@ -22,7 +22,7 @@ void release_native_binary(Device *d, Shader& shader) {
         shader.native_binary = {};
         return;
     }
-    auto& latest = d->pending.submitted >= d->submitted ? d->pending : static_cast<Batch&>(*d);
+    auto& latest = latest_batch(d);
     if (latest.submitted > d->completed) latest.retired_binaries.push_back(shader.native_binary.Handle);
     else a830_release_buffer(d->allocation_handle, shader.native_binary.Handle);
     shader.native_binary = {};
@@ -107,7 +107,7 @@ bool submit_graphics_batch(Device *d) {
     if (!check(d,d->submit_graphics(d->queue,&entry,&d->native_fence))) return false;
     d->graphics_words = 0;
     d->submitted = d->next_submit++;
-    std::swap(static_cast<Batch&>(*d), d->pending);
+    advance_batch(d);
     return true;
 }
 
@@ -120,7 +120,7 @@ bool draw_native_graphics(Device *d, UINT count, UINT first, bool& handled) {
     Resource* target = colorSurface(d->targets[0]);
     Shader* vs = d->shaders[Vertex] ? d->shaders[Vertex]->owner : nullptr;
     Shader* ps = d->shaders[Fragment] ? d->shaders[Fragment]->owner : nullptr;
-    if (!target || !vs || !ps) return true;
+    if (!target || !vs || !ps || target->storage.clear_pending) return true;
     auto raster = d->raster ? &d->raster->desc : nullptr;
     if (raster && (raster->FillMode != D3D10_DDI_FILL_SOLID || raster->DepthBias ||
                    raster->SlopeScaledDepthBias || raster->DepthBiasClamp || !raster->DepthClipEnable)) return true;
@@ -151,7 +151,7 @@ bool draw_native_graphics(Device *d, UINT count, UINT first, bool& handled) {
     if (pixel->samplesTexture) {
         image = colorSurface(d->textures[Fragment][0]);
         sampler = d->samplers[Fragment][0];
-        if (!image || !sampler || !sampler->native_clamp || surface(image).address == surface(target).address ||
+        if (!image || !sampler || !sampler->native_clamp || image->storage.clear_pending || surface(image).address == surface(target).address ||
             d->textures[Fragment][0]->resource->min_lod > 0) return true;
     }
     if (!d->layout || d->layout->elements.size() != (vertex->secondInputMask ? 2u : 1u)) return true;
@@ -208,7 +208,7 @@ bool draw_native_graphics(Device *d, UINT count, UINT first, bool& handled) {
         }
     }
     a830::GraphicsState state;
-    state.beginTriangles(d->recording || d->graphics_words || d->pending.submitted || d->submitted);
+    state.beginTriangles(d->recording || d->graphics_words || any_submitted(d));
     if (!attributes(d,state,vertex->secondInputMask ? 2 : 1,first,count) ||
         !state.colorSurface(surface(target),target->width,target->height,blend.RenderTargetWriteMask,
                            target->format == DXGI_FORMAT_B8G8R8A8_UNORM) ||

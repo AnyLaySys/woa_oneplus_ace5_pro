@@ -5,7 +5,7 @@
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{B5AA283B-7590-437C-9A40-23217CB6F084}</ProjectGuid>
-    <RootNamespace>qcom_gunyah</RootNamespace>
+    <RootNamespace>qcom_gh</RootNamespace>
     <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
     <Platform Condition="'$(Platform)' == ''">ARM64</Platform>
     <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
@@ -18,12 +18,12 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <Import Project="$(VCTargetsPath)\BuildCustomizations\marmasm.props" />
-  <PropertyGroup><TargetName>qcom_gunyah</TargetName><Inf2CatUseLocalTime>true</Inf2CatUseLocalTime></PropertyGroup>
+  <PropertyGroup><TargetName>qcom_gh</TargetName><Inf2CatUseLocalTime>true</Inf2CatUseLocalTime></PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><LanguageStandard_C>stdc17</LanguageStandard_C><DebugInformationFormat>None</DebugInformationFormat><Optimization>MaxSpeed</Optimization><PreprocessorDefinitions>POOL_NX_OPTIN=1;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
     <Link><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile><AdditionalOptions>/NOCOFFGRPINFO %(AdditionalOptions)</AdditionalOptions></Link>
     <DriverSign><FileDigestAlgorithm>sha256</FileDigestAlgorithm></DriverSign>
-    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/15/2026</DateStamp><TimeStamp>26.12.15.2</TimeStamp></Inf>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/15/2026</DateStamp><TimeStamp>26.12.15.3</TimeStamp></Inf>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\driver.c" />
@@ -36,12 +36,12 @@
     <ClInclude Include="..\gh.h" />
     <ClInclude Include="..\gh_abi.h" />
     <ClInclude Include="..\gh_hvc.h" />
-    <Inf Include="qcom_gunyah.inx"/><FilesToPackage Include="$(TargetPath)"/>
+    <Inf Include="qcom_gh.inx"/><FilesToPackage Include="$(TargetPath)"/>
   </ItemGroup>
   <PropertyGroup>
     <WoAProjectRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..'))</WoAProjectRoot>
-    <OutDir>$(WoAProjectRoot)\out\qcom-gunyah\$(Platform)\$(Configuration)\bin\</OutDir>
-    <IntDir>$(WoAProjectRoot)\out\qcom-gunyah\$(Platform)\$(Configuration)\obj\</IntDir>
+    <OutDir>$(WoAProjectRoot)\out\qcom-gh\$(Platform)\$(Configuration)\bin\</OutDir>
+    <IntDir>$(WoAProjectRoot)\out\qcom-gh\$(Platform)\$(Configuration)\obj\</IntDir>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>
   <Import Project="$(VCTargetsPath)\BuildCustomizations\marmasm.targets" />

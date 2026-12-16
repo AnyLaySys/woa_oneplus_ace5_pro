@@ -1,7 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <stdint.h>
-#define A830_HOST_VERSION 6
+#define A830_HOST_VERSION 7
 typedef struct {
    void *Token;
    uint64_t Address;
@@ -10,7 +10,7 @@ typedef struct {
 typedef struct {
    unsigned Version,Size;
    void *User;
-   HRESULT (WINAPI *Create)(void *,HANDLE,HANDLE *,void **);
+   HRESULT (WINAPI *Create)(void *,HANDLE,HANDLE *,void **,void **);
    HRESULT (WINAPI *BeginRender)(void *,UINT,void **);
    HRESULT (WINAPI *EndRender)(void *,UINT);
    void (WINAPI *Destroy)(void *);

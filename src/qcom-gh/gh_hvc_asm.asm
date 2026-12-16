@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: GPL-2.0-only
 ;
-; gh_hvc_asm.asm - ARM64 hypercall stubs for qcom_gunyah.sys.
+; gh_hvc_asm.asm - ARM64 hypercall stubs for qcom_gh.sys.
 ;
 ; Gunyah encodes the call number in the HVC immediate rather than in x0, so
 ; these stubs are deliberately not the ARM SMCCC wrappers. Windows reserves

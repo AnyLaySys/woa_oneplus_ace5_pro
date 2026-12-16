@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+busybox=/usr/bin/busybox
+resolv=/mnt/wsl/resolv.conf
+
+case "$1" in
+    deconfig)
+        "$busybox" ifconfig "$interface" 0.0.0.0 up
+        "$busybox" rm -f "$resolv"
+        ;;
+    bound|renew)
+        "$busybox" ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up
+        for gateway in ${router:-}; do
+            "$busybox" ip route replace default via "$gateway" dev "$interface"
+            break
+        done
+        (
+            umask 022
+            for server in ${dns:-}; do
+                printf 'nameserver %s\n' "$server"
+            done
+        ) > "$resolv.new"
+        "$busybox" mv -f "$resolv.new" "$resolv"
+        ;;
+esac
