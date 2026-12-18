@@ -184,7 +184,7 @@ static VOID LoadAodSettings(A830_ADAPTER *a) {
 }
 
 NTSTATUS A830AodSettings(A830_ADAPTER *a,PVOID buffer,ULONG bytes,BOOLEAN write) {
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    LockPanel(a);
     LoadAodSettings(a);
     NTSTATUS status=STATUS_SUCCESS;
     if(!write)RtlCopyMemory(buffer,&a->AodSettings,bytes);
@@ -197,14 +197,14 @@ NTSTATUS A830AodSettings(A830_ADAPTER *a,PVOID buffer,ULONG bytes,BOOLEAN write)
             if(NT_SUCCESS(status))a->AodSettings=settings;
         }
     }
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+    UnlockPanel(a);
     return status;
 }
 
 NTSTATUS A830AodFont(A830_ADAPTER *a,PVOID buffer,ULONG input,ULONG output) {
     if((output && input) || (input && !ValidAodFont(buffer,input)))
         return STATUS_INVALID_PARAMETER;
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    LockPanel(a);
     LoadAodSettings(a);
     NTSTATUS status=STATUS_SUCCESS;
     if(output) {
@@ -233,7 +233,7 @@ NTSTATUS A830AodFont(A830_ADAPTER *a,PVOID buffer,ULONG input,ULONG output) {
         } else if(font && !legacy && output==a->AodFont->DataLength)RtlCopyMemory(buffer,font,output);
         else status=STATUS_INVALID_PARAMETER;
     } else if(input || a->AodFont)status=AodFontRegistry(a,input?buffer:NULL,input,TRUE);
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+    UnlockPanel(a);
     return status;
 }
 
@@ -543,7 +543,7 @@ static NTSTATUS AodEnter(A830_ADAPTER *a) {
 
 ULONGLONG A830AodUpdate(A830_ADAPTER *a) {
     if(!ReadAcquire8((volatile CHAR *)&a->AodActive))return 0;
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    LockPanel(a);
     ULONGLONG due=0;
     if(a->AodActive && !a->Stopping) {
         ULONGLONG now=KeQueryInterruptTime();
@@ -577,7 +577,7 @@ ULONGLONG A830AodUpdate(A830_ADAPTER *a) {
         }
         due=a->AodTransitionStart?min(a->AodDue,now+AOD_FRAME_TICKS):a->AodDue;
     }
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+    UnlockPanel(a);
     return due;
 }
 
@@ -615,11 +615,11 @@ static NTSTATUS Adjust(A830_ADAPTER *a,BOOLEAN off) {
             }
         }
         if(!timerAttempted){timer=ExAllocateTimer(NULL,NULL,EX_TIMER_HIGH_RESOLUTION);timerAttempted=TRUE;}
-        if(!off)KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+        if(!off)UnlockPanel(a);
         if(timer){ExSetTimer(timer,-(LONGLONG)A830_BRIGHTNESS_INTERVAL_MS*10000,0,NULL);KeWaitForSingleObject(timer,Executive,KernelMode,FALSE,NULL);}
         else {LARGE_INTEGER pause;pause.QuadPart=-(LONGLONG)A830_BRIGHTNESS_INTERVAL_MS*10000;KeDelayExecutionThread(KernelMode,FALSE,&pause);}
         if(!off) {
-            KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+            LockPanel(a);
             if(a->PanelBrightness!=next){tick=0;previous=MAXUSHORT;}
         }
     }
@@ -628,26 +628,26 @@ static NTSTATUS Adjust(A830_ADAPTER *a,BOOLEAN off) {
 }
 static VOID Fade(PDEVICE_OBJECT device,PVOID context) {
     UNREFERENCED_PARAMETER(device);A830_ADAPTER *a=context;
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    LockPanel(a);
     Adjust(a,FALSE);
     a->BrightnessQueued=FALSE;KeSetEvent(&a->BrightnessIdle,IO_NO_INCREMENT,FALSE);
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+    UnlockPanel(a);
     A830WakeDisplay(a);
 }
 VOID A830BrightnessStop(A830_ADAPTER *a) {
     KeWaitForSingleObject(&a->BrightnessIdle,Executive,KernelMode,FALSE,NULL);
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+    LockPanel(a);
+    UnlockPanel(a);
 }
 NTSTATUS A830DisplayRelease(A830_ADAPTER *a) {
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    LockPanel(a);
     InterlockedExchange(&a->DisplayBlanked,0);
     NTSTATUS status=a->AodActive?AodLeave(a,FALSE):A830DpuResume(a);
     USHORT brightness=A830BacklightLevel(a->Brightness);
     if(NT_SUCCESS(status))status=Panel(a,TRUE);
     if(NT_SUCCESS(status))status=Send(0x51,brightness);
     if(NT_SUCCESS(status))a->PanelBrightness=brightness;
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);return status;
+    UnlockPanel(a);return status;
 }
 static VOID QueueFade(A830_ADAPTER *a) {
     if(a->PanelOn && a->AdapterOn && a->MonitorOn && !a->Stopping && !a->BrightnessQueued && a->PanelBrightness!=Target(a)) {
@@ -656,15 +656,15 @@ static VOID QueueFade(A830_ADAPTER *a) {
 }
 VOID A830BrightnessUpdate(A830_ADAPTER *a) {
     if(!a->PanelOn || a->BrightnessQueued || a->PanelBrightness==Target(a))return;
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    LockPanel(a);
     QueueFade(a);
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+    UnlockPanel(a);
 }
 static NTSTATUS Set(PVOID context,UCHAR brightness) {
     A830_ADAPTER *a=context;if(brightness>100)return STATUS_INVALID_PARAMETER;
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    LockPanel(a);
     a->Brightness=brightness;QueueFade(a);
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);return STATUS_SUCCESS;
+    UnlockPanel(a);return STATUS_SUCCESS;
 }
 NTSTATUS A830BrightnessInterface(PVOID context,PQUERY_INTERFACE query) {
     static const GUID guid={0xfde5bba4,0xb3f9,0x46fb,{0xbd,0xaa,0x07,0x28,0xce,0x31,0x00,0xb4}};
@@ -674,7 +674,7 @@ NTSTATUS A830BrightnessInterface(PVOID context,PQUERY_INTERFACE query) {
     *(DXGK_BRIGHTNESS_INTERFACE *)query->Interface=value;return STATUS_SUCCESS;
 }
 NTSTATUS A830AodButton(A830_ADAPTER *a,BOOLEAN wakeOnly) {
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    LockPanel(a);
     LoadAodSettings(a);
     NTSTATUS status=STATUS_DEVICE_NOT_READY;
     if(!a->Stopping && a->AdapterOn && a->MonitorOn && a->PanelOn &&
@@ -686,14 +686,14 @@ NTSTATUS A830AodButton(A830_ADAPTER *a,BOOLEAN wakeOnly) {
         }
         QueueFade(a);
     }
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+    UnlockPanel(a);
     A830WakeDisplay(a);
     return status;
 }
 NTSTATUS A830DisplayPower(A830_ADAPTER *a,ULONG uid,BOOLEAN on) {
     if(uid && uid!=DISPLAY_ADAPTER_HW_ID)return STATUS_SUCCESS;
     if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_DEVICE_STATE;
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    LockPanel(a);
     if(uid)a->AdapterOn=on;else a->MonitorOn=on;
     on=a->AdapterOn && a->MonitorOn;
 
@@ -703,6 +703,8 @@ NTSTATUS A830DisplayPower(A830_ADAPTER *a,ULONG uid,BOOLEAN on) {
         if(NT_SUCCESS(status))status=Panel(a,on);
         if(on && NT_SUCCESS(status))QueueFade(a);
     }
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+    UnlockPanel(a);
     A830WakeDisplay(a);return status;
 }
+
+#include "fingerprint.inc"

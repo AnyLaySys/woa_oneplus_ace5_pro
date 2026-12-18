@@ -4,7 +4,7 @@ for %%I in ("%~dp0.") do set "ROOT=%%~fI"
 set "WOA_ROOT=%ROOT%"
 set "WOA_BUILD_ENTRY=%~f0"
 set "DRIVERS=qcom-gh qcom-smmu qcom-cpupwr qcom-ddrpwr qcom-audio ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
-set "APP_TARGETS=ir-remote battery-app modem-app scr-off-app emulation-app"
+set "APP_TARGETS=ir-remote battery-app telephony-app scr-off-app emulation-app"
 set "VS=C:\Program Files\Microsoft Visual Studio\18\Insiders"
 set "MSB=%VS%\MSBuild\Current\Bin\MSBuild.exe"
 set "KIT_VERSION=10.0.26100.0"
@@ -20,7 +20,7 @@ if not "%~2"=="" goto invalid
 if /i "%~1"=="all" goto build_all
 if /i "%~1"=="app" goto build_app
 if /i "%~1"=="battery-app" goto build_battery_app
-if /i "%~1"=="modem-app" goto build_modem_app
+if /i "%~1"=="telephony-app" goto build_telephony_app
 if /i "%~1"=="scr-off-app" goto build_scr_off_app
 if /i "%~1"=="emulation-app" goto build_emulation_app
 if /i "%~1"=="ollama" goto build_ollama
@@ -210,8 +210,8 @@ exit /b 0
 call :publish_app "ti-batt" "battery"
 exit /b %errorlevel%
 
-:build_modem_app
-call :publish_app "qcom-modem" "modem"
+:build_telephony_app
+call :publish_app "qcom-modem" "telephony"
 exit /b %errorlevel%
 
 :build_scr_off_app
@@ -866,14 +866,14 @@ import urllib.request
 root = Path(__file__).resolve().parents[2]
 local = root / 'src/mesa'
 output = root / 'out/mesa'
-source = output / 'source'
-build = output / 'arm64'
+mesa_version = '26.3.2'
+source = output / ('source-' + mesa_version)
+build = output / ('arm64-' + mesa_version)
 package = output / 'umd-package'
-mesa_version = '26.2.4'
-mesa_commit = '96cb43121031992b85767f9c1be8f3f48e22b1d2'
-mesa_sha256 = 'bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9'
-vkd3d_version = '1.14'
-vkd3d_sha256 = 'c94015d59ebe8ae72c4d802af5ca1517d9744548842a4e776534612a8d905485'
+mesa_commit = '959338a325b2ef29977b68cd67fd34df39a97093'
+mesa_sha256 = 'a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d'
+vkd3d_version = '2.2'
+vkd3d_sha256 = '6f8cdbfc52e36eb74ab6aff42b1e958c3d9af912ab8f23d16d63711f2bab051b'
 
 
 def run(*args):
@@ -1067,7 +1067,7 @@ def build_forwarder(directory, target, definitions, native=None):
 
 
 def build_umd(arch, compiler, link):
-    umd_build = output / ('umd-' + arch)
+    umd_build = output / ('umd-' + vkd3d_version + '-' + arch)
     machine = 'X64' if arch == 'x64' else 'ARM64'
     umd_build.mkdir(parents=True, exist_ok=True)
     write(umd_build / 'config.h', f"""#define PACKAGE_VERSION "{vkd3d_version}"
@@ -1103,7 +1103,7 @@ def build_umd(arch, compiler, link):
     args += ['/I' + str(path) for path in includes]
     files = list(shader.glob('*.c'))
     files += [umd_build / (name + suffix) for name in ['hlsl', 'preproc'] for suffix in ['.tab.c', '.yy.c']]
-    files += [shader_source / 'libs/vkd3d-common' / (name + '.c') for name in ['debug', 'memory', 'error', 'utf8']]
+    files += [shader_source / 'libs/vkd3d-common' / (name + '.c') for name in ['debug', 'memory', 'error', 'string']]
     build_inputs = [local / 'shader.patch', root / 'build.cmd'] + list((shader_source / 'include').rglob('*.h'))
     input_time = max(path.stat().st_mtime for path in build_inputs)
 
@@ -1154,7 +1154,7 @@ copy(shader_source / 'COPYING', package / 'COPYING.vkd3d')
 cross_x64 = output / 'cross-x64.ini'
 write(cross_x64, cross.read_text().replace("'/clang:-mcpu=oryon-1', '/clang:-flto=thin'", '').replace('aarch64', 'x86_64').replace("'arm64'", "'x86_64'").replace('/arm64', '/x64'))
 options_x64 = [option.replace('a830_gl_arm64', 'a830_gl_x64') for option in options] + ['-Db_vscrt=mt']
-build_x64 = output / 'x64'
+build_x64 = output / ('x64-' + mesa_version)
 build_mesa(build_x64, cross_x64, options_x64, 'src/freedreno/vulkan/vulkan_freedreno.dll', 'src/gallium/targets/wgl/a830_gl_x64.dll')
 build_umd('x64', [arg.replace('aarch64', 'x86_64') for arg in compiler],
              [arg.replace('/arm64', '/x64') for arg in link])
@@ -1185,17 +1185,17 @@ def patched_source(name, repository, tag, revision, patch):
     if subprocess.check_output(['git', '-C', str(directory), 'rev-parse', 'HEAD'], text=True).strip() != revision:
         raise ValueError('Unexpected ' + name + ' revision')
     patch = local / patch
-    if subprocess.run(['git', '-C', str(directory), 'apply', '--ignore-whitespace', '--reverse', '--check', str(patch)], capture_output=True).returncode:
-        run('git', '-C', directory, 'apply', '--ignore-whitespace', '--check', patch)
-        run('git', '-C', directory, 'apply', '--ignore-whitespace', patch)
+    if subprocess.run(['git', '-C', str(directory), 'apply', '--reverse', '--check', str(patch)], capture_output=True).returncode:
+        run('git', '-C', directory, 'apply', '--check', patch)
+        run('git', '-C', directory, 'apply', patch)
     return directory
 
 
-d3d12_source = patched_source('vkd3d-proton-3.1', 'https://github.com/HansKristian-Work/vkd3d-proton.git',
-    'v3.1', '4522cc1a8b1347f1ab1b0f7b14a23ed9444d95d1', 'vkd3d.patch')
+d3d12_source = patched_source('vkd3d-proton-3.2', 'https://github.com/HansKristian-Work/vkd3d-proton.git',
+    'v3.2', '16ff748bd71a8662ac993fdf66f79370357608c4', 'vkd3d.patch')
 copy(local / 'd3d12_dxgi.h', d3d12_source / 'libs/d3d12/d3d12_dxgi.h')
-dxgi_source = patched_source('dxvk-2.7.1', 'https://github.com/doitsujin/dxvk.git',
-    'v2.7.1', 'c3dd74be6baec53786d4e064a572185b70347a17', 'dxgi.patch')
+dxgi_source = patched_source('dxvk-3.2.1', 'https://github.com/doitsujin/dxvk.git',
+    'v3.2.1', '83247ae03db742faee609d31619a86dcdbfe0a3e', 'dxgi.patch')
 copy(local / 'qcom_vulkan.h', d3d12_source / 'libs/d3d12core/qcom_vulkan.h')
 copy(local / 'qcom_vulkan.h', dxgi_source / 'src/vulkan/qcom_vulkan.h')
 for name in ['a830_composition.h', 'dxgi_composition.h']:
@@ -1210,7 +1210,7 @@ cpp_args = ['/EHsc', '/DVKD3D_NO_DEBUG_MESSAGES']
 destination = root / 'out/drv/qcom-gpu'
 destination.mkdir(parents=True, exist_ok=True)
 for arch, config in [('arm64', cross), ('x64', cross_x64)]:
-    directory = output / ('vkd3d-proton-' + arch)
+    directory = output / (d3d12_source.name + '-' + arch)
     setup = ['--reconfigure'] if (directory / 'build.ninja').exists() else []
     run('meson', 'setup', *setup, directory, d3d12_source, '--cross-file', config, '--cross-file', d3d12_cross,
         '--buildtype', 'release', '-Db_ndebug=true', '-Db_vscrt=mt', '-Denable_trace=false')
@@ -1219,7 +1219,7 @@ for arch, config in [('arm64', cross), ('x64', cross_x64)]:
         copy(directory / 'libs' / name / (name + '.dll'), destination / ('qcom_' + name + '_' + arch + '.dll'))
     dxgi_cross = output / ('dxgi-' + arch + '.ini')
     write(dxgi_cross, config.read_text().replace('windres =', 'rc ='))
-    directory = output / ('dxvk-' + arch)
+    directory = output / (dxgi_source.name + '-' + arch)
     setup = ['--reconfigure'] if (directory / 'build.ninja').exists() else []
     dxvk_cpp = ['/EHsc', '/DDXVK_NO_LOG', '/clang:-Wno-pragma-pack'] + (['/clang:-mcpu=oryon-1', '/clang:-flto=thin'] if arch == 'arm64' else [])
     run('meson', 'setup', *setup, directory, dxgi_source, '--cross-file', dxgi_cross,

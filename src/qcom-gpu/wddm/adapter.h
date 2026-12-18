@@ -72,6 +72,8 @@ typedef struct {
     PIO_WORKITEM BrightnessWork;
     KEVENT BrightnessIdle;
     KMUTEX DisplayPowerLock;
+    volatile LONG64 FingerFillUntil;
+    volatile LONG FingerFillLatched,FingerPulseBusy;
     GPU_AOD_SETTINGS AodSettings;
     PKEY_VALUE_PARTIAL_INFORMATION AodFont;
     GPU_BO AodBuffers[2],*AodFrame;
@@ -222,6 +224,19 @@ NTSTATUS A830DisplayPower(A830_ADAPTER *adapter,ULONG uid,BOOLEAN on);
 NTSTATUS A830DisplayRelease(A830_ADAPTER *adapter);
 NTSTATUS A830AodSettings(A830_ADAPTER *adapter,PVOID buffer,ULONG bytes,BOOLEAN write);
 NTSTATUS A830AodFont(A830_ADAPTER *adapter,PVOID buffer,ULONG input,ULONG output);
+#include "../../platform/jfp_contact.h"
+static inline VOID LockPanel(A830_ADAPTER *a){
+    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+}
+static inline VOID UnlockPanel(A830_ADAPTER *a){
+    KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+}
+static inline BOOLEAN A830FingerVisible(A830_ADAPTER *a){
+    return !a->Stopping && a->Dpu && a->PanelOn && a->MonitorOn && a->AdapterOn &&
+        !a->AodActive && !ReadAcquire(&a->DisplayBlanked) && !ReadAcquire(&a->DisplayOverrides);
+}
+NTSTATUS A830Guide(A830_ADAPTER *a,ULONG ms);
+NTSTATUS A830FingerPulse(A830_ADAPTER *a,const JFP_LIGHT_EVENTS *events);
 NTSTATUS A830AodButton(A830_ADAPTER *adapter,BOOLEAN wakeOnly);
 ULONGLONG A830AodUpdate(A830_ADAPTER *adapter);
 VOID A830BrightnessUpdate(A830_ADAPTER *adapter);

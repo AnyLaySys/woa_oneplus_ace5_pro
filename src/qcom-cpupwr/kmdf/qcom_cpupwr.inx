@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/13/2026,26.12.13.6
+DriverVer=12/16/2026,26.12.16.1
 CatalogFile=qcom_cpupwr.cat
 PnpLockdown=1
 

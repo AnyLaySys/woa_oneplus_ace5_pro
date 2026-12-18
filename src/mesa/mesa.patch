@@ -1,7 +1,8 @@
 diff --git a/include/drm-uapi/drm.h b/include/drm-uapi/drm.h
+index ceb0f9ec..dffa143f 100644
 --- a/include/drm-uapi/drm.h
 +++ b/include/drm-uapi/drm.h
-@@ -47,7 +47,7 @@
+@@ -47,7 +47,7 @@ typedef unsigned int drm_handle_t;
  #include <sys/types.h>
  #if defined(__GNU__)
  #include <sys/ioctl.h>
@@ -11,9 +12,10 @@ diff --git a/include/drm-uapi/drm.h b/include/drm-uapi/drm.h
  #endif
  typedef int8_t   __s8;
 diff --git a/meson.build b/meson.build
+index f676f572..de7546ed 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -1737,7 +1737,7 @@
+@@ -1809,7 +1809,7 @@ endif
 
  # Check for some linker flags
  ld_args_bsymbolic = []
@@ -23,9 +25,10 @@ diff --git a/meson.build b/meson.build
  endif
  with_ld_version_script = false
 diff --git a/meson.options b/meson.options
+index beb2837b..2ab8cf5f 100644
 --- a/meson.options
 +++ b/meson.options
-@@ -222,7 +222,7 @@
+@@ -208,7 +208,7 @@ option(
    'freedreno-kmds',
    type : 'array',
    value : ['msm'],
@@ -35,9 +38,10 @@ diff --git a/meson.options b/meson.options
                  'gallium and vulkan driver',
  )
 diff --git a/src/compiler/glsl/ast_to_hir.cpp b/src/compiler/glsl/ast_to_hir.cpp
+index 7f0feac2..add5de47 100644
 --- a/src/compiler/glsl/ast_to_hir.cpp
 +++ b/src/compiler/glsl/ast_to_hir.cpp
-@@ -2174,7 +2174,7 @@
+@@ -2178,7 +2178,7 @@ ast_expression::do_hir(ir_exec_list *instructions,
        break;
 
     case ast_float16_constant:
@@ -47,9 +51,10 @@ diff --git a/src/compiler/glsl/ast_to_hir.cpp b/src/compiler/glsl/ast_to_hir.cpp
 
     case ast_float_constant:
 diff --git a/src/compiler/glsl/builtin_functions.cpp b/src/compiler/glsl/builtin_functions.cpp
+index 0f503b04..6e92af46 100644
 --- a/src/compiler/glsl/builtin_functions.cpp
 +++ b/src/compiler/glsl/builtin_functions.cpp
-@@ -1197,7 +1197,7 @@
+@@ -1206,7 +1206,7 @@ private:
     ir_variable *out_lowp_var(const glsl_type *type, const char *name);
     ir_variable *out_highp_var(const glsl_type *type, const char *name);
     ir_variable *as_highp(ir_factory &body, ir_variable *var);
@@ -58,7 +63,7 @@ diff --git a/src/compiler/glsl/builtin_functions.cpp b/src/compiler/glsl/builtin
     ir_constant *imm(float f, unsigned vector_elements=1);
     ir_constant *imm(bool b, unsigned vector_elements=1);
     ir_constant *imm(int i, unsigned vector_elements=1);
-@@ -6318,7 +6318,7 @@
+@@ -6346,7 +6346,7 @@ builtin_builder::as_highp(ir_factory &body, ir_variable *var)
  }
 
  ir_constant *
@@ -67,7 +72,7 @@ diff --git a/src/compiler/glsl/builtin_functions.cpp b/src/compiler/glsl/builtin
  {
     return new(linalloc) ir_constant(f16, vector_elements);
  }
-@@ -6360,7 +6360,7 @@
+@@ -6388,7 +6388,7 @@ builtin_builder::imm(const glsl_type *type, const ir_constant_data &data)
  }
 
  #define IMM_FP(type, val) (glsl_type_is_double(type)) ? imm(val) : \
@@ -77,9 +82,10 @@ diff --git a/src/compiler/glsl/builtin_functions.cpp b/src/compiler/glsl/builtin
  ir_dereference_variable *
  builtin_builder::var_ref(ir_variable *var)
 diff --git a/src/compiler/glsl/glsl_lexer.ll b/src/compiler/glsl/glsl_lexer.ll
+index 03090680..1328da8c 100644
 --- a/src/compiler/glsl/glsl_lexer.ll
 +++ b/src/compiler/glsl/glsl_lexer.ll
-@@ -769,7 +769,7 @@
+@@ -803,7 +803,7 @@ u64vec3		TYPE_WITH_ALT(0, 0, 0, 0, yyextra->ARB_gpu_shader_int64_enable || yyext
  u64vec4		TYPE_WITH_ALT(0, 0, 0, 0, yyextra->ARB_gpu_shader_int64_enable || yyextra->AMD_gpu_shader_int64_enable, &glsl_type_builtin_u64vec4);
 
      /* Additional words for AMD_gpu_shader_half_float */
@@ -89,9 +95,10 @@ diff --git a/src/compiler/glsl/glsl_lexer.ll b/src/compiler/glsl/glsl_lexer.ll
  f16vec3		TYPE_WITH_ALT(0, 0, 0, 0, yyextra->AMD_gpu_shader_half_float_enable, &glsl_type_builtin_f16vec3);
  f16vec4		TYPE_WITH_ALT(0, 0, 0, 0, yyextra->AMD_gpu_shader_half_float_enable, &glsl_type_builtin_f16vec4);
 diff --git a/src/compiler/glsl/ir.cpp b/src/compiler/glsl/ir.cpp
+index be4d2f0e..51f1daee 100644
 --- a/src/compiler/glsl/ir.cpp
 +++ b/src/compiler/glsl/ir.cpp
-@@ -691,7 +691,7 @@
+@@ -692,7 +692,7 @@ ir_constant::ir_constant(const struct glsl_type *type,
     memcpy(& this->value, data, sizeof(this->value));
  }
 
@@ -101,9 +108,10 @@ diff --git a/src/compiler/glsl/ir.cpp b/src/compiler/glsl/ir.cpp
  {
     this->const_elements = NULL;
 diff --git a/src/compiler/glsl/ir.h b/src/compiler/glsl/ir.h
+index 6ef7f3fc..05ea9447 100644
 --- a/src/compiler/glsl/ir.h
 +++ b/src/compiler/glsl/ir.h
-@@ -51,7 +51,6 @@
+@@ -51,7 +51,6 @@ struct gl_builtin_uniform_desc;
 
  #ifdef __cplusplus
 
@@ -111,7 +119,7 @@ diff --git a/src/compiler/glsl/ir.h b/src/compiler/glsl/ir.h
 
  /**
   * \defgroup IR Intermediate representation nodes
-@@ -2224,7 +2223,7 @@
+@@ -2229,7 +2228,7 @@ public:
     ir_constant(uint16_t u16, unsigned vector_elements=1);
     ir_constant(unsigned int u, unsigned vector_elements=1);
     ir_constant(int i, unsigned vector_elements=1);
@@ -121,6 +129,7 @@ diff --git a/src/compiler/glsl/ir.h b/src/compiler/glsl/ir.h
     ir_constant(double d, unsigned vector_elements=1);
     ir_constant(uint64_t u64, unsigned vector_elements=1);
 diff --git a/src/compiler/isaspec/isaspec_decode_impl.c b/src/compiler/isaspec/isaspec_decode_impl.c
+index 77baf025..a4554f39 100644
 --- a/src/compiler/isaspec/isaspec_decode_impl.c
 +++ b/src/compiler/isaspec/isaspec_decode_impl.c
 @@ -38,6 +38,8 @@
@@ -133,6 +142,7 @@ diff --git a/src/compiler/isaspec/isaspec_decode_impl.c b/src/compiler/isaspec/i
  #include "util/u_math.h"
 
 diff --git a/src/freedreno/common/freedreno_dev_info.c b/src/freedreno/common/freedreno_dev_info.c
+index 271eebc0..03e30ebc 100644
 --- a/src/freedreno/common/freedreno_dev_info.c
 +++ b/src/freedreno/common/freedreno_dev_info.c
 @@ -6,6 +6,7 @@
@@ -143,47 +153,67 @@ diff --git a/src/freedreno/common/freedreno_dev_info.c b/src/freedreno/common/fr
 
  /**
   * Table entry for a single GPU version
-diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
---- a/src/freedreno/common/freedreno_devices.py
-+++ b/src/freedreno/common/freedreno_devices.py
-@@ -1382,7 +1382,7 @@
-
- add_gpus([
-         GPUId(chip_id=0xffff44050000, name="Adreno (TM) 830"),
--        GPUId(chip_id=0x44050001, name="Adreno (TM) 830"), # KGSL
-+        GPUId(chip_id=0xffff44050001, name="Adreno (TM) 830"),
-     ], A6xxGPUInfo(
-         CHIP.A8XX,
-         [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen1],
+diff --git a/src/freedreno/common/freedreno_rd_output.h b/src/freedreno/common/freedreno_rd_output.h
+index 05c86c57..70141231 100644
 --- a/src/freedreno/common/freedreno_rd_output.h
 +++ b/src/freedreno/common/freedreno_rd_output.h
-@@ -24,12 +24,15 @@
+@@ -24,6 +24,7 @@ enum fd_rd_dump_flags {
     FD_RD_DUMP_TRIGGER = 1 << 3,
  };
- 
+
 +#ifndef _WIN32
  struct fd_rd_dump_env {
     uint32_t flags;
     char output_path[PATH_MAX];
- };
- 
+@@ -31,6 +32,8 @@ struct fd_rd_dump_env {
+
  extern struct fd_rd_dump_env fd_rd_dump_env;
-+
+
 +#endif
- 
++
  #define FD_RD_DUMP(name) unlikely(fd_rd_dump_env.flags & FD_RD_DUMP_##name)
- 
-@@ -68,4 +71,9 @@
+
+ void
+@@ -68,4 +71,9 @@ fd_rd_output_end(struct fd_rd_output *output);
  }
  #endif
- 
+
 +#ifdef _WIN32
 +#undef FD_RD_DUMP
 +#define FD_RD_DUMP(...) false
 +#endif
 +
  #endif /* __FREEDRENO_RD_OUTPUT_H__ */
+diff --git a/src/freedreno/common/meson.build b/src/freedreno/common/meson.build
+index 6279fc9f..97f38c2a 100644
+--- a/src/freedreno/common/meson.build
++++ b/src/freedreno/common/meson.build
+@@ -14,6 +14,8 @@ freedreno_devices_h = custom_target(
+   capture: true,
+ )
+
++freedreno_rd_sources = with_platform_windows ? [] : files('freedreno_rd_output.c')
++
+ libfreedreno_common = static_library(
+   'freedreno_common',
+   [
+@@ -22,13 +24,12 @@ libfreedreno_common = static_library(
+     'freedreno_dev_info.c',
+     'freedreno_dev_info.h',
+     'freedreno_pm4.h',
+-    'freedreno_rd_output.c',
+     'freedreno_rd_output.h',
+     'freedreno_uuid.c',
+     'freedreno_uuid.h',
+     'freedreno_guardband.h',
+     'freedreno_vrs.h',
+-    freedreno_devices_h,
++    freedreno_devices_h, freedreno_rd_sources,
+     freedreno_pm4_xml_header_file,
+     sha1_h,
+     'redump.h'
 diff --git a/src/freedreno/common/redump.h b/src/freedreno/common/redump.h
+index 68aa688e..da6b9ecb 100644
 --- a/src/freedreno/common/redump.h
 +++ b/src/freedreno/common/redump.h
 @@ -6,7 +6,11 @@
@@ -199,6 +229,7 @@ diff --git a/src/freedreno/common/redump.h b/src/freedreno/common/redump.h
  enum rd_sect_type {
     RD_NONE,
 diff --git a/src/freedreno/ir2/disasm-a2xx.c b/src/freedreno/ir2/disasm-a2xx.c
+index ebd439a8..2c34859f 100644
 --- a/src/freedreno/ir2/disasm-a2xx.c
 +++ b/src/freedreno/ir2/disasm-a2xx.c
 @@ -8,7 +8,9 @@
@@ -212,6 +243,7 @@ diff --git a/src/freedreno/ir2/disasm-a2xx.c b/src/freedreno/ir2/disasm-a2xx.c
  #include <sys/types.h>
 
 diff --git a/src/freedreno/ir3/instr-a3xx.h b/src/freedreno/ir3/instr-a3xx.h
+index 92a39b57..6e819f41 100644
 --- a/src/freedreno/ir3/instr-a3xx.h
 +++ b/src/freedreno/ir3/instr-a3xx.h
 @@ -15,7 +15,11 @@
@@ -227,10 +259,49 @@ diff --git a/src/freedreno/ir3/instr-a3xx.h b/src/freedreno/ir3/instr-a3xx.h
  /* clang-format on */
 
  /* A wrapper for assert() that allows overriding handling of a failed
-diff --git a/src/freedreno/ir3/ir3_disk_cache.c b/src/freedreno/ir3/ir3_disk_cache.c
---- a/src/freedreno/ir3/ir3_disk_cache.c
-+++ b/src/freedreno/ir3/ir3_disk_cache.c
-@@ -30,6 +30,8 @@
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index 57004c62..e13876cc 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -203,6 +203,7 @@ static const nir_shader_compiler_options ir3_base_options = {
+ static void
+ __debug_init(void)
+ {
++#ifndef _WIN32
+    ir3_shader_debug = debug_get_option_ir3_shader_debug();
+    ir3_shader_override_path =
+       __normal_user() ? debug_get_option_ir3_shader_override_path() : NULL;
+@@ -211,6 +212,8 @@ __debug_init(void)
+       ir3_shader_debug |= IR3_DBG_NOCACHE;
+    }
+
++#endif
++
+    ir3_shader_bisect_init();
+ }
+
+diff --git a/src/freedreno/ir3/ir3_compiler.h b/src/freedreno/ir3/ir3_compiler.h
+index fbeffcc3..f13727c7 100644
+--- a/src/freedreno/ir3/ir3_compiler.h
++++ b/src/freedreno/ir3/ir3_compiler.h
+@@ -405,4 +405,12 @@ struct ir3_blob_read : mesa::blob_read {
+ };
+ #endif /* __cplusplus */
+
++#ifdef _WIN32
++#define ir3_shader_bisect_init(...) ((void)0)
++#define ir3_shader_bisect_dump_id(...) ((void)0)
++#define ir3_shader_bisect_need_shader_key(...) false
++#define ir3_shader_bisect_select(...) false
++#define ir3_shader_bisect_disasm_select(...) false
++#endif
++
+ #endif /* IR3_COMPILER_H_ */
+diff --git a/src/freedreno/ir3/ir3_disk_cache.cpp b/src/freedreno/ir3/ir3_disk_cache.cpp
+index 4de5af5d..d000bf94 100644
+--- a/src/freedreno/ir3/ir3_disk_cache.cpp
++++ b/src/freedreno/ir3/ir3_disk_cache.cpp
+@@ -31,6 +31,8 @@
  void
  ir3_disk_cache_init(struct ir3_compiler *compiler)
  {
@@ -238,16 +309,17 @@ diff --git a/src/freedreno/ir3/ir3_disk_cache.c b/src/freedreno/ir3/ir3_disk_cac
 +#if defined(ENABLE_SHADER_CACHE) && HAVE_BUILD_ID
     if (ir3_shader_debug & IR3_DBG_NOCACHE)
        return;
- 
-@@ -55,6 +57,7 @@
- 
+
+@@ -56,6 +58,7 @@ ir3_disk_cache_init(struct ir3_compiler *compiler)
+
     uint64_t driver_flags = ir3_shader_debug_hash_key();
     compiler->disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
 +#endif
  }
- 
+
  void
 diff --git a/src/freedreno/ir3/ir3_lexer.l b/src/freedreno/ir3/ir3_lexer.l
+index 2aef2f52..c4afe7ac 100644
 --- a/src/freedreno/ir3/ir3_lexer.l
 +++ b/src/freedreno/ir3/ir3_lexer.l
 @@ -23,6 +23,9 @@
@@ -260,7 +332,7 @@ diff --git a/src/freedreno/ir3/ir3_lexer.l b/src/freedreno/ir3/ir3_lexer.l
  #include "util/ralloc.h"
  #include "ir3/ir3.h"
  #include "ir3_parser.h"
-@@ -41,6 +44,27 @@
+@@ -41,6 +44,27 @@ size_t input_buffer_len = 256;
   * Return up to max_size chars from the current input_buffer.  Reads a new
   * line into the input_buffer if it is currently empty.
   */
@@ -288,7 +360,7 @@ diff --git a/src/freedreno/ir3/ir3_lexer.l b/src/freedreno/ir3/ir3_lexer.l
  static size_t yy_input(char *buf, size_t max_size)
  {
    if (!input_buffer)
-@@ -115,7 +139,7 @@
+@@ -115,7 +139,7 @@ static int parse_reg(const char *str)
 
  %}
 
@@ -298,6 +370,7 @@ diff --git a/src/freedreno/ir3/ir3_lexer.l b/src/freedreno/ir3/ir3_lexer.l
 
  %%
 diff --git a/src/freedreno/ir3/ir3_parser_support.c b/src/freedreno/ir3/ir3_parser_support.c
+index 79cc9893..a218f616 100644
 --- a/src/freedreno/ir3/ir3_parser_support.c
 +++ b/src/freedreno/ir3/ir3_parser_support.c
 @@ -7,6 +7,7 @@
@@ -317,7 +390,7 @@ diff --git a/src/freedreno/ir3/ir3_parser_support.c b/src/freedreno/ir3/ir3_pars
 
  static struct ir3_kernel_info *info;
  static struct ir3_shader_variant *variant;
-@@ -342,7 +343,7 @@
+@@ -342,7 +343,7 @@ yyerror(const char *error)
  struct ir3 *
  ir3_parse(struct ir3_shader_variant *v, struct ir3_kernel_info *k, FILE *f)
  {
@@ -326,7 +399,7 @@ diff --git a/src/freedreno/ir3/ir3_parser_support.c b/src/freedreno/ir3/ir3_pars
 
     ir3_yyset_lineno(1);
     ir3_yyset_input(f);
-@@ -363,6 +364,6 @@
+@@ -363,6 +364,6 @@ ir3_parse(struct ir3_shader_variant *v, struct ir3_kernel_info *k, FILE *f)
     ralloc_free(ir3_parser_dead_ctx);
 
     struct ir3 *ir = variant->ir;
@@ -335,6 +408,7 @@ diff --git a/src/freedreno/ir3/ir3_parser_support.c b/src/freedreno/ir3/ir3_pars
     return ir;
  }
 diff --git a/src/freedreno/ir3/ir3_shader.c b/src/freedreno/ir3/ir3_shader.c
+index a3176564..460c84c8 100644
 --- a/src/freedreno/ir3/ir3_shader.c
 +++ b/src/freedreno/ir3/ir3_shader.c
 @@ -19,6 +19,7 @@
@@ -345,7 +419,7 @@ diff --git a/src/freedreno/ir3/ir3_shader.c b/src/freedreno/ir3/ir3_shader.c
 
  #include "nir/nir.h"
  #include "nir/nir_xfb_info.h"
-@@ -245,7 +246,9 @@
+@@ -307,7 +308,9 @@ disasm_collect(struct ir3_shader_variant *v, uint8_t *mismatch_array,
  {
     char *stream_data = NULL;
     size_t stream_size = 0;
@@ -356,7 +430,7 @@ diff --git a/src/freedreno/ir3/ir3_shader.c b/src/freedreno/ir3/ir3_shader.c
 
     struct disasm_context context = {
        .stream = stream,
-@@ -263,7 +266,7 @@
+@@ -325,7 +328,7 @@ disasm_collect(struct ir3_shader_variant *v, uint8_t *mismatch_array,
 
     ir3_isa_disasm(binary_data, binary_size, stream, &decode_options);
 
@@ -365,7 +439,7 @@ diff --git a/src/freedreno/ir3/ir3_shader.c b/src/freedreno/ir3/ir3_shader.c
     return stream_data;
  }
 
-@@ -351,9 +354,11 @@
+@@ -413,9 +416,11 @@ create_roundtrip_variant(struct ir3_shader *shader, struct ir3_shader_variant *v
      */
     char *disasm_data = NULL;
     size_t disasm_size = 0;
@@ -379,7 +453,7 @@ diff --git a/src/freedreno/ir3/ir3_shader.c b/src/freedreno/ir3/ir3_shader.c
 
     struct ir3_kernel_info info;
     memset(&info, 0, sizeof(info));
-@@ -362,7 +367,7 @@
+@@ -424,7 +429,7 @@ create_roundtrip_variant(struct ir3_shader *shader, struct ir3_shader_variant *v
     fseek(disasm_stream, 0, SEEK_SET);
     rt_v->ir = ir3_parse(rt_v, &info, disasm_stream);
 
@@ -388,7 +462,7 @@ diff --git a/src/freedreno/ir3/ir3_shader.c b/src/freedreno/ir3/ir3_shader.c
     free(disasm_data);
 
     if (!rt_v->ir) {
-@@ -411,7 +416,9 @@
+@@ -473,7 +478,9 @@ assemble_variant(struct ir3_shader_variant *v, bool internal)
        if (v->disasm_info.write_disasm || dbg_enabled || shader_overridden) {
           char *stream_data = NULL;
           size_t stream_size = 0;
@@ -399,7 +473,7 @@ diff --git a/src/freedreno/ir3/ir3_shader.c b/src/freedreno/ir3/ir3_shader.c
 
           fprintf(stream,
                   "Native code%s for unnamed %s shader %s with blake3 %s:\n",
-@@ -419,7 +426,7 @@
+@@ -481,7 +488,7 @@ assemble_variant(struct ir3_shader_variant *v, bool internal)
                   v->name, v->blake3_str);
           ir3_shader_disasm(v, v->bin, stream);
 
@@ -408,10 +482,33 @@ diff --git a/src/freedreno/ir3/ir3_shader.c b/src/freedreno/ir3/ir3_shader.c
 
           if (v->disasm_info.write_disasm) {
              v->disasm_info.disasm = ralloc_size(v, stream_size + 1);
+diff --git a/src/freedreno/ir3/meson.build b/src/freedreno/ir3/meson.build
+index 6e94d2c6..e7f585f5 100644
+--- a/src/freedreno/ir3/meson.build
++++ b/src/freedreno/ir3/meson.build
+@@ -125,13 +125,16 @@ libfreedreno_ir3_files = files(
+   'ir3_sched.c',
+   'ir3_shader.c',
+   'ir3_shader.h',
+-  'ir3_shader_bisect.c',
+   'ir3_shared_folding.c',
+   'ir3_shared_ra.c',
+   'ir3_spill.c',
+   'ir3_validate.c',
+ )
+
++if not with_platform_windows
++  libfreedreno_ir3_files += files('ir3_shader_bisect.c')
++endif
++
+ libfreedreno_ir3 = static_library(
+   'freedreno_ir3',
+   [libfreedreno_ir3_files,
 diff --git a/src/freedreno/perfcntrs/meson.build b/src/freedreno/perfcntrs/meson.build
+index 3b9f71c5..4695e2bb 100644
 --- a/src/freedreno/perfcntrs/meson.build
 +++ b/src/freedreno/perfcntrs/meson.build
-@@ -7,11 +7,14 @@
+@@ -7,12 +7,15 @@ libfreedreno_perfcntrs_files = files(
    'fd6_perfcntr.c',
    'fd7_perfcntr.c',
    'fd8_perfcntr.c',
@@ -420,17 +517,20 @@ diff --git a/src/freedreno/perfcntrs/meson.build b/src/freedreno/perfcntrs/meson
    'freedreno_perfcntr.c',
    'freedreno_perfcntr.h',
  )
-+
+
 +if not with_platform_windows
 +  libfreedreno_perfcntrs_files += files('freedreno_dt.c')
 +endif
-
++
  libfreedreno_perfcntrs = static_library(
    'freedreno_perfcntrs',
+   [libfreedreno_perfcntrs_files, freedreno_xml_header_files],
+diff --git a/src/freedreno/vulkan/meson.build b/src/freedreno/vulkan/meson.build
+index b0197103..c9998498 100644
 --- a/src/freedreno/vulkan/meson.build
 +++ b/src/freedreno/vulkan/meson.build
-@@ -32,14 +32,12 @@
- 
+@@ -32,14 +32,12 @@ tu_drirc = custom_target(
+
  libtu_files = files(
    'bvh/tu_bvh_defines.h',
 -  'layers/tu_rmv_layer.cc',
@@ -444,7 +544,7 @@ diff --git a/src/freedreno/perfcntrs/meson.build b/src/freedreno/perfcntrs/meson
    'tu_cs.cc',
    'tu_device.cc',
    'tu_descriptor_set.cc',
-@@ -57,7 +55,6 @@
+@@ -57,7 +55,6 @@ libtu_files = files(
    'tu_sampler.cc',
    'tu_query_pool.cc',
    'tu_queue.cc',
@@ -452,10 +552,10 @@ diff --git a/src/freedreno/perfcntrs/meson.build b/src/freedreno/perfcntrs/meson
    'tu_shader.cc',
    'tu_suballoc.cc',
    'tu_subsampled_image.cc',
-@@ -103,7 +100,17 @@
+@@ -103,7 +100,17 @@ tu_link_with = []
  tu_deps = []
  tu_flags = [sse2_args]
- 
+
 -tu_wsi = false
 +tu_wsi = with_platform_windows
 +if not with_platform_windows
@@ -468,22 +568,22 @@ diff --git a/src/freedreno/perfcntrs/meson.build b/src/freedreno/perfcntrs/meson
 +  tu_deps += cc.find_library('gdi32')
 +  tu_deps += cc.find_library('cfgmgr32')
 +endif
- 
+
  if with_platform_x11
    tu_deps += dep_xcb_dri3
-@@ -173,6 +180,8 @@
-   tu_deps += dep_perfetto
+@@ -174,6 +181,8 @@ if with_perfetto
    tu_deps += idep_parson
  endif
-+
+
 +tu_trace_sources = with_platform_windows ? [tu_tracepoints[1]] : tu_tracepoints
- 
++
  tu_cpp_args = []
  tu_cpp_args += cpp.get_supported_arguments([
-@@ -199,9 +208,13 @@
+   '-fno-exceptions',
+@@ -199,9 +208,13 @@ if cpp.get_id() == 'gcc'
    tu_cpp_args += cpp.get_supported_arguments(['-Wno-misleading-indentation'])
  endif
- 
+
 +if with_platform_windows
 +  tu_cpp_args += cpp.get_supported_arguments('/EHa')
 +endif
@@ -495,7 +595,7 @@ diff --git a/src/freedreno/perfcntrs/meson.build b/src/freedreno/perfcntrs/meson
    include_directories : libtu_includes,
    link_with : [
      libfreedreno_ir3,
-@@ -226,6 +239,7 @@
+@@ -226,6 +239,7 @@ libvulkan_freedreno = shared_library(
    c_args : [no_override_init_args, tu_flags, soong_compat_c_args],
    cpp_args : [tu_cpp_args, tu_flags, soong_compat_cpp_args],
    gnu_symbol_visibility : 'hidden',
@@ -503,7 +603,102 @@ diff --git a/src/freedreno/perfcntrs/meson.build b/src/freedreno/perfcntrs/meson
    link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections, ld_args_build_id],
    link_depends : vulkan_icd_link_depends,
    install : true,
+diff --git a/src/freedreno/vulkan/tu_buffer.cc b/src/freedreno/vulkan/tu_buffer.cc
+index c7f70305..8b1f4e49 100644
+--- a/src/freedreno/vulkan/tu_buffer.cc
++++ b/src/freedreno/vulkan/tu_buffer.cc
+@@ -163,6 +163,17 @@ tu_GetPhysicalDeviceExternalBufferProperties(
+    VkExternalMemoryHandleTypeFlags export_flags = 0;
+    VkExternalMemoryHandleTypeFlags compat_flags = 0;
+    switch (pExternalBufferInfo->handleType) {
++#ifdef TU_HAS_WINDOWS
++   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT: {
++      VK_FROM_HANDLE(tu_physical_device, device, physicalDevice);
++      if (!device->vk.supported_extensions.KHR_external_memory_win32)
++         break;
++      flags = VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
++              VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
++      compat_flags = export_flags = pExternalBufferInfo->handleType;
++      break;
++   }
++#else
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
+       flags = VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
+@@ -175,6 +186,7 @@ tu_GetPhysicalDeviceExternalBufferProperties(
+       flags = VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
+       compat_flags = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+       break;
++#endif
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID:
+       vk_android_get_ahb_buffer_properties(
+          physicalDevice, pExternalBufferInfo, pExternalBufferProperties);
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index b90e4e69..f7f91d3f 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -629,7 +629,7 @@ void
+ tu_emit_cache_flush_renderpass(struct tu_cmd_buffer *cmd_buffer)
+ {
+    if (!cmd_buffer->state.renderpass_cache.flush_bits &&
+-       likely(!tu_env.debug))
++       likely(!TU_DEBUG_ENABLED()))
+       return;
+
+    struct tu_cs *cs = &cmd_buffer->draw_cs;
+@@ -2496,9 +2496,11 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+
+    tu_cs_emit_wfi(cs);
+
++#ifndef _WIN32
+    if (dev->dbg_cmdbuf_stomp_cs) {
+       tu_cs_emit_call(cs, dev->dbg_cmdbuf_stomp_cs);
+    }
++#endif
+
+    cmd->state.cache.pending_flush_bits &=
+       ~(TU_CMD_FLAG_WAIT_FOR_IDLE | TU_CMD_FLAG_CACHE_INVALIDATE);
+@@ -7196,10 +7198,12 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+       }
+    }
+
++#ifndef _WIN32
+    if (cmd->device->dbg_renderpass_stomp_cs) {
+       tu_cs_emit_call(&cmd->cs, cmd->device->dbg_renderpass_stomp_cs);
+       cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
+    }
++#endif
+
+    for (unsigned i = 0; i < pass->user_attachment_count; i++) {
+       cmd->state.attachments[i] = pAttachmentInfo ?
+@@ -7459,10 +7463,12 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
+    cmd->state.suspending = suspending;
+    cmd->state.resuming = resuming;
+
++#ifndef _WIN32
+    if (!resuming && cmd->device->dbg_renderpass_stomp_cs) {
+       tu_cs_emit_call(&cmd->cs, cmd->device->dbg_renderpass_stomp_cs);
+       cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
+    }
++#endif
+
+    /* We can't track LRZ across command buffer boundaries, so we have to
+     * disable LRZ when resuming/suspending unless we can track on the GPU.
+@@ -9798,10 +9804,12 @@ tu_dispatch(struct tu_cmd_buffer *cmd,
+    /* We don't use draw states for dispatches, so the bound pipeline
+     * could be overwritten by reg stomping in a renderpass or blit.
+     */
++#ifndef _WIN32
+    if (cmd->device->dbg_renderpass_stomp_cs) {
+       tu_cs_emit_state_ib(&cmd->cs, shader->state);
+       cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
+    }
++#endif
+
+    /* There appears to be a HW bug where in some rare circumstances it appears
+     * to accidentally use the FS instrlen instead of the CS instrlen, which
 diff --git a/src/freedreno/vulkan/tu_common.h b/src/freedreno/vulkan/tu_common.h
+index dfa46d8b..5cdeb80d 100644
 --- a/src/freedreno/vulkan/tu_common.h
 +++ b/src/freedreno/vulkan/tu_common.h
 @@ -11,7 +11,7 @@
@@ -515,725 +710,50 @@ diff --git a/src/freedreno/vulkan/tu_common.h b/src/freedreno/vulkan/tu_common.h
  #include <stdbool.h>
  #include <stdint.h>
  #include <stdio.h>
-diff --git a/src/freedreno/vulkan/tu_formats.h b/src/freedreno/vulkan/tu_formats.h
---- a/src/freedreno/vulkan/tu_formats.h
-+++ b/src/freedreno/vulkan/tu_formats.h
-@@ -19,8 +19,8 @@
-
- struct tu_native_format
- {
--   enum a6xx_format fmt : 8;
--   enum a3xx_color_swap swap : 8;
-+   enum a6xx_format fmt;
-+   enum a3xx_color_swap swap;
- };
-
- struct tu_native_format tu6_format_vtx(enum pipe_format format);
-diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
---- a/src/freedreno/vulkan/tu_knl.cc
-+++ b/src/freedreno/vulkan/tu_knl.cc
-@@ -16,7 +16,9 @@
- #include <sys/sysmacros.h>
- #endif
-
-+#ifndef TU_HAS_WINDOWS
- #include <sys/mman.h>
-+#endif
-
- #include "util/cache_ops.h"
- #include "util/libdrm.h"
-@@ -151,6 +153,7 @@
-
-    TU_RMV(bo_unmap, dev, bo);
-
-+ #ifndef TU_HAS_WINDOWS
-    if (reserve) {
-       void *map = mmap(bo->map, bo->size, PROT_NONE,
-                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-@@ -161,6 +164,7 @@
-       munmap(bo->map, bo->size);
-    }
-
-+ #endif
-    bo->map = NULL;
-
-    return VK_SUCCESS;
-@@ -173,6 +177,11 @@
-                  VkDeviceSize size,
-                  enum tu_mem_sync_op op)
- {
-+#ifdef TU_HAS_WINDOWS
-+   extern void tu_windows_bo_sync_cache(tu_device *,tu_bo *,VkDeviceSize,VkDeviceSize,tu_mem_sync_op);
-+   tu_windows_bo_sync_cache(dev,bo,offset,size,op);
-+   return;
-+#endif
-    char *start = (char *) bo->map + offset;
-
-    size = size == VK_WHOLE_SIZE ? (bo->size - offset) : size;
-@@ -185,6 +194,8 @@
-
- void tu_bo_allow_dump(struct tu_device *dev, struct tu_bo *bo)
- {
-+   if (!dev->instance->knl->bo_allow_dump)
-+      return;
-    dev->instance->knl->bo_allow_dump(dev, bo);
-
-    p_atomic_set(&bo->dump, true);
-@@ -219,6 +230,8 @@
- tu_sparse_vma_finish(struct tu_device *dev,
-                      struct tu_sparse_vma *vma)
- {
-+   if (!dev->instance->knl->sparse_vma_finish)
-+      return;
-    dev->instance->knl->sparse_vma_finish(dev, vma);
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+index a6f15622..40f048fe 100644
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -600,6 +600,7 @@ tu_cs_emit_data_nop(struct tu_cs *cs,
+    return iova + offset * sizeof(uint32_t);
  }
 
-@@ -281,6 +294,8 @@
++#ifndef _WIN32
  void
- tu_drm_submitqueue_close(struct tu_device *dev, struct tu_queue *queue)
+ tu_cs_emit_debug_string(struct tu_cs *cs, const char *string, int len)
  {
-+   if (!dev->instance->knl->submitqueue_close)
-+      return;
-    dev->instance->knl->submitqueue_close(dev, queue);
+@@ -680,6 +681,8 @@ tu_cs_trace_singular(struct u_trace_context *utctx, void *cs, const char *fmt, .
+    va_end(args);
  }
 
-@@ -336,7 +351,9 @@
- VkResult
- tu_enumerate_devices(struct vk_instance *vk_instance)
++#endif
++
+ tu_crb
+ tu_cs::crb(uint32_t nregs)
  {
--#ifdef TU_HAS_KGSL
-+#ifdef TU_HAS_WINDOWS
-+   return tu_knl_windows_load(container_of(vk_instance, struct tu_instance, vk));
-+#elif defined(TU_HAS_KGSL)
-    struct tu_instance *instance =
-       container_of(vk_instance, struct tu_instance, vk);
+diff --git a/src/freedreno/vulkan/tu_cs.h b/src/freedreno/vulkan/tu_cs.h
+index 8f0d6ead..68339b77 100644
+--- a/src/freedreno/vulkan/tu_cs.h
++++ b/src/freedreno/vulkan/tu_cs.h
+@@ -582,6 +582,11 @@ tu_cs_emit_debug_msg(struct tu_cs *cs, const char *fmt, ...);
+                               ## __VA_ARGS__);                               \
+    } while (0)
 
-@@ -375,6 +392,9 @@
-                               struct _drmDevice *drm_device,
-                               struct vk_physical_device **out)
- {
-+#ifdef TU_HAS_WINDOWS
-+   return VK_ERROR_INCOMPATIBLE_DRIVER;
-+#else
-    struct tu_instance *instance =
-       container_of(vk_instance, struct tu_instance, vk);
-
-@@ -490,4 +510,5 @@
-    drmFreeVersion(version);
-
-    return result;
--}
-+#endif
-+}
-diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
---- a/src/freedreno/vulkan/tu_knl.h
-+++ b/src/freedreno/vulkan/tu_knl.h
-@@ -261,6 +261,8 @@
- void tu_sparse_vma_finish(struct tu_device *device,
-                           struct tu_sparse_vma *vma);
-
-+VkResult tu_knl_windows_load(struct tu_instance *instance);
-+
- VkResult tu_knl_kgsl_load(struct tu_instance *instance, int fd);
-
- struct _drmVersion;
-diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
---- a/src/freedreno/vulkan/tu_shader.cc
-+++ b/src/freedreno/vulkan/tu_shader.cc
-@@ -2950,10 +2950,10 @@
-          size += vpc_size;
-    }
-
--   pthread_mutex_lock(&dev->pipeline_mutex);
-+   mtx_lock(&dev->pipeline_mutex);
-    VkResult result = tu_suballoc_bo_alloc(&shader->bo, &dev->pipeline_suballoc,
-                                           size * 4, 128);
--   pthread_mutex_unlock(&dev->pipeline_mutex);
-+   mtx_unlock(&dev->pipeline_mutex);
-
-    if (result != VK_SUCCESS)
-       return result;
-@@ -2983,9 +2983,9 @@
-
-    result = tu_setup_pvtmem(dev, shader, &pvtmem_config, pvtmem_size, per_wave);
-    if (result != VK_SUCCESS) {
--      pthread_mutex_lock(&dev->pipeline_mutex);
-+      mtx_lock(&dev->pipeline_mutex);
-       tu_suballoc_bo_free(&dev->pipeline_suballoc, &shader->bo);
--      pthread_mutex_unlock(&dev->pipeline_mutex);
-+      mtx_unlock(&dev->pipeline_mutex);
-       return result;
-    }
-
-@@ -3352,6 +3352,20 @@
-       lower_alpha_to_coverage(nir);
- }
-
-+static bool
-+lower_interlock(nir_builder *b, nir_intrinsic_instr *intr, void *)
-+{
-+   bool begin = intr->intrinsic == nir_intrinsic_begin_invocation_interlock;
-+   if (!begin && intr->intrinsic != nir_intrinsic_end_invocation_interlock)
-+      return false;
-+   b->cursor = nir_before_instr(&intr->instr);
-+   nir_barrier(b, SCOPE_NONE, SCOPE_DEVICE,
-+      begin ? NIR_MEMORY_ACQUIRE : NIR_MEMORY_RELEASE,
-+      nir_var_mem_ssbo | nir_var_image | nir_var_mem_global);
-+   nir_instr_remove(&intr->instr);
-+   return true;
-+}
-+
- VkResult
- tu_shader_create(struct tu_device *dev,
-                  struct tu_shader **shader_out,
-@@ -3370,6 +3384,14 @@
-       return VK_ERROR_OUT_OF_HOST_MEMORY;
-
-    shader->per_layer_viewport = info->per_layer_viewport;
-+   if (nir->info.stage == MESA_SHADER_FRAGMENT) {
-+      shader->fs.interlock = nir->info.fs.pixel_interlock_ordered ||
-+         nir->info.fs.pixel_interlock_unordered ||
-+         nir->info.fs.sample_interlock_ordered ||
-+         nir->info.fs.sample_interlock_unordered;
-+      if (shader->fs.interlock)
-+         NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_interlock, nir_metadata_none, NULL);
-+   }
-
-    if (nir->info.stage == MESA_SHADER_FRAGMENT &&
-        key->fdm_per_layer) {
-@@ -3809,10 +3831,10 @@
-    if (!shader)
-       return VK_ERROR_OUT_OF_HOST_MEMORY;
-
--   pthread_mutex_lock(&dev->pipeline_mutex);
-+   mtx_lock(&dev->pipeline_mutex);
-    VkResult result = tu_suballoc_bo_alloc(&shader->bo, &dev->pipeline_suballoc,
-                                           32 * 4, 128);
--   pthread_mutex_unlock(&dev->pipeline_mutex);
-+   mtx_unlock(&dev->pipeline_mutex);
-
-    if (result != VK_SUCCESS) {
-       vk_free(&dev->vk.alloc, shader);
-@@ -3923,9 +3945,9 @@
-    tu_cs_finish(&shader->cs);
-    TU_RMV(resource_destroy, dev, &shader->bo);
-
--   pthread_mutex_lock(&dev->pipeline_mutex);
-+   mtx_lock(&dev->pipeline_mutex);
-    tu_suballoc_bo_free(&dev->pipeline_suballoc, &shader->bo);
--   pthread_mutex_unlock(&dev->pipeline_mutex);
-+   mtx_unlock(&dev->pipeline_mutex);
-
-    if (shader->pvtmem_bo)
-       tu_bo_finish(dev, shader->pvtmem_bo);
---- a/src/freedreno/vulkan/tu_util.cc
-+++ b/src/freedreno/vulkan/tu_util.cc
-@@ -9,6 +9,7 @@
- #include <stdarg.h>
- 
- #include "util/os_file.h"
-+#include "util/os_time.h"
- #include "util/os_file_notify.h"
- #include "util/timespec.h"
- #include "util/u_math.h"
-@@ -18,6 +19,7 @@
- #include "tu_device.h"
- #include "tu_pass.h"
- 
-+#ifndef _WIN32
- static const struct debug_control tu_debug_options[] = {
-    { "startup", TU_DEBUG_STARTUP },
-    { "nir", TU_DEBUG_NIR },
-@@ -225,6 +227,8 @@
-    return error;
- }
- 
-+#endif
-+
- static void
- tu_tiling_config_update_tile_layout(struct tu_framebuffer *fb,
-                                     const struct tu_device *dev,
-@@ -598,15 +602,15 @@
-    static uint32_t last_total_stores = 0;
-    static struct timespec last_time = {};
- 
--   pthread_mutex_lock(&device->submit_mutex);
-+   mtx_lock(&device->submit_mutex);
- 
-    struct timespec current_time;
--   clock_gettime(CLOCK_MONOTONIC, &current_time);
-+   timespec_from_nsec(&current_time, os_time_get_nano());
- 
-    if (timespec_sub_to_nsec(&current_time, &last_time) > 1000 * 1000 * 1000) {
-       last_time = current_time;
-    } else {
--      pthread_mutex_unlock(&device->submit_mutex);
-+      mtx_unlock(&device->submit_mutex);
-       return;
-    }
- 
-@@ -638,5 +642,5 @@
-    last_total_loads = current_total_loads;
-    last_total_stores = current_total_stores;
- 
--   pthread_mutex_unlock(&device->submit_mutex);
--}
-+   mtx_unlock(&device->submit_mutex);
-+}
-diff --git a/src/freedreno/vulkan/tu_wsi.cc b/src/freedreno/vulkan/tu_wsi.cc
---- a/src/freedreno/vulkan/tu_wsi.cc
-+++ b/src/freedreno/vulkan/tu_wsi.cc
-@@ -14,6 +14,10 @@
- #include "wsi_common_drm.h"
-
- #include "tu_device.h"
-+#ifdef TU_HAS_WINDOWS
-+#include "a830_windows.h"
-+#include "tu_wsi_windows.h"
-+#endif
-
- static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
- tu_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
-@@ -49,7 +53,10 @@
-    if (result != VK_SUCCESS)
-       return result;
-
--   physical_device->wsi_device.supports_modifiers = true;
-+   physical_device->wsi_device.supports_modifiers = !DETECT_OS_WINDOWS;
-+#ifdef TU_HAS_WINDOWS
-+   tu_windows_wsi_init(&physical_device->wsi_device);
-+#endif
-    physical_device->wsi_device.can_present_on_device =
-       tu_wsi_can_present_on_device;
-
-diff --git a/src/freedreno/vulkan/tu_wsi.h b/src/freedreno/vulkan/tu_wsi.h
---- a/src/freedreno/vulkan/tu_wsi.h
-+++ b/src/freedreno/vulkan/tu_wsi.h
-@@ -15,7 +15,7 @@
- #if defined(VK_USE_PLATFORM_WAYLAND_KHR) || \
-     defined(VK_USE_PLATFORM_XCB_KHR) || \
-     defined(VK_USE_PLATFORM_XLIB_KHR) || \
--    defined(VK_USE_PLATFORM_DISPLAY_KHR)
-+    defined(VK_USE_PLATFORM_DISPLAY_KHR) || defined(VK_USE_PLATFORM_WIN32_KHR)
- #define TU_USE_WSI_PLATFORM
- #endif
-
-diff --git a/src/mesa/program/program_lexer.l b/src/mesa/program/program_lexer.l
---- a/src/mesa/program/program_lexer.l
-+++ b/src/mesa/program/program_lexer.l
-@@ -22,7 +22,10 @@
-  * DEALINGS IN THE SOFTWARE.
-  */
-
--#ifndef _MSC_VER
 +#ifdef _WIN32
-+#include <io.h>
-+#define isatty _isatty
-+#else
- #include <unistd.h>
- #endif
-
---- a/src/util/meson.build
-+++ b/src/util/meson.build
-@@ -64,7 +64,6 @@
-   'u_idalloc.c',
-   'u_idalloc.h',
-   'list.h',
--  'log.c',
-   'lut.c',
-   'macros.h',
-   'memstream.c',
-@@ -85,7 +84,6 @@
-   'pb_slab.h',
-   'ptralloc.h',
-   'perf/u_trace.h',
--  'perf/u_trace.c',
-   'perf/u_trace_priv.h',
-   'u_process.c',
-   'u_process.h',
-@@ -184,9 +182,13 @@
-   'mesa_cache_db_multipart.h',
- )
- 
-+if not with_platform_windows
-+  files_mesa_util += files('log.c', 'perf/u_trace.c')
-+endif
-+
- libmesa_util_links = []
- 
--if host_machine.cpu_family() == 'aarch64' and cc.get_id() != 'msvc'
-+if host_machine.cpu_family() == 'aarch64' and cc.get_id() != 'msvc' and host_machine.system() != 'windows'
-   files_mesa_util += files('cache_ops_aarch64.c')
- elif host_machine.cpu_family() in ['x86', 'x86_64'] and cc.get_id() != 'msvc'
-   libmesa_util_clflush = static_library(
-diff --git a/src/util/u_atomic.h b/src/util/u_atomic.h
---- a/src/util/u_atomic.h
-+++ b/src/util/u_atomic.h
-@@ -118,6 +118,13 @@
-  */
- #include <intrin.h>
- #include <assert.h>
-+
-+__forceinline long _interlockedadd(long volatile *p, long value) {
-+   return _InterlockedExchangeAdd(p, value) + value;
-+}
-+__forceinline __int64 _interlockedadd64(__int64 volatile *p, __int64 value) {
-+   return _InterlockedExchangeAdd64(p, value) + value;
-+}
-
- __forceinline char _interlockedadd8(char volatile * _Addend, char _Value)
- {
-@@ -169,7 +176,7 @@
-    sizeof *(_v) == sizeof(char)    ? p_atomic_add_return((_v), 1) : \
-    sizeof *(_v) == sizeof(short)   ? _InterlockedIncrement16((short *)  (_v)) : \
-    sizeof *(_v) == sizeof(long)    ? _InterlockedIncrement  ((long *)   (_v)) : \
--   sizeof *(_v) == sizeof(__int64) ? _interlockedincrement64((__int64 *)(_v)) : \
-+   sizeof *(_v) == sizeof(__int64) ? _InterlockedIncrement64((__int64 *)(_v)) : \
-                                      (assert(!"should not get here"), 0))
-
- #define p_atomic_dec(_v) \
-@@ -179,7 +186,7 @@
-    sizeof *(_v) == sizeof(char)    ? p_atomic_add_return((_v), -1) : \
-    sizeof *(_v) == sizeof(short)   ? _InterlockedDecrement16((short *)  (_v)) : \
-    sizeof *(_v) == sizeof(long)    ? _InterlockedDecrement  ((long *)   (_v)) : \
--   sizeof *(_v) == sizeof(__int64) ? _interlockeddecrement64((__int64 *)(_v)) : \
-+   sizeof *(_v) == sizeof(__int64) ? _InterlockedDecrement64((__int64 *)(_v)) : \
-                                      (assert(!"should not get here"), 0))
-
- #define p_atomic_add(_v, _i) \
-@@ -196,7 +203,7 @@
-    sizeof *(_v) == sizeof(char)    ? _InterlockedExchangeAdd8 ((char *)   (_v), (char) (_i)) : \
-    sizeof *(_v) == sizeof(short)   ? _InterlockedExchangeAdd16((short *)  (_v), (short) (_i)) : \
-    sizeof *(_v) == sizeof(long)    ? _InterlockedExchangeAdd  ((long *)   (_v), (long) (_i)) : \
--   sizeof *(_v) == sizeof(__int64) ? _interlockedexchangeadd64((__int64 *)(_v), (__int64) (_i)) : \
-+   sizeof *(_v) == sizeof(__int64) ? _InterlockedExchangeAdd64((__int64 *)(_v), (__int64) (_i)) : \
-                                      (assert(!"should not get here"), 0))
-
- #define p_atomic_cmpxchg(_v, _old, _new) (\
-@@ -217,7 +224,7 @@
-    sizeof *(_v) == sizeof(char)    ? _InterlockedExchange8 ((char *)   (_v), (char)   (_new)) : \
-    sizeof *(_v) == sizeof(short)   ? _InterlockedExchange16((short *)  (_v), (short)  (_new)) : \
-    sizeof *(_v) == sizeof(long)    ? _InterlockedExchange  ((long *)   (_v), (long)   (_new)) : \
--   sizeof *(_v) == sizeof(__int64) ? _interlockedexchange64((__int64 *)(_v), (__int64)(_new)) : \
-+   sizeof *(_v) == sizeof(__int64) ? _InterlockedExchange64((__int64 *)(_v), (__int64)(_new)) : \
-                                      (assert(!"should not get here"), 0))
-
- #endif
-diff --git a/src/util/u_math.c b/src/util/u_math.c
---- a/src/util/u_math.c
-+++ b/src/util/u_math.c
-@@ -41,6 +41,7 @@
- #endif
-
- #if DETECT_CC_MSVC && DETECT_ARCH_AARCH64
-+#define ARM64_FPCR 0x5a20
- #include <intrin.h>
- #endif
-
-diff --git a/src/vulkan/runtime/radix_sort/common/util.c b/src/vulkan/runtime/radix_sort/common/util.c
---- a/src/vulkan/runtime/radix_sort/common/util.c
-+++ b/src/vulkan/runtime/radix_sort/common/util.c
-@@ -74,7 +74,7 @@
-
-   return index;
-
--#elif defined(__GNUC__)
-+#elif defined(__GNUC__) || defined(__clang__)
-
-   return __builtin_clz(n) ^ 31;
-
-diff --git a/src/vulkan/util/vk_dispatch_table_gen.py b/src/vulkan/util/vk_dispatch_table_gen.py
---- a/src/vulkan/util/vk_dispatch_table_gen.py
-+++ b/src/vulkan/util/vk_dispatch_table_gen.py
-@@ -610,8 +610,7 @@
-         memset(dispatch_table, 0, sizeof(*dispatch_table));
-         for (unsigned i = 0; i < ARRAY_SIZE(${type}_compaction_table); i++) {
- #ifdef _MSC_VER
--            assert(entry[i] != NULL);
--            if (vk_function_is_stub(entry[i]))
-+            if (entry[i] == NULL || vk_function_is_stub(entry[i]))
- #else
-             if (entry[i] == NULL)
- #endif
-@@ -624,8 +623,7 @@
-         for (unsigned i = 0; i < ARRAY_SIZE(${type}_compaction_table); i++) {
-             unsigned disp_index = ${type}_compaction_table[i];
- #ifdef _MSC_VER
--            assert(entry[i] != NULL);
--            if (disp[disp_index] == NULL && !vk_function_is_stub(entry[i]))
-+            if (disp[disp_index] == NULL && entry[i] != NULL && !vk_function_is_stub(entry[i]))
- #else
-             if (disp[disp_index] == NULL)
- #endif
-diff --git a/src/vulkan/util/vk_entrypoints_gen.py b/src/vulkan/util/vk_entrypoints_gen.py
---- a/src/vulkan/util/vk_entrypoints_gen.py
-+++ b/src/vulkan/util/vk_entrypoints_gen.py
-@@ -59,7 +59,7 @@
-  * On MSVC, weak symbols are not well supported, so we use the functionally
-  * equivalent /alternatename.
-  */
--#if !defined(_MSC_VER) && defined(VK_ENTRY_USE_WEAK)
-+#if (!defined(_MSC_VER) || defined(__clang__)) && defined(VK_ENTRY_USE_WEAK)
- #define VK_ENTRY_WEAK __attribute__ ((weak))
- #else
- #define VK_ENTRY_WEAK
-@@ -174,7 +174,7 @@
- #ifdef ${e.guard}
-     % endif
-     % for p in prefixes:
--#ifdef _MSC_VER
-+#if defined(_MSC_VER) && !defined(__clang__)
- #ifdef _M_IX86
-       % for args_size in [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 60, 104]:
-     #pragma comment(linker, "/alternatename:_${p}_${e.name}@${args_size}=_vk_entrypoint_stub@0")
-diff --git a/src/freedreno/vulkan/tu_shader.h b/src/freedreno/vulkan/tu_shader.h
---- a/src/freedreno/vulkan/tu_shader.h
-+++ b/src/freedreno/vulkan/tu_shader.h
-@@ -104,6 +104,7 @@
-           * VkPipelineMultisampleStateCreateInfo->sampleShadingEnable.
-           */
-          bool sample_shading;
-+         bool interlock;
-          bool has_fdm;
-
-          uint16_t dynamic_input_attachments_used;
-diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
---- a/src/freedreno/vulkan/tu_pipeline.cc
-+++ b/src/freedreno/vulkan/tu_pipeline.cc
-@@ -3780,7 +3780,7 @@
-     */
-    enum a6xx_single_prim_mode sysmem_prim_mode =
-       (raster_order_attachment_access || feedback_loops ||
--       fs->fs.dynamic_input_attachments_used) ?
-+       (fs && (fs->fs.interlock || fs->fs.dynamic_input_attachments_used))) ?
-       FLUSH_PER_OVERLAP_AND_OVERWRITE : NO_FLUSH;
-
-    if (sysmem_prim_mode == FLUSH_PER_OVERLAP_AND_OVERWRITE)
-@@ -4066,7 +4066,7 @@
-          (lib->state &
-           VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT);
-    }
--   if (!builder->device->physical_device->info->props.has_coherent_ubwc_flag_caches) {
-+   {
-       DRAW_STATE_COND(prim_mode_sysmem,
-                       TU_DYNAMIC_STATE_PRIM_MODE_SYSMEM,
-                       has_raster_order_state,
-@@ -4329,7 +4329,7 @@
-                    cmd->state.shaders[MESA_SHADER_TESS_EVAL],
-                    &cmd->state.program,
-                    cmd->vk.dynamic_graphics_state.ts.patch_control_points);
--   if (!cmd->device->physical_device->info->props.has_coherent_ubwc_flag_caches) {
-+   {
-       DRAW_STATE_COND(prim_mode_sysmem,
-                       TU_DYNAMIC_STATE_PRIM_MODE_SYSMEM,
-                       cmd->state.dirty & (TU_CMD_DIRTY_RAST_ORDER |
-@@ -4426,7 +4426,8 @@
-
-    enum a6xx_single_prim_mode gmem_prim_mode = NO_FLUSH;
-
--   if (raster_order_attachment_access) {
-+   struct tu_shader *fs = pipeline->shaders[MESA_SHADER_FRAGMENT];
-+   if (raster_order_attachment_access || (fs && fs->fs.interlock)) {
-       /* VK_EXT_rasterization_order_attachment_access:
-        *
-        * This extension allow access to framebuffer attachments when used as
---- a/src/vulkan/wsi/wsi_common.h
-+++ b/src/vulkan/wsi/wsi_common.h
-@@ -140,6 +140,20 @@
- 
-    struct {
-       void *(*get_d3d12_command_queue)(VkDevice device);
-+      void *(*get_d3d11_device)(VkDevice device);
-+      VkResult (*create_d3d11_image)(VkDevice device, void *resource, VkImage image,
-+                                    const VkAllocationCallbacks *alloc,
-+                                    VkDeviceMemory *memory, void **data);
-+      void (*destroy_d3d11_image)(VkDevice device, void *data);
-+      VkResult (*acquire_d3d11_image)(VkDevice device, void *const *buffers,
-+                                     uint32_t count, uint32_t acquired,
-+                                     uint32_t *selected, uint64_t *fence);
-+      VkResult (*prepare_d3d11_present)(VkDevice device, void *const *buffers,
-+                                       uint32_t count, uint32_t index);
-+      void (*finish_d3d11_present)(VkDevice device);
-+      VkResult (*present_d3d11_image)(VkDevice device, VkFence ready);
-+      VkResult (*signal_d3d11_acquire)(VkDevice device, uint64_t acquired,
-+                                      VkSemaphore semaphore, VkFence ready);
-       /* Needs to be per VkDevice, not VkPhysicalDevice, depends on queue config */
-       bool (*requires_blits)(VkDevice device);
-       VkResult (*create_image_memory)(VkDevice device, void *resource,
---- a/src/gallium/drivers/zink/zink_screen.c
-+++ b/src/gallium/drivers/zink/zink_screen.c
-@@ -67,6 +67,7 @@
- 
- #if DETECT_OS_WINDOWS
- #include <io.h>
-+#include "qcom_vulkan.h"
- #define VK_LIBNAME "vulkan-1.dll"
- #else
- #include <unistd.h>
-@@ -94,6 +95,7 @@
- #include <xf86drm.h>
- #endif
- 
-+#ifndef _WIN32
- static const struct debug_named_value
- zink_debug_options[] = {
-    { "nir", ZINK_DEBUG_NIR, "Dump NIR during program compile" },
-@@ -125,6 +127,7 @@
- };
- 
- DEBUG_GET_ONCE_FLAGS_OPTION(zink_debug, "ZINK_DEBUG", zink_debug_options, 0)
-+#endif
- 
- uint32_t
- zink_debug;
-@@ -3374,14 +3377,6 @@
-    return !!screen->gfx_push_constant_layout;
- }
- 
--static int
--zink_screen_get_fd(struct pipe_screen *pscreen)
--{
--   struct zink_screen *screen = zink_screen(pscreen);
--
--   return screen->drm_fd;
--}
--
- static const char*
- zink_cl_cts_version(struct pipe_screen *pscreen)
- {
-@@ -3408,7 +3403,9 @@
-    screen->drm_fd = -1;
- 
-    glsl_type_singleton_init_or_ref();
-+#ifndef _WIN32
-    zink_debug = debug_get_option_zink_debug();
-+#endif
-    if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_AUTO)
-       zink_descriptor_mode = debug_get_option_zink_descriptor_mode();
- 
-@@ -3422,17 +3419,24 @@
- 
-    u_trace_state_init();
- 
-+#if DETECT_OS_WINDOWS
-+   screen->loader_lib = (struct util_dl_library *)qcom_load_vulkan();
-+#else
-    screen->loader_lib = util_dl_open(VK_LIBNAME);
-+#endif
-    if (!screen->loader_lib) {
-       if (!screen->driver_name_is_inferred)
-          mesa_loge("ZINK: failed to load "VK_LIBNAME);
-       goto fail;
-    }
- 
-+#if DETECT_OS_WINDOWS
-+   screen->vk_GetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vk_icdGetInstanceProcAddr");
-+#else
-    screen->vk_GetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vkGetInstanceProcAddr");
-+#endif
-    screen->vk_GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vkGetDeviceProcAddr");
--   if (!screen->vk_GetInstanceProcAddr ||
--       !screen->vk_GetDeviceProcAddr) {
-+   if (!screen->vk_GetInstanceProcAddr) {
-       if (!screen->driver_name_is_inferred)
-          mesa_loge("ZINK: failed to get proc address");
-       goto fail;
-@@ -3463,6 +3467,10 @@
-    screen->instance = instance;
-    screen->instance_info = &instance_info;
-    simple_mtx_unlock(&instance_lock);
-+   if (!screen->vk_GetDeviceProcAddr)
-+      screen->vk_GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)screen->vk_GetInstanceProcAddr(instance, "vkGetDeviceProcAddr");
-+   if (!screen->vk_GetDeviceProcAddr)
-+      goto fail;
- 
-    if (zink_debug & ZINK_DEBUG_VALIDATION) {
-       if (!screen->instance_info->have_layer_KHRONOS_validation &&
---- a/src/freedreno/vulkan/tu_device.h
-+++ b/src/freedreno/vulkan/tu_device.h
-@@ -102,6 +102,9 @@
- 
-    char fd_path[20];
-    int local_fd;
-+#ifdef TU_HAS_WINDOWS
-+   void *windows_handle;
-+#endif
-    bool has_local;
-    int64_t local_major;
-    int64_t local_minor;
-@@ -302,6 +305,11 @@
- struct tu_device
- {
-    struct vk_device vk;
-+#ifdef TU_HAS_WINDOWS
-+   void *windows_handle;
-+   void *windows_context;
-+   void *windows_wsi;
-+#endif
-    struct tu_instance *instance;
- 
-    struct tu_queue *queues[TU_MAX_QUEUE_FAMILIES];
-@@ -392,7 +400,9 @@
-    /* map bo handles to bo list index: */
-    uint32_t submit_bo_count, submit_bo_list_size;
-    /* bo list for dumping: */
-+#ifndef _WIN32
-    struct util_dynarray dump_bo_list;
-+#endif
-    mtx_t bo_mutex;
-    /* protects imported BOs creation/freeing */
-    struct u_rwlock dma_bo_lock;
-@@ -401,7 +411,9 @@
-    struct u_rwlock vm_bind_fence_lock;
- 
-    /* Tracking of name -> size allocated for TU_DEBUG_BOS */
-+#ifndef _WIN32
-    struct hash_table *bo_sizes;
-+#endif
- 
-    /* This array holds all our 'struct tu_bo' allocations. We use this
-     * so we can add a refcount to our BOs and check if a particular BO
-@@ -447,8 +459,10 @@
- 
-    /* Condition variable for timeline semaphore to notify waiters when a
-     * new submit is executed. */
--   pthread_cond_t timeline_cond;
--   pthread_mutex_t submit_mutex;
-+#ifndef _WIN32
-+   cnd_t timeline_cond;
-+#endif
-+   mtx_t submit_mutex;
- 
-    struct fd_perfcntr_state *perfcntrs;
- 
-@@ -485,7 +499,9 @@
-    bool use_z24uint_s8uint;
-    bool use_lrz;
- 
-+#ifndef _WIN32
-    struct fd_rd_output rd_output;
-+#endif
- 
-    /* This is an internal queue for mapping/unmapping non-sparse BOs */
-    uint32_t vm_bind_queue_id;
-@@ -724,4 +740,12 @@
-       flags, NULL, name);
- }
- 
-+#ifdef _WIN32
-+#define tu_debug_bos_add(...) NULL
-+#define tu_debug_bos_del(...) ((void)0)
-+#define tu_debug_bos_print_stats(...) ((void)0)
-+#define tu_dump_bo_init(...) ((void)0)
-+#define tu_dump_bo_del(...) ((void)0)
++#undef TU_CS_DEBUG_MSG
++#define TU_CS_DEBUG_MSG(...) ((void)0)
 +#endif
 +
- #endif /* TU_DEVICE_H */
+ typedef struct tu_cs *tu_debug_scope;
+
+ __attribute__((format(printf, 3, 4))) void
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index de5f3966..35aadba2 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
 @@ -8,6 +8,12 @@
   */
- 
+
  #include "tu_device.h"
 +#ifdef TU_HAS_WINDOWS
 +#include <io.h>
@@ -1241,20 +761,20 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +extern const void *VKAPI_CALL tu_windows_get_composition_api();
 +#define close _close
 +#endif
- 
- #include "drm-uapi/drm_fourcc.h"
- #include "git_sha1.h"
-@@ -139,6 +145,9 @@
-    .KHR_surface                         = true,
+
+ #ifdef MAJOR_IN_MKDEV
+ #include <sys/mkdev.h>
+@@ -165,6 +171,9 @@ static const struct vk_instance_extension_table tu_instance_extensions_supported
     .KHR_surface_maintenance1            = true,
     .KHR_surface_protected_capabilities  = true,
-+#endif
+ #endif
 +#ifdef VK_USE_PLATFORM_WIN32_KHR
 +   .KHR_win32_surface = true,
- #endif
++#endif
  #ifdef VK_USE_PLATFORM_WAYLAND_KHR
     .KHR_wayland_surface                 = true,
-@@ -366,6 +375,9 @@
+ #endif
+@@ -392,6 +401,9 @@ get_device_extensions(const struct tu_physical_device *device,
        .EXT_provoking_vertex = true,
        .EXT_queue_family_foreign = true,
        .EXT_rasterization_order_attachment_access = true,
@@ -1264,7 +784,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
        .EXT_robustness2 = true,
        .EXT_sample_locations = device->info->props.has_sample_locations,
        .EXT_sampler_filter_minmax = device->info->props.has_sampler_minmax,
-@@ -819,6 +831,10 @@
+@@ -865,6 +877,10 @@ tu_get_features(struct tu_physical_device *pdevice,
     features->rasterizationOrderColorAttachmentAccess = true;
     features->rasterizationOrderDepthAttachmentAccess = true;
     features->rasterizationOrderStencilAttachmentAccess = true;
@@ -1272,10 +792,10 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +   features->fragmentShaderPixelInterlock = pdevice->info->chip >= 7;
 +   features->fragmentShaderSampleInterlock = pdevice->info->chip >= 7;
 +#endif
- 
+
     /* VK_KHR_ray_query */
     features->rayQuery = true;
-@@ -962,7 +978,11 @@
+@@ -1008,7 +1024,11 @@ tu_get_physical_device_properties_1_1(struct tu_physical_device *pdevice,
      */
     p->maxPerSetDescriptors = MAX_SET_SIZE / (2 * FDL6_TEX_CONST_DWORDS * 4);
     /* Our buffer size fields allow only this much */
@@ -1284,10 +804,10 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +#else
     p->maxMemoryAllocationSize = 0xFFFFFFFFull;
 +#endif
- 
+
  }
- 
-@@ -1761,6 +1781,10 @@
+
+@@ -1785,6 +1805,10 @@ tu_physical_device_init(struct tu_physical_device *device,
     device->level1_dcache_size = util_cache_granularity();
     device->has_cached_non_coherent_memory =
        device->level1_dcache_size > 0 && !DETECT_ARCH_ARM;
@@ -1296,100 +816,115 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +   device->has_cached_non_coherent_memory=true;
 +#endif
     device->preferred_uncached_as_cached_index = -1;
- 
+
     device->memory.type_count = 1;
-@@ -1896,6 +1920,9 @@
+@@ -1837,8 +1861,12 @@ tu_physical_device_init(struct tu_physical_device *device,
+    /* kgsl leaves local_major/minor zeroed, which is fine as it only ever
+     * exposes a single device.
+     */
++#ifdef TU_HAS_WINDOWS
++   device->memory_budget = vk_memory_budget_acquire(0);
++#else
+    device->memory_budget = vk_memory_budget_acquire(
+       makedev(device->local_major, device->local_minor));
++#endif
+    if (!device->memory_budget) {
+       result = vk_startup_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
+                                  "memory budget alloc fail");
+@@ -1944,6 +1972,9 @@ tu_physical_device_finish(struct tu_physical_device *device)
     tu_wsi_finish(device);
  #endif
- 
+
 +#ifdef TU_HAS_WINDOWS
 +   CloseHandle(device->windows_handle);
 +#else
     close(device->local_fd);
     if (device->master_fd != -1)
        close(device->master_fd);
-@@ -1903,6 +1930,7 @@
+@@ -1951,6 +1982,7 @@ tu_physical_device_finish(struct tu_physical_device *device)
     if (device->kgsl_dma_fd != -1)
        close(device->kgsl_dma_fd);
- 
+
 +#endif
     disk_cache_destroy(device->vk.disk_cache);
-    vk_free(&device->instance->vk.alloc, (void *)device->name);
- 
-@@ -2221,6 +2249,7 @@
-    return ts * (1000000000 / 19200000);
+    vk_free(&device->instance->vk.alloc, const_cast<char *>(device->name));
+
+@@ -2267,6 +2299,7 @@ tu_device_ticks_to_ns(struct tu_device *dev, uint64_t ts)
+    return fd_ticks_to_ns(ts);
  }
- 
+
 +#ifndef _WIN32
  struct u_trace_context *
  tu_device_get_u_trace(struct tu_device *device)
  {
-@@ -2557,6 +2586,9 @@
+@@ -2604,6 +2637,9 @@ tu_u_trace_submission_data_finish(
     vk_free(&device->vk.alloc, submission_data);
  }
- 
+
 +#endif
 +
 +#ifndef _WIN32
  enum tu_reg_stomper_flags
  {
     TU_DEBUG_REG_STOMP_INVERSE = 1 << 0,
-@@ -2663,6 +2695,8 @@
-       device->dbg_renderpass_stomp_cs = rp_cs;
+@@ -2711,6 +2747,8 @@ tu_init_dbg_reg_stomper(struct tu_device *device)
     }
  }
-+
+
 +#endif
- 
++
  /* It is unknown what this workaround is for and what it fixes. */
  static VkResult
-@@ -2774,18 +2808,22 @@
+ tu_init_cmdbuf_QCTDD09112208(struct tu_device *device)
+@@ -2821,20 +2859,24 @@ tu_device_destroy_mutexes(struct tu_device *device)
     mtx_destroy(&device->pipeline_mutex);
     mtx_destroy(&device->kgsl_profiling_mutex);
     mtx_destroy(&device->event_mutex);
 +#ifndef _WIN32
     mtx_destroy(&device->trace_mutex);
 +#endif
-    mtx_destroy(&device->radix_sort_mutex);
     mtx_destroy(&device->fiber_pvtmem_bo.mtx);
     mtx_destroy(&device->wave_pvtmem_bo.mtx);
+    mtx_destroy(&device->vis_stream_mtx);
+    mtx_destroy(&device->vis_stream_suballocator_mtx);
     mtx_destroy(&device->mutex);
 +#ifndef _WIN32
     mtx_destroy(&device->copy_timestamp_cs_pool_mutex);
 +#endif
+    mtx_destroy(&device->softfloat_mutex);
     for (unsigned i = 0; i < ARRAY_SIZE(device->scratch_bos); i++)
        mtx_destroy(&device->scratch_bos[i].construct_mtx);
- 
+
     u_rwlock_destroy(&device->dma_bo_lock);
     u_rwlock_destroy(&device->vm_bind_fence_lock);
 -   pthread_mutex_destroy(&device->submit_mutex);
 +   mtx_destroy(&device->submit_mutex);
- 
+
     if (device->physical_device->has_set_iova) {
        mtx_destroy(&device->vma_mutex);
-@@ -2825,11 +2863,14 @@
+@@ -2874,12 +2916,15 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
     struct vk_device_dispatch_table dispatch_table;
     bool override_initial_entrypoints = true;
- 
+
 +#ifndef _WIN32
     if (physical_device->instance->vk.trace_mode & VK_TRACE_MODE_RMV) {
        vk_device_dispatch_table_from_entrypoints(
           &dispatch_table, &tu_rmv_device_entrypoints, true);
        override_initial_entrypoints = false;
     }
-+
+
 +#endif
- 
++
     vk_device_dispatch_table_from_entrypoints(
        &dispatch_table, &tu_device_entrypoints, override_initial_entrypoints);
-@@ -2885,14 +2926,18 @@
+
+@@ -2942,13 +2987,17 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
     mtx_init(&device->pipeline_mutex, mtx_plain);
     mtx_init(&device->kgsl_profiling_mutex, mtx_plain);
     mtx_init(&device->event_mutex, mtx_plain);
 +#ifndef _WIN32
     mtx_init(&device->trace_mutex, mtx_plain);
 +#endif
-    mtx_init(&device->radix_sort_mutex, mtx_plain);
     mtx_init(&device->fiber_pvtmem_bo.mtx, mtx_plain);
     mtx_init(&device->wave_pvtmem_bo.mtx, mtx_plain);
     mtx_init(&device->vis_stream_mtx, mtx_plain);
@@ -1401,56 +936,54 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
     mtx_init(&device->softfloat_mutex, mtx_plain);
  #ifdef HAVE_PERFETTO
     tu_perfetto_init_state(&device->perfetto);
-@@ -2902,7 +2947,7 @@
- 
+@@ -2958,7 +3007,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+
     u_rwlock_init(&device->dma_bo_lock);
     u_rwlock_init(&device->vm_bind_fence_lock);
 -   pthread_mutex_init(&device->submit_mutex, NULL);
 +   mtx_init(&device->submit_mutex, mtx_plain);
     device->vm_bind_fence_fd = -1;
- 
+
     if (physical_device->has_set_iova) {
-@@ -2911,11 +2956,15 @@
+@@ -2967,11 +3016,15 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
                           ROUND_DOWN_TO(physical_device->va_size, os_page_size));
     }
- 
+
 +#ifndef _WIN32
     if (TU_DEBUG(BOS))
        device->bo_sizes = _mesa_hash_table_create(NULL, _mesa_hash_string, _mesa_key_string_equal);
--
 +#endif
-+
+
 +#ifndef _WIN32
     if (physical_device->instance->vk.trace_mode & VK_TRACE_MODE_RMV)
        tu_memory_trace_init(device);
 +#endif
- 
+
     /* kgsl is not a drm device: */
     if (!is_kgsl(physical_device->instance) && (device->fd >= 0))
-@@ -3031,12 +3080,12 @@
+@@ -3096,12 +3149,12 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
     }
- 
+
     tu_bo_suballocator_init(&device->event_suballoc, device,
 -      getpagesize(), TU_BO_ALLOC_INTERNAL_RESOURCE,
 +      os_page_size, TU_BO_ALLOC_INTERNAL_RESOURCE,
        "event_suballoc");
- 
+
     tu_bo_suballocator_init(
        &device->vis_stream_suballocator, device,
 -      getpagesize(),
 +      os_page_size,
-       (enum tu_bo_alloc_flags)(TU_BO_ALLOC_INTERNAL_RESOURCE |
-                                TU_BO_ALLOC_ALLOW_DUMP),
+       static_cast<enum tu_bo_alloc_flags>(TU_BO_ALLOC_INTERNAL_RESOURCE |
+                                           TU_BO_ALLOC_ALLOW_DUMP),
        "vis_stream_suballoc");
-@@ -3164,31 +3213,17 @@
-             goto fail_a725_workaround;
+@@ -3233,31 +3286,17 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+             goto fail_QCTDD09112208_cmdbuf_start_cs;
     }
- 
+
 +#ifndef _WIN32
     tu_init_dbg_reg_stomper(device);
--
 +#endif
-+
+
 +#ifndef _WIN32
     /* Initialize a condition variable for timeline semaphore */
 -   pthread_condattr_t condattr;
@@ -1458,17 +991,17 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 -      result = vk_startup_errorf(physical_device->instance,
 -                                 VK_ERROR_INITIALIZATION_FAILED,
 -                                 "pthread condattr init");
-+   if (cnd_init(&device->timeline_cond) != thrd_success) {
-+      result = VK_ERROR_INITIALIZATION_FAILED;
-       goto fail_timeline_cond;
-    }
+-      goto fail_timeline_cond;
+-   }
 -   if (pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC) != 0) {
 -      pthread_condattr_destroy(&condattr);
 -      result = vk_startup_errorf(physical_device->instance,
 -                                 VK_ERROR_INITIALIZATION_FAILED,
 -                                 "pthread condattr clock setup");
--      goto fail_timeline_cond;
--   }
++   if (cnd_init(&device->timeline_cond) != thrd_success) {
++      result = VK_ERROR_INITIALIZATION_FAILED;
+       goto fail_timeline_cond;
+    }
 -   if (pthread_cond_init(&device->timeline_cond, &condattr) != 0) {
 -      pthread_condattr_destroy(&condattr);
 -      result = vk_startup_errorf(physical_device->instance,
@@ -1478,37 +1011,37 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 -   }
 -   pthread_condattr_destroy(&condattr);
 +#endif
- 
+
     device->use_z24uint_s8uint =
        physical_device->info->props.has_z24uint_s8uint &&
-@@ -3196,6 +3231,7 @@
+@@ -3265,6 +3304,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
         !physical_device->instance->drirc.misc.enable_d24s8_border_color_workaround);
     device->use_lrz = !TU_DEBUG_START(NOLRZ);
- 
+
 +#ifndef _WIN32
     tu_gpu_tracepoint_config_variable();
- 
+
     device->submit_count = 0;
-@@ -3234,6 +3270,8 @@
+@@ -3303,6 +3343,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
        fd_rd_output_init(&device->rd_output, output_name);
     }
- 
+
 +#endif
 +
     device->vk.cmd_dispatch_unaligned = tu_dispatch_unaligned;
     device->vk.write_buffer_cp = tu_write_buffer_cp;
     device->vk.flush_buffer_write_cp = tu_flush_buffer_write_cp;
-@@ -3244,7 +3282,9 @@
+@@ -3313,7 +3355,9 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
     *pDevice = tu_device_to_handle(device);
     return VK_SUCCESS;
- 
+
 +#ifndef _WIN32
  fail_timeline_cond:
 +#endif
- fail_a725_workaround:
+ fail_QCTDD09112208_cmdbuf_start_cs:
+ fail_bin_preamble:
  fail_autotune:
-    delete device->autotune;
-@@ -3268,7 +3308,9 @@
+@@ -3337,7 +3381,9 @@ fail_global_bo_map:
     TU_RMV(resource_destroy, device, device->global_bo);
     tu_bo_finish(device, device->global_bo);
     vk_free(&device->vk.alloc, device->submit_bo_list);
@@ -1518,65 +1051,64 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  fail_global_bo:
     if (physical_device->has_set_iova)
        util_vma_heap_finish(&device->vma);
-@@ -3304,6 +3346,7 @@
+@@ -3373,6 +3419,7 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
     if (!device)
        return;
- 
+
 +#ifndef _WIN32
     tu_memory_trace_finish(device);
- 
+
     if (FD_RD_DUMP(ENABLE))
-@@ -3312,6 +3355,8 @@
-    tu_breadcrumbs_finish(device);
- 
+@@ -3382,6 +3429,8 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+
     u_trace_context_fini(&device->trace_context);
-+
+
 +#endif
- 
++
     for (unsigned i = 0; i < ARRAY_SIZE(device->scratch_bos); i++) {
        if (device->scratch_bos[i].initialized)
-@@ -3342,15 +3387,19 @@
- 
+          tu_bo_finish(device, device->scratch_bos[i].bo);
+@@ -3411,15 +3460,19 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+
     free(device->perfcntrs_pass_cs_entries);
- 
+
 +#ifndef _WIN32
     if (device->dbg_cmdbuf_stomp_cs) {
        tu_cs_finish(device->dbg_cmdbuf_stomp_cs);
        free(device->dbg_cmdbuf_stomp_cs);
     }
--
 +#endif
-+
+
 +#ifndef _WIN32
     if (device->dbg_renderpass_stomp_cs) {
        tu_cs_finish(device->dbg_renderpass_stomp_cs);
        free(device->dbg_renderpass_stomp_cs);
     }
 +#endif
- 
+
     delete device->autotune;
- 
-@@ -3372,6 +3421,7 @@
+
+@@ -3441,6 +3494,7 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
     if (device->null_accel_struct_bo)
        tu_bo_finish(device, device->null_accel_struct_bo);
- 
+
 +#ifndef _WIN32
     list_for_each_entry_safe(struct tu_copy_timestamp_data, data,
                              &device->copy_timestamp_cs_pool, node)
     {
-@@ -3382,6 +3432,8 @@
-       tu_bo_suballocator_finish(device->trace_suballoc);
+@@ -3452,6 +3506,8 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
        vk_free(&device->vk.alloc, device->trace_suballoc);
     }
-+
+
 +#endif
- 
++
     if (device->msrtss_color_temporary)
        tu_destroy_memory(device, device->msrtss_color_temporary);
-@@ -3405,10 +3457,16 @@
- 
+    if (device->msrtss_depth_temporary)
+@@ -3474,10 +3530,16 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+
     u_vector_finish(&device->zombie_vmas);
- 
+
 -   pthread_cond_destroy(&device->timeline_cond);
 +#ifndef _WIN32
 +   cnd_destroy(&device->timeline_cond);
@@ -1591,7 +1123,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
     vk_device_finish(&device->vk);
     vk_free(&device->vk.alloc, device);
  }
-@@ -3482,6 +3540,10 @@
+@@ -3551,6 +3613,10 @@ tu_EnumerateInstanceExtensionProperties(const char *pLayerName,
  VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
  tu_GetInstanceProcAddr(VkInstance _instance, const char *pName)
  {
@@ -1602,696 +1134,158 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
     VK_FROM_HANDLE(tu_instance, instance, _instance);
     return vk_instance_get_proc_addr(instance != NULL ? &instance->vk : NULL,
                                      &tu_instance_entrypoints,
-@@ -3748,10 +3810,14 @@
+@@ -3773,6 +3839,14 @@ tu_AllocateMemory(VkDevice _device,
+                            BUFFER_DEVICE_ADDRESS_ALIGNMENT_ALLOCATE_INFO_VALVE);
+    uint64_t alignment = align_info ? align_info->alignment : 0;
+
++#ifdef TU_HAS_WINDOWS
++   const auto *win32_import =
++      vk_find_struct_const(pAllocateInfo->pNext, IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR);
++   if ((win32_import && win32_import->handleType) ||
++       (mem->vk.export_handle_types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT)) {
++      result = tu_windows_alloc_external(device, mem, pAllocateInfo);
++   } else
++#endif
+    if (fd_info && fd_info->handleType) {
+       assert(fd_info->handleType ==
+                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+@@ -3824,10 +3898,14 @@ tu_AllocateMemory(VkDevice _device,
        if (wsi_info && wsi_info->implicit_sync)
           alloc_flags |= TU_BO_ALLOC_IMPLICIT_SYNC;
- 
+
 +#ifdef _WIN32
-+      const char *name = "vkAllocateMemory()";
++      const char *name = "vkAlloc()";
 +#else
-       char name[64] = "vkAllocateMemory()";
+       char name[64] = "vkAlloc()";
        if (device->bo_sizes)
-          snprintf(name, ARRAY_SIZE(name), "vkAllocateMemory(%ldkb)",
-                   (long)DIV_ROUND_UP(pAllocateInfo->allocationSize, 1024));
+          snprintf(name, ARRAY_SIZE(name), "vkAlloc(%ldkb)",
+                   static_cast<long>(DIV_ROUND_UP(pAllocateInfo->allocationSize, 1024)));
 +#endif
        VkMemoryPropertyFlags mem_property =
           device->physical_device->memory.types[pAllocateInfo->memoryTypeIndex];
- 
-@@ -3837,10 +3903,14 @@
+
+@@ -3914,10 +3992,14 @@ tu_allocate_lazy_memory(struct tu_device *dev,
     VkResult result = VK_SUCCESS;
     mtx_lock(&mem->lazy_mutex);
     if (!mem->lazy_initialized) {
 +#ifdef _WIN32
-+      const char *name = "lazy vkAllocateMemory()";
++      const char *name = "lazy vkAlloc()";
 +#else
-       char name[64] = "lazy vkAllocateMemory()";
+       char name[64] = "lazy vkAlloc()";
        if (dev->bo_sizes)
-          snprintf(name, ARRAY_SIZE(name), "lazy vkAllocateMemory(%ldkb)",
-                   (long)DIV_ROUND_UP(mem->size, 1024));
+          snprintf(name, ARRAY_SIZE(name), "lazy vkAlloc(%ldkb)",
+                   static_cast<long>(DIV_ROUND_UP(mem->size, 1024)));
 +#endif
        result =
           tu_bo_init_new_explicit_iova(dev, &mem->vk.base,
-                                       &mem->bo, mem->size, 0, 0,
-@@ -4465,6 +4535,7 @@
+                                       &mem->bo, mem->size, 0, 0, 0,
+@@ -4544,6 +4626,7 @@ uint64_t tu_GetDeviceMemoryOpaqueCaptureAddress(
     return mem->iova;
  }
- 
+
 +#ifndef _WIN32
  struct tu_debug_bos_entry {
     uint32_t count;
     uint64_t size;
-@@ -4599,6 +4670,8 @@
-       mtx_unlock(&dev->bo_mutex);
+@@ -4681,6 +4764,8 @@ tu_dump_bo_del(struct tu_device *dev, struct tu_bo *bo)
     }
  }
-+
+
 +#endif
- 
++
  void
  tu_CmdBeginDebugUtilsLabelEXT(VkCommandBuffer _commandBuffer,
---- a/src/vulkan/wsi/wsi_common_private.h
-+++ b/src/vulkan/wsi/wsi_common_private.h
-@@ -159,6 +159,7 @@
- };
- 
- struct wsi_image {
-+   uint64_t acquire_fence;
-    VkImage image;
-    VkDeviceMemory memory;
- 
---- a/src/vulkan/wsi/wsi_common.c
-+++ b/src/vulkan/wsi/wsi_common.c
-@@ -2291,20 +2291,28 @@
- 
-    image->acquired = true;
- 
--   if (pAcquireInfo->semaphore != VK_NULL_HANDLE) {
--      VkResult signal_result =
--         wsi_signal_semaphore_for_image(device, swapchain, image,
--                                        pAcquireInfo->semaphore);
-+   if (wsi->win32.signal_d3d11_acquire && image->acquire_fence) {
-+      VkResult signal_result = wsi->win32.signal_d3d11_acquire(
-+         _device, image->acquire_fence,
-+         pAcquireInfo->semaphore, pAcquireInfo->fence);
-       if (signal_result != VK_SUCCESS)
-          return signal_result;
--   }
--
--   if (pAcquireInfo->fence != VK_NULL_HANDLE) {
--      VkResult signal_result =
--         wsi_signal_fence_for_image(device, swapchain, image,
--                                    pAcquireInfo->fence);
--      if (signal_result != VK_SUCCESS)
--         return signal_result;
-+   } else {
-+      if (pAcquireInfo->semaphore != VK_NULL_HANDLE) {
-+         VkResult signal_result =
-+            wsi_signal_semaphore_for_image(device, swapchain, image,
-+                                           pAcquireInfo->semaphore);
-+         if (signal_result != VK_SUCCESS)
-+            return signal_result;
-+      }
-+
-+      if (pAcquireInfo->fence != VK_NULL_HANDLE) {
-+         VkResult signal_result =
-+            wsi_signal_fence_for_image(device, swapchain, image,
-+                                       pAcquireInfo->fence);
-+         if (signal_result != VK_SUCCESS)
-+            return signal_result;
-+      }
-    }
- 
-    if (wsi->set_memory_ownership)
---- a/src/vulkan/wsi/wsi_common_win32.cpp
-+++ b/src/vulkan/wsi/wsi_common_win32.cpp
-@@ -37,6 +37,7 @@
- #include "wsi_common_private.h"
- 
- #include <dxgi1_4.h>
-+#include <d3d11.h>
- #include <directx/d3d12.h>
- #include <dxguids/dxguids.h>
- 
-@@ -72,7 +73,8 @@
-    enum wsi_win32_image_state state;
-    struct wsi_win32_swapchain *chain;
-    struct {
--      ID3D12Resource *swapchain_res;
-+      IUnknown *resource;
-+      void *data;
-    } dxgi;
-    struct {
-       HDC dc;
-@@ -104,7 +106,6 @@
-    wsi_win32_surface          *surface;
-    mtx_t                      acquire_mutex;
-    struct u_cnd_monotonic     acquire_cond;
--   uint64_t                     flip_sequence;
-    VkResult                     status;
-    VkExtent2D                 extent;
-    HWND wnd;
-@@ -185,7 +186,10 @@
- 
-    caps->surfaceCapabilities.minImageCount = 1;
- 
--   if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
-+   if (!wsi_device->sw && wsi_device->win32.get_d3d11_device) {
-+      caps->surfaceCapabilities.minImageCount = 3;
-+      caps->surfaceCapabilities.maxImageCount = 3;
-+   } else if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
-       /* DXGI doesn't support random presenting order (images need to
-        * be presented in the order they were acquired), so we can't
-        * expose more than two image per swapchain.
-@@ -399,7 +403,7 @@
+                               const VkDebugUtilsLabelEXT *pLabelInfo)
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 1ff7b809..52cafdfc 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -96,6 +96,9 @@ struct tu_physical_device
+
+    char fd_path[20];
+    int local_fd;
++#ifdef TU_HAS_WINDOWS
++   void *windows_handle;
++#endif
+    bool has_local;
+    int64_t local_major;
+    int64_t local_minor;
+@@ -306,6 +309,11 @@ struct tu_virtio_device;
+ struct tu_device
  {
-    const VkPresentModeKHR *array;
-    size_t array_size;
--   if (wsi_device->sw || !wsi_device->win32.get_d3d12_command_queue) {
-+   if (wsi_device->sw || !(wsi_device->win32.get_d3d12_command_queue || wsi_device->win32.get_d3d11_device)) {
-       array = present_modes_gdi;
-       array_size = ARRAY_SIZE(present_modes_gdi);
-    } else {
-@@ -452,16 +456,25 @@
- 
-    struct wsi_win32_image *win32_image =
-       container_of(image, struct wsi_win32_image, base);
--   uint32_t image_idx =
--      ((uintptr_t)win32_image - (uintptr_t)chain->images) /
--      sizeof(*win32_image);
--   if (FAILED(chain->dxgi->GetBuffer(image_idx,
--                                     IID_PPV_ARGS(&win32_image->dxgi.swapchain_res))))
-+   if (wsi->win32.get_d3d11_device) {
-+      const uint32_t index = win32_image - chain->images;
-+      if (FAILED(chain->dxgi->GetBuffer(index, __uuidof(ID3D11Texture2D),
-+                                       (void **)&win32_image->dxgi.resource)))
-+         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-+      return wsi->win32.create_d3d11_image(chain->base.device,
-+                                           win32_image->dxgi.resource, image->image,
-+                                           &chain->base.alloc, &image->memory,
-+                                           &win32_image->dxgi.data);
-+   }
-+
-+   uint32_t image_idx = win32_image - chain->images;
-+   if (FAILED(chain->dxgi->GetBuffer(image_idx, __uuidof(ID3D12Resource),
-+                                     (void **)&win32_image->dxgi.resource)))
-       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
- 
-    VkResult result =
-       wsi->win32.create_image_memory(chain->base.device,
--                                     win32_image->dxgi.swapchain_res,
-+                                     win32_image->dxgi.resource,
-                                      &chain->base.alloc,
-                                      chain->base.blit.type == WSI_SWAPCHAIN_NO_BLIT ?
-                                      &image->memory : &image->blit.memory);
-@@ -511,6 +524,8 @@
-                           const struct wsi_dxgi_image_params *params,
-                           VkDevice device)
- {
-+   if (wsi->win32.get_d3d11_device)
-+      return WSI_SWAPCHAIN_NO_BLIT;
-    if (wsi->win32.requires_blits && wsi->win32.requires_blits(device))
-       return WSI_SWAPCHAIN_IMAGE_BLIT;
-    else if (params->storage_image)
-@@ -531,6 +546,11 @@
- 
-    info->create_mem = wsi_create_dxgi_image_mem;
- 
-+   if (chain->wsi->win32.get_d3d11_device) {
-+      info->create.tiling = VK_IMAGE_TILING_LINEAR;
-+      info->wsi.scanout = true;
-+   }
-+
-    if (chain->blit.type != WSI_SWAPCHAIN_NO_BLIT) {
-       wsi_configure_image_blit_image(chain, info);
-       info->select_image_memory_type = wsi_select_device_memory_type;
-@@ -538,6 +558,18 @@
-    }
- 
-    return VK_SUCCESS;
-+}
-+
-+static void
-+wsi_win32_release_dxgi(struct wsi_win32_swapchain *chain,
-+                       struct wsi_win32_image *image)
-+{
-+   const struct wsi_device *wsi = chain->base.wsi;
-+   if (image->dxgi.data)
-+      wsi->win32.destroy_d3d11_image(chain->base.device, image->dxgi.data);
-+   if (image->dxgi.resource)
-+      image->dxgi.resource->Release();
-+   image->dxgi = {};
+    struct vk_device vk;
++#ifdef TU_HAS_WINDOWS
++   void *windows_handle;
++   void *windows_context;
++   void *windows_wsi;
++#endif
+    struct tu_instance *instance;
+
+    struct tu_queue *queues[TU_MAX_QUEUE_FAMILIES];
+@@ -393,7 +401,9 @@ struct tu_device
+    /* map bo handles to bo list index: */
+    uint32_t submit_bo_count, submit_bo_list_size;
+    /* bo list for dumping: */
++#ifndef _WIN32
+    struct util_dynarray dump_bo_list;
++#endif
+    mtx_t bo_mutex;
+    /* protects imported BOs creation/freeing */
+    struct u_rwlock dma_bo_lock;
+@@ -402,7 +412,9 @@ struct tu_device
+    struct u_rwlock vm_bind_fence_lock;
+
+    /* Tracking of name -> size allocated for TU_DEBUG_BOS */
++#ifndef _WIN32
+    struct hash_table *bo_sizes;
++#endif
+
+    /* This array holds all our 'struct tu_bo' allocations. We use this
+     * so we can add a refcount to our BOs and check if a particular BO
+@@ -448,8 +460,10 @@ struct tu_device
+
+    /* Condition variable for timeline semaphore to notify waiters when a
+     * new submit is executed. */
+-   pthread_cond_t timeline_cond;
+-   pthread_mutex_t submit_mutex;
++#ifndef _WIN32
++   cnd_t timeline_cond;
++#endif
++   mtx_t submit_mutex;
+
+    struct fd_perfcntr_state *perfcntrs;
+
+@@ -486,7 +500,9 @@ struct tu_device
+    bool use_z24uint_s8uint;
+    bool use_lrz;
+
++#ifndef _WIN32
+    struct fd_rd_output rd_output;
++#endif
+
+    /* This is an internal queue for mapping/unmapping non-sparse BOs */
+    uint32_t vm_bind_queue_id;
+@@ -740,4 +756,12 @@ tu_bo_ib_flags(struct tu_device *dev)
+    return TU_BO_ALLOC_NO_32B_ROLLOVER;
  }
- 
- static VkResult
-@@ -549,15 +581,18 @@
- {
-    VkResult result = wsi_create_image(&chain->base, &chain->base.image_info,
-                                       &image->base);
--   if (result != VK_SUCCESS)
-+   if (result != VK_SUCCESS) {
-+      wsi_win32_release_dxgi(chain, image);
-       return result;
-+   }
- 
-    VkIcdSurfaceWin32 *win32_surface = (VkIcdSurfaceWin32 *)create_info->surface;
-    chain->wnd = win32_surface->hwnd;
-    image->chain = chain;
- 
--   if (chain->dxgi)
-+   if (chain->dxgi) {
-       return VK_SUCCESS;
-+   }
- 
-    chain->chain_dc = GetDC(chain->wnd);
-    image->sw.dc = CreateCompatibleDC(chain->chain_dc);
-@@ -590,14 +625,13 @@
-                        const VkAllocationCallbacks *allocator,
-                        struct wsi_win32_image *image)
- {
--   if (image->dxgi.swapchain_res)
--      image->dxgi.swapchain_res->Release();
-+   wsi_destroy_image(&chain->base, &image->base);
-+   wsi_win32_release_dxgi(chain, image);
- 
-    if (image->sw.dc)
-       DeleteDC(image->sw.dc);
-    if(image->sw.bmp)
-       DeleteObject(image->sw.bmp);
--   wsi_destroy_image(&chain->base, &image->base);
- }
- 
- static VkResult
-@@ -641,12 +675,13 @@
- wsi_win32_set_image_idle(struct wsi_win32_swapchain *chain,
-                          struct wsi_win32_image *image)
- {
--   if (!chain->dxgi)
-+   const bool locked = !chain->dxgi || chain->base.wsi->win32.get_d3d11_device;
-+   if (locked)
-       mtx_lock(&chain->acquire_mutex);
- 
-    image->state = WSI_IMAGE_IDLE;
- 
--   if (!chain->dxgi) {
-+   if (locked) {
-       u_cnd_monotonic_broadcast(&chain->acquire_cond);
-       mtx_unlock(&chain->acquire_mutex);
-    }
-@@ -725,6 +760,52 @@
- }
- 
- static VkResult
-+wsi_win32_acquire_d3d11_image(struct wsi_win32_swapchain *chain,
-+                              const VkAcquireNextImageInfoKHR *info,
-+                              uint32_t *image_index)
-+{
-+   const struct wsi_device *wsi = chain->base.wsi;
-+   void *buffers[3];
-+   for (uint32_t i = 0; i < 3; i++)
-+      buffers[i] = chain->images[i].dxgi.data;
-+
-+   const uint64_t abs_timeout = os_time_get_absolute_timeout(info->timeout);
-+   struct timespec abs_timespec;
-+   timespec_from_nsec(&abs_timespec, abs_timeout);
-+   mtx_lock(&chain->acquire_mutex);
-+   VkResult result;
-+   for (;;) {
-+      if (chain->status != VK_SUCCESS) {
-+         result = chain->status;
-+         break;
-+      }
-+      uint32_t acquired = 0;
-+      for (uint32_t i = 0; i < 3; i++)
-+         if (chain->images[i].state == WSI_IMAGE_DRAWING)
-+            acquired |= 1u << i;
-+      uint64_t fence;
-+      result = wsi->win32.acquire_d3d11_image(chain->base.device, buffers, 3,
-+                                               acquired, image_index, &fence);
-+      if (result == VK_SUCCESS) {
-+         auto image = &chain->images[*image_index];
-+         image->state = WSI_IMAGE_DRAWING;
-+         image->base.acquire_fence = fence;
-+         break;
-+      }
-+      if (result != VK_NOT_READY || info->timeout == 0)
-+         break;
-+      int ret = u_cnd_monotonic_timedwait(&chain->acquire_cond,
-+                                           &chain->acquire_mutex, &abs_timespec);
-+      if (ret != thrd_success) {
-+         result = ret == thrd_timedout ? VK_TIMEOUT : VK_ERROR_OUT_OF_DATE_KHR;
-+         break;
-+      }
-+   }
-+   mtx_unlock(&chain->acquire_mutex);
-+   return result;
-+}
-+
-+static VkResult
- wsi_win32_acquire_next_image(struct wsi_swapchain *drv_chain,
-                              const VkAcquireNextImageInfoKHR *info,
-                              uint32_t *image_index)
-@@ -739,6 +820,9 @@
-    /* acquire timeout has to be explicitly handled for sw wsi */
-    if (!chain->dxgi)
-       return wsi_win32_acquire_idle_cpu_image(chain, info, image_index);
-+
-+   if (chain->base.wsi->win32.get_d3d11_device)
-+      return wsi_win32_acquire_d3d11_image(chain, info, image_index);
- 
-    if (wsi_win32_find_idle_image(chain, image_index))
-       return VK_SUCCESS;
-@@ -779,18 +863,46 @@
-       rects,
-    };
- 
--   image->state = WSI_IMAGE_QUEUED;
-+   const struct wsi_device *wsi = chain->base.wsi;
-+   const bool direct = wsi->win32.get_d3d11_device != nullptr;
-+   bool prepared = false;
-+   if (direct)
-+      mtx_lock(&chain->acquire_mutex);
-+   auto finish = [&](VkResult result) {
-+      if (direct) {
-+         if (prepared)
-+            wsi->win32.finish_d3d11_present(chain->base.device);
-+         chain->status = result;
-+         u_cnd_monotonic_broadcast(&chain->acquire_cond);
-+         mtx_unlock(&chain->acquire_mutex);
-+      }
-+      return result;
-+   };
-+   if (direct) {
-+      void *buffers[3];
-+      for (uint32_t i = 0; i < 3; i++)
-+         buffers[i] = chain->images[i].dxgi.data;
-+      VkResult result = wsi->win32.prepare_d3d11_present(
-+         chain->base.device, buffers, 3, image - chain->images);
-+      if (result != VK_SUCCESS)
-+         return finish(result);
-+      prepared = true;
-+      result = wsi->win32.present_d3d11_image(
-+         chain->base.device, chain->base.fences[image - chain->images]);
-+      if (result != VK_SUCCESS)
-+         return finish(result);
-+   }
-    UINT sync_interval = chain->base.present_mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 0;
-    UINT present_flags = chain->base.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ?
-       DXGI_PRESENT_ALLOW_TEARING : 0;
- 
-    HRESULT hres = chain->dxgi->Present1(sync_interval, present_flags, &params);
-    switch (hres) {
--   case DXGI_ERROR_DEVICE_REMOVED: return VK_ERROR_DEVICE_LOST;
--   case E_OUTOFMEMORY: return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-+   case DXGI_ERROR_DEVICE_REMOVED: return finish(VK_ERROR_DEVICE_LOST);
-+   case E_OUTOFMEMORY: return finish(VK_ERROR_OUT_OF_DEVICE_MEMORY);
-    default:
-       if (FAILED(hres))
--         return VK_ERROR_OUT_OF_HOST_MEMORY;
-+         return finish(VK_ERROR_OUT_OF_HOST_MEMORY);
-       break;
-    }
- 
-@@ -800,9 +912,9 @@
-       chain->surface->current_swapchain = chain;
-    }
- 
--   /* Mark the other image idle */
-+   image->state = WSI_IMAGE_QUEUED;
-    chain->status = VK_SUCCESS;
--   return VK_SUCCESS;
-+   return finish(VK_SUCCESS);
- }
- 
- static VkResult
-@@ -845,8 +957,11 @@
-    struct wsi_win32_swapchain *chain)
- {
-    IDXGIFactory4 *factory = wsi->dxgi.factory;
--   ID3D12CommandQueue *queue =
--      (ID3D12CommandQueue *)wsi->wsi->win32.get_d3d12_command_queue(device);
-+   IUnknown *queue = wsi->wsi->win32.get_d3d11_device ?
-+      (IUnknown *)wsi->wsi->win32.get_d3d11_device(device) :
-+      (IUnknown *)wsi->wsi->win32.get_d3d12_command_queue(device);
-+   if (!queue)
-+      return VK_ERROR_INITIALIZATION_FAILED;
- 
-    DXGI_ALPHA_MODE alpha_mode;
-    switch (create_info->compositeAlpha) {
-@@ -867,11 +982,14 @@
-    DXGI_SWAP_CHAIN_DESC1 desc = {
-       create_info->imageExtent.width,
-       create_info->imageExtent.height,
--      DXGI_FORMAT_B8G8R8A8_UNORM,
-+      wsi->wsi->win32.get_d3d11_device &&
-+         (create_info->imageFormat == VK_FORMAT_R8G8B8A8_UNORM ||
-+          create_info->imageFormat == VK_FORMAT_R8G8B8A8_SRGB) ?
-+         DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM,
-       create_info->imageArrayLayers > 1,  // Stereo
-       { 1 },                              // SampleDesc
-       0,                                  // Usage (filled in below)
--      create_info->minImageCount,
-+      wsi->wsi->win32.get_d3d11_device ? 3u : create_info->minImageCount,
-       DXGI_SCALING_STRETCH,
-       DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-       alpha_mode,
-@@ -884,7 +1002,7 @@
-    if (image_usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
-       desc.BufferUsage |= DXGI_USAGE_SHADER_INPUT;
- 
--   if (image_usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
-+   if ((image_usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || wsi->wsi->win32.get_d3d11_device)
-       desc.BufferUsage |= DXGI_USAGE_RENDER_TARGET_OUTPUT;
- 
-    IDXGISwapChain1 *swapchain1;
-@@ -961,7 +1079,8 @@
- 
-    bool supports_dxgi = wsi->dxgi.factory &&
-                         wsi->dxgi.dcomp &&
--                        wsi->wsi->win32.get_d3d12_command_queue;
-+                        (wsi->wsi->win32.get_d3d12_command_queue ||
-+                         wsi->wsi->win32.get_d3d11_device);
-    struct wsi_base_image_params *image_params = supports_dxgi ?
-       &dxgi_image_params.base : &cpu_image_params.base;
- 
-@@ -1099,12 +1218,6 @@
-          goto fail;
-       }
-       wsi->dxgi.dcomp = dcomp_get_device();
--      if (!wsi->dxgi.dcomp) {
--         wsi->dxgi.factory->Release();
--         vk_free(alloc, wsi);
--         result = VK_ERROR_INITIALIZATION_FAILED;
--         goto fail;
--      }
-    }
- 
-    wsi->base.get_support = wsi_win32_surface_get_support;
---- a/src/gallium/auxiliary/util/u_threaded_context.c
-+++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -3329,24 +3329,26 @@
-                         !tc->options.is_resource_busy(tc->pipe->screen, tres->latest, usage | unsync_usage);
- 
-       if (!can_unsync && resource->usage != PIPE_USAGE_STAGING &&
--          tc->options.parse_renderpass_info && tc->in_renderpass) {
--         /* upload to staging buffer and then buf2img copy */
--         struct pipe_resource *pres = pipe_buffer_create(pipe->screen, 0, PIPE_USAGE_STREAM, layer_stride * box->depth);
--         pipe->buffer_subdata(pipe, pres, unsync_usage, 0, layer_stride * box->depth, data);
--         tc->base.image_copy_buffer(&tc->base, resource, pres, 0, stride, layer_stride, level, box);
--         pipe_resource_reference(&pres, NULL);
-+          tc->options.parse_renderpass_info && tc->in_renderpass &&
-+          size <= UINT_MAX) {
-+         struct pipe_resource *pres = pipe_buffer_create(pipe->screen, 0, PIPE_USAGE_STREAM, size);
-+         if (pres) {
-+            pipe->buffer_subdata(pipe, pres, unsync_usage, 0, size, data);
-+            tc->base.image_copy_buffer(&tc->base, resource, pres, 0, stride, layer_stride, level, box);
-+            pipe_resource_reference(&pres, NULL);
-+            return;
-+         }
-+      }
-+      if (can_unsync) {
-+         usage |= unsync_usage;
-       } else {
--         if (can_unsync) {
--            usage |= unsync_usage;
--         } else {
--            tc_sync(tc);
--            tc_set_driver_thread(tc);
--         }
--         pipe->texture_subdata(pipe, resource, level, usage, box, data,
--                              stride, layer_stride);
--         if (!can_unsync)
--            tc_clear_driver_thread(tc);
-+         tc_sync(tc);
-+         tc_set_driver_thread(tc);
-       }
-+      pipe->texture_subdata(pipe, resource, level, usage, box, data,
-+                           stride, layer_stride);
-+      if (!can_unsync)
-+         tc_clear_driver_thread(tc);
-    }
- }
- 
-@@ -5560,7 +5562,9 @@
-       tc->options = *options;
-    }
- 
-+#ifndef _WIN32
-    pipe = trace_context_create_threaded(pipe->screen, pipe, &replace_buffer, &tc->options);
-+#endif
- 
-    /* The driver context isn't wrapped, so set its "priv" to NULL. */
-    pipe->priv = NULL;
---- a/src/freedreno/vulkan/tu_queue.cc
-+++ b/src/freedreno/vulkan/tu_queue.cc
-@@ -342,11 +342,13 @@
-    struct tu_queue *queue = list_entry(_queue, struct tu_queue, vk);
-    struct tu_device *device = queue->device;
- 
--   pthread_mutex_lock(&device->submit_mutex);
-+   mtx_lock(&device->submit_mutex);
- 
-    void *submit = tu_submit_create(device);
--   if (!submit)
-+   if (!submit) {
-+      mtx_unlock(&device->submit_mutex);
-       return VK_ERROR_OUT_OF_HOST_MEMORY;
-+   }
- 
-    for (uint32_t i = 0; i < vk_submit->buffer_bind_count; i++) {
-       const VkSparseBufferMemoryBindInfo *bind = &vk_submit->buffer_binds[i];
-@@ -395,14 +397,16 @@
-                       NULL);
- 
-    if (result != VK_SUCCESS) {
--      pthread_mutex_unlock(&device->submit_mutex);
-+      mtx_unlock(&device->submit_mutex);
-       goto out;
-    }
- 
-    device->submit_count++;
- 
--   pthread_mutex_unlock(&device->submit_mutex);
--   pthread_cond_broadcast(&queue->device->timeline_cond);
-+   mtx_unlock(&device->submit_mutex);
-+#ifndef _WIN32
-+   cnd_broadcast(&queue->device->timeline_cond);
-+#endif
- 
- out:
-    tu_submit_finish(device, submit);
-@@ -416,7 +420,9 @@
-    MESA_TRACE_FUNC();
-    struct tu_queue *queue = list_entry(_queue, struct tu_queue, vk);
-    struct tu_device *device = queue->device;
-+#ifndef _WIN32
-    bool u_trace_enabled = u_trace_should_process(&queue->device->trace_context);
-+#endif
-    struct util_dynarray dump_cmds;
-    struct tu_cs *autotune_cs = NULL;
- 
-@@ -433,30 +439,37 @@
-    if (TU_DEBUG(LOG_SKIP_GMEM_OPS))
-       tu_dbg_log_gmem_load_store_skips(device);
- 
--   pthread_mutex_lock(&device->submit_mutex);
-+   mtx_lock(&device->submit_mutex);
- 
-    struct tu_cmd_buffer **cmd_buffers =
-       (struct tu_cmd_buffer **) vk_submit->command_buffers;
-    uint32_t cmdbuf_count = vk_submit->command_buffer_count;
- 
-+   void *submit = NULL;
-+   struct tu_u_trace_submission_data *u_trace_submission_data = NULL;
-+#ifndef _WIN32
-+   bool has_trace_points = false;
-+#endif
-    VkResult result =
-       tu_insert_dynamic_cmdbufs(device, &cmd_buffers, &cmdbuf_count);
-    if (result != VK_SUCCESS)
--      return result;
--
--   bool has_trace_points = false;
-+      goto out;
-+
-    static_assert(offsetof(struct tu_cmd_buffer, vk) == 0,
-                  "vk must be first member of tu_cmd_buffer");
-+#ifndef _WIN32
-    for (unsigned i = 0; i < vk_submit->command_buffer_count; i++) {
-       if (u_trace_enabled && u_trace_has_points(&cmd_buffers[i]->trace))
-          has_trace_points = true;
-    }
- 
--   struct tu_u_trace_submission_data *u_trace_submission_data = NULL;
--
--   void *submit = tu_submit_create(device);
--   if (!submit)
--      goto fail_create_submit;
+
++#ifdef _WIN32
++#define tu_debug_bos_add(...) NULL
++#define tu_debug_bos_del(...) ((void)0)
++#define tu_debug_bos_print_stats(...) ((void)0)
++#define tu_dump_bo_init(...) ((void)0)
++#define tu_dump_bo_del(...) ((void)0)
 +#endif
 +
-+   submit = tu_submit_create(device);
-+   if (!submit) {
-+      result = VK_ERROR_OUT_OF_HOST_MEMORY;
-+      goto out;
-+   }
- 
-    result = resolve_vis_stream_patchpoints(queue, submit, &dump_cmds,
-                                            cmd_buffers, cmdbuf_count);
-@@ -469,10 +482,13 @@
-    if (result != VK_SUCCESS)
-       goto out;
- 
-+#ifndef _WIN32
-    if (has_trace_points) {
-       tu_u_trace_submission_data_create(
-          device, cmd_buffers, cmdbuf_count, &u_trace_submission_data);
-    }
-+
-+#endif
- 
-    for (uint32_t i = 0; i < cmdbuf_count; i++) {
-       struct tu_cmd_buffer *cmd_buffer = cmd_buffers[i];
-@@ -502,6 +518,7 @@
-                          autotune_cs->entry_count);
-    }
- 
-+#ifndef _WIN32
-    if (cmdbuf_count && FD_RD_DUMP(ENABLE) &&
-        fd_rd_output_begin(&queue->device->rd_output,
-                           queue->device->vk.current_frame, queue->device->submit_count)) {
-@@ -543,7 +560,7 @@
-       fd_rd_output_end(rd_output);
-    }
- 
--   util_dynarray_fini(&dump_cmds);
-+#endif
- 
- #ifdef HAVE_PERFETTO
-    if (u_trace_should_process(&device->trace_context)) {
-@@ -558,10 +575,8 @@
-                       vk_submit->signals, vk_submit->signal_count,
-                       u_trace_submission_data);
- 
--   if (result != VK_SUCCESS) {
--      pthread_mutex_unlock(&device->submit_mutex);
-+   if (result != VK_SUCCESS)
-       goto out;
--   }
- 
-    tu_debug_bos_print_stats(device);
- 
-@@ -588,15 +603,18 @@
- 
-    device->submit_count++;
- 
--   pthread_mutex_unlock(&device->submit_mutex);
--   pthread_cond_broadcast(&queue->device->timeline_cond);
--
--   u_trace_context_process(&device->trace_context, false);
--
- out:
--   tu_submit_finish(device, submit);
--
--fail_create_submit:
-+   mtx_unlock(&device->submit_mutex);
-+   if (result == VK_SUCCESS) {
-+#ifndef _WIN32
-+      cnd_broadcast(&queue->device->timeline_cond);
-+#endif
-+      u_trace_context_process(&device->trace_context, false);
-+   }
-+   if (submit)
-+      tu_submit_finish(device, submit);
-+   util_dynarray_fini(&dump_cmds);
-+
-    if (cmd_buffers != (struct tu_cmd_buffer **) vk_submit->command_buffers)
-       vk_free(&queue->device->vk.alloc, cmd_buffers);
- 
+ #endif /* TU_DEVICE_H */
+diff --git a/src/freedreno/vulkan/tu_dynamic_rendering.cc b/src/freedreno/vulkan/tu_dynamic_rendering.cc
+index 7101bbd1..0f1a25c0 100644
 --- a/src/freedreno/vulkan/tu_dynamic_rendering.cc
 +++ b/src/freedreno/vulkan/tu_dynamic_rendering.cc
-@@ -75,12 +75,16 @@
- 
+@@ -75,12 +75,16 @@ get_cmd_buffer(struct tu_device *dev, struct tu_cmd_buffer **cmd_buffer_out)
+
     VK_FROM_HANDLE(tu_cmd_buffer, cmd_buffer, vk_buf);
- 
+
 -   struct dynamic_rendering_entry entry = {
 -      .cmd_buffer = cmd_buffer,
 -      .fence = ++dev->dynamic_rendering_fence,
@@ -2309,12 +1303,12 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +   entry->cmd_buffer = cmd_buffer;
 +   entry->fence = ++dev->dynamic_rendering_fence;
     *cmd_buffer_out = cmd_buffer;
- 
+
     return VK_SUCCESS;
-@@ -113,6 +117,28 @@
+@@ -113,6 +117,28 @@ tu_destroy_dynamic_rendering(struct tu_device *dev)
     util_dynarray_fini(&dev->dynamic_rendering_pending);
  }
- 
+
 +static void
 +discard_dynamic_cmdbufs(struct tu_device *dev, uint32_t first_fence)
 +{
@@ -2340,8 +1334,8 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  VkResult
  tu_insert_dynamic_cmdbufs(struct tu_device *dev,
                            struct tu_cmd_buffer ***cmds_ptr,
-@@ -133,6 +159,11 @@
- 
+@@ -133,6 +159,11 @@ tu_insert_dynamic_cmdbufs(struct tu_device *dev,
+
     struct util_dynarray cmds = {0};
     struct tu_cmd_buffer *cmd_buffer = NULL;
 +   uint32_t first_fence = dev->dynamic_rendering_fence;
@@ -2349,10 +1343,10 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +   if (*size > UINT_MAX / (2 * sizeof(*old_cmds)) ||
 +       !util_dynarray_ensure_cap(&cmds, *size * 2 * sizeof(*old_cmds)))
 +      return VK_ERROR_OUT_OF_HOST_MEMORY;
- 
+
     for (unsigned i = 0; i < *size; i++) {
        switch (old_cmds[i]->state.suspend_resume) {
-@@ -172,8 +203,11 @@
+@@ -171,8 +202,11 @@ tu_insert_dynamic_cmdbufs(struct tu_device *dev,
        case SR_IN_CHAIN_AFTER_PRE_CHAIN: {
           assert(!cmd_buffer);
           VkResult result = get_cmd_buffer(dev, &cmd_buffer);
@@ -2362,13 +1356,13 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +            util_dynarray_fini(&cmds);
              return result;
 +         }
- 
+
           const VkCommandBufferBeginInfo begin = {
              .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-@@ -205,8 +239,11 @@
-    struct tu_cmd_buffer **new_cmds = (struct tu_cmd_buffer **)
+@@ -207,8 +241,11 @@ tu_insert_dynamic_cmdbufs(struct tu_device *dev,
+    struct tu_cmd_buffer **new_cmds = static_cast<struct tu_cmd_buffer **>(
        vk_alloc(&dev->vk.alloc, cmds.size, alignof(struct tu_cmd_buffer *),
-                VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+                VK_SYSTEM_ALLOCATION_SCOPE_DEVICE));
 -   if (!new_cmds)
 +   if (!new_cmds) {
 +      discard_dynamic_cmdbufs(dev, first_fence);
@@ -2378,162 +1372,580 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
     memcpy(new_cmds, cmds.data, cmds.size);
     *cmds_ptr = new_cmds;
     *size = util_dynarray_num_elements(&cmds, struct tu_cmd_buffer *);
---- a/src/freedreno/common/meson.build
-+++ b/src/freedreno/common/meson.build
-@@ -14,6 +14,8 @@
-   capture: true,
- )
- 
-+freedreno_rd_sources = with_platform_windows ? [] : files('freedreno_rd_output.c')
-+
- libfreedreno_common = static_library(
-   'freedreno_common',
-   [
-@@ -22,13 +24,12 @@
-     'freedreno_dev_info.c',
-     'freedreno_dev_info.h',
-     'freedreno_pm4.h',
--    'freedreno_rd_output.c',
-     'freedreno_rd_output.h',
-     'freedreno_uuid.c',
-     'freedreno_uuid.h',
-     'freedreno_guardband.h',
-     'freedreno_vrs.h',
--    freedreno_devices_h,
-+    freedreno_devices_h, freedreno_rd_sources,
-     freedreno_pm4_xml_header_file,
-     sha1_h,
-     'redump.h'
---- a/src/util/log.h
-+++ b/src/util/log.h
-@@ -123,6 +123,25 @@
- void _mesa_log_multiline(enum mesa_log_level level, const char *tag, const char *lines);
- #define mesa_log_multiline(level, lines) _mesa_log_multiline(level, (MESA_LOG_TAG), lines)
- 
-+#ifdef _WIN32
-+#define mesa_log(...) ((void)0)
-+#define mesa_log_v(...) ((void)0)
-+#define _mesa_log(...) ((void)0)
-+#define _mesa_log_direct(...) ((void)0)
-+#define mesa_log_if_debug(...) ((void)0)
-+#undef mesa_logd
-+#define mesa_logd(...) ((void)0)
-+#undef mesa_logd_v
-+#define mesa_logd_v(...) ((void)0)
-+#undef mesa_log_once
-+#define mesa_log_once(...) ((void)0)
-+#define mesa_log_stream_destroy(...) ((void)0)
-+#define mesa_log_stream_printf(...) ((void)0)
-+#define _mesa_log_multiline(...) ((void)0)
-+#define mesa_log_get_file(...) NULL
-+#define _mesa_log_stream_create(...) NULL
+diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
+index d750f107..3964260d 100644
+--- a/src/freedreno/vulkan/tu_formats.cc
++++ b/src/freedreno/vulkan/tu_formats.cc
+@@ -756,6 +756,17 @@ tu_get_external_image_format_properties(
+    assert(handleType !=
+           VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID);
+    switch (handleType) {
++#ifdef TU_HAS_WINDOWS
++   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT:
++      if (!physical_device->vk.supported_extensions.KHR_external_memory_win32 ||
++          pImageFormatInfo->type != VK_IMAGE_TYPE_2D)
++         return VK_ERROR_FORMAT_NOT_SUPPORTED;
++      flags = VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT |
++              VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
++              VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
++      compat_flags = export_flags = handleType;
++      break;
 +#endif
-+
- #if !MESA_DEBUG
- /* Suppres -Wunused */
- static inline void PRINTFLIKE(1, 2)
---- a/src/util/u_debug.c
-+++ b/src/util/u_debug.c
-@@ -43,6 +43,7 @@
- #endif
- 
- 
-+#ifndef _WIN32
- void
- _debug_vprintf(const char *format, va_list ap)
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
+       switch (pImageFormatInfo->type) {
+diff --git a/src/freedreno/vulkan/tu_formats.h b/src/freedreno/vulkan/tu_formats.h
+index bba9e267..91db4c44 100644
+--- a/src/freedreno/vulkan/tu_formats.h
++++ b/src/freedreno/vulkan/tu_formats.h
+@@ -19,8 +19,8 @@
+
+ struct tu_native_format
  {
-@@ -61,6 +62,8 @@
+-   enum a6xx_format fmt : 8;
+-   enum a3xx_color_swap swap : 8;
++   enum a6xx_format fmt;
++   enum a3xx_color_swap swap;
+ };
+
+ struct tu_native_format tu6_format_vtx(enum pipe_format format);
+diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
+index 37a9dbeb..ec98384c 100644
+--- a/src/freedreno/vulkan/tu_knl.cc
++++ b/src/freedreno/vulkan/tu_knl.cc
+@@ -16,7 +16,9 @@
+ #include <sys/sysmacros.h>
  #endif
- }
- 
-+
+
++#ifndef TU_HAS_WINDOWS
+ #include <sys/mman.h>
 +#endif
- 
+
+ #include "util/cache_ops.h"
+ #include "util/libdrm.h"
+@@ -153,6 +155,7 @@ tu_bo_unmap(struct tu_device *dev, struct tu_bo *bo, bool reserve)
+
+    TU_RMV(bo_unmap, dev, bo);
+
++ #ifndef TU_HAS_WINDOWS
+    if (reserve) {
+       void *map = mmap(bo->map, bo->size, PROT_NONE,
+                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+@@ -163,6 +166,7 @@ tu_bo_unmap(struct tu_device *dev, struct tu_bo *bo, bool reserve)
+       munmap(bo->map, bo->size);
+    }
+
++ #endif
+    bo->map = NULL;
+
+    return VK_SUCCESS;
+@@ -175,6 +179,11 @@ tu_bo_sync_cache(struct tu_device *dev,
+                  VkDeviceSize size,
+                  enum tu_mem_sync_op op)
+ {
++#ifdef TU_HAS_WINDOWS
++   extern void tu_windows_bo_sync_cache(tu_device *,tu_bo *,VkDeviceSize,VkDeviceSize,tu_mem_sync_op);
++   tu_windows_bo_sync_cache(dev,bo,offset,size,op);
++   return;
++#endif
+    char *start = static_cast<char *>(bo->map) + offset;
+
+    size = size == VK_WHOLE_SIZE ? (bo->size - offset) : size;
+@@ -187,6 +196,8 @@ tu_bo_sync_cache(struct tu_device *dev,
+
+ void tu_bo_allow_dump(struct tu_device *dev, struct tu_bo *bo)
+ {
++   if (!dev->instance->knl->bo_allow_dump)
++      return;
+    dev->instance->knl->bo_allow_dump(dev, bo);
+
+    p_atomic_set(&bo->dump, true);
+@@ -221,6 +232,8 @@ void
+ tu_sparse_vma_finish(struct tu_device *dev,
+                      struct tu_sparse_vma *vma)
+ {
++   if (!dev->instance->knl->sparse_vma_finish)
++      return;
+    dev->instance->knl->sparse_vma_finish(dev, vma);
+ }
+
+@@ -283,6 +296,8 @@ tu_drm_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
  void
- _util_debug_message(struct util_debug_callback *cb,
---- a/src/util/u_debug.h
-+++ b/src/util/u_debug.h
-@@ -168,6 +168,14 @@
- #endif
- 
- #ifdef _WIN32
-+#define debug_printf(...) ((void)0)
-+#define _debug_printf(...) ((void)0)
-+#define _debug_vprintf(...) ((void)0)
-+#undef debug_printf_once
-+#define debug_printf_once(...) ((void)0)
-+#endif
-+
-+#ifdef _WIN32
- /**
-  * Disable Win32 interactive error message boxes.
-  *
---- a/src/util/perf/u_trace.h
-+++ b/src/util/perf/u_trace.h
-@@ -346,6 +346,9 @@
- bool u_trace_has_points(struct u_trace *ut);
- 
- uint32_t u_trace_num_events(struct u_trace *ut);
-+#ifdef _WIN32
-+#define u_trace_num_events(...) 0
-+#endif
- 
- struct u_trace_iterator {
-    struct u_trace *ut;
-@@ -480,4 +483,23 @@
+ tu_drm_submitqueue_close(struct tu_device *dev, struct tu_queue *queue)
+ {
++   if (!dev->instance->knl->submitqueue_close)
++      return;
+    dev->instance->knl->submitqueue_close(dev, queue);
  }
- #endif
- 
-+#ifdef _WIN32
-+#define u_trace_context_init(...) ((void)0)
-+#define u_trace_context_fini(...) ((void)0)
-+#define u_trace_context_process(...) ((void)0)
-+#define u_trace_init(...) ((void)0)
-+#define u_trace_move(...) ((void)0)
-+#define u_trace_fini(...) ((void)0)
-+#define u_trace_state_init(...) ((void)0)
-+#define u_trace_clone_append(...) ((void)0)
-+#define u_trace_disable_event_range(...) ((void)0)
-+#define u_trace_flush(...) ((void)0)
-+#define u_trace_is_enabled(...) 0
-+#define u_trace_has_points(...) 0
-+#define u_trace_clone_append_copy_count(...) 0
-+#define u_trace_enabled(...) 0
-+#define u_trace_should_process(...) 0
-+#define u_trace_markers_enabled(...) 0
+
+@@ -338,7 +353,9 @@ tu_queue_submit(struct tu_queue *queue, void *submit,
+ VkResult
+ tu_enumerate_devices(struct vk_instance *vk_instance)
+ {
+-#ifdef TU_HAS_KGSL
++#ifdef TU_HAS_WINDOWS
++   return tu_knl_windows_load(container_of(vk_instance, struct tu_instance, vk));
++#elif defined(TU_HAS_KGSL)
+    struct tu_instance *instance =
+       container_of(vk_instance, struct tu_instance, vk);
+
+@@ -377,6 +394,9 @@ tu_physical_device_try_create(struct vk_instance *vk_instance,
+                               struct _drmDevice *drm_device,
+                               struct vk_physical_device **out)
+ {
++#ifdef TU_HAS_WINDOWS
++   return VK_ERROR_INCOMPATIBLE_DRIVER;
++#else
+    struct tu_instance *instance =
+       container_of(vk_instance, struct tu_instance, vk);
+
+@@ -492,4 +512,5 @@ out:
+    drmFreeVersion(version);
+
+    return result;
++#endif
+ }
+diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
+index 27f035ff..7147e56c 100644
+--- a/src/freedreno/vulkan/tu_knl.h
++++ b/src/freedreno/vulkan/tu_knl.h
+@@ -78,8 +78,19 @@ struct tu_bo {
+     * inode to provide a consistent ID across imports.
+     */
+    uint64_t unique_id;
++
++#ifdef TU_HAS_WINDOWS
++   void *windows_section;
++   uint32_t windows_export_access;
++#endif
+ };
+
++#ifdef TU_HAS_WINDOWS
++struct tu_device_memory;
++VkResult tu_windows_alloc_external(struct tu_device *dev, struct tu_device_memory *mem,
++                                   const VkMemoryAllocateInfo *info);
 +#endif
 +
- #endif /* _U_TRACE_H */
---- a/src/util/perf/u_trace.py
-+++ b/src/util/perf/u_trace.py
-@@ -417,6 +417,7 @@
-    , ${arg.func_param}
- %    endfor
- ) {
+ enum tu_sparse_vma_flags {
+    TU_SPARSE_VMA_NONE = 0,
+    TU_SPARSE_VMA_REPLAYABLE = 1 << 0,
+@@ -268,6 +279,8 @@ VkResult tu_sparse_vma_init(struct tu_device *dev,
+ void tu_sparse_vma_finish(struct tu_device *device,
+                           struct tu_sparse_vma *vma);
+
++VkResult tu_knl_windows_load(struct tu_instance *instance);
++
+ VkResult tu_knl_kgsl_load(struct tu_instance *instance, int fd);
+
+ struct _drmVersion;
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 654c8236..95d0f04a 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -3830,7 +3830,7 @@ tu6_emit_prim_mode_sysmem(struct tu_cs *cs,
+     */
+    enum a6xx_single_prim_mode sysmem_prim_mode =
+       (raster_order_attachment_access || feedback_loops ||
+-       fs->fs.dynamic_input_attachments_used) ?
++       (fs && (fs->fs.interlock || fs->fs.dynamic_input_attachments_used))) ?
+       FLUSH_PER_OVERLAP_AND_OVERWRITE : NO_FLUSH;
+
+    if (sysmem_prim_mode == FLUSH_PER_OVERLAP_AND_OVERWRITE)
+@@ -4118,7 +4118,7 @@ tu_pipeline_builder_emit_state(struct tu_pipeline_builder *builder,
+          (lib->state &
+           VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT);
+    }
+-   if (!builder->device->physical_device->info->props.has_coherent_ubwc_flag_caches) {
++   {
+       DRAW_STATE_COND(prim_mode_sysmem,
+                       TU_DYNAMIC_STATE_PRIM_MODE_SYSMEM,
+                       has_raster_order_state,
+@@ -4382,7 +4382,7 @@ tu_emit_draw_state(struct tu_cmd_buffer *cmd)
+                    cmd->state.shaders[MESA_SHADER_TESS_EVAL],
+                    &cmd->state.program,
+                    cmd->vk.dynamic_graphics_state.ts.patch_control_points);
+-   if (!cmd->device->physical_device->info->props.has_coherent_ubwc_flag_caches) {
++   {
+       DRAW_STATE_COND(prim_mode_sysmem,
+                       TU_DYNAMIC_STATE_PRIM_MODE_SYSMEM,
+                       cmd->state.dirty & (TU_CMD_DIRTY_RAST_ORDER |
+@@ -4479,7 +4479,8 @@ tu_pipeline_builder_parse_rasterization_order(
+
+    enum a6xx_single_prim_mode gmem_prim_mode = NO_FLUSH;
+
+-   if (raster_order_attachment_access) {
++   struct tu_shader *fs = pipeline->shaders[MESA_SHADER_FRAGMENT];
++   if (raster_order_attachment_access || (fs && fs->fs.interlock)) {
+       /* VK_EXT_rasterization_order_attachment_access:
+        *
+        * This extension allow access to framebuffer attachments when used as
+diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
+index c285eac..82ed3b4 100644
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -298,11 +298,8 @@ resolve_vis_stream_patchpoints(struct tu_queue *queue,
+    return VK_SUCCESS;
+ }
+
+-static VkResult
+-resolve_cb_control_patchpoints(struct tu_queue *queue,
+-                               void *submit,
+-                               struct util_dynarray *dump_cmds,
+-                               struct tu_cmd_buffer **cmd_buffers,
++static void
++resolve_cb_control_patchpoints(struct tu_cmd_buffer **cmd_buffers,
+                                uint32_t cmdbuf_count)
+ {
+    bool enable_cb = false;
+@@ -334,8 +331,6 @@ resolve_cb_control_patchpoints(struct tu_queue *queue,
+          }
+       }
+    }
+-
+-   return VK_SUCCESS;
+ }
+
+ static VkResult
+@@ -344,11 +339,13 @@ queue_submit_sparse(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+    struct tu_queue *queue = list_entry(_queue, struct tu_queue, vk);
+    struct tu_device *device = queue->device;
+
+-   pthread_mutex_lock(&device->submit_mutex);
++   mtx_lock(&device->submit_mutex);
+
+    void *submit = tu_submit_create(device);
+-   if (!submit)
++   if (!submit) {
++      mtx_unlock(&device->submit_mutex);
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
+
+    for (uint32_t i = 0; i < vk_submit->buffer_bind_count; i++) {
+       const VkSparseBufferMemoryBindInfo *bind = &vk_submit->buffer_binds[i];
+@@ -397,14 +394,16 @@ queue_submit_sparse(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+                       NULL);
+
+    if (result != VK_SUCCESS) {
+-      pthread_mutex_unlock(&device->submit_mutex);
++      mtx_unlock(&device->submit_mutex);
+       goto out;
+    }
+
+    device->submit_count++;
+
+-   pthread_mutex_unlock(&device->submit_mutex);
+-   pthread_cond_broadcast(&queue->device->timeline_cond);
++   mtx_unlock(&device->submit_mutex);
 +#ifndef _WIN32
-    enum u_trace_type enabled_traces = p_atomic_read_relaxed(&ut->utctx->enabled_traces);
-    if (!unlikely(enabled_traces != 0 &&
-                  ${trace.enabled_expr(trace_toggle_name)}))
-@@ -431,6 +432,7 @@
-       , ${arg.var}
- %    endfor
-    );
++   cnd_broadcast(&queue->device->timeline_cond);
 +#endif
- }
- % endfor
- 
+
+ out:
+    tu_submit_finish(device, submit);
+@@ -418,7 +417,9 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+    MESA_TRACE_FUNC();
+    struct tu_queue *queue = list_entry(_queue, struct tu_queue, vk);
+    struct tu_device *device = queue->device;
++#ifndef _WIN32
+    bool u_trace_enabled = u_trace_should_process(&queue->device->trace_context);
++#endif
+    struct util_dynarray dump_cmds;
+    struct tu_cs *autotune_cs = NULL;
+
+@@ -435,47 +436,53 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+    if (TU_DEBUG(LOG_SKIP_GMEM_OPS))
+       tu_dbg_log_gmem_load_store_skips(device);
+
+-   pthread_mutex_lock(&device->submit_mutex);
++   mtx_lock(&device->submit_mutex);
+
+    struct tu_cmd_buffer **cmd_buffers =
+       reinterpret_cast<struct tu_cmd_buffer **>(vk_submit->command_buffers);
+    uint32_t cmdbuf_count = vk_submit->command_buffer_count;
+
++   void *submit = NULL;
++   struct tu_u_trace_submission_data *u_trace_submission_data = NULL;
++#ifndef _WIN32
++   bool has_trace_points = false;
++#endif
+    VkResult result =
+       tu_insert_dynamic_cmdbufs(device, &cmd_buffers, &cmdbuf_count);
+    if (result != VK_SUCCESS)
+-      return result;
++      goto out;
+
+-   bool has_trace_points = false;
+    static_assert(offsetof(struct tu_cmd_buffer, vk) == 0,
+                  "vk must be first member of tu_cmd_buffer");
++#ifndef _WIN32
+    for (unsigned i = 0; i < vk_submit->command_buffer_count; i++) {
+       if (u_trace_enabled && u_trace_has_points(&cmd_buffers[i]->trace))
+          has_trace_points = true;
+    }
+
+-   struct tu_u_trace_submission_data *u_trace_submission_data = NULL;
++#endif
+
+-   void *submit = tu_submit_create(device);
+-   if (!submit)
+-      goto fail_create_submit;
++   submit = tu_submit_create(device);
++   if (!submit) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto out;
++   }
+
+    result = resolve_vis_stream_patchpoints(queue, submit, &dump_cmds,
+                                            cmd_buffers, cmdbuf_count);
+    if (result != VK_SUCCESS)
+       goto out;
+
+-   result = resolve_cb_control_patchpoints(queue, submit, &dump_cmds,
+-                                           cmd_buffers, cmdbuf_count);
+-
+-   if (result != VK_SUCCESS)
+-      goto out;
++   resolve_cb_control_patchpoints(cmd_buffers, cmdbuf_count);
+
++#ifndef _WIN32
+    if (has_trace_points) {
+       tu_u_trace_submission_data_create(
+          device, cmd_buffers, cmdbuf_count, &u_trace_submission_data);
+    }
+
++#endif
++
+    for (uint32_t i = 0; i < cmdbuf_count; i++) {
+       struct tu_cmd_buffer *cmd_buffer = cmd_buffers[i];
+       struct tu_cs *cs = &cmd_buffer->cs;
+@@ -504,6 +511,7 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+                          autotune_cs->entry_count);
+    }
+
++#ifndef _WIN32
+    if (cmdbuf_count && FD_RD_DUMP(ENABLE) &&
+        fd_rd_output_begin(&queue->device->rd_output,
+                           queue->device->vk.current_frame, queue->device->submit_count)) {
+@@ -550,7 +558,7 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+       fd_rd_output_end(rd_output);
+    }
+
+-   util_dynarray_fini(&dump_cmds);
++#endif
+
+ #ifdef HAVE_PERFETTO
+    if (u_trace_should_process(&device->trace_context)) {
+@@ -565,10 +573,8 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+                       vk_submit->signals, vk_submit->signal_count,
+                       u_trace_submission_data);
+
+-   if (result != VK_SUCCESS) {
+-      pthread_mutex_unlock(&device->submit_mutex);
++   if (result != VK_SUCCESS)
+       goto out;
+-   }
+
+    tu_debug_bos_print_stats(device);
+
+@@ -595,15 +601,18 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+
+    device->submit_count++;
+
+-   pthread_mutex_unlock(&device->submit_mutex);
+-   pthread_cond_broadcast(&queue->device->timeline_cond);
+-
+-   u_trace_context_process(&device->trace_context, false);
+-
+ out:
+-   tu_submit_finish(device, submit);
++   mtx_unlock(&device->submit_mutex);
++   if (result == VK_SUCCESS) {
++#ifndef _WIN32
++      cnd_broadcast(&queue->device->timeline_cond);
++#endif
++      u_trace_context_process(&device->trace_context, false);
++   }
++   if (submit)
++      tu_submit_finish(device, submit);
++   util_dynarray_fini(&dump_cmds);
+
+-fail_create_submit:
+    if (cmd_buffers != reinterpret_cast<struct tu_cmd_buffer **>(vk_submit->command_buffers))
+       vk_free(&queue->device->vk.alloc, cmd_buffers);
+
+diff --git a/src/freedreno/vulkan/tu_rmv.h b/src/freedreno/vulkan/tu_rmv.h
+index 2dbe36a5..3a7a7051 100644
 --- a/src/freedreno/vulkan/tu_rmv.h
 +++ b/src/freedreno/vulkan/tu_rmv.h
-@@ -81,4 +81,9 @@
+@@ -81,4 +81,9 @@ tu_rmv_log_resource_name(struct tu_device *device, const void *resource,
  void
  tu_rmv_log_resource_destroy(struct tu_device *device, const void *resource);
- 
+
 +#ifdef _WIN32
 +#undef TU_RMV
 +#define TU_RMV(...) ((void)0)
 +#endif
 +
  #endif /* TU_RMV_H */
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index 0328f039..5e1772a5 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3244,10 +3244,10 @@ tu_upload_shader(struct tu_device *dev,
+          size += vpc_size;
+    }
+
+-   pthread_mutex_lock(&dev->pipeline_mutex);
++   mtx_lock(&dev->pipeline_mutex);
+    VkResult result = tu_suballoc_bo_alloc(&shader->bo, &dev->pipeline_suballoc,
+                                           size * 4, 128);
+-   pthread_mutex_unlock(&dev->pipeline_mutex);
++   mtx_unlock(&dev->pipeline_mutex);
+
+    if (result != VK_SUCCESS)
+       return result;
+@@ -3283,9 +3283,9 @@ tu_upload_shader(struct tu_device *dev,
+
+    result = tu_setup_pvtmem(dev, shader, &pvtmem_config, pvtmem_size, per_wave);
+    if (result != VK_SUCCESS) {
+-      pthread_mutex_lock(&dev->pipeline_mutex);
++      mtx_lock(&dev->pipeline_mutex);
+       tu_suballoc_bo_free(&dev->pipeline_suballoc, &shader->bo);
+-      pthread_mutex_unlock(&dev->pipeline_mutex);
++      mtx_unlock(&dev->pipeline_mutex);
+       return result;
+    }
+
+@@ -3669,6 +3669,20 @@ tu_lower_nir(struct tu_device *dev,
+       lower_alpha_to_coverage(nir);
+ }
+
++static bool
++lower_interlock(nir_builder *b, nir_intrinsic_instr *intr, void *)
++{
++   bool begin = intr->intrinsic == nir_intrinsic_begin_invocation_interlock;
++   if (!begin && intr->intrinsic != nir_intrinsic_end_invocation_interlock)
++      return false;
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_barrier(b, SCOPE_NONE, SCOPE_DEVICE,
++      begin ? NIR_MEMORY_ACQUIRE : NIR_MEMORY_RELEASE,
++      nir_var_mem_ssbo | nir_var_image | nir_var_mem_global);
++   nir_instr_remove(&intr->instr);
++   return true;
++}
++
+ VkResult
+ tu_shader_create(struct tu_device *dev,
+                  struct tu_shader **shader_out,
+@@ -3687,6 +3701,14 @@ tu_shader_create(struct tu_device *dev,
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+    shader->per_layer_viewport = info->per_layer_viewport;
++   if (nir->info.stage == MESA_SHADER_FRAGMENT) {
++      shader->fs.interlock = nir->info.fs.pixel_interlock_ordered ||
++         nir->info.fs.pixel_interlock_unordered ||
++         nir->info.fs.sample_interlock_ordered ||
++         nir->info.fs.sample_interlock_unordered;
++      if (shader->fs.interlock)
++         NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_interlock, nir_metadata_none, NULL);
++   }
+
+    if (nir->info.stage == MESA_SHADER_FRAGMENT &&
+        key->fdm_per_layer) {
+@@ -4146,10 +4168,10 @@ tu_empty_shader_create(struct tu_device *dev,
+    if (!shader)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+-   pthread_mutex_lock(&dev->pipeline_mutex);
++   mtx_lock(&dev->pipeline_mutex);
+    VkResult result = tu_suballoc_bo_alloc(&shader->bo, &dev->pipeline_suballoc,
+                                           32 * 4, 128);
+-   pthread_mutex_unlock(&dev->pipeline_mutex);
++   mtx_unlock(&dev->pipeline_mutex);
+
+    if (result != VK_SUCCESS) {
+       vk_free(&dev->vk.alloc, shader);
+@@ -4257,9 +4279,9 @@ tu_shader_destroy(struct tu_device *dev,
+    tu_cs_finish(&shader->cs);
+    TU_RMV(resource_destroy, dev, &shader->bo);
+
+-   pthread_mutex_lock(&dev->pipeline_mutex);
++   mtx_lock(&dev->pipeline_mutex);
+    tu_suballoc_bo_free(&dev->pipeline_suballoc, &shader->bo);
+-   pthread_mutex_unlock(&dev->pipeline_mutex);
++   mtx_unlock(&dev->pipeline_mutex);
+
+    if (shader->pvtmem_bo)
+       tu_bo_finish(dev, shader->pvtmem_bo);
+diff --git a/src/freedreno/vulkan/tu_shader.h b/src/freedreno/vulkan/tu_shader.h
+index e729d44d..68539521 100644
+--- a/src/freedreno/vulkan/tu_shader.h
++++ b/src/freedreno/vulkan/tu_shader.h
+@@ -104,6 +104,7 @@ struct tu_shader
+           * VkPipelineMultisampleStateCreateInfo->sampleShadingEnable.
+           */
+          bool sample_shading;
++         bool interlock;
+          bool has_fdm;
+
+          uint16_t dynamic_input_attachments_used;
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 76e4f4af..028fd812 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -9,6 +9,7 @@
+ #include <stdarg.h>
+
+ #include "util/os_file.h"
++#include "util/os_time.h"
+ #include "util/os_file_notify.h"
+ #include "util/timespec.h"
+ #include "util/u_math.h"
+@@ -18,6 +19,7 @@
+ #include "tu_device.h"
+ #include "tu_pass.h"
+
++#ifndef _WIN32
+ static const struct debug_control tu_debug_options[] = {
+    { "startup", TU_DEBUG_STARTUP },
+    { "nir", TU_DEBUG_NIR },
+@@ -225,6 +227,8 @@ __vk_startup_errorf(struct tu_instance *instance,
+    return error;
+ }
+
++#endif
++
+ static void
+ tu_tiling_config_update_tile_layout(struct tu_framebuffer *fb,
+                                     const struct tu_device *dev,
+@@ -598,15 +602,15 @@ tu_dbg_log_gmem_load_store_skips(struct tu_device *device)
+    static uint32_t last_total_stores = 0;
+    static struct timespec last_time = {};
+
+-   pthread_mutex_lock(&device->submit_mutex);
++   mtx_lock(&device->submit_mutex);
+
+    struct timespec current_time;
+-   clock_gettime(CLOCK_MONOTONIC, &current_time);
++   timespec_from_nsec(&current_time, os_time_get_nano());
+
+    if (timespec_sub_to_nsec(&current_time, &last_time) > 1000 * 1000 * 1000) {
+       last_time = current_time;
+    } else {
+-      pthread_mutex_unlock(&device->submit_mutex);
++      mtx_unlock(&device->submit_mutex);
+       return;
+    }
+
+@@ -638,5 +642,5 @@ tu_dbg_log_gmem_load_store_skips(struct tu_device *device)
+    last_total_loads = current_total_loads;
+    last_total_stores = current_total_stores;
+
+-   pthread_mutex_unlock(&device->submit_mutex);
++   mtx_unlock(&device->submit_mutex);
+ }
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index c212db40..51d810f4 100644
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
 @@ -25,6 +25,7 @@
@@ -2542,13 +1954,12 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
   */
 +#define TU_DEBUG_ENABLED() tu_env.debug
  #define TU_DEBUG(name) unlikely(tu_env.debug.load(std::memory_order_acquire) & TU_DEBUG_##name)
- 
+
  /*
-@@ -34,6 +35,15 @@
-  * is set in TU_DEBUG or TU_DEBUG_FILE.
+@@ -35,6 +36,15 @@
   */
  #define TU_DEBUG_START(name) unlikely(tu_env.start_debug & TU_DEBUG_##name)
-+
+
 +#ifdef _WIN32
 +#undef TU_DEBUG
 +#define TU_DEBUG(...) false
@@ -2557,13 +1968,14 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +#undef TU_DEBUG_ENABLED
 +#define TU_DEBUG_ENABLED(...) false
 +#endif
- 
++
  enum tu_debug_flags : uint64_t
  {
-@@ -135,6 +145,15 @@
+    TU_DEBUG_STARTUP                  = BITFIELD64_BIT(0),
+@@ -135,6 +145,15 @@ __tu_finishme(const char *file, int line, const char *format, ...)
        tu_finishme("stub %s", __func__);                                      \
     } while (0)
- 
+
 +#ifdef _WIN32
 +#define tu_env_init(...) ((void)0)
 +#define tu_env_debug_as_string(...) ""
@@ -2576,124 +1988,79 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  void
  tu_framebuffer_init_tiling_config(struct tu_framebuffer *fb,
                                    const struct tu_device *device,
---- a/src/freedreno/vulkan/tu_cmd_buffer.cc
-+++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -578,7 +578,7 @@
- tu_emit_cache_flush_renderpass(struct tu_cmd_buffer *cmd_buffer)
- {
-    if (!cmd_buffer->state.renderpass_cache.flush_bits &&
--       likely(!tu_env.debug))
-+       likely(!TU_DEBUG_ENABLED()))
-       return;
- 
-    struct tu_cs *cs = &cmd_buffer->draw_cs;
-@@ -2436,9 +2436,11 @@
- 
-    tu_cs_emit_wfi(cs);
- 
-+#ifndef _WIN32
-    if (dev->dbg_cmdbuf_stomp_cs) {
-       tu_cs_emit_call(cs, dev->dbg_cmdbuf_stomp_cs);
-    }
+diff --git a/src/freedreno/vulkan/tu_wsi.cc b/src/freedreno/vulkan/tu_wsi.cc
+index 4db6d5e1..c136f44e 100644
+--- a/src/freedreno/vulkan/tu_wsi.cc
++++ b/src/freedreno/vulkan/tu_wsi.cc
+@@ -14,6 +14,10 @@
+ #include "wsi_common_drm.h"
+
+ #include "tu_device.h"
++#ifdef TU_HAS_WINDOWS
++#include "a830_windows.h"
++#include "tu_wsi_windows.h"
 +#endif
- 
-    cmd->state.cache.pending_flush_bits &=
-       ~(TU_CMD_FLAG_WAIT_FOR_IDLE | TU_CMD_FLAG_CACHE_INVALIDATE);
-@@ -7010,10 +7012,12 @@
-       }
-    }
- 
-+#ifndef _WIN32
-    if (cmd->device->dbg_renderpass_stomp_cs) {
-       tu_cs_emit_call(&cmd->cs, cmd->device->dbg_renderpass_stomp_cs);
-       cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
-    }
+
+ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+ tu_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
+@@ -49,7 +53,10 @@ tu_wsi_init(struct tu_physical_device *physical_device)
+    if (result != VK_SUCCESS)
+       return result;
+
+-   physical_device->wsi_device.supports_modifiers = true;
++   physical_device->wsi_device.supports_modifiers = !DETECT_OS_WINDOWS;
++#ifdef TU_HAS_WINDOWS
++   tu_windows_wsi_init(&physical_device->wsi_device);
 +#endif
- 
-    for (unsigned i = 0; i < pass->user_attachment_count; i++) {
-       cmd->state.attachments[i] = pAttachmentInfo ?
-@@ -7265,10 +7269,12 @@
-    cmd->state.suspending = suspending;
-    cmd->state.resuming = resuming;
- 
+    physical_device->wsi_device.can_present_on_device =
+       tu_wsi_can_present_on_device;
+
+diff --git a/src/freedreno/vulkan/tu_wsi.h b/src/freedreno/vulkan/tu_wsi.h
+index db9de56a..7082f802 100644
+--- a/src/freedreno/vulkan/tu_wsi.h
++++ b/src/freedreno/vulkan/tu_wsi.h
+@@ -15,7 +15,7 @@
+ #if defined(VK_USE_PLATFORM_WAYLAND_KHR) || \
+     defined(VK_USE_PLATFORM_XCB_KHR) || \
+     defined(VK_USE_PLATFORM_XLIB_KHR) || \
+-    defined(VK_USE_PLATFORM_DISPLAY_KHR)
++    defined(VK_USE_PLATFORM_DISPLAY_KHR) || defined(VK_USE_PLATFORM_WIN32_KHR)
+ #define TU_USE_WSI_PLATFORM
+ #endif
+
+diff --git a/src/gallium/auxiliary/cso_cache/cso_context.c b/src/gallium/auxiliary/cso_cache/cso_context.c
+index ce00e5e8..5510d4f3 100644
+--- a/src/gallium/auxiliary/cso_cache/cso_context.c
++++ b/src/gallium/auxiliary/cso_cache/cso_context.c
+@@ -442,9 +442,11 @@ cso_unbind_context(struct cso_context *cso)
+    struct cso_context_priv *ctx = (struct cso_context_priv *)cso;
+    unsigned i, j;
+
 +#ifndef _WIN32
-    if (!resuming && cmd->device->dbg_renderpass_stomp_cs) {
-       tu_cs_emit_call(&cmd->cs, cmd->device->dbg_renderpass_stomp_cs);
-       cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
-    }
+    bool dumping = trace_dumping_enabled_locked();
+    if (dumping)
+       trace_dumping_stop_locked();
 +#endif
- 
-    /* We can't track LRZ across command buffer boundaries, so we have to
-     * disable LRZ when resuming/suspending unless we can track on the GPU.
-@@ -9475,10 +9481,12 @@
-    /* We don't use draw states for dispatches, so the bound pipeline
-     * could be overwritten by reg stomping in a renderpass or blit.
-     */
-+#ifndef _WIN32
-    if (cmd->device->dbg_renderpass_stomp_cs) {
-       tu_cs_emit_state_ib(&cmd->cs, shader->state);
-       cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
-    }
-+#endif
- 
-    /* There appears to be a HW bug where in some rare circumstances it appears
-     * to accidentally use the FS instrlen instead of the CS instrlen, which
---- a/src/freedreno/vulkan/tu_cs.h
-+++ b/src/freedreno/vulkan/tu_cs.h
-@@ -471,6 +471,11 @@
-          tu_cs_emit_debug_msg(CS, "%s(" FORMAT_STRING ")", __func__,         \
-                               ## __VA_ARGS__);                               \
-    } while (0)
+    if (ctx->base.pipe) {
+       ctx->base.pipe->bind_blend_state(ctx->base.pipe, NULL);
+       ctx->base.pipe->bind_rasterizer_state(ctx->base.pipe, NULL);
+@@ -578,8 +580,11 @@ cso_unbind_context(struct cso_context *cso)
+       ctx->base.pipe->set_sample_coverage(ctx->base.pipe,
+                                          ctx->sample_coverage,
+                                          ctx->sample_coverage_invert);
 +
-+#ifdef _WIN32
-+#undef TU_CS_DEBUG_MSG
-+#define TU_CS_DEBUG_MSG(...) ((void)0)
-+#endif
- 
- typedef struct tu_cs *tu_debug_scope;
- 
---- a/src/freedreno/vulkan/tu_cs.cc
-+++ b/src/freedreno/vulkan/tu_cs.cc
-@@ -598,6 +598,7 @@
-    return iova + offset * sizeof(uint32_t);
- }
- 
 +#ifndef _WIN32
- void
- tu_cs_emit_debug_string(struct tu_cs *cs, const char *string, int len)
- {
-@@ -678,6 +679,8 @@
-    va_end(args);
- }
- 
+    if (dumping)
+       trace_dumping_start_locked();
 +#endif
-+
- tu_crb
- tu_cs::crb(uint32_t nregs)
- {
---- a/src/gallium/auxiliary/target-helpers/inline_debug_helper.h
-+++ b/src/gallium/auxiliary/target-helpers/inline_debug_helper.h
-@@ -28,7 +28,7 @@
- static inline struct pipe_screen *
- debug_screen_wrap(struct pipe_screen *screen)
- {
--#if HAVE_GFX_COMPUTE
-+#if HAVE_GFX_COMPUTE && !defined(_WIN32)
-    screen = ddebug_screen_create(screen);
-    screen = trace_screen_create(screen);
-    screen = noop_screen_create(screen);
+ }
+
+
+diff --git a/src/gallium/auxiliary/meson.build b/src/gallium/auxiliary/meson.build
+index 63b0ea56..196ccadc 100644
 --- a/src/gallium/auxiliary/meson.build
 +++ b/src/gallium/auxiliary/meson.build
-@@ -2,8 +2,6 @@
- # SPDX-License-Identifier: MIT
- 
- files_libgallium = files(
--  'driver_ddebug/dd_draw.c',
--  'driver_ddebug/dd_util.h',
-   'pipebuffer/pb_buffer_fenced.c',
-   'pipebuffer/pb_buffer_fenced.h',
-   'pipebuffer/pb_buffer.h',
-@@ -96,7 +94,6 @@
+@@ -96,7 +96,6 @@ files_libgallium = files(
    'util/u_threaded_context.c',
    'util/u_threaded_context.h',
    'util/u_threaded_context_calls.h',
@@ -2701,11 +2068,12 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
    'util/u_trace_gallium.h',
    'util/u_upload_mgr.c',
    'util/u_upload_mgr.h',
-@@ -177,39 +174,6 @@
+@@ -176,40 +175,6 @@ if with_gfx_compute
      'draw/draw_vs_exec.c',
      'draw/draw_vs.h',
      'draw/draw_vs_variant.c',
 -    'driver_ddebug/dd_context.c',
+-    'driver_ddebug/dd_draw.c',
 -    'driver_ddebug/dd_pipe.h',
 -    'driver_ddebug/dd_public.h',
 -    'driver_ddebug/dd_screen.c',
@@ -2741,10 +2109,10 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
      'indices/u_indices.h',
      'indices/u_indices_priv.h',
      'indices/u_primconvert.c',
-@@ -453,7 +417,49 @@
+@@ -451,7 +416,49 @@ if with_gallium_drisw_kms
    files_libgalliumvlwinsys += files('vl/vl_winsys_dri_vgem.c')
  endif
- 
+
 +if not with_platform_windows
 +  files_libgallium += files(
 +    'util/u_trace_gallium.c',
@@ -2791,15 +2159,245 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  files_libgallium += custom_target(
    'tr_util.[ch]',
    input: ['../include/pipe/p_defines.h', '../include/pipe/p_video_enums.h', '../../util/blend.h'],
-@@ -473,6 +479,8 @@
-   ],
+@@ -472,6 +479,8 @@ files_libgallium += custom_target(
    depend_files: u_trace_py,
  )
-+
+
 +endif
- 
++
  files_u_tracepoints = custom_target(
    'u_tracepoints.h',
+   input: 'util/u_tracepoints.py',
+diff --git a/src/gallium/auxiliary/target-helpers/inline_debug_helper.h b/src/gallium/auxiliary/target-helpers/inline_debug_helper.h
+index 45a020a1..9ff02419 100644
+--- a/src/gallium/auxiliary/target-helpers/inline_debug_helper.h
++++ b/src/gallium/auxiliary/target-helpers/inline_debug_helper.h
+@@ -28,7 +28,7 @@ extern "C" {
+ static inline struct pipe_screen *
+ debug_screen_wrap(struct pipe_screen *screen)
+ {
+-#if HAVE_GFX_COMPUTE
++#if HAVE_GFX_COMPUTE && !defined(_WIN32)
+    screen = ddebug_screen_create(screen);
+    screen = trace_screen_create(screen);
+    screen = noop_screen_create(screen);
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index 8896a439..d9a664b2 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -3771,24 +3771,26 @@ tc_texture_subdata(struct pipe_context *_pipe,
+                         !tc->options.is_resource_busy(tc->pipe->screen, tres->latest, usage | unsync_usage);
+
+       if (!can_unsync && resource->usage != PIPE_USAGE_STAGING &&
+-          tc->options.parse_renderpass_info && tc->in_renderpass) {
+-         /* upload to staging buffer and then buf2img copy */
+-         struct pipe_resource *pres = pipe_buffer_create(pipe->screen, 0, PIPE_USAGE_STREAM, layer_stride * box->depth);
+-         tc->base.buffer_subdata(&tc->base, pres, 0, 0, size, data);
+-         tc->base.image_copy_buffer(&tc->base, resource, pres, 0, stride, layer_stride, level, box);
+-         pipe_resource_reference(&pres, NULL);
+-      } else {
+-         if (can_unsync) {
+-            usage |= unsync_usage;
+-         } else {
+-            tc_sync(tc);
+-            tc_set_driver_thread(tc);
++          tc->options.parse_renderpass_info && tc->in_renderpass &&
++          size <= UINT_MAX) {
++         struct pipe_resource *pres = pipe_buffer_create(pipe->screen, 0, PIPE_USAGE_STREAM, size);
++         if (pres) {
++            pipe->buffer_subdata(pipe, pres, unsync_usage, 0, size, data);
++            tc->base.image_copy_buffer(&tc->base, resource, pres, 0, stride, layer_stride, level, box);
++            pipe_resource_reference(&pres, NULL);
++            return;
+          }
+-         pipe->texture_subdata(pipe, resource, level, usage, box, data,
+-                              stride, layer_stride);
+-         if (!can_unsync)
+-            tc_clear_driver_thread(tc);
+       }
++      if (can_unsync) {
++         usage |= unsync_usage;
++      } else {
++         tc_sync(tc);
++         tc_set_driver_thread(tc);
++      }
++      pipe->texture_subdata(pipe, resource, level, usage, box, data,
++                           stride, layer_stride);
++      if (!can_unsync)
++         tc_clear_driver_thread(tc);
+    }
+ }
+
+@@ -6061,7 +6063,10 @@ threaded_context_create(struct pipe_context *pipe,
+    tc->options.driver_flush_interval = MIN2(tc->options.driver_flush_interval,
+                                             TC_MAX_DRIVER_FLUSH_INTERVAL);
+
++
++#ifndef _WIN32
+    pipe = trace_context_create_threaded(pipe->screen, pipe, &replace_buffer, &tc->options);
++#endif
+
+    /* The driver context isn't wrapped, so set its "priv" to NULL. */
+    pipe->priv = NULL;
+diff --git a/src/gallium/auxiliary/util/u_trace_gallium.h b/src/gallium/auxiliary/util/u_trace_gallium.h
+index 33eaf548..2bd86611 100644
+--- a/src/gallium/auxiliary/util/u_trace_gallium.h
++++ b/src/gallium/auxiliary/util/u_trace_gallium.h
+@@ -58,4 +58,9 @@ trace_framebuffer_state(struct u_trace *ut, void *cs, const struct pipe_framebuf
+ }
+ #endif
+
++#ifdef _WIN32
++#define u_trace_pipe_context_init(...) ((void)0)
++#define trace_framebuffer_state(...) ((void)0)
++#endif
++
+ #endif  /* _U_TRACE_GALLIUM_H */
+diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink/zink_compiler.c
+index 4bb05a48..e21751be 100644
+--- a/src/gallium/drivers/zink/zink_compiler.c
++++ b/src/gallium/drivers/zink/zink_compiler.c
+@@ -3493,6 +3493,7 @@ lower_64bit_vars(nir_shader *shader, bool doubles_only)
+    return progress;
+ }
+
++#ifndef _WIN32
+ static void
+ zink_shader_dump(const struct zink_shader *zs, void *words, size_t size, const char *file)
+ {
+@@ -3504,6 +3505,8 @@ zink_shader_dump(const struct zink_shader *zs, void *words, size_t size, const c
+    }
+ }
+
++#endif
++
+ static VkShaderStageFlagBits
+ zink_get_next_stage(mesa_shader_stage stage)
+ {
+@@ -3540,6 +3543,7 @@ zink_shader_spirv_compile(struct zink_screen *screen, struct zink_shader *zs, st
+    if (!spirv)
+       spirv = zs->spirv;
+
++#ifndef _WIN32
+    if (zink_debug & ZINK_DEBUG_SPIRV) {
+       char buf[256];
+       static int i;
+@@ -3547,6 +3551,8 @@ zink_shader_spirv_compile(struct zink_screen *screen, struct zink_shader *zs, st
+       zink_shader_dump(zs, spirv->words, spirv->num_words * sizeof(uint32_t), buf);
+    }
+
++#endif
++
+    sci.sType = VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT;
+    sci.flags = VK_SHADER_CREATE_INDEPENDENT_SETS_BIT_KHR;
+    if (zs->info.stage == MESA_SHADER_MESH && zs->info.prev_stage != MESA_SHADER_TASK)
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index abfc7d58..d7b9042c 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -6359,7 +6359,9 @@ zink_tc_context_unwrap(struct pipe_context *pctx)
+ {
+    /* need to get the actual zink_context, not the threaded context */
+    pctx = threaded_context_unwrap_sync(pctx);
++#ifndef _WIN32
+    pctx = trace_get_possibly_threaded_context(pctx);
++#endif
+    return zink_context(pctx);
+ }
+
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index d05df40e..fcd22a71 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -67,6 +67,7 @@ bool zink_tracing = false;
+
+ #if DETECT_OS_WINDOWS
+ #include <io.h>
++#include "qcom_vulkan.h"
+ #define VK_LIBNAME "vulkan-1.dll"
+ #else
+ #include <unistd.h>
+@@ -94,6 +95,7 @@ bool zink_tracing = false;
+ #include <xf86drm.h>
+ #endif
+
++#ifndef _WIN32
+ static const struct debug_named_value
+ zink_debug_options[] = {
+    { "nir", ZINK_DEBUG_NIR, "Dump NIR during program compile" },
+@@ -125,6 +127,7 @@ zink_debug_options[] = {
+ };
+
+ DEBUG_GET_ONCE_FLAGS_OPTION(zink_debug, "ZINK_DEBUG", zink_debug_options, 0)
++#endif
+
+ uint32_t
+ zink_debug;
+@@ -3464,14 +3467,6 @@ init_layouts(struct zink_screen *screen)
+    return !!screen->gfx_push_constant_layout;
+ }
+
+-static int
+-zink_screen_get_fd(struct pipe_screen *pscreen)
+-{
+-   struct zink_screen *screen = zink_screen(pscreen);
+-
+-   return screen->drm_fd;
+-}
+-
+ static const char*
+ zink_cl_cts_version(struct pipe_screen *pscreen)
+ {
+@@ -3499,7 +3494,9 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+    simple_mtx_init(&screen->ralloc_lock, mtx_plain);
+
+    glsl_type_singleton_init_or_ref();
++#ifndef _WIN32
+    zink_debug = debug_get_option_zink_debug();
++#endif
+    if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_AUTO)
+       zink_descriptor_mode = debug_get_option_zink_descriptor_mode();
+
+@@ -3513,17 +3510,24 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+
+    u_trace_state_init();
+
++#if DETECT_OS_WINDOWS
++   screen->loader_lib = (struct util_dl_library *)qcom_load_vulkan();
++#else
+    screen->loader_lib = util_dl_open(VK_LIBNAME);
++#endif
+    if (!screen->loader_lib) {
+       if (!screen->driver_name_is_inferred)
+          mesa_loge("ZINK: failed to load "VK_LIBNAME);
+       goto fail;
+    }
+
++#if DETECT_OS_WINDOWS
++   screen->vk_GetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vk_icdGetInstanceProcAddr");
++#else
+    screen->vk_GetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vkGetInstanceProcAddr");
++#endif
+    screen->vk_GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vkGetDeviceProcAddr");
+-   if (!screen->vk_GetInstanceProcAddr ||
+-       !screen->vk_GetDeviceProcAddr) {
++   if (!screen->vk_GetInstanceProcAddr) {
+       if (!screen->driver_name_is_inferred)
+          mesa_loge("ZINK: failed to get proc address");
+       goto fail;
+@@ -3554,6 +3558,10 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+    screen->instance = instance;
+    screen->instance_info = &instance_info;
+    simple_mtx_unlock(&instance_lock);
++   if (!screen->vk_GetDeviceProcAddr)
++      screen->vk_GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)screen->vk_GetInstanceProcAddr(instance, "vkGetDeviceProcAddr");
++   if (!screen->vk_GetDeviceProcAddr)
++      goto fail;
+
+    if (zink_debug & ZINK_DEBUG_VALIDATION) {
+       if (!screen->instance_info->have_layer_KHRONOS_validation &&
+diff --git a/src/gallium/frontends/wgl/stw_context.c b/src/gallium/frontends/wgl/stw_context.c
+index f0f543c2..c1d7e303 100644
 --- a/src/gallium/frontends/wgl/stw_context.c
 +++ b/src/gallium/frontends/wgl/stw_context.c
 @@ -40,7 +40,6 @@
@@ -2807,22 +2405,22 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  #include "util/u_memory.h"
  #include "util/u_atomic.h"
 -#include "hud/hud_context.h"
- 
+
  #include "stw_gdishim.h"
  #include "gldrv.h"
-@@ -252,11 +251,6 @@
- 
+@@ -252,11 +251,6 @@ stw_create_context_attribs(HDC hdc, INT iLayerPlane, struct stw_context *shareCt
+
     ctx->st->frontend_context = (void *) ctx;
- 
+
 -   if (ctx->st->cso_context) {
 -      ctx->hud = hud_create(ctx->st->cso_context, NULL, ctx->st,
 -                            st_context_invalidate_state);
 -   }
 -
     return ctx;
- 
+
  no_st_ctx:
-@@ -299,10 +293,6 @@
+@@ -299,10 +293,6 @@ stw_create_context_handle(struct stw_context *ctx, DHGLRC handle)
  void
  stw_destroy_context(struct stw_context *ctx)
  {
@@ -2833,16 +2431,20 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
     st_destroy_context(ctx->st);
     FREE(ctx);
  }
+diff --git a/src/gallium/frontends/wgl/stw_context.h b/src/gallium/frontends/wgl/stw_context.h
+index ab4bbd09..06013f2f 100644
 --- a/src/gallium/frontends/wgl/stw_context.h
 +++ b/src/gallium/frontends/wgl/stw_context.h
-@@ -50,7 +50,6 @@
+@@ -50,7 +50,6 @@ struct stw_context
     struct stw_framebuffer *current_framebuffer;
     struct stw_framebuffer *current_read_framebuffer;
- 
+
 -   struct hud_context *hud;
  };
- 
+
  struct stw_context *stw_create_context_attribs(HDC hdc, INT iLayerPlane,
+diff --git a/src/gallium/frontends/wgl/stw_framebuffer.c b/src/gallium/frontends/wgl/stw_framebuffer.c
+index 79f4705f..e1e9feaf 100644
 --- a/src/gallium/frontends/wgl/stw_framebuffer.c
 +++ b/src/gallium/frontends/wgl/stw_framebuffer.c
 @@ -32,7 +32,6 @@
@@ -2852,10 +2454,10 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 -#include "hud/hud_context.h"
  #include "util/os_time.h"
  #include "frontend/api.h"
- 
-@@ -742,15 +741,6 @@
+
+@@ -742,15 +741,6 @@ stw_framebuffer_swap_locked(HDC hdc, struct stw_framebuffer *fb)
     }
- 
+
     if (ctx) {
 -      if (ctx->hud) {
 -         /* Display the HUD */
@@ -2869,98 +2471,19 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
        if (ctx->current_framebuffer == fb) {
           /* flush current context */
           stw_st_flush(ctx->st, fb->drawable, ST_FLUSH_END_OF_FRAME);
---- a/src/gallium/drivers/zink/zink_compiler.c
-+++ b/src/gallium/drivers/zink/zink_compiler.c
-@@ -3455,6 +3455,7 @@
-    return progress;
- }
- 
-+#ifndef _WIN32
- static void
- zink_shader_dump(const struct zink_shader *zs, void *words, size_t size, const char *file)
- {
-@@ -3465,6 +3466,8 @@
-       fprintf(stderr, "wrote %s shader '%s'...\n", _mesa_shader_stage_to_string(zs->info.stage), file);
-    }
- }
-+
-+#endif
- 
- static VkShaderStageFlagBits
- zink_get_next_stage(mesa_shader_stage stage)
-@@ -3502,12 +3505,15 @@
-    if (!spirv)
-       spirv = zs->spirv;
- 
-+#ifndef _WIN32
-    if (zink_debug & ZINK_DEBUG_SPIRV) {
-       char buf[256];
-       static int i;
-       snprintf(buf, sizeof(buf), "dump%02d.spv", i++);
-       zink_shader_dump(zs, spirv->words, spirv->num_words * sizeof(uint32_t), buf);
-    }
-+
-+#endif
- 
-    sci.sType = VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT;
-    sci.flags = VK_SHADER_CREATE_INDEPENDENT_SETS_BIT_KHR;
---- a/src/mesa/main/shaderapi.c
-+++ b/src/mesa/main/shaderapi.c
-@@ -125,6 +125,9 @@
- GLbitfield
- _mesa_get_shader_flags(void)
- {
-+#ifdef _WIN32
-+   return 0;
-+#else
-    GLbitfield flags = 0x0;
-    const char *env = os_get_option("MESA_GLSL");
- 
-@@ -156,6 +159,7 @@
-    }
- 
-    return flags;
-+#endif
- }
- 
- #define ANDROID_SHADER_CAPTURE 0
-@@ -1315,6 +1319,7 @@
-    }
- }
- 
-+#ifndef _WIN32
- static void
- capture_shader_program(struct gl_context *ctx,
-                        struct gl_shader_program *shProg)
-@@ -1369,6 +1374,7 @@
-    }
- #endif
- }
-+#endif
- 
- /**
-  * Link a program's shaders.
-@@ -1395,7 +1401,9 @@
-       }
-    }
- 
-+#ifndef _WIN32
-    capture_shader_program(ctx, shProg);
-+#endif
- 
-    unsigned programs_in_use = 0;
-    if (ctx->_Shader)
+diff --git a/src/mesa/main/arbprogram.c b/src/mesa/main/arbprogram.c
+index 2016b5de..50e4dadc 100644
 --- a/src/mesa/main/arbprogram.c
 +++ b/src/mesa/main/arbprogram.c
-@@ -452,6 +452,7 @@
+@@ -452,6 +452,7 @@ set_program_string(struct gl_program *prog, GLenum target, GLenum format, GLsize
        fflush(stderr);
     }
- 
+
 +#ifndef _WIN32
     /* Capture vp-*.shader_test/fp-*.shader_test files. */
     const char *capture_path = _mesa_get_shader_capture_path();
     if (capture_path != NULL) {
-@@ -473,6 +474,8 @@
+@@ -473,6 +474,8 @@ set_program_string(struct gl_program *prog, GLenum target, GLenum format, GLsize
        }
        ralloc_free(filename);
     }
@@ -2969,246 +2492,845 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  #ifdef ENABLE_SHADER_CACHE
     free(replacement);
  #endif
---- a/src/freedreno/ir3/meson.build
-+++ b/src/freedreno/ir3/meson.build
-@@ -125,12 +125,15 @@
-   'ir3_sched.c',
-   'ir3_shader.c',
-   'ir3_shader.h',
--  'ir3_shader_bisect.c',
-   'ir3_shared_folding.c',
-   'ir3_shared_ra.c',
-   'ir3_spill.c',
-   'ir3_validate.c',
- )
-+
-+if not with_platform_windows
-+  libfreedreno_ir3_files += files('ir3_shader_bisect.c')
-+endif
- 
- libfreedreno_ir3 = static_library(
-   'freedreno_ir3',
---- a/src/freedreno/ir3/ir3_compiler.h
-+++ b/src/freedreno/ir3/ir3_compiler.h
-@@ -388,4 +388,12 @@
- 
- ENDC;
- 
-+#ifdef _WIN32
-+#define ir3_shader_bisect_init(...) ((void)0)
-+#define ir3_shader_bisect_dump_id(...) ((void)0)
-+#define ir3_shader_bisect_need_shader_key(...) false
-+#define ir3_shader_bisect_select(...) false
-+#define ir3_shader_bisect_disasm_select(...) false
-+#endif
-+
- #endif /* IR3_COMPILER_H_ */
---- a/src/freedreno/ir3/ir3_compiler.c
-+++ b/src/freedreno/ir3/ir3_compiler.c
-@@ -200,6 +200,7 @@
- static void
- __debug_init(void)
+diff --git a/src/mesa/main/shaderapi.c b/src/mesa/main/shaderapi.c
+index 06b6a709..d33eae32 100644
+--- a/src/mesa/main/shaderapi.c
++++ b/src/mesa/main/shaderapi.c
+@@ -125,6 +125,9 @@ static char* load_shader_replacement(struct _shader_replacement *repl)
+ GLbitfield
+ _mesa_get_shader_flags(void)
  {
-+#ifndef _WIN32
-    ir3_shader_debug = debug_get_option_ir3_shader_debug();
-    ir3_shader_override_path =
-       __normal_user() ? debug_get_option_ir3_shader_override_path() : NULL;
-@@ -207,6 +208,8 @@
-    if (ir3_shader_override_path) {
-       ir3_shader_debug |= IR3_DBG_NOCACHE;
++#ifdef _WIN32
++   return 0;
++#else
+    GLbitfield flags = 0x0;
+    const char *env = os_get_option("MESA_GLSL");
+
+@@ -156,6 +159,7 @@ _mesa_get_shader_flags(void)
     }
-+
+
+    return flags;
 +#endif
- 
-    ir3_shader_bisect_init();
  }
+
+ #define ANDROID_SHADER_CAPTURE 0
+@@ -1315,6 +1319,7 @@ update_programs_in_pipeline(void *data, void *userData)
+    }
+ }
+
++#ifndef _WIN32
+ static void
+ capture_shader_program(struct gl_context *ctx,
+                        struct gl_shader_program *shProg)
+@@ -1369,6 +1374,7 @@ capture_shader_program(struct gl_context *ctx,
+    }
+ #endif
+ }
++#endif
+
+ /**
+  * Link a program's shaders.
+@@ -1395,7 +1401,9 @@ link_program(struct gl_context *ctx, struct gl_shader_program *shProg,
+       }
+    }
+
++#ifndef _WIN32
+    capture_shader_program(ctx, shProg);
++#endif
+
+    unsigned programs_in_use = 0;
+    if (ctx->_Shader)
+diff --git a/src/mesa/program/program_lexer.l b/src/mesa/program/program_lexer.l
+index c0e4d80d..cb62d98d 100644
+--- a/src/mesa/program/program_lexer.l
++++ b/src/mesa/program/program_lexer.l
+@@ -22,7 +22,10 @@
+  * DEALINGS IN THE SOFTWARE.
+  */
+
+-#ifndef _MSC_VER
++#ifdef _WIN32
++#include <io.h>
++#define isatty _isatty
++#else
+ #include <unistd.h>
+ #endif
+
+diff --git a/src/util/log.h b/src/util/log.h
+index c1d9f806..8c263d71 100644
+--- a/src/util/log.h
++++ b/src/util/log.h
+@@ -123,6 +123,25 @@ void mesa_log_stream_printf(struct log_stream *stream, const char *format, ...)
+ void _mesa_log_multiline(enum mesa_log_level level, const char *tag, const char *lines);
+ #define mesa_log_multiline(level, lines) _mesa_log_multiline(level, (MESA_LOG_TAG), lines)
+
++#ifdef _WIN32
++#define mesa_log(...) ((void)0)
++#define mesa_log_v(...) ((void)0)
++#define _mesa_log(...) ((void)0)
++#define _mesa_log_direct(...) ((void)0)
++#define mesa_log_if_debug(...) ((void)0)
++#undef mesa_logd
++#define mesa_logd(...) ((void)0)
++#undef mesa_logd_v
++#define mesa_logd_v(...) ((void)0)
++#undef mesa_log_once
++#define mesa_log_once(...) ((void)0)
++#define mesa_log_stream_destroy(...) ((void)0)
++#define mesa_log_stream_printf(...) ((void)0)
++#define _mesa_log_multiline(...) ((void)0)
++#define mesa_log_get_file(...) NULL
++#define _mesa_log_stream_create(...) NULL
++#endif
++
+ #if !MESA_DEBUG
+ /* Suppres -Wunused */
+ static inline void PRINTFLIKE(1, 2)
+diff --git a/src/util/meson.build b/src/util/meson.build
+index 72d86602..2b050a51 100644
+--- a/src/util/meson.build
++++ b/src/util/meson.build
+@@ -64,7 +64,6 @@ files_mesa_util = files(
+   'u_idalloc.c',
+   'u_idalloc.h',
+   'list.h',
+-  'log.c',
+   'lut.c',
+   'macros.h',
+   'memstream.c',
+@@ -85,7 +84,6 @@ files_mesa_util = files(
+   'pb_slab.h',
+   'ptralloc.h',
+   'perf/u_trace.h',
+-  'perf/u_trace.c',
+   'perf/u_trace_priv.h',
+   'u_process.c',
+   'u_process.h',
+@@ -184,9 +182,13 @@ files_mesa_util = files(
+   'mesa_cache_db_multipart.h',
+ )
+
++if not with_platform_windows
++  files_mesa_util += files('log.c', 'perf/u_trace.c')
++endif
++
+ libmesa_util_links = []
+
+-if host_machine.cpu_family() == 'aarch64' and cc.get_id() != 'msvc'
++if host_machine.cpu_family() == 'aarch64' and cc.get_id() != 'msvc' and host_machine.system() != 'windows'
+   files_mesa_util += files('cache_ops_aarch64.c')
+ elif host_machine.cpu_family() in ['x86', 'x86_64'] and cc.get_id() != 'msvc'
+   libmesa_util_clflush = static_library(
+diff --git a/src/util/os_misc.c b/src/util/os_misc.c
+index ea738396..0b78ac91 100644
 --- a/src/util/os_misc.c
 +++ b/src/util/os_misc.c
 @@ -86,6 +86,7 @@
  #endif
- 
- 
+
+
 +#ifndef _WIN32
  void
  os_log_message(const char *message)
  {
-@@ -141,6 +142,8 @@
+@@ -141,6 +142,8 @@ os_log_message(const char *message)
  #endif
  }
- 
+
 +#endif
 +
  #if DETECT_OS_ANDROID
  #  include <ctype.h>
  #  include "c11/threads.h"
+diff --git a/src/util/os_misc.h b/src/util/os_misc.h
+index 325115c9..7ba210e5 100644
 --- a/src/util/os_misc.h
 +++ b/src/util/os_misc.h
-@@ -232,4 +232,8 @@
+@@ -232,4 +232,8 @@ os_jit_allowed(void);
  #endif
- 
- 
+
+
 +#ifdef _WIN32
 +#define os_log_message(...) ((void)0)
 +#endif
 +
  #endif /* _OS_MISC_H_ */
+diff --git a/src/util/perf/cpu_trace.h b/src/util/perf/cpu_trace.h
+index 60c0382c..eb99a46d 100644
 --- a/src/util/perf/cpu_trace.h
 +++ b/src/util/perf/cpu_trace.h
-@@ -95,7 +95,7 @@
- 
+@@ -95,7 +95,7 @@ struct mesa_trace_flow {
+
  #endif /* HAVE_SYSPROF */
- 
+
 -#if __has_attribute(cleanup) && __has_attribute(unused)
 +#if (defined(HAVE_PERFETTO) || defined(HAVE_GPUVIS) || defined(HAVE_SYSPROF)) && __has_attribute(cleanup) && __has_attribute(unused)
- 
+
  #include <stdarg.h>
  #include <stdio.h>
-@@ -210,7 +210,7 @@
+@@ -210,7 +210,7 @@ _mesa_trace_scope_end(UNUSED struct _mesa_trace_scope *scope)
  #define _MESA_TRACE_SCOPE_FLOW(cond, func, id)
  #define _MESA_TRACE_SCOPE_NAME(cond, name)
- 
+
 -#endif /* __has_attribute(cleanup) && __has_attribute(unused) */
 +#endif
- 
+
  #define MESA_TRACE_SCOPE(format, ...) _MESA_TRACE_SCOPE(true, format, ##__VA_ARGS__)
  #define MESA_TRACE_SCOPE_FLOW(name, id) _MESA_TRACE_SCOPE_FLOW(true, name, id)
---- a/src/gallium/auxiliary/cso_cache/cso_context.c
-+++ b/src/gallium/auxiliary/cso_cache/cso_context.c
-@@ -349,9 +349,11 @@
-    struct cso_context_priv *ctx = (struct cso_context_priv *)cso;
-    unsigned i;
- 
-+#ifndef _WIN32
-    bool dumping = trace_dumping_enabled_locked();
-    if (dumping)
-       trace_dumping_stop_locked();
+diff --git a/src/util/perf/u_trace.h b/src/util/perf/u_trace.h
+index 9f448162..c673a6c1 100644
+--- a/src/util/perf/u_trace.h
++++ b/src/util/perf/u_trace.h
+@@ -375,6 +375,9 @@ bool u_trace_is_enabled(enum u_trace_type type);
+ bool u_trace_has_points(struct u_trace *ut);
+
+ uint32_t u_trace_num_events(struct u_trace *ut);
++#ifdef _WIN32
++#define u_trace_num_events(...) 0
 +#endif
-    if (ctx->base.pipe) {
-       ctx->base.pipe->bind_blend_state(ctx->base.pipe, NULL);
-       ctx->base.pipe->bind_rasterizer_state(ctx->base.pipe, NULL);
-@@ -465,8 +467,10 @@
-    ctx->base.pipe->set_sample_mask(ctx->base.pipe, ctx->sample_mask);
-    if (ctx->base.pipe->set_min_samples)
-       ctx->base.pipe->set_min_samples(ctx->base.pipe, ctx->min_samples);
-+#ifndef _WIN32
-    if (dumping)
-       trace_dumping_start_locked();
-+#endif
- }
- 
- 
---- a/src/gallium/drivers/zink/zink_context.c
-+++ b/src/gallium/drivers/zink/zink_context.c
-@@ -6228,7 +6228,9 @@
- {
-    /* need to get the actual zink_context, not the threaded context */
-    pctx = threaded_context_unwrap_sync(pctx);
-+#ifndef _WIN32
-    pctx = trace_get_possibly_threaded_context(pctx);
-+#endif
-    return zink_context(pctx);
- }
- 
---- a/src/gallium/auxiliary/util/u_trace_gallium.h
-+++ b/src/gallium/auxiliary/util/u_trace_gallium.h
-@@ -58,4 +58,9 @@
+
+ struct u_trace_iterator {
+    struct u_trace *ut;
+@@ -509,4 +512,23 @@ u_trace_markers_enabled(struct u_trace_context *utctx)
  }
  #endif
- 
+
 +#ifdef _WIN32
-+#define u_trace_pipe_context_init(...) ((void)0)
-+#define trace_framebuffer_state(...) ((void)0)
++#define u_trace_context_init(...) ((void)0)
++#define u_trace_context_fini(...) ((void)0)
++#define u_trace_context_process(...) ((void)0)
++#define u_trace_init(...) ((void)0)
++#define u_trace_move(...) ((void)0)
++#define u_trace_fini(...) ((void)0)
++#define u_trace_state_init(...) ((void)0)
++#define u_trace_clone_append(...) ((void)0)
++#define u_trace_disable_event_range(...) ((void)0)
++#define u_trace_flush(...) ((void)0)
++#define u_trace_is_enabled(...) 0
++#define u_trace_has_points(...) 0
++#define u_trace_clone_append_copy_count(...) 0
++#define u_trace_enabled(...) 0
++#define u_trace_should_process(...) 0
++#define u_trace_markers_enabled(...) 0
 +#endif
 +
- #endif  /* _U_TRACE_GALLIUM_H */
-diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
---- a/src/freedreno/vulkan/tu_knl.h
-+++ b/src/freedreno/vulkan/tu_knl.h
-@@ -77,7 +77,18 @@
-     * inode to provide a consistent ID across imports.
-     */
-    uint64_t unique_id;
--};
+ #endif /* _U_TRACE_H */
+diff --git a/src/util/perf/u_trace.py b/src/util/perf/u_trace.py
+index 902c4113..d7049f2e 100644
+--- a/src/util/perf/u_trace.py
++++ b/src/util/perf/u_trace.py
+@@ -417,6 +417,7 @@ static ALWAYS_INLINE void trace_${trace_name}(
+    , ${arg.func_param}
+ %    endfor
+ ) {
++#ifndef _WIN32
+    enum u_trace_type enabled_traces = p_atomic_read_relaxed(&ut->utctx->enabled_traces);
+    if (!unlikely(enabled_traces != 0 &&
+                  ${trace.enabled_expr(trace_toggle_name)}))
+@@ -431,6 +432,7 @@ static ALWAYS_INLINE void trace_${trace_name}(
+       , ${arg.var}
+ %    endfor
+    );
++#endif
+ }
+ % endfor
+
+diff --git a/src/util/u_atomic.h b/src/util/u_atomic.h
+index cacd6efa..acc0ba98 100644
+--- a/src/util/u_atomic.h
++++ b/src/util/u_atomic.h
+@@ -119,6 +119,13 @@
+  */
+ #include <intrin.h>
+
++__forceinline long _interlockedadd(long volatile *p, long value) {
++   return _InterlockedExchangeAdd(p, value) + value;
++}
++__forceinline __int64 _interlockedadd64(__int64 volatile *p, __int64 value) {
++   return _InterlockedExchangeAdd64(p, value) + value;
++}
 +
-+#ifdef TU_HAS_WINDOWS
-+   void *windows_section;
-+   uint32_t windows_export_access;
+ __forceinline char _interlockedadd8(char volatile * _Addend, char _Value)
+ {
+    return _InterlockedExchangeAdd8(_Addend, _Value) + _Value;
+@@ -169,7 +176,7 @@ __forceinline short _interlockedadd16(short volatile * _Addend, short _Value)
+    sizeof *(_v) == sizeof(char)    ? p_atomic_add_return((_v), 1) : \
+    sizeof *(_v) == sizeof(short)   ? _InterlockedIncrement16((short *)  (_v)) : \
+    sizeof *(_v) == sizeof(long)    ? _InterlockedIncrement  ((long *)   (_v)) : \
+-   sizeof *(_v) == sizeof(__int64) ? _interlockedincrement64((__int64 *)(_v)) : \
++   sizeof *(_v) == sizeof(__int64) ? _InterlockedIncrement64((__int64 *)(_v)) : \
+                                      (assert(!"should not get here"), 0))
+
+ #define p_atomic_dec(_v) \
+@@ -179,7 +186,7 @@ __forceinline short _interlockedadd16(short volatile * _Addend, short _Value)
+    sizeof *(_v) == sizeof(char)    ? p_atomic_add_return((_v), -1) : \
+    sizeof *(_v) == sizeof(short)   ? _InterlockedDecrement16((short *)  (_v)) : \
+    sizeof *(_v) == sizeof(long)    ? _InterlockedDecrement  ((long *)   (_v)) : \
+-   sizeof *(_v) == sizeof(__int64) ? _interlockeddecrement64((__int64 *)(_v)) : \
++   sizeof *(_v) == sizeof(__int64) ? _InterlockedDecrement64((__int64 *)(_v)) : \
+                                      (assert(!"should not get here"), 0))
+
+ #define p_atomic_add(_v, _i) \
+@@ -196,7 +203,7 @@ __forceinline short _interlockedadd16(short volatile * _Addend, short _Value)
+    sizeof *(_v) == sizeof(char)    ? _InterlockedExchangeAdd8 ((char *)   (_v), (char) (_i)) : \
+    sizeof *(_v) == sizeof(short)   ? _InterlockedExchangeAdd16((short *)  (_v), (short) (_i)) : \
+    sizeof *(_v) == sizeof(long)    ? _InterlockedExchangeAdd  ((long *)   (_v), (long) (_i)) : \
+-   sizeof *(_v) == sizeof(__int64) ? _interlockedexchangeadd64((__int64 *)(_v), (__int64) (_i)) : \
++   sizeof *(_v) == sizeof(__int64) ? _InterlockedExchangeAdd64((__int64 *)(_v), (__int64) (_i)) : \
+                                      (assert(!"should not get here"), 0))
+
+ #define p_atomic_cmpxchg(_v, _old, _new) (\
+@@ -217,7 +224,7 @@ __forceinline short _interlockedadd16(short volatile * _Addend, short _Value)
+    sizeof *(_v) == sizeof(char)    ? _InterlockedExchange8 ((char *)   (_v), (char)   (_new)) : \
+    sizeof *(_v) == sizeof(short)   ? _InterlockedExchange16((short *)  (_v), (short)  (_new)) : \
+    sizeof *(_v) == sizeof(long)    ? _InterlockedExchange  ((long *)   (_v), (long)   (_new)) : \
+-   sizeof *(_v) == sizeof(__int64) ? _interlockedexchange64((__int64 *)(_v), (__int64)(_new)) : \
++   sizeof *(_v) == sizeof(__int64) ? _InterlockedExchange64((__int64 *)(_v), (__int64)(_new)) : \
+                                      (assert(!"should not get here"), 0))
+
+ #endif
+diff --git a/src/util/u_debug.c b/src/util/u_debug.c
+index 002ae5f7..63255e96 100644
+--- a/src/util/u_debug.c
++++ b/src/util/u_debug.c
+@@ -43,6 +43,7 @@
+ #endif
+
+
++#ifndef _WIN32
+ void
+ _debug_vprintf(const char *format, va_list ap)
+ {
+@@ -62,6 +63,8 @@ _debug_vprintf(const char *format, va_list ap)
+ }
+
+
 +#endif
-+};
 +
-+#ifdef TU_HAS_WINDOWS
-+struct tu_device_memory;
-+VkResult tu_windows_alloc_external(struct tu_device *dev, struct tu_device_memory *mem,
-+                                   const VkMemoryAllocateInfo *info);
+ void
+ _util_debug_message(struct util_debug_callback *cb,
+                     unsigned *id,
+diff --git a/src/util/u_debug.h b/src/util/u_debug.h
+index b0e6a662..43aef85d 100644
+--- a/src/util/u_debug.h
++++ b/src/util/u_debug.h
+@@ -168,6 +168,14 @@ debug_printf(const char *format, ...)
+ #define debug_vprintf(_format, _ap) ((void)0)
+ #endif
+
++#ifdef _WIN32
++#define debug_printf(...) ((void)0)
++#define _debug_printf(...) ((void)0)
++#define _debug_vprintf(...) ((void)0)
++#undef debug_printf_once
++#define debug_printf_once(...) ((void)0)
 +#endif
- 
- enum tu_sparse_vma_flags {
-    TU_SPARSE_VMA_NONE = 0,
-diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
---- a/src/freedreno/vulkan/tu_device.cc
-+++ b/src/freedreno/vulkan/tu_device.cc
-@@ -3759,6 +3759,14 @@
-    const VkImportMemoryFdInfoKHR *fd_info =
-       vk_find_struct_const(pAllocateInfo->pNext, IMPORT_MEMORY_FD_INFO_KHR);
- 
-+#ifdef TU_HAS_WINDOWS
-+   const auto *win32_import =
-+      vk_find_struct_const(pAllocateInfo->pNext, IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR);
-+   if ((win32_import && win32_import->handleType) ||
-+       (mem->vk.export_handle_types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT)) {
-+      result = tu_windows_alloc_external(device, mem, pAllocateInfo);
-+   } else
-+#endif
-    if (fd_info && fd_info->handleType) {
-       assert(fd_info->handleType ==
-                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
-diff --git a/src/freedreno/vulkan/tu_buffer.cc b/src/freedreno/vulkan/tu_buffer.cc
---- a/src/freedreno/vulkan/tu_buffer.cc
-+++ b/src/freedreno/vulkan/tu_buffer.cc
-@@ -158,6 +158,17 @@
-    VkExternalMemoryHandleTypeFlags export_flags = 0;
-    VkExternalMemoryHandleTypeFlags compat_flags = 0;
-    switch (pExternalBufferInfo->handleType) {
-+#ifdef TU_HAS_WINDOWS
-+   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT: {
-+      VK_FROM_HANDLE(tu_physical_device, device, physicalDevice);
-+      if (!device->vk.supported_extensions.KHR_external_memory_win32)
-+         break;
-+      flags = VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
-+              VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
-+      compat_flags = export_flags = pExternalBufferInfo->handleType;
-+      break;
++
+ #ifdef _WIN32
+ /**
+  * Disable Win32 interactive error message boxes.
+diff --git a/src/util/u_math.c b/src/util/u_math.c
+index 5683766a..84f55b25 100644
+--- a/src/util/u_math.c
++++ b/src/util/u_math.c
+@@ -41,6 +41,7 @@
+ #endif
+
+ #if DETECT_CC_MSVC && DETECT_ARCH_AARCH64
++#define ARM64_FPCR 0x5a20
+ #include <intrin.h>
+ #endif
+
+diff --git a/src/vulkan/util/vk_dispatch_table_gen.py b/src/vulkan/util/vk_dispatch_table_gen.py
+index c2776d26..f818938a 100644
+--- a/src/vulkan/util/vk_dispatch_table_gen.py
++++ b/src/vulkan/util/vk_dispatch_table_gen.py
+@@ -610,8 +610,7 @@ void vk_${type}_dispatch_table_from_entrypoints(
+         memset(dispatch_table, 0, sizeof(*dispatch_table));
+         for (unsigned i = 0; i < ARRAY_SIZE(${type}_compaction_table); i++) {
+ #ifdef _MSC_VER
+-            assert(entry[i] != NULL);
+-            if (vk_function_is_stub(entry[i]))
++            if (entry[i] == NULL || vk_function_is_stub(entry[i]))
+ #else
+             if (entry[i] == NULL)
+ #endif
+@@ -624,8 +623,7 @@ void vk_${type}_dispatch_table_from_entrypoints(
+         for (unsigned i = 0; i < ARRAY_SIZE(${type}_compaction_table); i++) {
+             unsigned disp_index = ${type}_compaction_table[i];
+ #ifdef _MSC_VER
+-            assert(entry[i] != NULL);
+-            if (disp[disp_index] == NULL && !vk_function_is_stub(entry[i]))
++            if (disp[disp_index] == NULL && entry[i] != NULL && !vk_function_is_stub(entry[i]))
+ #else
+             if (disp[disp_index] == NULL)
+ #endif
+diff --git a/src/vulkan/util/vk_entrypoints_gen.py b/src/vulkan/util/vk_entrypoints_gen.py
+index 9dbe00ee..fde8f6c2 100644
+--- a/src/vulkan/util/vk_entrypoints_gen.py
++++ b/src/vulkan/util/vk_entrypoints_gen.py
+@@ -59,7 +59,7 @@ extern "C" {
+  * On MSVC, weak symbols are not well supported, so we use the functionally
+  * equivalent /alternatename.
+  */
+-#if !defined(_MSC_VER) && defined(VK_ENTRY_USE_WEAK)
++#if (!defined(_MSC_VER) || defined(__clang__)) && defined(VK_ENTRY_USE_WEAK)
+ #define VK_ENTRY_WEAK __attribute__ ((weak))
+ #else
+ #define VK_ENTRY_WEAK
+@@ -174,7 +174,7 @@ TEMPLATE_C = Template(COPYRIGHT + """
+ #ifdef ${e.guard}
+     % endif
+     % for p in prefixes:
+-#ifdef _MSC_VER
++#if defined(_MSC_VER) && !defined(__clang__)
+ #ifdef _M_IX86
+       % for args_size in [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 60, 104]:
+     #pragma comment(linker, "/alternatename:_${p}_${e.name}@${args_size}=_vk_entrypoint_stub@0")
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 2e56b685..b51141d4 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -2290,20 +2290,28 @@ wsi_common_acquire_next_image2(const struct wsi_device *wsi,
+
+    image->acquired = true;
+
+-   if (pAcquireInfo->semaphore != VK_NULL_HANDLE) {
+-      VkResult signal_result =
+-         wsi_signal_semaphore_for_image(device, swapchain, image,
+-                                        pAcquireInfo->semaphore);
++   if (wsi->win32.signal_d3d11_acquire && image->acquire_fence) {
++      VkResult signal_result = wsi->win32.signal_d3d11_acquire(
++         _device, image->acquire_fence,
++         pAcquireInfo->semaphore, pAcquireInfo->fence);
+       if (signal_result != VK_SUCCESS)
+          return signal_result;
+-   }
++   } else {
++      if (pAcquireInfo->semaphore != VK_NULL_HANDLE) {
++         VkResult signal_result =
++            wsi_signal_semaphore_for_image(device, swapchain, image,
++                                           pAcquireInfo->semaphore);
++         if (signal_result != VK_SUCCESS)
++            return signal_result;
++      }
+
+-   if (pAcquireInfo->fence != VK_NULL_HANDLE) {
+-      VkResult signal_result =
+-         wsi_signal_fence_for_image(device, swapchain, image,
+-                                    pAcquireInfo->fence);
+-      if (signal_result != VK_SUCCESS)
+-         return signal_result;
++      if (pAcquireInfo->fence != VK_NULL_HANDLE) {
++         VkResult signal_result =
++            wsi_signal_fence_for_image(device, swapchain, image,
++                                       pAcquireInfo->fence);
++         if (signal_result != VK_SUCCESS)
++            return signal_result;
++      }
+    }
+
+    if (wsi->set_memory_ownership)
+diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
+index cfb921da..b532ee87 100644
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -140,6 +140,20 @@ struct wsi_device {
+
+    struct {
+       void *(*get_d3d12_command_queue)(VkDevice device);
++      void *(*get_d3d11_device)(VkDevice device);
++      VkResult (*create_d3d11_image)(VkDevice device, void *resource, VkImage image,
++                                    const VkAllocationCallbacks *alloc,
++                                    VkDeviceMemory *memory, void **data);
++      void (*destroy_d3d11_image)(VkDevice device, void *data);
++      VkResult (*acquire_d3d11_image)(VkDevice device, void *const *buffers,
++                                     uint32_t count, uint32_t acquired,
++                                     uint32_t *selected, uint64_t *fence);
++      VkResult (*prepare_d3d11_present)(VkDevice device, void *const *buffers,
++                                       uint32_t count, uint32_t index);
++      void (*finish_d3d11_present)(VkDevice device);
++      VkResult (*present_d3d11_image)(VkDevice device, VkFence ready);
++      VkResult (*signal_d3d11_acquire)(VkDevice device, uint64_t acquired,
++                                      VkSemaphore semaphore, VkFence ready);
+       /* Needs to be per VkDevice, not VkPhysicalDevice, depends on queue config */
+       bool (*requires_blits)(VkDevice device);
+       VkResult (*create_image_memory)(VkDevice device, void *resource,
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 3d2cd7d2..c2a036bc 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -159,6 +159,7 @@ enum wsi_swapchain_blit_type {
+ };
+
+ struct wsi_image {
++   uint64_t acquire_fence;
+    VkImage image;
+    VkDeviceMemory memory;
+
+diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win32.cpp
+index e4a26dc9..ad0db15f 100644
+--- a/src/vulkan/wsi/wsi_common_win32.cpp
++++ b/src/vulkan/wsi/wsi_common_win32.cpp
+@@ -37,6 +37,7 @@
+ #include "wsi_common_private.h"
+
+ #include <dxgi1_4.h>
++#include <d3d11.h>
+ #include <directx/d3d12.h>
+ #include <dxguids/dxguids.h>
+
+@@ -72,7 +73,8 @@ struct wsi_win32_image {
+    enum wsi_win32_image_state state;
+    struct wsi_win32_swapchain *chain;
+    struct {
+-      ID3D12Resource *swapchain_res;
++      IUnknown *resource;
++      void *data;
+    } dxgi;
+    struct {
+       HDC dc;
+@@ -104,7 +106,6 @@ struct wsi_win32_swapchain {
+    wsi_win32_surface          *surface;
+    mtx_t                      acquire_mutex;
+    struct u_cnd_monotonic     acquire_cond;
+-   uint64_t                     flip_sequence;
+    VkResult                     status;
+    VkExtent2D                 extent;
+    HWND wnd;
+@@ -185,7 +186,10 @@ wsi_win32_surface_get_capabilities(VkIcdSurfaceBase *surf,
+
+    caps->surfaceCapabilities.minImageCount = 1;
+
+-   if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
++   if (!wsi_device->sw && wsi_device->win32.get_d3d11_device) {
++      caps->surfaceCapabilities.minImageCount = 3;
++      caps->surfaceCapabilities.maxImageCount = 3;
++   } else if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
+       /* DXGI doesn't support random presenting order (images need to
+        * be presented in the order they were acquired), so we can't
+        * expose more than two image per swapchain.
+@@ -417,7 +421,7 @@ wsi_win32_surface_get_present_modes(VkIcdSurfaceBase *surface,
+ {
+    const VkPresentModeKHR *array;
+    size_t array_size;
+-   if (wsi_device->sw || !wsi_device->win32.get_d3d12_command_queue) {
++   if (wsi_device->sw || !(wsi_device->win32.get_d3d12_command_queue || wsi_device->win32.get_d3d11_device)) {
+       array = present_modes_gdi;
+       array_size = ARRAY_SIZE(present_modes_gdi);
+    } else {
+@@ -470,16 +474,25 @@ wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
+
+    struct wsi_win32_image *win32_image =
+       container_of(image, struct wsi_win32_image, base);
+-   uint32_t image_idx =
+-      ((uintptr_t)win32_image - (uintptr_t)chain->images) /
+-      sizeof(*win32_image);
+-   if (FAILED(chain->dxgi->GetBuffer(image_idx,
+-                                     IID_PPV_ARGS(&win32_image->dxgi.swapchain_res))))
++   if (wsi->win32.get_d3d11_device) {
++      const uint32_t index = win32_image - chain->images;
++      if (FAILED(chain->dxgi->GetBuffer(index, __uuidof(ID3D11Texture2D),
++                                       (void **)&win32_image->dxgi.resource)))
++         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++      return wsi->win32.create_d3d11_image(chain->base.device,
++                                           win32_image->dxgi.resource, image->image,
++                                           &chain->base.alloc, &image->memory,
++                                           &win32_image->dxgi.data);
 +   }
-+#else
-    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
-    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
-       flags = VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
-@@ -170,6 +181,7 @@
-       flags = VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
-       compat_flags = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
++
++   uint32_t image_idx = win32_image - chain->images;
++   if (FAILED(chain->dxgi->GetBuffer(image_idx, __uuidof(ID3D12Resource),
++                                     (void **)&win32_image->dxgi.resource)))
+       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+
+    VkResult result =
+       wsi->win32.create_image_memory(chain->base.device,
+-                                     win32_image->dxgi.swapchain_res,
++                                     win32_image->dxgi.resource,
+                                      &chain->base.alloc,
+                                      chain->base.blit.type == WSI_SWAPCHAIN_NO_BLIT ?
+                                      &image->memory : &image->blit.memory);
+@@ -551,6 +564,8 @@ wsi_dxgi_image_needs_blit(const struct wsi_device *wsi,
+                           const struct wsi_dxgi_image_params *params,
+                           VkDevice device)
+ {
++   if (wsi->win32.get_d3d11_device)
++      return WSI_SWAPCHAIN_NO_BLIT;
+    if (wsi->win32.requires_blits && wsi->win32.requires_blits(device))
+       return WSI_SWAPCHAIN_IMAGE_BLIT;
+    else if (params->storage_image)
+@@ -571,6 +586,11 @@ wsi_dxgi_configure_image(const struct wsi_swapchain *chain,
+
+    info->create_mem = wsi_create_dxgi_image_mem;
+
++   if (chain->wsi->win32.get_d3d11_device) {
++      info->create.tiling = VK_IMAGE_TILING_LINEAR;
++      info->wsi.scanout = true;
++   }
++
+    if (chain->blit.type != WSI_SWAPCHAIN_NO_BLIT) {
+       wsi_configure_image_blit_image(chain, info);
+       info->select_image_memory_type = wsi_select_device_memory_type;
+@@ -580,6 +600,18 @@ wsi_dxgi_configure_image(const struct wsi_swapchain *chain,
+    return VK_SUCCESS;
+ }
+
++static void
++wsi_win32_release_dxgi(struct wsi_win32_swapchain *chain,
++                       struct wsi_win32_image *image)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   if (image->dxgi.data)
++      wsi->win32.destroy_d3d11_image(chain->base.device, image->dxgi.data);
++   if (image->dxgi.resource)
++      image->dxgi.resource->Release();
++   image->dxgi = {};
++}
++
+ static VkResult
+ wsi_win32_image_init(VkDevice device_h,
+                      struct wsi_win32_swapchain *chain,
+@@ -589,15 +621,18 @@ wsi_win32_image_init(VkDevice device_h,
+ {
+    VkResult result = wsi_create_image(&chain->base, &chain->base.image_info,
+                                       &image->base);
+-   if (result != VK_SUCCESS)
++   if (result != VK_SUCCESS) {
++      wsi_win32_release_dxgi(chain, image);
+       return result;
++   }
+
+    VkIcdSurfaceWin32 *win32_surface = (VkIcdSurfaceWin32 *)create_info->surface;
+    chain->wnd = win32_surface->hwnd;
+    image->chain = chain;
+
+-   if (chain->dxgi)
++   if (chain->dxgi) {
+       return VK_SUCCESS;
++   }
+
+    chain->chain_dc = GetDC(chain->wnd);
+    image->sw.dc = CreateCompatibleDC(chain->chain_dc);
+@@ -630,14 +665,13 @@ wsi_win32_image_finish(struct wsi_win32_swapchain *chain,
+                        const VkAllocationCallbacks *allocator,
+                        struct wsi_win32_image *image)
+ {
+-   if (image->dxgi.swapchain_res)
+-      image->dxgi.swapchain_res->Release();
++   wsi_destroy_image(&chain->base, &image->base);
++   wsi_win32_release_dxgi(chain, image);
+
+    if (image->sw.dc)
+       DeleteDC(image->sw.dc);
+    if(image->sw.bmp)
+       DeleteObject(image->sw.bmp);
+-   wsi_destroy_image(&chain->base, &image->base);
+ }
+
+ static VkResult
+@@ -681,12 +715,13 @@ static void
+ wsi_win32_set_image_idle(struct wsi_win32_swapchain *chain,
+                          struct wsi_win32_image *image)
+ {
+-   if (!chain->dxgi)
++   const bool locked = !chain->dxgi || chain->base.wsi->win32.get_d3d11_device;
++   if (locked)
+       mtx_lock(&chain->acquire_mutex);
+
+    image->state = WSI_IMAGE_IDLE;
+
+-   if (!chain->dxgi) {
++   if (locked) {
+       u_cnd_monotonic_broadcast(&chain->acquire_cond);
+       mtx_unlock(&chain->acquire_mutex);
+    }
+@@ -764,6 +799,52 @@ wsi_win32_acquire_idle_cpu_image(struct wsi_win32_swapchain *chain,
+    return result;
+ }
+
++static VkResult
++wsi_win32_acquire_d3d11_image(struct wsi_win32_swapchain *chain,
++                              const VkAcquireNextImageInfoKHR *info,
++                              uint32_t *image_index)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   void *buffers[3];
++   for (uint32_t i = 0; i < 3; i++)
++      buffers[i] = chain->images[i].dxgi.data;
++
++   const uint64_t abs_timeout = os_time_get_absolute_timeout(info->timeout);
++   struct timespec abs_timespec;
++   timespec_from_nsec(&abs_timespec, abs_timeout);
++   mtx_lock(&chain->acquire_mutex);
++   VkResult result;
++   for (;;) {
++      if (chain->status != VK_SUCCESS) {
++         result = chain->status;
++         break;
++      }
++      uint32_t acquired = 0;
++      for (uint32_t i = 0; i < 3; i++)
++         if (chain->images[i].state == WSI_IMAGE_DRAWING)
++            acquired |= 1u << i;
++      uint64_t fence;
++      result = wsi->win32.acquire_d3d11_image(chain->base.device, buffers, 3,
++                                               acquired, image_index, &fence);
++      if (result == VK_SUCCESS) {
++         auto image = &chain->images[*image_index];
++         image->state = WSI_IMAGE_DRAWING;
++         image->base.acquire_fence = fence;
++         break;
++      }
++      if (result != VK_NOT_READY || info->timeout == 0)
++         break;
++      int ret = u_cnd_monotonic_timedwait(&chain->acquire_cond,
++                                           &chain->acquire_mutex, &abs_timespec);
++      if (ret != thrd_success) {
++         result = ret == thrd_timedout ? VK_TIMEOUT : VK_ERROR_OUT_OF_DATE_KHR;
++         break;
++      }
++   }
++   mtx_unlock(&chain->acquire_mutex);
++   return result;
++}
++
+ static VkResult
+ wsi_win32_acquire_next_image(struct wsi_swapchain *drv_chain,
+                              const VkAcquireNextImageInfoKHR *info,
+@@ -780,6 +861,9 @@ wsi_win32_acquire_next_image(struct wsi_swapchain *drv_chain,
+    if (!chain->dxgi)
+       return wsi_win32_acquire_idle_cpu_image(chain, info, image_index);
+
++   if (chain->base.wsi->win32.get_d3d11_device)
++      return wsi_win32_acquire_d3d11_image(chain, info, image_index);
++
+    if (wsi_win32_find_idle_image(chain, image_index))
+       return VK_SUCCESS;
+
+@@ -819,18 +903,46 @@ wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
+       rects,
+    };
+
+-   image->state = WSI_IMAGE_QUEUED;
++   const struct wsi_device *wsi = chain->base.wsi;
++   const bool direct = wsi->win32.get_d3d11_device != nullptr;
++   bool prepared = false;
++   if (direct)
++      mtx_lock(&chain->acquire_mutex);
++   auto finish = [&](VkResult result) {
++      if (direct) {
++         if (prepared)
++            wsi->win32.finish_d3d11_present(chain->base.device);
++         chain->status = result;
++         u_cnd_monotonic_broadcast(&chain->acquire_cond);
++         mtx_unlock(&chain->acquire_mutex);
++      }
++      return result;
++   };
++   if (direct) {
++      void *buffers[3];
++      for (uint32_t i = 0; i < 3; i++)
++         buffers[i] = chain->images[i].dxgi.data;
++      VkResult result = wsi->win32.prepare_d3d11_present(
++         chain->base.device, buffers, 3, image - chain->images);
++      if (result != VK_SUCCESS)
++         return finish(result);
++      prepared = true;
++      result = wsi->win32.present_d3d11_image(
++         chain->base.device, chain->base.fences[image - chain->images]);
++      if (result != VK_SUCCESS)
++         return finish(result);
++   }
+    UINT sync_interval = chain->base.present_mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 0;
+    UINT present_flags = chain->base.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ?
+       DXGI_PRESENT_ALLOW_TEARING : 0;
+
+    HRESULT hres = chain->dxgi->Present1(sync_interval, present_flags, &params);
+    switch (hres) {
+-   case DXGI_ERROR_DEVICE_REMOVED: return VK_ERROR_DEVICE_LOST;
+-   case E_OUTOFMEMORY: return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   case DXGI_ERROR_DEVICE_REMOVED: return finish(VK_ERROR_DEVICE_LOST);
++   case E_OUTOFMEMORY: return finish(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    default:
+       if (FAILED(hres))
+-         return VK_ERROR_OUT_OF_HOST_MEMORY;
++         return finish(VK_ERROR_OUT_OF_HOST_MEMORY);
        break;
-+#endif
-    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID:
-       vk_android_get_ahb_buffer_properties(
-          physicalDevice, pExternalBufferInfo, pExternalBufferProperties);
-diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
---- a/src/freedreno/vulkan/tu_formats.cc
-+++ b/src/freedreno/vulkan/tu_formats.cc
-@@ -732,6 +732,17 @@
-    assert(handleType !=
-           VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID);
-    switch (handleType) {
-+#ifdef TU_HAS_WINDOWS
-+   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT:
-+      if (!physical_device->vk.supported_extensions.KHR_external_memory_win32 ||
-+          pImageFormatInfo->type != VK_IMAGE_TYPE_2D)
-+         return VK_ERROR_FORMAT_NOT_SUPPORTED;
-+      flags = VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT |
-+              VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
-+              VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
-+      compat_flags = export_flags = handleType;
-+      break;
-+#endif
-    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
-    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
-       switch (pImageFormatInfo->type) {
+    }
+
+@@ -840,9 +952,9 @@ wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
+       chain->surface->current_swapchain = chain;
+    }
+
+-   /* Mark the other image idle */
++   image->state = WSI_IMAGE_QUEUED;
+    chain->status = VK_SUCCESS;
+-   return VK_SUCCESS;
++   return finish(VK_SUCCESS);
+ }
+
+ static VkResult
+@@ -885,8 +997,11 @@ wsi_win32_surface_create_swapchain_dxgi(
+    struct wsi_win32_swapchain *chain)
+ {
+    IDXGIFactory4 *factory = wsi->dxgi.factory;
+-   ID3D12CommandQueue *queue =
+-      (ID3D12CommandQueue *)wsi->wsi->win32.get_d3d12_command_queue(device);
++   IUnknown *queue = wsi->wsi->win32.get_d3d11_device ?
++      (IUnknown *)wsi->wsi->win32.get_d3d11_device(device) :
++      (IUnknown *)wsi->wsi->win32.get_d3d12_command_queue(device);
++   if (!queue)
++      return VK_ERROR_INITIALIZATION_FAILED;
+
+    DXGI_ALPHA_MODE alpha_mode;
+    switch (create_info->compositeAlpha) {
+@@ -907,11 +1022,14 @@ wsi_win32_surface_create_swapchain_dxgi(
+    DXGI_SWAP_CHAIN_DESC1 desc = {
+       create_info->imageExtent.width,
+       create_info->imageExtent.height,
+-      DXGI_FORMAT_B8G8R8A8_UNORM,
++      wsi->wsi->win32.get_d3d11_device &&
++         (create_info->imageFormat == VK_FORMAT_R8G8B8A8_UNORM ||
++          create_info->imageFormat == VK_FORMAT_R8G8B8A8_SRGB) ?
++         DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM,
+       create_info->imageArrayLayers > 1,  // Stereo
+       { 1 },                              // SampleDesc
+       0,                                  // Usage (filled in below)
+-      create_info->minImageCount,
++      wsi->wsi->win32.get_d3d11_device ? 3u : create_info->minImageCount,
+       DXGI_SCALING_STRETCH,
+       DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+       alpha_mode,
+@@ -924,7 +1042,7 @@ wsi_win32_surface_create_swapchain_dxgi(
+    if (image_usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))
+       desc.BufferUsage |= DXGI_USAGE_SHADER_INPUT;
+
+-   if (image_usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
++   if ((image_usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || wsi->wsi->win32.get_d3d11_device)
+       desc.BufferUsage |= DXGI_USAGE_RENDER_TARGET_OUTPUT;
+
+    IDXGISwapChain1 *swapchain1;
+@@ -1001,7 +1119,8 @@ wsi_win32_surface_create_swapchain(
+
+    bool supports_dxgi = wsi->dxgi.factory &&
+                         wsi->dxgi.dcomp &&
+-                        wsi->wsi->win32.get_d3d12_command_queue;
++                        (wsi->wsi->win32.get_d3d12_command_queue ||
++                         wsi->wsi->win32.get_d3d11_device);
+    struct wsi_base_image_params *image_params = supports_dxgi ?
+       &dxgi_image_params.base : &cpu_image_params.base;
+
+@@ -1139,12 +1258,6 @@ wsi_win32_init_wsi(struct wsi_device *wsi_device,
+          goto fail;
+       }
+       wsi->dxgi.dcomp = dcomp_get_device();
+-      if (!wsi->dxgi.dcomp) {
+-         wsi->dxgi.factory->Release();
+-         vk_free(alloc, wsi);
+-         result = VK_ERROR_INITIALIZATION_FAILED;
+-         goto fail;
+-      }
+    }
+
+    wsi->base.get_support = wsi_win32_surface_get_support;

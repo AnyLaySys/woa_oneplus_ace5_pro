@@ -4,49 +4,18 @@
 #include <ntddk.h>
 #include <wdf.h>
 
-#define HSP_TRE_BYTES   16u
-#define HSP_CH_ELEMS    64u
-#define HSP_EV_ELEMS    128u
-
-#define HSP_EV_BYTES    (HSP_EV_ELEMS * HSP_TRE_BYTES)
-#define HSP_TX_BYTES    (HSP_CH_ELEMS * HSP_TRE_BYTES)
-#define HSP_RX_BYTES    (HSP_CH_ELEMS * HSP_TRE_BYTES)
-#define HSP_DATA_BYTES  256u
+#include "../../platform/gpi_channel.h"
 
 typedef struct _HSP_CTX
 {
     WDFDEVICE Device;
     PUCHAR Se;
-    PUCHAR Gpi;
+    GPI_CHANNEL Channel;
     PUCHAR Gcc;
 
-    ULONG  Gpii;
 
-    BOOLEAN Ready;
-
-    ULONG  TxWp;
-    ULONG  RxWp;
-    ULONG  EvRp;
-    ULONG  EvWp;
-
-    PHYSICAL_ADDRESS EvPhys;
-    PVOID  EvVirt;
-    PHYSICAL_ADDRESS TxPhys;
-    PVOID  TxVirt;
-    PHYSICAL_ADDRESS RxPhys;
-    PVOID  RxVirt;
     WDFDMAENABLER DmaEnabler;
     WDFCOMMONBUFFER Buffers[5];
-    PVOID TxData;
-    PVOID RxData;
-    PHYSICAL_ADDRESS TxDataAddress;
-    PHYSICAL_ADDRESS RxDataAddress;
-    BOOLEAN EventOwned;
-    BOOLEAN ChannelOwned[2];
-    BOOLEAN Faulted;
-    BOOLEAN CommandUncertain;
-    BOOLEAN MasksSaved;
-    ULONG SavedMasks[6];
     BOOLEAN SmmuReady;
 } HSP_CTX, *PHSP_CTX;
 

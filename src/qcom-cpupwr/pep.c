@@ -90,8 +90,8 @@ BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) 
         information->IdleProcessorsDiscounted=TRUE;
         information->SchedulerDirectedTransitionsSupported=FALSE;
         information->AffinitizePerfSet=FALSE;
-        information->WorstCaseTransitionLatency=2000000;
-        information->WorstCaseTransitionOverhead=1000000;
+        information->WorstCaseTransitionLatency=500000;
+        information->WorstCaseTransitionOverhead=250000;
         return TRUE;
     }
     if(!core)return FALSE;

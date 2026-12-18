@@ -225,6 +225,10 @@ typedef struct {
     LONG64 IdleSequence;
     ULONG IdleStep;
     volatile LONG LtpoIdle;
+    GPU_BO GuideBuffer;
+    A830_OVERLAY GuideLayer;
+    volatile LONG64 GuideUntil;
+    volatile LONG GuideOn;
     volatile LONG AodFramePending;
     ULONGLONG AodPhysical;
     BOOLEAN TransactionAod,AodProgrammed;
@@ -278,21 +282,96 @@ static VOID SetPoll(A830_DPU *d,ULONGLONG due) {
     ULONGLONG now=GpuNow();d->PollDue=due;
     ExSetTimer(d->Timer,due>now?-(LONGLONG)(due-now):-1,0,NULL);
 }
+
+static ULONGLONG FillAddress(const A830_DPU *d){
+    return d->GuideLayer.Physical+d->GuideLayer.Height*d->GuideLayer.Pitch;
+}
+static NTSTATUS PrepareGuide(A830_DPU *d) {
+    enum { D=195, Inner=D-18, Pitch=(D*4+255)&~255, Bytes=Pitch*D };
+    if(d->GuideBuffer.Mdl)return STATUS_SUCCESS;
+    NTSTATUS s=GpuAllocateContiguous(&d->GuideBuffer,2*Bytes,MmWriteCombined,MAXULONG,0);
+    if(!NT_SUCCESS(s))return s;
+    RtlZeroMemory(d->GuideBuffer.Cpu,2*Bytes);
+    for(int y=0;y<D;y++){
+        PULONG row=(PULONG)((PUCHAR)d->GuideBuffer.Cpu+y*Pitch);
+        for(int x=0;x<D;x++){
+            int dx=2*x+1-D,dy=2*y+1-D,r2=dx*dx+dy*dy;
+            if(r2<=D*D){
+                row[x+Bytes/sizeof(ULONG)]=MAXULONG;
+                if(r2>=Inner*Inner)row[x]=MAXULONG;
+            }
+        }
+    }
+    A830_OVERLAY *p=&d->GuideLayer;
+    p->Physical=d->GuideBuffer.Physical;p->Pitch=Pitch;
+    p->X=JFP_CONTACT_X-D/2;p->Y=JFP_CONTACT_Y-D/2;
+    p->SourceWidth=p->Width=D;p->SourceHeight=p->Height=D;
+    p->Format=D3DDDIFMT_A8R8G8B8;p->Blend=TRUE;
+    KeMemoryBarrier();
+    return STATUS_SUCCESS;
+}
+NTSTATUS A830Guide(A830_ADAPTER *a,ULONG ms) {
+    if(ms>3000 || KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
+    NTSTATUS s=STATUS_DEVICE_NOT_READY;
+    LockPanel(a);
+    A830_DPU *d=a->Dpu;
+    if(!d || d->Stopping || a->Stopping)goto done;
+    if(ms){
+        if(!A830FingerVisible(a) || a->DisplayTopology.OverlayCapacity!=2 ||
+           a->DisplayInfo.Width!=JFP_PANEL_WIDTH || a->DisplayInfo.Height!=JFP_PANEL_HEIGHT)goto done;
+        s=PrepareGuide(d);
+        if(!NT_SUCCESS(s))goto done;
+    }
+    InterlockedExchange64(&d->GuideUntil,ms?(LONG64)KeQueryInterruptTime()+ms*10000LL:0);
+    KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);
+    s=STATUS_SUCCESS;
+done:
+    UnlockPanel(a);
+    return s;
+}
+static ULONGLONG GuideWork(A830_ADAPTER *a){
+    A830_DPU *d=a->Dpu;
+    if(!d || d->Stopping || a->Stopping)return 0;
+    ULONGLONG until=(ULONGLONG)ReadAcquire64(&d->GuideUntil);
+    ULONGLONG now=KeQueryInterruptTime();
+    LONG on=until>now && a->PanelOn && a->MonitorOn && !a->AodActive;
+    ULONGLONG fill=(ULONGLONG)ReadAcquire64(&a->FingerFillUntil);
+    if(on && fill>now){
+        on=2;
+        until=min(until,fill);
+    }
+    LONG previous=ReadAcquire(&d->GuideOn);
+    if(on!=previous){
+        InterlockedExchange(&d->GuideOn,on);
+        if(!NT_SUCCESS(A830QueuePlanes(a,NULL,NULL))){
+            InterlockedExchange(&d->GuideOn,previous);
+            return KeQueryInterruptTime()+1000000;
+        }
+    }
+    return on?until:0;
+}
+static BOOLEAN FrameQueued(A830_DPU *d) {
+    return ReadAcquire64(&d->Queued)>ReadAcquire64(&d->Applied);
+}
+static BOOLEAN HasDisplayWork(A830_DPU *d,BOOLEAN includeAod) {
+    return d->TransactionState || (includeAod && d->AodFramePending) || FrameQueued(d);
+}
+static VOID RunDisplayCallback(A830_ADAPTER *a,PKSYNCHRONIZE_ROUTINE callback,PVOID arg) {
+    BOOLEAN result=FALSE;
+    NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,callback,arg,0,&result);
+    if(!NT_SUCCESS(status))A830SetFailure(a,status);
+}
 static ULONGLONG LtpoWork(A830_ADAPTER *a);
 ULONGLONG A830DpuWork(A830_ADAPTER *a) {
     ULONGLONG due=A830AodUpdate(a),ltpo=LtpoWork(a);
     if(ltpo && (!due || ltpo<due))due=ltpo;
+    ULONGLONG guide=GuideWork(a);
+    if(guide && (!due || guide<due))due=guide;
     BOOLEAN wake=FALSE;KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);A830_DPU *d=a->Dpu;
     if(d && d->Enabled && !d->Stopping && !d->Changing && d->TransactionState!=4 && InterlockedExchange(&d->Kick,0)) {
-        BOOLEAN result=FALSE;
-        NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,AdvanceTransaction,d,0,&result);
-        if(!NT_SUCCESS(status))A830SetFailure(a,status);
-        if(!ReadAcquire(&d->IrqActive)) {
-            if(d->Vsync || d->TransactionState || ReadAcquire64(&d->Queued)>ReadAcquire64(&d->Applied))
-                SetPoll(d,GpuNow()+2000);
-        } else if(d->TransactionState || ReadAcquire64(&d->Queued)>ReadAcquire64(&d->Applied)) {
-            SetPoll(d,GpuNow()+200000);
-        }
+        RunDisplayCallback(a,AdvanceTransaction,d);
+        BOOLEAN irq=ReadAcquire(&d->IrqActive)!=0;
+        if((!irq && d->Vsync) || HasDisplayWork(d,FALSE))SetPoll(d,GpuNow()+(irq?200000:2000));
     }
     if(d) {
         if(d->LtpoIdle && d->Vsync)SetPoll(d,GpuNow()+d->Period);
@@ -550,13 +629,10 @@ static VOID ProgramOverlay(A830_DPU *d,const A830_OVERLAY *layer,const A830_OVER
     d->ScaledPrimaryProgrammed=scaledPrimary;
 }
 typedef struct {A830_DPU *Dpu;ULONG Sync,Auto,Hz;NTSTATUS Status;BOOLEAN Resume,Idle;} REFRESH_ACCESS;
-static BOOLEAN HasDisplayWork(A830_DPU *d) {
-    return d->TransactionState || ReadAcquire64(&d->Queued)>ReadAcquire64(&d->Applied);
-}
 static BOOLEAN RefreshAccess(PVOID context) {
     REFRESH_ACCESS *r=context;A830_DPU *d=r->Dpu;
     if(!r->Resume) {
-        if(r->Idle && (HasDisplayWork(d) || ReadAcquire64(&d->Queued)!=d->IdleSequence)) {
+        if(r->Idle && (HasDisplayWork(d,FALSE) || ReadAcquire64(&d->Queued)!=d->IdleSequence)) {
             r->Status=STATUS_DEVICE_BUSY;return FALSE;
         }
         r->Sync=Read(d,d->Intf+0x288);r->Auto=Read(d,d->Intf+0x2b4);
@@ -580,7 +656,7 @@ static BOOLEAN RefreshAccess(PVOID context) {
         if(r->Idle)InterlockedExchange(&d->LtpoIdle,0);
         InterlockedExchange(&d->Changing,0);
         UpdateDpuIrq(d);
-        if((!ReadAcquire(&d->IrqActive) && (!r->Idle || d->Vsync)) || HasDisplayWork(d))SetPoll(d,GpuNow()+10000);
+        if((!ReadAcquire(&d->IrqActive) && (!r->Idle || d->Vsync)) || HasDisplayWork(d,FALSE))SetPoll(d,GpuNow()+10000);
     }
     KeMemoryBarrier();return TRUE;
 }
@@ -613,7 +689,7 @@ NTSTATUS A830DpuResume(A830_ADAPTER *a) {
 static ULONGLONG LtpoWork(A830_ADAPTER *a) {
     A830_DPU *fast=a->Dpu;
     if(!fast || !fast->Enabled || fast->Stopping || a->Stopping)return 0;
-    if(!ReadAcquire(&fast->LtpoIdle) && !HasDisplayWork(fast) &&
+    if(!ReadAcquire(&fast->LtpoIdle) && !HasDisplayWork(fast,FALSE) &&
        ReadAcquire64(&fast->Queued)==fast->IdleSequence && fast->IdleDue &&
        a->PanelOn && a->MonitorOn && a->AdapterOn && a->PanelBrightness && !a->BrightnessQueued) {
         if(fast->IdleDue==MAXULONGLONG)return 0;
@@ -621,7 +697,7 @@ static ULONGLONG LtpoWork(A830_ADAPTER *a) {
         if(now<fast->IdleDue)return fast->IdleDue;
     }
     ULONGLONG due=0;
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    LockPanel(a);
     A830_DPU *d=a->Dpu;
     if(!d || !d->Enabled || d->Stopping || a->Stopping)goto done;
 
@@ -632,7 +708,7 @@ static ULONGLONG LtpoWork(A830_ADAPTER *a) {
         d->IdleSequence=sequence;
         d->IdleDue=0;
     }
-    if(HasDisplayWork(d) || (newFrame && d->LtpoIdle) || !a->PanelOn || !a->MonitorOn ||
+    if(HasDisplayWork(d,FALSE) || (newFrame && d->LtpoIdle) || !a->PanelOn || !a->MonitorOn ||
        !a->AdapterOn || !a->PanelBrightness || a->BrightnessQueued) {
         d->IdleDue=0;
         NTSTATUS status=A830DpuResume(a);
@@ -658,7 +734,7 @@ static ULONGLONG LtpoWork(A830_ADAPTER *a) {
         LARGE_INTEGER pause={.QuadPart=-10000};
         for(;;) {
             ULONG line=Read(d,d->Intf+0x2b0)&0xffffu;
-            if(HasDisplayWork(d) || GpuNow()>=end)goto restore;
+            if(HasDisplayWork(d,FALSE) || GpuNow()>=end)goto restore;
             if(!line || line>=a->DisplayInfo.Height)break;
             KeDelayExecutionThread(KernelMode,FALSE,&pause);
         }
@@ -676,16 +752,16 @@ restore:
         if(!NT_SUCCESS(status))A830SetFailure(a,status);
     }
 done:
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);
+    UnlockPanel(a);
     return due;
 }
 NTSTATUS A830DpuSetRefresh(PVOID context,ULONG hz) {
     A830_ADAPTER *a=context;
     if(hz!=60 && hz!=72 && hz!=90 && hz!=120)return STATUS_INVALID_PARAMETER;
     if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_DEVICE_STATE;
-    KeWaitForSingleObject(&a->DisplayPowerLock,Executive,KernelMode,FALSE,NULL);
+    LockPanel(a);
     NTSTATUS status=A830DpuResume(a);
-    if(!NT_SUCCESS(status)){KeReleaseMutex(&a->DisplayPowerLock,FALSE);return status;}
+    if(!NT_SUCCESS(status)){UnlockPanel(a);return status;}
     A830_DPU *d=NULL;KIRQL old;
     ULONGLONG end=GpuNow()+2000000;LARGE_INTEGER delay;delay.QuadPart=-10000;
     do {
@@ -721,7 +797,7 @@ NTSTATUS A830DpuSetRefresh(PVOID context,ULONG hz) {
         } else InterlockedExchange(&d->Changing,0);
         A830WakeDisplay(a);
     }
-    KeReleaseMutex(&a->DisplayPowerLock,FALSE);return status;
+    UnlockPanel(a);return status;
 }
 BOOLEAN A830DpuCanRefresh(PVOID context) {
     A830_ADAPTER *a=context;KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);A830_DPU *d=a->Dpu;
@@ -819,6 +895,13 @@ static VOID CompleteTransaction(A830_DPU *d) {
             InterlockedIncrement((LONG *)&t->AlphaCommits);
         }
     }
+    if(d->OverlayChanged){
+        const A830_DISPLAY_TOPOLOGY *top=&d->Adapter->DisplayTopology;
+        BOOLEAN filled=!d->TransactionAod && d->GuideLayer.Physical &&
+            d->ActiveOverlay.Physical==FillAddress(d) &&
+            top->LatchedPipeMask==1 && top->LatchedMixerMask==3;
+        InterlockedExchange(&d->Adapter->FingerFillLatched,filled);
+    }
     d->OverlayChanged=FALSE;RtlZeroMemory(&d->TransactionOverlay,sizeof(d->TransactionOverlay));
     InterlockedExchange64(&d->Applied,d->TransactionSequence);
 
@@ -856,6 +939,12 @@ static BOOLEAN AdvanceTransaction(PVOID context) {
         d->TransactionPresentId=d->PendingPresentId;
         d->TransactionBaseLayer=(ULONG)d->Adapter->RequestedBaseLayer;
         d->TransactionOverlay=d->PendingOverlay;
+        LONG guide=ReadAcquire(&d->GuideOn);
+        if(!d->TransactionAod && !d->TransactionOverlay.Physical && guide){
+            d->TransactionOverlay=d->GuideLayer;
+            if(guide==2 && (ULONGLONG)ReadAcquire64(&d->Adapter->FingerFillUntil)>KeQueryInterruptTime())
+                d->TransactionOverlay.Physical=FillAddress(d);
+        }
         d->TransactionScaled=d->PendingScaled;
         const SIZE_T planeBytes=FIELD_OFFSET(A830_OVERLAY,Blend)+sizeof(d->TransactionOverlay.Blend);
         d->OverlayChanged=d->AodProgrammed!=d->TransactionAod ||
@@ -961,7 +1050,7 @@ BOOLEAN A830DpuInterrupt(PVOID context) {
     if(mdp)Write(d,0x18,mdp);
     if(tear&1u)d->TxDoneSeen|=1u;
     if(mdp&d->PpMask)d->PpDoneSeen|=mdp&d->PpMask;
-    if(d->TransactionState || d->AodFramePending || ReadAcquire64(&d->Queued)>ReadAcquire64(&d->Applied))
+    if(HasDisplayWork(d,TRUE))
         AdvanceTransaction(d);
     if((tear&8u) && d->Vsync && !d->LtpoIdle && !d->Stopping) {
         d->LastEdge=GpuNow();
@@ -1033,10 +1122,7 @@ static VOID Poll(PEX_TIMER timer,PVOID context) {
     KIRQL old;KeAcquireSpinLock(&d->Adapter->QueueLock,&old);
     ULONGLONG due=d->PollDue;d->PollDue=0;
     if(d->LtpoIdle && !d->Stopping && d->Enabled && d->Vsync) {
-        BOOLEAN result=FALSE;
-        NTSTATUS status=d->Adapter->Dxgk.DxgkCbSynchronizeExecution(
-            d->Adapter->Dxgk.DeviceHandle,NotifyIdleVsync,d,0,&result);
-        if(!NT_SUCCESS(status))A830SetFailure(d->Adapter,status);
+        RunDisplayCallback(d->Adapter,NotifyIdleVsync,d);
         SetPoll(d,GpuNow()+d->Period);
         KeReleaseSpinLock(&d->Adapter->QueueLock,old);
         return;
@@ -1045,15 +1131,11 @@ static VOID Poll(PEX_TIMER timer,PVOID context) {
     if(d->Stopping || d->Changing || !d->Enabled || d->TransactionState==4)return;
     ULONGLONG now=GpuNow(),late=due && now>due?now-due:0;
     d->TimerLate=max(min(late,d->Period/4),d->TimerLate-d->TimerLate/32);
-    if(d->TransactionState || d->AodFramePending || ReadAcquire64(&d->Queued)>ReadAcquire64(&d->Applied)) {
-        BOOLEAN advanced=FALSE;
-        NTSTATUS transaction=d->Adapter->Dxgk.DxgkCbSynchronizeExecution(d->Adapter->Dxgk.DeviceHandle,AdvanceTransaction,d,0,&advanced);
-        if(!NT_SUCCESS(transaction))A830SetFailure(d->Adapter,transaction);
-    }
+    if(HasDisplayWork(d,TRUE))RunDisplayCallback(d->Adapter,AdvanceTransaction,d);
     if(InterlockedExchange(&d->WakeNeeded,0))KeSetEvent(&d->Adapter->Wake,IO_NO_INCREMENT,FALSE);
     if(d->TransactionState==4)return;
     if(ReadAcquire(&d->IrqActive) && !d->LtpoIdle) {
-        if(!d->TransactionState && !d->AodFramePending && ReadAcquire64(&d->Queued)<=ReadAcquire64(&d->Applied))return;
+        if(!HasDisplayWork(d,TRUE))return;
         KeAcquireSpinLock(&d->Adapter->QueueLock,&old);SetPoll(d,GpuNow()+200000);
         KeReleaseSpinLock(&d->Adapter->QueueLock,old);
         return;
@@ -1069,12 +1151,7 @@ static VOID Poll(PEX_TIMER timer,PVOID context) {
         else if(!d->LastEdge)d->LastEdge=now;
         d->PollBegin=now;
     }
-    if(edge && d->Vsync) {
-        BOOLEAN result=FALSE;
-        NTSTATUS status=d->Adapter->Dxgk.DxgkCbSynchronizeExecution(
-            d->Adapter->Dxgk.DeviceHandle,A830NotifyVsync,d->Adapter,0,&result);
-        if(!NT_SUCCESS(status))A830SetFailure(d->Adapter,status);
-    }
+    if(edge && d->Vsync)RunDisplayCallback(d->Adapter,A830NotifyVsync,d->Adapter);
 
     now=GpuNow();ULONGLONG step=PollStep(d),guard=step*2,wait=d->LastEdge?step:2000;
     if(d->LastEdge) {
@@ -1087,8 +1164,8 @@ static VOID Poll(PEX_TIMER timer,PVOID context) {
        now-d->PollBegin>d->Period*2)wait=100000;
     else if(d->LastEdge && now-d->LastEdge>d->Period*32)wait=min(wait,2000);
     if(d->TransactionState)wait=min(wait,d->TransactionWait);
-    else if(d->AodFramePending || ReadAcquire64(&d->Queued)>ReadAcquire64(&d->Applied))wait=min(wait,2000);
-    if(!d->Vsync && !d->TransactionState && !d->AodFramePending && ReadAcquire64(&d->Queued)<=ReadAcquire64(&d->Applied))return;
+    else if(d->AodFramePending || FrameQueued(d))wait=min(wait,2000);
+    if(!d->Vsync && !HasDisplayWork(d,TRUE))return;
     KeAcquireSpinLock(&d->Adapter->QueueLock,&old);SetPoll(d,now+wait);
     KeReleaseSpinLock(&d->Adapter->QueueLock,old);
 }
@@ -1403,6 +1480,9 @@ NTSTATUS A830DpuStop(PVOID context) {
     stopped=SynchronizeStop(a,d,TRUE);if(!NT_SUCCESS(stopped))return stopped;
     if(d->Registers)MmUnmapIoSpace(d->Registers,DPU_REGISTER_BYTES);
     if(d->Smmu)MmUnmapIoSpace(d->Smmu,0x1000);
+    InterlockedExchange64(&a->FingerFillUntil,0);
+    InterlockedExchange(&a->FingerFillLatched,0);
+    GpuFree(&d->GuideBuffer);
     GpuFree(&a->AodBuffers[0]);
     GpuFree(&a->AodBuffers[1]);
     ExFreePoolWithTag(d,GPU_TAG);return RestoreAhb(a);

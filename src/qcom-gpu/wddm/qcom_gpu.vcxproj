@@ -19,21 +19,34 @@
   <Import Project="$(VCTargetsPath)\BuildCustomizations\marmasm.props" />
   <PropertyGroup>
     <TargetName>qcom_gpu</TargetName>
-    <A830Revision>14</A830Revision>
-    <A830Version>26.12.15.$(A830Revision)</A830Version>
+    <A830Revision>16</A830Revision>
+    <A830Version>26.12.17.$(A830Revision)</A830Version>
     <Inf2CatUseLocalTime>true</Inf2CatUseLocalTime>
     <OutDir>$(MSBuildThisFileDirectory)..\..\..\out\qcom-gpu\ARM64\Release\bin\</OutDir>
     <IntDir>$(MSBuildThisFileDirectory)..\..\..\out\qcom-gpu\ARM64\Release\obj\</IntDir>
   </PropertyGroup>
   <ItemDefinitionGroup>
-    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/15/2026</DateStamp><TimeStamp>$(A830Version)</TimeStamp></Inf>
-    <ResourceCompile><PreprocessorDefinitions>ALS_DRIVER_VERSION=26,12,15,$(A830Revision);ALS_DRIVER_VERSION_TEXT=$(A830Version);%(PreprocessorDefinitions)</PreprocessorDefinitions></ResourceCompile>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/17/2026</DateStamp><TimeStamp>$(A830Version)</TimeStamp></Inf>
+    <ResourceCompile><PreprocessorDefinitions>ALS_DRIVER_VERSION=26,12,17,$(A830Revision);ALS_DRIVER_VERSION_TEXT=$(A830Version);%(PreprocessorDefinitions)</PreprocessorDefinitions></ResourceCompile>
     <ClCompile><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><DebugInformationFormat>None</DebugInformationFormat><Optimization>MaxSpeed</Optimization><FavorSizeOrSpeed>Speed</FavorSizeOrSpeed><WholeProgramOptimization>true</WholeProgramOptimization><AdditionalOptions>/arch:armv8.1 %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <Link><AdditionalDependencies>displib.lib;wdmsec.lib;%(AdditionalDependencies)</AdditionalDependencies><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile><LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration></Link>
   </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="miniport.c" /><ClCompile Include="bridge.c" /><ClCompile Include="display.c" /><ClCompile Include="display-power.c" /><ClCompile Include="dpu.c" /><ClCompile Include="gpu-scanout.c" /><ClCompile Include="scanout.c" /><ClInclude Include="dpu.h" /><ClCompile Include="adapter-info.c" /><ClCompile Include="memory.c" /><ClCompile Include="present.c" /><ClCompile Include="scheduler.c" /><ClInclude Include="adapter.h" /><ClInclude Include="abi.h" /><ClInclude Include="aod-scene.h" /><ResourceCompile Include="qcom_gpu.rc" /><Inf Include="qcom_gpu.inx" /><FilesToPackage Include="$(TargetPath)" /><FilesToPackage Include="$(OutDir)a830_umd.dll" /><FilesToPackage Include="$(OutDir)a830_umd_arm64.dll" /><FilesToPackage Include="$(OutDir)a830_umd_x64.dll" /><FilesToPackage Include="$(OutDir)a830_gl.dll" /><FilesToPackage Include="$(OutDir)a830_gl_arm64.dll" /><FilesToPackage Include="$(OutDir)a830_gl_x64.dll" /></ItemGroup>
-  <Import Project="..\core\core.vcxitems" />
-  <ItemGroup><ClCompile Include="shared-memory.c" /><ClInclude Include="memory-layout.h" /></ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\hardware.c" />
+    <ClCompile Include="..\power.c" />
+    <ClCompile Include="..\mmu.c" />
+    <ClCompile Include="..\gmu.c" />
+    <ClCompile Include="..\gpu.c" />
+    <ClCompile Include="..\iris.c" />
+    <ClInclude Include="..\gpu.h" />
+    <ClInclude Include="..\policy.h" />
+    <ClInclude Include="..\regs.h" />
+    <ClInclude Include="..\tables.h" />
+    <MARMASM Include="..\smc.asm" />
+    <ClCompile Include="shared-memory.c" />
+    <ClInclude Include="memory-layout.h" />
+  </ItemGroup>
   <ItemGroup><FilesToPackage Include="$(OutDir)vulkan_freedreno.dll" /><FilesToPackage Include="$(OutDir)vulkan_freedreno_x64.dll" /><FilesToPackage Include="$(OutDir)freedreno_icd.json" /><FilesToPackage Include="$(OutDir)freedreno_icd_x64.json" /><FilesToPackage Include="$(OutDir)msvcp140.dll" /><FilesToPackage Include="$(OutDir)vcruntime140.dll" /></ItemGroup>
   <ItemGroup><FilesToPackage Include="$(OutDir)gen80000_zap.mbn" /><FilesToPackage Include="$(OutDir)vpu35_4v.mbn" /><FilesToPackage Include="$(OutDir)a830_encoder.dll" /><FilesToPackage Include="$(OutDir)a830_encoder_arm64.dll" /><FilesToPackage Include="$(OutDir)a830_encoder_x64.dll" /><FilesToPackage Include="$(OutDir)a830_decoder.dll" /><FilesToPackage Include="$(OutDir)a830_decoder_arm64.dll" /><FilesToPackage Include="$(OutDir)a830_decoder_x64.dll" /><ClInclude Include="..\..\qcom-dvfs.h" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

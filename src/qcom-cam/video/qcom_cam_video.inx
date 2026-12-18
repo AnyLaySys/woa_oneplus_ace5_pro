@@ -103,9 +103,10 @@ AddReg=Camera_front
 CopyFiles=DriverCopy
 
 [qcom_cam_front.NT.Interfaces]
-AddInterface=%KSCATEGORY_CAPTURE%,%FilterReference%,Interface_front
-AddInterface=%KSCATEGORY_VIDEO%,%FilterReference%,Interface_front
-AddInterface=%KSCATEGORY_VIDEO_CAMERA%,%FilterReference%,Interface_front
+AddInterface=%KSCATEGORY_CAPTURE%,%FrontFilterReference%,Interface_front
+AddInterface=%KSCATEGORY_VIDEO%,%FrontFilterReference%,Interface_front
+AddInterface=%KSCATEGORY_VIDEO_CAMERA%,%FrontFilterReference%,Interface_front
+AddInterface=%KSCATEGORY_SENSOR_CAMERA%,%FrontFilterReference%,Interface_front
 
 [Interface_front]
 AddReg=InterfaceReg_front
@@ -143,5 +144,7 @@ DiskDesc="AnyLaySys Camera Video Driver"
 KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
 KSCATEGORY_VIDEO="{6994AD05-93EF-11D0-A3CC-00A0C9223196}"
 KSCATEGORY_VIDEO_CAMERA="{E5323777-F976-4F5B-9B55-B94699C46E44}"
+KSCATEGORY_SENSOR_CAMERA="{24E552D7-6523-47F7-A647-D3465BF1F5CA}"
 Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
 FilterReference="{9B365890-165F-11D0-A195-0020AFD156E4}"
+FrontFilterReference="{6C4F8D2E-4A91-4B73-9E25-81B4C7A3D912}"

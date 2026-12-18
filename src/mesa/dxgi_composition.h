@@ -88,7 +88,7 @@ class DxgiCompositionPresenter : public ComObject<IDXGIVkSwapChain1> {
       if(FAILED(hr))return hr;
 
     }
-    D3D12_RESOURCE_DESC1 native={};
+    ::D3D12_RESOURCE_DESC1 native={};
     native.Dimension=resource.Dimension;native.Width=resource.Width;native.Height=resource.Height;
     native.DepthOrArraySize=native.MipLevels=1;native.Format=resource.Format;
     native.SampleDesc.Count=1;native.Layout=D3D12_TEXTURE_LAYOUT_UNKNOWN;

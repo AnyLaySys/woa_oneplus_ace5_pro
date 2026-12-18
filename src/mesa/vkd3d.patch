@@ -1,6 +1,8 @@
+diff --git a/include/private/vkd3d_common.h b/include/private/vkd3d_common.h
+index d6035b9..618782e 100644
 --- a/include/private/vkd3d_common.h
 +++ b/include/private/vkd3d_common.h
-@@ -332,13 +332,13 @@
+@@ -332,13 +332,13 @@ static inline uint64_t vkd3d_get_current_time_ns(void)
  #endif
  }
  
@@ -16,9 +18,11 @@
      return __rdtsc();
  #elif defined(__i386__) || (defined(__x86_64__) && !defined(__arm64ec__))
      return __builtin_ia32_rdtsc();
+diff --git a/include/private/vkd3d_debug.h b/include/private/vkd3d_debug.h
+index 90e7a36..27ef51d 100644
 --- a/include/private/vkd3d_debug.h
 +++ b/include/private/vkd3d_debug.h
-@@ -111,14 +111,19 @@
+@@ -111,15 +111,20 @@ const char *debugstr_w(const WCHAR *wstr);
  #define FIXME VKD3D_DBG_LOG(FIXME)
  #endif
  
@@ -35,31 +39,30 @@
  #ifndef TRACE_ON
  #define TRACE_ON() (vkd3d_dbg_get_level(VKD3D_DBG_CHANNEL) == VKD3D_DBG_LEVEL_TRACE)
  #endif
--
--#define FIXME_ONCE VKD3D_DBG_LOG_ONCE(FIXME, TRACE)
  
+-#define FIXME_ONCE VKD3D_DBG_LOG_ONCE(FIXME, TRACE)
+-
  static inline const char *debugstr_guid(const GUID *guid)
  {
---- a/subprojects/dxil-spirv/debug/logging.hpp
-+++ b/subprojects/dxil-spirv/debug/logging.hpp
-@@ -102,6 +102,11 @@
- void *get_thread_log_callback_userdata();
+     if (!guid)
+diff --git a/include/private/vkd3d_memory.h b/include/private/vkd3d_memory.h
+index f802078..857b932 100644
+--- a/include/private/vkd3d_memory.h
++++ b/include/private/vkd3d_memory.h
+@@ -34,6 +34,13 @@ static inline void *vkd3d_malloc(size_t size)
+     return ptr;
  }
  
-+#ifdef VKD3D_NO_DEBUG_MESSAGES
-+#define LOGI(...) do { } while (0)
-+#define LOGW(...) do { } while (0)
-+#define LOGE(...) do { } while (0)
-+#else
- #define LOGI(...) do {                                                                           \
- 	if (auto *cb = ::dxil_spv::get_thread_log_callback())                                        \
- 	{                                                                                            \
-@@ -142,3 +147,5 @@
- } while(0)
- 
- 
++static inline void *vkd3d_malloc_array(size_t count, size_t size)
++{
++    if (size && count > ~(size_t)0 / size)
++        return NULL;
++    return vkd3d_malloc(count * size);
++}
 +
-+#endif
+ static inline void *vkd3d_realloc(void *ptr, size_t size)
+ {
+     if (!(ptr = realloc(ptr, size)))
 diff --git a/libs/d3d12/main.c b/libs/d3d12/main.c
 index 6bc2455..6613829 100644
 --- a/libs/d3d12/main.c
@@ -182,7 +185,7 @@ index fa299e3..4250915 100644
          vulkan_module = dlopen(SONAME_LIBVULKAN, RTLD_LAZY);
          vulkan_vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)dlsym(vulkan_module, "vkGetInstanceProcAddr");
 diff --git a/libs/d3d12core/meson.build b/libs/d3d12core/meson.build
-index dd1f779..a3d2b58 100644
+index 5665df3..36b9885 100644
 --- a/libs/d3d12core/meson.build
 +++ b/libs/d3d12core/meson.build
 @@ -5,7 +5,7 @@ d3d12core_src = [
@@ -191,27 +194,175 @@ index dd1f779..a3d2b58 100644
    d3d12core_name_prefix = ''
 -  d3d12core_dependencies = [ vkd3d_dep, lib_gdi32, lib_dxgi ]
 +  d3d12core_dependencies = [ vkd3d_dep, lib_gdi32, lib_dxgi, vkd3d_compiler.find_library('advapi32') ]
+   windows = import('windows')
+   d3d12core_res = windows.compile_resources('version.rc')
  else
-   d3d12core_name_prefix = 'libvkd3d-proton-'
-   d3d12core_dependencies = [ vkd3d_dep, lib_dl ]
-diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
-index e53970a..8f8f7c8 100644
---- a/libs/vkd3d/swapchain.c
-+++ b/libs/vkd3d/swapchain.c
-@@ -1783,2 +1783,8 @@ static bool dxgi_vk_swap_chain_select_format(struct dxgi_vk_swap_chain *chain, V
-+#ifdef _WIN32
-+    if (chain->queue->device->device_info.vulkan_1_2_properties.driverID == VK_DRIVER_ID_MESA_TURNIP &&
-+            vk_format == VK_FORMAT_R8G8B8A8_UNORM)
-+        vk_format = VK_FORMAT_B8G8R8A8_UNORM;
+diff --git a/libs/vkd3d-shader/vkd3d_shader_main.c b/libs/vkd3d-shader/vkd3d_shader_main.c
+index 449c385..56a41ab 100644
+--- a/libs/vkd3d-shader/vkd3d_shader_main.c
++++ b/libs/vkd3d-shader/vkd3d_shader_main.c
+@@ -29,6 +29,7 @@
+ 
+ #include "spirv/unified1/spirv.h"
+ 
++#ifndef _WIN32
+ static void vkd3d_shader_dump_blob(const char *path, vkd3d_shader_hash_t hash, const void *data, size_t size, const char *ext)
+ {
+     char filename[1024];
+@@ -176,6 +177,8 @@ void vkd3d_shader_dump_spirv_shader_export(vkd3d_shader_hash_t hash, const struc
+     vkd3d_shader_dump_blob(path, hash, shader->code, shader->size, tag);
+ }
+ 
 +#endif
 +
-     if (dxgi_vk_swap_chain_find_surface_format(chain, vk_format, vk_color_space, format))
-         return true;
+ static int vkd3d_shader_validate_compile_args(const struct vkd3d_shader_compile_arguments *compile_args)
+ {
+     if (!compile_args)
+diff --git a/libs/vkd3d-shader/vkd3d_shader_private.h b/libs/vkd3d-shader/vkd3d_shader_private.h
+index dcd283f..7a0ee7e 100644
+--- a/libs/vkd3d-shader/vkd3d_shader_private.h
++++ b/libs/vkd3d-shader/vkd3d_shader_private.h
+@@ -101,4 +101,12 @@ int vkd3d_shader_compile_dxil(const struct vkd3d_shader_code *dxbc,
+         const struct vkd3d_shader_compile_arguments *compiler_args,
+         bool is_dxil);
+ 
++#ifdef _WIN32
++#define vkd3d_shader_replace(...) false
++#define vkd3d_shader_replace_export(...) false
++#define vkd3d_shader_dump_shader(...) ((void)0)
++#define vkd3d_shader_dump_spirv_shader(...) ((void)0)
++#define vkd3d_shader_dump_spirv_shader_export(...) ((void)0)
++#endif
++
+ #endif  /* __VKD3D_SHADER_PRIVATE_H */
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index c97af6a..6883d4e 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -24162,19 +24162,27 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+     if (!(buffers = vkd3d_calloc(num_command_buffers, sizeof(*buffers))))
+     {
+         ERR("Failed to allocate command buffer array.\n");
++        d3d12_device_mark_as_removed(command_queue->device, E_OUTOFMEMORY,
++                "Failed to allocate command buffer array.\n");
+         return;
+     }
+ 
+-    if (!(allocators = vkd3d_calloc(command_list_count, sizeof(*allocators))))
++    if (!(allocators = vkd3d_malloc_array(command_list_count, sizeof(*allocators))))
+     {
+         ERR("Failed to allocate outstanding submissions count.\n");
+         vkd3d_free(buffers);
++        d3d12_device_mark_as_removed(command_queue->device, E_OUTOFMEMORY,
++                "Failed to allocate command allocator array.\n");
+         return;
+     }
+ 
+-    if (!(cmd_cost = vkd3d_calloc(num_command_buffers, sizeof(*cmd_cost))))
++    if (!(cmd_cost = vkd3d_malloc_array(num_command_buffers, sizeof(*cmd_cost))))
+     {
+         ERR("Failed to allocate command buffer cost array.\n");
++        vkd3d_free(allocators);
++        vkd3d_free(buffers);
++        d3d12_device_mark_as_removed(command_queue->device, E_OUTOFMEMORY,
++                "Failed to allocate command buffer cost array.\n");
+         return;
+     }
+ 
+@@ -24263,6 +24271,8 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+             return;
+         }
+ 
++        if (cmd_list->init_transitions_count > ~(size_t)0 - num_transitions)
++            goto fail_transitions;
+         num_transitions += cmd_list->init_transitions_count;
+ 
+         allocators[i] = cmd_list->submit_allocator;
+@@ -24425,7 +24435,9 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+     }
+     else if (num_transitions != 0)
+     {
+-        sub.execute.transitions = vkd3d_malloc(num_transitions * sizeof(*sub.execute.transitions));
++        sub.execute.transitions = vkd3d_malloc_array(num_transitions, sizeof(*sub.execute.transitions));
++        if (!sub.execute.transitions)
++            goto fail_transitions;
+         sub.execute.transition_count = num_transitions;
+         transitions = sub.execute.transitions;
+         for (i = 0; i < command_list_count; ++i)
+@@ -24460,6 +24472,19 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+ #endif
+     sub.execute.timeline_cookie = timeline_cookie;
+     d3d12_command_queue_add_submission(command_queue, &sub);
++    return;
++
++fail_transitions:
++    vkd3d_free(allocators);
++    vkd3d_free(buffers);
++    vkd3d_free(cmd_cost);
++#ifdef VKD3D_ENABLE_BREADCRUMBS
++    vkd3d_free(breadcrumb_indices);
++#endif
++    vkd3d_queue_timeline_trace_complete_execute(&command_queue->device->queue_timeline_trace,
++            NULL, timeline_cookie);
++    d3d12_device_mark_as_removed(command_queue->device, E_OUTOFMEMORY,
++            "Failed to allocate initial transition array.\n");
+ }
+ 
+ VKD3D_METHODENTRY(void) d3d12_command_queue_SetMarker(ID3D12CommandQueue *iface,
+@@ -26467,9 +26492,26 @@ void d3d12_command_queue_add_submission_locked(struct d3d12_command_queue *queue
+                                                const struct d3d12_command_queue_submission *sub)
+ {
+     vkd3d_atomic_uint32_increment(&queue->inflight_submissions, vkd3d_memory_order_relaxed);
+-    vkd3d_array_reserve((void**)&queue->submissions, &queue->submissions_size,
+-                        queue->submissions_count + 1, sizeof(*queue->submissions));
+-    queue->submissions[queue->submissions_count++] = *sub;
++    if (queue->submissions_count == queue->submissions_size)
++    {
++        if (queue->submissions_size > SIZE_MAX / (2 * sizeof(*queue->submissions)))
++            abort();
++        size_t capacity = max(queue->submissions_size * 2, 16);
++        struct d3d12_command_queue_submission *entries = vkd3d_malloc(capacity * sizeof(*entries));
++        if (!entries)
++            abort();
++        if (queue->submissions_count)
++        {
++            size_t first = queue->submissions_size - queue->submissions_head;
++            memcpy(entries, queue->submissions + queue->submissions_head, first * sizeof(*entries));
++            memcpy(entries + first, queue->submissions, queue->submissions_head * sizeof(*entries));
++        }
++        vkd3d_free(queue->submissions);
++        queue->submissions = entries;
++        queue->submissions_size = capacity;
++        queue->submissions_head = 0;
++    }
++    queue->submissions[(queue->submissions_head + queue->submissions_count++) & (queue->submissions_size - 1)] = *sub;
+     pthread_cond_signal(&queue->queue_cond);
+ }
+ 
+@@ -26562,8 +26604,8 @@ static void *d3d12_command_queue_submission_worker_main(void *userdata)
+             pthread_cond_wait(&queue->queue_cond, &queue->queue_lock);
+ 
+         queue->submissions_count--;
+-        submission = queue->submissions[0];
+-        memmove(queue->submissions, queue->submissions + 1, queue->submissions_count * sizeof(submission));
++        submission = queue->submissions[queue->submissions_head];
++        queue->submissions_head = (queue->submissions_head + 1) & (queue->submissions_size - 1);
+         pthread_mutex_unlock(&queue->queue_lock);
+ 
+         if (submission.type != VKD3D_SUBMISSION_BIND_SPARSE)
+@@ -26728,6 +26770,7 @@ static HRESULT d3d12_command_queue_init(struct d3d12_command_queue *queue,
+     queue->out_of_band_queue_type = VK_OUT_OF_BAND_QUEUE_TYPE_MAX_ENUM_NV;
+     queue->submissions = NULL;
+     queue->submissions_count = 0;
++    queue->submissions_head = 0;
+     queue->submissions_size = 0;
+     queue->drain_count = 0;
+     queue->queue_drain_count = 0;
 diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
-index 14ed4f8..9729108 100644
+index 53da50d..f91bc23 100644
 --- a/libs/vkd3d/device.c
 +++ b/libs/vkd3d/device.c
-@@ -3205,6 +3205,14 @@ static HRESULT vkd3d_create_vk_device(struct d3d12_device *device,
+@@ -3293,6 +3293,14 @@ static HRESULT vkd3d_create_vk_device(struct d3d12_device *device,
              user_extension_supported);
  
      vkd3d_physical_device_info_init(&device->device_info, device);
@@ -226,7 +377,7 @@ index 14ed4f8..9729108 100644
      vkd3d_physical_device_info_apply_workarounds(&device->device_info, device);
  
      if (FAILED(hr = vkd3d_init_device_caps(device, create_info, &device->device_info)))
-@@ -10967,6 +10959,12 @@ HRESULT d3d12_device_create(struct vkd3d_instance *instance,
+@@ -11078,6 +11086,12 @@ HRESULT d3d12_device_create(struct vkd3d_instance *instance,
                  return DXGI_ERROR_ALREADY_EXISTS;
              }
  
@@ -239,16 +390,48 @@ index 14ed4f8..9729108 100644
              d3d12_device_add_ref(*device = object);
              pthread_mutex_unlock(&d3d12_device_map_mutex);
              return S_OK;
+diff --git a/libs/vkd3d/meson.build b/libs/vkd3d/meson.build
+index 2ed3fc3..cf28149 100644
+--- a/libs/vkd3d/meson.build
++++ b/libs/vkd3d/meson.build
+@@ -89,11 +89,14 @@ vkd3d_src = [
+   'acceleration_structure.c',
+   'opacity_micromap.c',
+   'swapchain.c',
+-  'queue_timeline.c',
+   'address_binding_tracker.c',
+   'workgraphs.c'
+ ]
+ 
++if vkd3d_platform != 'windows'
++  vkd3d_src += files('queue_timeline.c')
++endif
++
+ if enable_renderdoc
+   vkd3d_src += ['renderdoc.c']
+ endif
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+index 14e8f01..b3ba054 100644
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -1747,6 +1747,12 @@ static bool dxgi_vk_swap_chain_select_format(struct dxgi_vk_swap_chain *chain, V
+     VkFormat vk_format = vkd3d_get_format(chain->queue->device, chain->request.dxgi_format, false)->vk_format;
+     VkColorSpaceKHR vk_color_space = convert_color_space(chain->request.dxgi_color_space_type);
+ 
++#ifdef _WIN32
++    if (chain->queue->device->device_info.vulkan_1_2_properties.driverID == VK_DRIVER_ID_MESA_TURNIP &&
++            vk_format == VK_FORMAT_R8G8B8A8_UNORM)
++        vk_format = VK_FORMAT_B8G8R8A8_UNORM;
++#endif
++
+     if (dxgi_vk_swap_chain_find_surface_format(chain, vk_format, vk_color_space, format))
+         return true;
+ 
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 058cad1..46c7449 100644
 --- a/libs/vkd3d/vkd3d_private.h
 +++ b/libs/vkd3d/vkd3d_private.h
-@@ -1,5 +1,5 @@
- /*
-- * Copyright 2016 Józef Kucia for CodeWeavers
-+ * Copyright 2016 J贸zef Kucia for CodeWeavers
-  *
-  * This library is free software; you can redistribute it and/or
-  * modify it under the terms of the GNU Lesser General Public
-@@ -3882,6 +3833,7 @@
+@@ -3937,6 +3937,7 @@ struct d3d12_command_queue
  
      struct d3d12_command_queue_submission *submissions;
      size_t submissions_count;
@@ -256,7 +439,7 @@ index 14ed4f8..9729108 100644
      size_t submissions_size;
      uint64_t drain_count;
      uint64_t queue_drain_count;
-@@ -5700,6 +5652,39 @@
+@@ -5758,6 +5759,39 @@ void vkd3d_queue_timeline_trace_end_execute_overhead(struct vkd3d_queue_timeline
  void vkd3d_queue_timeline_trace_complete_pso_compile(struct vkd3d_queue_timeline_trace *trace,
          struct vkd3d_queue_timeline_trace_cookie cookie, uint64_t pso_hash, const char *completion_kind);
  
@@ -296,191 +479,3 @@ index 14ed4f8..9729108 100644
  struct vkd3d_address_binding_report_buffer_info
  {
      const char *tag;
---- a/include/private/vkd3d_memory.h
-+++ b/include/private/vkd3d_memory.h
-@@ -32,6 +32,13 @@
-     if (!(ptr = malloc(size)))
-         ERR("Out of memory.\n");
-     return ptr;
-+}
-+
-+static inline void *vkd3d_malloc_array(size_t count, size_t size)
-+{
-+    if (size && count > ~(size_t)0 / size)
-+        return NULL;
-+    return vkd3d_malloc(count * size);
- }
- 
- static inline void *vkd3d_realloc(void *ptr, size_t size)
---- a/libs/vkd3d/command.c
-+++ b/libs/vkd3d/command.c
-@@ -23874,19 +23874,27 @@
-     if (!(buffers = vkd3d_calloc(num_command_buffers, sizeof(*buffers))))
-     {
-         ERR("Failed to allocate command buffer array.\n");
-+        d3d12_device_mark_as_removed(command_queue->device, E_OUTOFMEMORY,
-+                "Failed to allocate command buffer array.\n");
-         return;
-     }
- 
--    if (!(allocators = vkd3d_calloc(command_list_count, sizeof(*allocators))))
-+    if (!(allocators = vkd3d_malloc_array(command_list_count, sizeof(*allocators))))
-     {
-         ERR("Failed to allocate outstanding submissions count.\n");
-         vkd3d_free(buffers);
-+        d3d12_device_mark_as_removed(command_queue->device, E_OUTOFMEMORY,
-+                "Failed to allocate command allocator array.\n");
-         return;
-     }
- 
--    if (!(cmd_cost = vkd3d_calloc(num_command_buffers, sizeof(*cmd_cost))))
-+    if (!(cmd_cost = vkd3d_malloc_array(num_command_buffers, sizeof(*cmd_cost))))
-     {
-         ERR("Failed to allocate command buffer cost array.\n");
-+        vkd3d_free(allocators);
-+        vkd3d_free(buffers);
-+        d3d12_device_mark_as_removed(command_queue->device, E_OUTOFMEMORY,
-+                "Failed to allocate command buffer cost array.\n");
-         return;
-     }
- 
-@@ -23975,6 +23983,8 @@
-             return;
-         }
- 
-+        if (cmd_list->init_transitions_count > ~(size_t)0 - num_transitions)
-+            goto fail_transitions;
-         num_transitions += cmd_list->init_transitions_count;
- 
-         allocators[i] = cmd_list->submit_allocator;
-@@ -24145,7 +24155,9 @@
-     }
-     else if (num_transitions != 0)
-     {
--        sub.execute.transitions = vkd3d_malloc(num_transitions * sizeof(*sub.execute.transitions));
-+        sub.execute.transitions = vkd3d_malloc_array(num_transitions, sizeof(*sub.execute.transitions));
-+        if (!sub.execute.transitions)
-+            goto fail_transitions;
-         sub.execute.transition_count = num_transitions;
-         transitions = sub.execute.transitions;
-         for (i = 0; i < command_list_count; ++i)
-@@ -24180,6 +24192,19 @@
- #endif
-     sub.execute.timeline_cookie = timeline_cookie;
-     d3d12_command_queue_add_submission(command_queue, &sub);
-+    return;
-+
-+fail_transitions:
-+    vkd3d_free(allocators);
-+    vkd3d_free(buffers);
-+    vkd3d_free(cmd_cost);
-+#ifdef VKD3D_ENABLE_BREADCRUMBS
-+    vkd3d_free(breadcrumb_indices);
-+#endif
-+    vkd3d_queue_timeline_trace_complete_execute(&command_queue->device->queue_timeline_trace,
-+            NULL, timeline_cookie);
-+    d3d12_device_mark_as_removed(command_queue->device, E_OUTOFMEMORY,
-+            "Failed to allocate initial transition array.\n");
- }
- 
- VKD3D_METHODENTRY(void) d3d12_command_queue_SetMarker(ID3D12CommandQueue *iface,
-@@ -26192,9 +26217,26 @@
-                                                const struct d3d12_command_queue_submission *sub)
- {
-     vkd3d_atomic_uint32_increment(&queue->inflight_submissions, vkd3d_memory_order_relaxed);
--    vkd3d_array_reserve((void**)&queue->submissions, &queue->submissions_size,
--                        queue->submissions_count + 1, sizeof(*queue->submissions));
--    queue->submissions[queue->submissions_count++] = *sub;
-+    if (queue->submissions_count == queue->submissions_size)
-+    {
-+        if (queue->submissions_size > SIZE_MAX / (2 * sizeof(*queue->submissions)))
-+            abort();
-+        size_t capacity = max(queue->submissions_size * 2, 16);
-+        struct d3d12_command_queue_submission *entries = vkd3d_malloc(capacity * sizeof(*entries));
-+        if (!entries)
-+            abort();
-+        if (queue->submissions_count)
-+        {
-+            size_t first = queue->submissions_size - queue->submissions_head;
-+            memcpy(entries, queue->submissions + queue->submissions_head, first * sizeof(*entries));
-+            memcpy(entries + first, queue->submissions, queue->submissions_head * sizeof(*entries));
-+        }
-+        vkd3d_free(queue->submissions);
-+        queue->submissions = entries;
-+        queue->submissions_size = capacity;
-+        queue->submissions_head = 0;
-+    }
-+    queue->submissions[(queue->submissions_head + queue->submissions_count++) & (queue->submissions_size - 1)] = *sub;
-     pthread_cond_signal(&queue->queue_cond);
- }
- 
-@@ -26287,8 +26329,8 @@
-             pthread_cond_wait(&queue->queue_cond, &queue->queue_lock);
- 
-         queue->submissions_count--;
--        submission = queue->submissions[0];
--        memmove(queue->submissions, queue->submissions + 1, queue->submissions_count * sizeof(submission));
-+        submission = queue->submissions[queue->submissions_head];
-+        queue->submissions_head = (queue->submissions_head + 1) & (queue->submissions_size - 1);
-         pthread_mutex_unlock(&queue->queue_lock);
- 
-         if (submission.type != VKD3D_SUBMISSION_BIND_SPARSE)
-@@ -26453,6 +26495,7 @@
-     queue->out_of_band_queue_type = VK_OUT_OF_BAND_QUEUE_TYPE_MAX_ENUM_NV;
-     queue->submissions = NULL;
-     queue->submissions_count = 0;
-+    queue->submissions_head = 0;
-     queue->submissions_size = 0;
-     queue->drain_count = 0;
-     queue->queue_drain_count = 0;
---- a/libs/vkd3d/meson.build
-+++ b/libs/vkd3d/meson.build
-@@ -91,10 +91,13 @@
-   'acceleration_structure.c',
-   'opacity_micromap.c',
-   'swapchain.c',
--  'queue_timeline.c',
-   'address_binding_tracker.c',
-   'workgraphs.c'
- ]
-+
-+if vkd3d_platform != 'windows'
-+  vkd3d_src += files('queue_timeline.c')
-+endif
- 
- if enable_renderdoc
-   vkd3d_src += ['renderdoc.c']
---- a/libs/vkd3d-shader/vkd3d_shader_main.c
-+++ b/libs/vkd3d-shader/vkd3d_shader_main.c
-@@ -29,6 +29,7 @@
- 
- #include "spirv/unified1/spirv.h"
- 
-+#ifndef _WIN32
- static void vkd3d_shader_dump_blob(const char *path, vkd3d_shader_hash_t hash, const void *data, size_t size, const char *ext)
- {
-     char filename[1024];
-@@ -175,6 +176,8 @@
-     snprintf(tag, sizeof(tag), "lib.%s.spv", export);
-     vkd3d_shader_dump_blob(path, hash, shader->code, shader->size, tag);
- }
-+
-+#endif
- 
- static int vkd3d_shader_validate_compile_args(const struct vkd3d_shader_compile_arguments *compile_args)
- {
---- a/libs/vkd3d-shader/vkd3d_shader_private.h
-+++ b/libs/vkd3d-shader/vkd3d_shader_private.h
-@@ -101,4 +101,12 @@
-         const struct vkd3d_shader_compile_arguments *compiler_args,
-         bool is_dxil);
- 
-+#ifdef _WIN32
-+#define vkd3d_shader_replace(...) false
-+#define vkd3d_shader_replace_export(...) false
-+#define vkd3d_shader_dump_shader(...) ((void)0)
-+#define vkd3d_shader_dump_spirv_shader(...) ((void)0)
-+#define vkd3d_shader_dump_spirv_shader_export(...) ((void)0)
-+#endif
-+
- #endif  /* __VKD3D_SHADER_PRIVATE_H */

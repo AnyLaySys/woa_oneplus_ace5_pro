@@ -62,7 +62,7 @@ static VOID SetTrips(ULONG domain,ULONG high,BOOLEAN throttled,ULONG cool) {
     KeSynchronizeExecution(Sm.Interrupts[domain+1],ArmThermal,&masked);
     for(ULONG i=1;i<=(domain?6u:14u);i++) {
         ULONG offset=TSENS_THRESHOLD+4*i;
-        ULONG value=(Read(domain,offset)&0xff000000u)|(high<<12)|1020;
+        ULONG value=(Read(domain,offset)&0xff000000u)|(high<<12)|1090;
         Write(domain,offset,value);
     }
     KeSynchronizeExecution(Sm.Interrupts[domain+1],ArmThermal,&arm);
@@ -92,7 +92,7 @@ BOOLEAN SmThermalUpdate(VOID) {
             LONG value=(LONG)(raw<<20)>>20;
             if(raw!=MAXULONG && (raw&0x200000u) && value>=-400 && value<=2000) {
                 temperature=max(temperature,value);
-                if(value<=1020)cool|=1u<<i;
+                if(value<=1090)cool|=1u<<i;
             }
         }
         if(temperature==MINLONG) {
@@ -102,19 +102,26 @@ BOOLEAN SmThermalUpdate(VOID) {
         }
         LONG average=DvfsTemperatureAverage(Sm.TemperatureAverage[d],temperature);
         InterlockedExchange(&Sm.TemperatureAverage[d],average);
+        LONG filtered=average/8;
         ULONG limit=(ULONG)Sm.ThermalLimit[d];
-        if(temperature>=1110){limit=0;Sm.ThermalAt[d]=now;}
-        else if(average/8>=1050 || temperature>=1060) {
-            if(limit && (!Sm.ThermalAt[d] || now-Sm.ThermalAt[d]>=2700000ULL)){limit--;Sm.ThermalAt[d]=now;}
-        } else if(average/8<=1010 && temperature<=1020) {
-            limit=SM_LEVEL_COUNT-1;Sm.ThermalAt[d]=0;
+        ULONG floor=d?2u:4u;
+        if(temperature>=1110 || filtered>=1100) {
+            if(!Sm.ThermalAt[d] || now-Sm.ThermalAt[d]>=12000000ULL) {
+                if(limit>floor)limit--;
+                Sm.ThermalAt[d]=now;
+            }
+        } else if(filtered<=1090 && limit<SM_LEVEL_COUNT-1) {
+            if(!Sm.ThermalAt[d] || now-Sm.ThermalAt[d]>=9000000ULL) {
+                limit++;
+                Sm.ThermalAt[d]=now;
+            }
         }
         InterlockedExchange(&Sm.ThermalLimit[d],(LONG)limit);
         BOOLEAN throttled=limit<SM_LEVEL_COUNT-1;
         if(Sm.ThermalInterrupts)
-            SetTrips(d,temperature>=1110?2047:temperature>=1050?1110:1050,throttled,cool);
-        if(temperature>=1050 || average/8>=1050 ||
-           (throttled && temperature<=1020))sampleAgain=TRUE;
+            SetTrips(d,temperature>=1100?2047:1100,throttled,cool);
+        if(temperature>=1100 || filtered>=1100 ||
+           (throttled && (temperature<=1090 || filtered<=1090)))sampleAgain=TRUE;
     }
     return sampleAgain;
 }

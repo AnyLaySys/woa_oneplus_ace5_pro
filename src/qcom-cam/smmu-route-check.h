@@ -1,7 +1,5 @@
 #pragma once
 
-/* Verify one exact, unique SID route without rejecting unrelated clients of
-   the same TBU. Masked or duplicate routes matching this SID are conflicts. */
 static BOOLEAN CamSmmuExactRoute(PUCHAR base,ULONG sid,ULONG slot,ULONG control) {
     if(!base||sid>0x7fff)return FALSE;
     ULONG slots=CamRead(base,0x20)&255;

@@ -20,6 +20,7 @@ static VOID Worker(PVOID context) {
     PLARGE_INTEGER wait=NULL;
     ULONGLONG thermalDue=0;
     UNREFERENCED_PARAMETER(context);
+    KeSetPriorityThread(KeGetCurrentThread(),LOW_REALTIME_PRIORITY);
     for(;;) {
         KeWaitForSingleObject(&Sm.Wake,Executive,KernelMode,FALSE,wait);wait=NULL;
         if(Sm.Stopping)break;

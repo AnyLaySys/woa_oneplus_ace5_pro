@@ -15,6 +15,7 @@ typedef unsigned char uint8_t;
 #define QCOM_SMMU_SYNC 3u
 #define QCOM_SMMU_RELEASE 4u
 #define QCOM_SMMU_CONTROL 5u
+#define QCOM_SMMU_CHECK_QUP1 6u
 #define QCOM_SMMU_STALL 1u
 #define QCOM_SMMU_CLEAR_FAULT 2u
 #define QCOM_SMMU_CAMERA_NATIVE 4u

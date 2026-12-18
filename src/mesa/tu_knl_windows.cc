@@ -213,7 +213,7 @@ static VkResult check_status(tu_device *dev) {
 }
 static int queue_new(tu_device *,tu_queue *queue) { queue->msm_queue_id=1;return 0; }
 
-static VkResult bo_init(tu_device *dev,vk_object_base *base,tu_bo **out,uint64_t size,uint64_t iova,VkMemoryPropertyFlags properties,tu_bo_alloc_flags,tu_sparse_vma *,const char *name) {
+static VkResult bo_init(tu_device *dev,vk_object_base *base,tu_bo **out,uint64_t size,uint64_t,uint64_t iova,VkMemoryPropertyFlags properties,tu_bo_alloc_flags,tu_sparse_vma *,const char *name) {
    if(!size || size>GPU_MAX_BUFFER_SIZE || (iova && (iova<A830_SHARED_BASE || iova>=A830_SHARED_END || size>A830_SHARED_END-iova)))return VK_ERROR_OUT_OF_DEVICE_MEMORY;
    auto bo=(tu_bo *)vk_zalloc(&dev->vk.alloc,sizeof(tu_bo),8,VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
    if(!bo)return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -351,7 +351,7 @@ static void bo_finish(tu_device *dev,tu_bo *bo) {
    }
    vk_free(&dev->vk.alloc,bo);
 }
-static VkResult bo_import(tu_device *,tu_bo **,uint64_t,tu_bo_alloc_flags,int) { return VK_ERROR_INVALID_EXTERNAL_HANDLE; }
+static VkResult bo_import(tu_device *,tu_bo **,uint64_t,uint64_t,tu_bo_alloc_flags,int) { return VK_ERROR_INVALID_EXTERNAL_HANDLE; }
 static int bo_export(tu_device *,tu_bo *) { return -1; }
 static VkResult bo_lazy(tu_device *,tu_bo *) { return VK_ERROR_FEATURE_NOT_PRESENT; }
 static int metadata_get(tu_device *,tu_bo *,void *,uint32_t) { return -1; }
@@ -399,7 +399,7 @@ static void submit_bind(tu_device *,void *data,tu_sparse_vma *vma,uint64_t offse
    if(!bind){submit->failed=true;return;}
    *bind={vma->kgsl.virtual_bo->gem_handle,bo?bo->gem_handle:0,offset,bo_offset,size};
 }
-static VkResult sparse_init(tu_device *dev,vk_object_base *base,tu_sparse_vma *vma,uint64_t *iova,tu_sparse_vma_flags flags,uint64_t size,uint64_t address) {
+static VkResult sparse_init(tu_device *dev,vk_object_base *base,tu_sparse_vma *vma,uint64_t *iova,tu_sparse_vma_flags flags,uint64_t size,uint64_t,uint64_t address) {
    auto bo=(tu_bo *)vk_zalloc(&dev->vk.alloc,sizeof(tu_bo),8,VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);if(!bo)return VK_ERROR_OUT_OF_HOST_MEMORY;
    GPU_VA_RESERVE request={address,size,(flags&TU_SPARSE_VMA_MAP_ZERO)?1u:0u,0};GPU_VA_ALLOCATION allocation;
    if(!a830_ioctl(dev->windows_handle,GPU_IOCTL_VA_RESERVE,&request,sizeof(request),&allocation,sizeof(allocation))){vk_free(&dev->vk.alloc,bo);return VK_ERROR_OUT_OF_DEVICE_MEMORY;}

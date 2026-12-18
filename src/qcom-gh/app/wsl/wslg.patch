@@ -1,0 +1,152 @@
+diff --git a/src/linux/init/main.cpp b/src/linux/init/main.cpp
+--- a/src/linux/init/main.cpp
++++ b/src/linux/init/main.cpp
+@@ -865,9 +865,9 @@
+ --*/
+ 
+ {
+-    if (Lun == 0 && getenv("WSL_GUNYAH"))
+-    {
+-        return DEVFS_PATH "/vda";
++    if (Lun < 2 && getenv("WSL_GUNYAH"))
++    {
++        return Lun == 0 ? DEVFS_PATH "/vda" : DEVFS_PATH "/vdb";
+     }
+ 
+     auto DeviceName = GetLunDeviceName(Lun);
+@@ -1615,6 +1615,11 @@
+     AddEnvironmentVariable(LX_WSL2_INSTALL_PATH, InstallPath);
+     AddEnvironmentVariable(LX_WSL2_USER_PROFILE, UserProfile);
+     AddEnvironmentVariable(LX_WSL2_NETWORKING_MODE_ENV, std::to_string(static_cast<int>(Config.NetworkingMode)).c_str());
++    if (DistroInitPid.has_value() && getenv("WSL_GUNYAH"))
++    {
++        AddEnvironmentVariable("WSLG_USE_MSTSC", "1");
++    }
++
+ 
+     if (DistroCgroupNamespaceFd >= 0)
+     {
+@@ -2048,6 +2053,19 @@
+     //
+     // Move the devtmpfs, procfs, sysfs and system distro vhd mounts before chrooting.
+     //
++
++    if (getenv("WSL_GUNYAH"))
++    {
++        for (const auto* source : {"/usr/bin/busybox", "/usr/sbin/gunyah-dhcp"})
++        {
++            const auto target = std::format("{}{}", SYSTEM_DISTRO_PATH, source);
++            wil::unique_fd file{open(target.c_str(), O_CREAT | O_RDONLY | O_CLOEXEC, 0755)};
++            if (!file || mount(source, target.c_str(), nullptr, MS_BIND, nullptr) < 0)
++            {
++                return -1;
++            }
++        }
++    }
+ 
+     for (const auto* Source : {DEVFS_PATH, PROCFS_PATH, SYSFS_PATH, SYSTEM_DISTRO_VHD_PATH})
+     {
+diff --git a/src/windows/service/exe/GunyahVirtualMachineBackend.h b/src/windows/service/exe/GunyahVirtualMachineBackend.h
+--- a/src/windows/service/exe/GunyahVirtualMachineBackend.h
++++ b/src/windows/service/exe/GunyahVirtualMachineBackend.h
+@@ -7,7 +7,7 @@
+ class GunyahVirtualMachineBackend final : public IVirtualMachineBackend
+ {
+ public:
+-    GunyahVirtualMachineBackend(VmInstanceId identity, std::filesystem::path directory, std::filesystem::path disk) :
++    GunyahVirtualMachineBackend(VmInstanceId identity, std::filesystem::path directory, std::filesystem::path disk, bool guiApps) :
+         m_directory(std::move(directory)), m_disk(std::move(disk))
+     {
+         {
+@@ -28,6 +28,12 @@
+         m_description.Memory.SizeBytes = static_cast<UINT64>(memoryGiB) << 30;
+         m_description.Processor.Count = 4;
+         m_description.Boot.Method = VmBootMethod::LinuxDirect;
++        auto systemDisk = m_directory.parent_path() / L"system.vhd";
++        if (guiApps && std::filesystem::exists(systemDisk) &&
++            std::filesystem::exists(m_directory / std::format(L"guest-wslg-{}g.dtb", memoryGiB)))
++        {
++            m_systemDisk = std::move(systemDisk);
++        }
+         m_endpoint = m_directory / wsl::shared::string::GuidToString<wchar_t>(m_description.Identity.VmId);
+     }
+ 
+@@ -69,12 +75,18 @@
+     {
+         auto exe = m_directory / L"qemu-system-aarch64.exe";
+         const auto memoryGiB = m_description.Memory.SizeBytes >> 30;
+-        const auto dtb = memoryGiB == 4 ? L"guest.dtb" : std::format(L"guest-{}g.dtb", memoryGiB);
++        const auto dtb = !m_systemDisk.empty() ? std::format(L"guest-wslg-{}g.dtb", memoryGiB) :
++            memoryGiB == 4 ? L"guest.dtb" : std::format(L"guest-{}g.dtb", memoryGiB);
+         auto command = std::format(
+             L"\"{}\" -accel gunyah -machine virt -m {}G -kernel kernel -initrd initrd.img -dtb {} "
+             L"-drive \"file={},format=vhdx,if=none,id=dr0\" -device virtio-blk-device,drive=dr0 "
+             L"-netdev tap,id=net0 -device virtio-net-device,netdev=net0 -nographic -vsock-unix \"{}\"",
+             exe.wstring(), memoryGiB, dtb, m_disk.wstring(), m_endpoint.wstring());
++
++        if (!m_systemDisk.empty())
++        {
++            command += std::format(L" -system-disk \"{}\"", m_systemDisk.wstring());
++        }
+ 
+         SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};
+         wil::unique_hfile log{CreateFileW((m_directory / L"vmm.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+@@ -170,6 +182,8 @@
+     IpAddress CreateVirtualAddress(VmDeviceId, const IpAddress&) override { Unsupported(); }
+     void CreateDnsRecord(VmDeviceId, const VmDnsRecord&) override { Unsupported(); }
+ 
++    bool HasSystemDisk() const noexcept { return !m_systemDisk.empty(); }
++
+     static bool IsDiskPath(const std::filesystem::path& disk, const std::filesystem::path& expected)
+     {
+         auto view = [](const std::filesystem::path& path) {
+@@ -212,7 +226,7 @@
+         return {{m_description.Identity, 1}, {0, 0}, false, false, m_disk.wstring(), false};
+     }
+ 
+-    std::filesystem::path m_directory, m_disk, m_endpoint;
++    std::filesystem::path m_directory, m_disk, m_endpoint, m_systemDisk;
+     VmDescription m_description{};
+     VmTerminationInformation m_termination{};
+     wil::shared_event m_exit{wil::EventOptions::ManualReset}, m_crash{wil::EventOptions::ManualReset};
+diff --git a/src/windows/service/exe/WslCoreVm.cpp b/src/windows/service/exe/WslCoreVm.cpp
+--- a/src/windows/service/exe/WslCoreVm.cpp
++++ b/src/windows/service/exe/WslCoreVm.cpp
+@@ -195,7 +195,7 @@
+         m_vmConfig.EnableVirtioFs = false;
+         m_vmConfig.EnableVirtio9p = false;
+         m_vmConfig.EnableGpuSupport = false;
+-        m_vmConfig.EnableGuiApps = false;
++        m_vmConfig.SwapSizeBytes = 0;
+         m_vmConfig.EnableHostFileSystemAccess = false;
+         m_vmConfig.EnableDebugConsole = false;
+         m_vmConfig.DebugConsoleLogFile.clear();
+@@ -374,8 +374,14 @@
+     }
+     else
+     {
+-        m_backend = std::make_unique<GunyahVirtualMachineBackend>(VmInstanceId{VmId, m_userToken},
+-            m_installPath / L"Gunyah", m_gunyahDisk);
++        auto backend = std::make_unique<GunyahVirtualMachineBackend>(VmInstanceId{VmId, m_userToken},
++            m_installPath / L"Gunyah", m_gunyahDisk, m_vmConfig.EnableGuiApps);
++        if (backend->HasSystemDisk())
++        {
++            m_systemDistroDeviceType = LxMiniInitMountDeviceTypeLun;
++            m_systemDistroDeviceId = 1;
++        }
++        m_backend = std::move(backend);
+     }
+     m_vmCrashEvent = m_backend->GetCrashEvent();
+     m_runtimeId = m_backend->GetDescription().Identity.VmId;
+@@ -1278,7 +1284,10 @@
+         WI_SetFlag(flags, LxMiniInitMessageFlagLaunchSystemDistro);
+         sharedMemoryRoot = m_sharedMemoryRoot;
+ 
+-        userProfile = m_userProfile;
++        if (m_gunyahDisk.empty())
++        {
++            userProfile = m_userProfile;
++        }
+     }
+ 
+     WI_SetFlagIf(flags, LxMiniInitMessageFlagExportCompressGzip, WI_IsFlagSet(ExportFlags, LXSS_EXPORT_DISTRO_FLAGS_GZIP));

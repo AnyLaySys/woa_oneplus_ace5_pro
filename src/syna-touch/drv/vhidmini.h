@@ -48,6 +48,9 @@ typedef struct {
     WAKE_TAP WakeTap;
     WDFDEVICE Guard;
     volatile LONG Suppressed;
+    ULONG FingerGeneration,FingerActive;
+    UCHAR FingerId;
+    ULONGLONG FingerSince;
     UCHAR Action,Keys;
     ULONGLONG KeyDue;
     TOUCH_REPORT Touch;

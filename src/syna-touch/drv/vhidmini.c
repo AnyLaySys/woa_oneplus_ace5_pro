@@ -82,6 +82,7 @@ static NTSTATUS DisplayChanged(LPCGUID setting,PVOID value,ULONG bytes,PVOID con
 NTSTATUS OnPrepareHardware(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST resources) {
     static const ULONG bases[]={0x00A90000,0x00A14000,0x0F130000,0x00100000,0x16520000,0x81C60000,0x0F1A1000,0x0B220000};
     PDEVICE_CONTEXT d=GetDeviceContext(device);d->MappedCount=0;
+    ULONG memoryCount=0;
     WDF_INTERRUPT_CONFIG irq;WDF_INTERRUPT_CONFIG_INIT(&irq,TouchInterrupt,NULL);
     irq.PassiveHandling=TRUE;irq.AutomaticSerialization=FALSE;
     irq.EvtInterruptEnable=EnableInterrupt;irq.EvtInterruptDisable=DisableInterrupt;
@@ -92,15 +93,12 @@ NTSTATUS OnPrepareHardware(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST resour
             irq.InterruptTranslated=r;irq.InterruptRaw=WdfCmResourceListGetDescriptor(raw,i);
         }
         if(r->Type!=CmResourceTypeMemory)continue;
-        ULONG n=d->MappedCount;
+        ULONG n=memoryCount++;
         if(n>=2 || r->u.Memory.Start.QuadPart!=bases[n] ||
             (r->u.Memory.Length!=MappedSizes[n] && !(n==1 && r->u.Memory.Length==0x10000)))return STATUS_DEVICE_CONFIGURATION_ERROR;
-        d->MappedBase[n]=MmMapIoSpaceEx(r->u.Memory.Start,MappedSizes[n],PAGE_READWRITE|PAGE_NOCACHE);
-        if(!d->MappedBase[n])return STATUS_INSUFFICIENT_RESOURCES;
-        d->MappedCount++;
     }
-    if(d->MappedCount!=2 || !irq.InterruptTranslated)return STATUS_DEVICE_CONFIGURATION_ERROR;
-    for(ULONG n=2;n<RTL_NUMBER_OF(bases);n++) {
+    if(memoryCount!=2 || !irq.InterruptTranslated)return STATUS_DEVICE_CONFIGURATION_ERROR;
+    for(ULONG n=0;n<RTL_NUMBER_OF(bases);n++){
         PHYSICAL_ADDRESS address;address.QuadPart=bases[n];
         d->MappedBase[n]=MmMapIoSpaceEx(address,MappedSizes[n],(n==5?PAGE_READONLY:PAGE_READWRITE)|PAGE_NOCACHE);
         if(!d->MappedBase[n])return STATUS_INSUFFICIENT_RESOURCES;
@@ -128,16 +126,25 @@ static VOID SetInterrupt(PDEVICE_CONTEXT d,BOOLEAN enabled) {
     value=READ_REGISTER_ULONG(gpio)&~(1u<<7);
     WRITE_REGISTER_ULONG(gpio,value|(enabled?1u<<7:0));
 }
-static NTSTATUS EnableInterrupt(WDFINTERRUPT interrupt,WDFDEVICE device) {
-    UNREFERENCED_PARAMETER(interrupt);PDEVICE_CONTEXT d=GetDeviceContext(device);
-    WdfWaitLockAcquire(d->InputLock,NULL);d->InterruptEnabled=TRUE;
-    SetInterrupt(d,d->Ready && !InterlockedCompareExchange(&d->Stopping,0,0));
-    WdfWaitLockRelease(d->InputLock);return STATUS_SUCCESS;
+static __declspec(noinline) VOID LockInput(PDEVICE_CONTEXT d){
+    WdfWaitLockAcquire(d->InputLock,NULL);
 }
-static NTSTATUS DisableInterrupt(WDFINTERRUPT interrupt,WDFDEVICE device) {
-    UNREFERENCED_PARAMETER(interrupt);PDEVICE_CONTEXT d=GetDeviceContext(device);
-    WdfWaitLockAcquire(d->InputLock,NULL);d->InterruptEnabled=FALSE;SetInterrupt(d,FALSE);
-    WdfWaitLockRelease(d->InputLock);return STATUS_SUCCESS;
+static __declspec(noinline) VOID UnlockInput(PDEVICE_CONTEXT d){
+    WdfWaitLockRelease(d->InputLock);
+}
+static NTSTATUS SwitchInterrupt(WDFDEVICE device,BOOLEAN enabled){
+    PDEVICE_CONTEXT d=GetDeviceContext(device);
+    LockInput(d);
+    d->InterruptEnabled=enabled;
+    SetInterrupt(d,enabled && d->Ready && !InterlockedCompareExchange(&d->Stopping,0,0));
+    UnlockInput(d);
+    return STATUS_SUCCESS;
+}
+static NTSTATUS EnableInterrupt(WDFINTERRUPT interrupt,WDFDEVICE device){
+    UNREFERENCED_PARAMETER(interrupt);return SwitchInterrupt(device,TRUE);
+}
+static NTSTATUS DisableInterrupt(WDFINTERRUPT interrupt,WDFDEVICE device){
+    UNREFERENCED_PARAMETER(interrupt);return SwitchInterrupt(device,FALSE);
 }
 static NTSTATUS ReleaseSpi(PDEVICE_CONTEXT d) {
     if(d->Spi) {
@@ -151,8 +158,8 @@ static NTSTATUS Stop(PDEVICE_CONTEXT d) {
     InterlockedExchange(&d->Stopping,1);
     if(d->InitTimer)WdfTimerStop(d->InitTimer,TRUE);
     if(d->DeadlineTimer)WdfTimerStop(d->DeadlineTimer,TRUE);
-    WdfWaitLockAcquire(d->InputLock,NULL);SetInterrupt(d,FALSE);ResetInput(d);
-    d->Ready=FALSE;NTSTATUS status=ReleaseSpi(d);WdfWaitLockRelease(d->InputLock);
+    LockInput(d);SetInterrupt(d,FALSE);ResetInput(d);
+    d->Ready=FALSE;NTSTATUS status=ReleaseSpi(d);UnlockInput(d);
     WdfWorkItemFlush(d->InputWork);return status;
 }
 NTSTATUS OnReleaseHardware(WDFDEVICE device,WDFCMRESLIST resources) {
@@ -234,6 +241,7 @@ static VOID FlushKeys(PDEVICE_CONTEXT d) {
     if(SendReport(d,report,report[0]==S3910_KEYBOARD_ID?3:2)){d->Keys--;d->KeyDue=KeQueryInterruptTime()+600000;}
 }
 static VOID ResetInput(PDEVICE_CONTEXT d) {
+    d->FingerActive=0;
     if(d->Tap.Active || d->TouchPending!=TOUCH_READY){d->TouchPending=TOUCH_IDLE;ReleaseTouch(d,d->Tap.Active);}
     RtlZeroMemory(&d->Tap,sizeof(d->Tap));
     RtlZeroMemory(&d->WakeTap,sizeof(d->WakeTap));d->WakePending=FALSE;
@@ -284,7 +292,7 @@ VOID EvtIoDeviceControl(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t i
 }
 static VOID InitializeTimer(WDFTIMER timer) {
     PDEVICE_CONTEXT d=GetDeviceContext(WdfTimerGetParentObject(timer));
-    WdfWaitLockAcquire(d->InputLock,NULL);
+    LockInput(d);
     if(!InterlockedCompareExchange(&d->Stopping,0,0) && !d->Ready) {
         NTSTATUS status=ReleaseSpi(d);
         if(NT_SUCCESS(status)&&!d->Rpmh.Faulted)status=S3910BringUp(d);
@@ -297,7 +305,7 @@ static VOID InitializeTimer(WDFTIMER timer) {
              status==STATUS_DEVICE_BUSY || status==STATUS_IO_DEVICE_ERROR || status==STATUS_DEVICE_NOT_READY) &&
             !InterlockedCompareExchange(&d->Stopping,0,0))WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(1000));
     }
-    WdfWaitLockRelease(d->InputLock);
+    UnlockInput(d);
 }
 static NTSTATUS SendControl(PDEVICE_CONTEXT d,PCWSTR path,ULONG code,ULONG *value,BOOLEAN output) {
     UNICODE_STRING name;RtlInitUnicodeString(&name,path);WDF_IO_TARGET_OPEN_PARAMS p;
@@ -382,6 +390,7 @@ static ULONG ReadInput(PDEVICE_CONTEXT d) {
                 if(count && !d->Tap.Active && !d->WakeTap.Touching)ReadDisplay(d);
                 BOOLEAN displayOff=DisplayOff(d);
                 ULONGLONG now=KeQueryInterruptTime();
+                FingerReport(d,&report,now,displayOff || d->WakeTap.Touching);
                 if(displayOff || d->WakeTap.Touching) {
                     if(d->Tap.Active) {
                         ResetInput(d);
@@ -415,16 +424,16 @@ static ULONG ReadInput(PDEVICE_CONTEXT d) {
 }
 static BOOLEAN TouchInterrupt(WDFINTERRUPT interrupt,ULONG message) {
     UNREFERENCED_PARAMETER(message);PDEVICE_CONTEXT d=GetDeviceContext(WdfInterruptGetDevice(interrupt));
-    WdfWaitLockAcquire(d->InputLock,NULL);
+    LockInput(d);
     if(d->Ready && !InterlockedCompareExchange(&d->Stopping,0,0)) {
         FlushKeys(d);FlushTouch(d,0);ULONG pressed=ReadInput(d);
         if(d->Ready)ProcessInput(d,pressed);
     } else SetInterrupt(d,FALSE);
-    WdfWaitLockRelease(d->InputLock);return TRUE;
+    UnlockInput(d);return TRUE;
 }
 static VOID InputWork(WDFWORKITEM work) {
     PDEVICE_CONTEXT d=GetDeviceContext(WdfWorkItemGetParentObject(work));
-    WdfWaitLockAcquire(d->InputLock,NULL);
+    LockInput(d);
     if(d->Ready && !InterlockedCompareExchange(&d->Stopping,0,0)) {
         if(d->WakePending) {
             d->WakePending=FALSE;
@@ -434,7 +443,7 @@ static VOID InputWork(WDFWORKITEM work) {
         }
         FlushKeys(d);FlushTouch(d,0);ProcessInput(d,0);
     }
-    WdfWaitLockRelease(d->InputLock);
+    UnlockInput(d);
 }
 static VOID ReportsReady(WDFQUEUE queue,WDFCONTEXT context) {
     UNREFERENCED_PARAMETER(queue);PDEVICE_CONTEXT d=context;

@@ -18,30 +18,25 @@ static __inline NTSTATUS QcomSmmuCall(QCOM_SMMU_REQUEST *request,QCOM_SMMU_REPLY
     if(status==STATUS_PENDING) { status=ZwWaitForSingleObject(handle,FALSE,NULL);if(NT_SUCCESS(status))status=io.Status; }
     if(NT_SUCCESS(status)&&(io.Information!=sizeof(*reply)||reply->size!=sizeof(*reply)||reply->version!=QCOM_SMMU_VERSION))
         status=STATUS_DEVICE_PROTOCOL_ERROR;
-    if(NT_SUCCESS(status)) {
-        switch(reply->result) {
-        case 0:break;
-        case 1:status=STATUS_INVALID_PARAMETER;break;
-        case 2:status=STATUS_DEVICE_BUSY;break;
-        case 3:status=STATUS_INSUFFICIENT_RESOURCES;break;
-        case 5:status=STATUS_IO_TIMEOUT;break;
-        case 6:status=STATUS_NOT_SUPPORTED;break;
-        default:status=STATUS_IO_DEVICE_ERROR;break;
-        }
+    if(NT_SUCCESS(status) && reply->result) {
+        static const NTSTATUS errors[]={STATUS_INVALID_PARAMETER,STATUS_DEVICE_BUSY,
+            STATUS_INSUFFICIENT_RESOURCES,STATUS_IO_DEVICE_ERROR,STATUS_IO_TIMEOUT,STATUS_NOT_SUPPORTED};
+        status=reply->result<=RTL_NUMBER_OF(errors)?errors[reply->result-1]:STATUS_IO_DEVICE_ERROR;
     }
     ZwClose(handle);return status;
 }
 
-static __inline NTSTATUS QcomSmmuRoute(ULONG tag,ULONG count,const QCOM_SMMU_STREAM *streams,QCOM_SMMU_REPLY *reply) {
+static __inline NTSTATUS QcomSmmuMap(ULONG op,ULONG tag,ULONGLONG table,ULONG count,const QCOM_SMMU_STREAM *streams,ULONG flags,QCOM_SMMU_REPLY *reply) {
     if(!count||count>QCOM_SMMU_STREAMS)return STATUS_INVALID_PARAMETER;
-    QCOM_SMMU_REQUEST request={0};request.operation=QCOM_SMMU_ROUTE;request.tag=tag;request.count=count;
-    RtlCopyMemory(request.streams,streams,count*sizeof(*streams));return QcomSmmuCall(&request,reply);
+    QCOM_SMMU_REQUEST request={0};request.operation=op;request.tag=tag;request.table=table;request.count=count;request.flags=flags;
+    RtlCopyMemory(request.streams,streams,count*sizeof(*streams));
+    return QcomSmmuCall(&request,reply);
 }
-
+static __inline NTSTATUS QcomSmmuRoute(ULONG tag,ULONG count,const QCOM_SMMU_STREAM *streams,QCOM_SMMU_REPLY *reply) {
+    return QcomSmmuMap(QCOM_SMMU_ROUTE,tag,0,count,streams,0,reply);
+}
 static __inline NTSTATUS QcomSmmuCreatePolicy(ULONG tag,ULONGLONG table,ULONG count,const QCOM_SMMU_STREAM *streams,ULONG flags,QCOM_SMMU_REPLY *reply) {
-    if(!count||count>QCOM_SMMU_STREAMS)return STATUS_INVALID_PARAMETER;
-    QCOM_SMMU_REQUEST request={0};request.operation=QCOM_SMMU_CREATE;request.tag=tag;request.table=table;request.count=count;request.flags=flags;
-    RtlCopyMemory(request.streams,streams,count*sizeof(*streams));return QcomSmmuCall(&request,reply);
+    return QcomSmmuMap(QCOM_SMMU_CREATE,tag,table,count,streams,flags,reply);
 }
 
 static __inline NTSTATUS QcomSmmuCreate(ULONG tag,ULONGLONG table,ULONG count,const QCOM_SMMU_STREAM *streams,QCOM_SMMU_REPLY *reply) {

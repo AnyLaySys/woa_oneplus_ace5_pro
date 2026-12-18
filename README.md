@@ -54,7 +54,7 @@ pnputil /add-driver ".\out\drv\*.inf" /subdirs /install
 | --- | --- | --- |
 | 红外遥控 | `ir-remote` | `out/app/ir-remote` |
 | 电池 | `battery-app` | `out/app/battery` |
-| 通信 | `modem-app` | `out/app/modem` |
+| 通信 | `telephony-app` | `out/app/telephony` |
 | 息屏 | `scr-off-app` | `out/app/scr-off` |
 | [仿真](src/qcom-gh/app/wsl/README.md) | `emulation-app` | `out/app/emulation` |
 | Ollama | `ollama` | `out/qcom-npu/ollama/package` |

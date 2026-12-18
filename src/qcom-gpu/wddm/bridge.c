@@ -82,6 +82,12 @@ static BOOLEAN KernelRange(ULONGLONG address,SIZE_T bytes) {
     return address>=A830_SHARED_ADDRESS && address<A830_SHARED_BASE && bytes<=A830_SHARED_BASE-address;
 }
 static A830_BRIDGE Bridge;
+static __declspec(noinline) VOID LockBridge(VOID){
+    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+}
+static __declspec(noinline) VOID UnlockBridge(VOID){
+    KeReleaseMutex(&Bridge.Lock,FALSE);
+}
 static VOID CollectClientDeferred(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN collectImports,ULONG selfRefs);
 static VOID CollectSparse(A830_BRIDGE *g,A830_CLIENT *c);
 static VOID CleanupSparse(A830_BRIDGE *g,A830_CLIENT *c);
@@ -144,15 +150,11 @@ static VOID BlockClient(A830_CLIENT *c) {
     KeLeaveCriticalRegion();
 }
 static VOID ReleaseClientRef(A830_CLIENT *c) {
-    if(!InterlockedDecrement(&c->PendingRefs)) {
-        if(ReadAcquire8((volatile CHAR *)&c->Draining)) {
-            KIRQL old;
-            KeAcquireSpinLock(&c->RefLock,&old);
-            KeSetEvent(&c->Drained,IO_NO_INCREMENT,FALSE);
-            KeReleaseSpinLock(&c->RefLock,old);
-        }
-        if(Bridge.Adapter && ReadAcquire(&Bridge.DeferredPending))A830WakeDisplay(Bridge.Adapter);
-    }
+    KIRQL old;KeAcquireSpinLock(&c->RefLock,&old);
+    LONG refs=InterlockedDecrement(&c->PendingRefs);
+    if(!refs && ReadAcquire8((volatile CHAR *)&c->Draining))KeSetEvent(&c->Drained,IO_NO_INCREMENT,FALSE);
+    KeReleaseSpinLock(&c->RefLock,old);
+    if(!refs && Bridge.Adapter && ReadAcquire(&Bridge.DeferredPending))A830WakeDisplay(Bridge.Adapter);
 }
 static VOID MarkDeferred(A830_BRIDGE *g,A830_CLIENT *c,ULONG slot,BOOLEAN imported) {
     ULONGLONG fence=g->Hardware?g->Hardware->Submitted:0;
@@ -164,7 +166,7 @@ static VOID MarkDeferred(A830_BRIDGE *g,A830_CLIENT *c,ULONG slot,BOOLEAN import
     if(deferred){InterlockedIncrement(&g->DeferredPending);QueueClientDeferred(g,c);}
 }
 NTSTATUS A830SharedCreate(A830_ALLOCATION *allocation) {
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     NTSTATUS status=STATUS_DEVICE_NOT_READY;
     if(Bridge.Hardware && Bridge.Hardware->Online) {
         ULONG pitch=allocation->Resource.Pitch,height=allocation->Resource.Height;
@@ -205,7 +207,7 @@ NTSTATUS A830SharedCreate(A830_ALLOCATION *allocation) {
         PushEntryList(SharedBucket(address),&allocation->AddressEntry);
         allocation->References=1;
     }
-done:KeReleaseMutex(&Bridge.Lock,FALSE);return status;
+done:UnlockBridge();return status;
 }
 static VOID SharedRelease(A830_ALLOCATION *allocation) {
     if(allocation->References && --allocation->References)return;
@@ -251,17 +253,17 @@ static VOID CollectSharedPending(VOID) {
 static NTSTATUS CloseVideo(VOID) {
     NTSTATUS status=IrisDelete(Bridge.Video);
     if(NT_SUCCESS(status)) {
-        KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+        LockBridge();
         Bridge.Video=NULL;Bridge.VideoClient=NULL;
         if(Bridge.VideoInput){SharedRelease(Bridge.VideoInput);Bridge.VideoInput=NULL;CollectSharedPending();}
-        KeReleaseMutex(&Bridge.Lock,FALSE);
+        UnlockBridge();
     }
     return status;
 }
 static NTSTATUS CloseDecoder(A830_CLIENT *c) {
     NTSTATUS status=IrisDelete(c->Decoder);
     if(NT_SUCCESS(status)) {
-        KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+        LockBridge();
         c->Decoder=NULL;
         for(ULONG i=0;i<RTL_NUMBER_OF(c->DecodeSources);i++)if(c->DecodeSources[i].Owner) {
             A830_DECODE_REFERENCE *r=c->DecodeSources+i;
@@ -269,23 +271,23 @@ static NTSTATUS CloseDecoder(A830_CLIENT *c) {
         }
         for(ULONG i=0;i<RTL_NUMBER_OF(c->DecodeShared);i++)if(c->DecodeShared[i]){SharedRelease(c->DecodeShared[i]);c->DecodeShared[i]=NULL;}
         CollectSharedPending();
-        KeReleaseMutex(&Bridge.Lock,FALSE);
+        UnlockBridge();
     }
     return status;
 }
 static NTSTATUS CloseAllVideo(VOID) {
     NTSTATUS status=CloseVideo();if(!NT_SUCCESS(status))return status;
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     for(PLIST_ENTRY entry=Bridge.Clients.Flink;entry!=&Bridge.Clients;entry=entry->Flink) {
         A830_CLIENT *c=CONTAINING_RECORD(entry,A830_CLIENT,Entry);
         if(!c->Decoder)continue;
         InterlockedIncrement(&c->PendingRefs);
-        KeReleaseMutex(&Bridge.Lock,FALSE);status=CloseDecoder(c);
-        KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+        UnlockBridge();status=CloseDecoder(c);
+        LockBridge();
         ReleaseClientRef(c);
         if(!NT_SUCCESS(status))break;
     }
-    KeReleaseMutex(&Bridge.Lock,FALSE);return status;
+    UnlockBridge();return status;
 }
 NTSTATUS A830BridgeCloseVideo(VOID) {
     KeWaitForSingleObject(&Bridge.VideoLock,Executive,KernelMode,FALSE,NULL);
@@ -386,6 +388,7 @@ static VOID ReleaseClientBuffers(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN deferredO
     }
 }
 static VOID CollectClientDeferred(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN collectImports,ULONG selfRefs) {
+    if(ReadAcquire8((volatile CHAR *)&c->Draining))return;
     if(!c->Deferred.Pending){UnqueueClientDeferred(g,c);return;}
     GPU *hardware=g->Hardware;ULONGLONG completed=hardware?GpuCompleted(hardware):0;
     ULONG refs=(ULONG)InterlockedCompareExchange(&c->PendingRefs,0,0);
@@ -404,7 +407,7 @@ static VOID CollectClientDeferred(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN collectI
 }
 VOID A830BridgeCollectShared(VOID) {
     if(!InterlockedCompareExchange(&Bridge.DeferredPending,0,0))return;
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     A830_CLIENT *clients[32];ULONG count=0;
     KIRQL old;KeAcquireSpinLock(&Bridge.DeferredLock,&old);
     for(PLIST_ENTRY entry=Bridge.DeferredClients.Flink;entry!=&Bridge.DeferredClients && count<RTL_NUMBER_OF(clients);entry=entry->Flink)
@@ -416,13 +419,13 @@ VOID A830BridgeCollectShared(VOID) {
         KeReleaseMutex(&clients[i]->ClientLock,FALSE);
     }
     CollectSharedPending();
-    KeReleaseMutex(&Bridge.Lock,FALSE);
+    UnlockBridge();
 }
 VOID A830SharedDestroy(A830_ALLOCATION *allocation) {
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     SharedRelease(allocation);
     CollectSharedPending();
-    KeReleaseMutex(&Bridge.Lock,FALSE);
+    UnlockBridge();
 }
 static VOID LoadPowerPolicy(GPU *gpu) {
     UNICODE_STRING path;RtlInitUnicodeString(&path,L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\qcom_gpu\\Parameters");
@@ -470,10 +473,10 @@ static VOID ResumeClock(A830_BRIDGE *g) {
     KeSetEvent(&g->GovernorWake,IO_NO_INCREMENT,FALSE);
 }
 VOID A830BridgeStopHardware(A830_ADAPTER *a) {
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     if(Bridge.Adapter==a && Bridge.Hardware==&a->Hardware)PauseClock(&Bridge);
     GpuStop(&a->Hardware);
-    KeReleaseMutex(&Bridge.Lock,FALSE);
+    UnlockBridge();
 }
 static NTSTATUS MapUser(PEPROCESS owner,PMDL mdl,MEMORY_CACHING_TYPE cache,ULONG flags,PVOID *map) {
     KAPC_STATE state;BOOLEAN attach=PsGetCurrentProcess()!=owner;
@@ -626,13 +629,16 @@ VOID A830ReleasePrepared(A830_PREPARED *p) {
     FreePrepared(p);
 }
 static VOID DrainClient(A830_CLIENT *c) {
-    KeReleaseMutex(&Bridge.Lock,FALSE);
-    while(ReadAcquire(&c->PendingRefs)) {
-        KeClearEvent(&c->Drained);
-        if(ReadAcquire(&c->PendingRefs))KeWaitForSingleObject(&c->Drained,Executive,KernelMode,FALSE,NULL);
+    for(;;) {
+        KIRQL old;KeAcquireSpinLock(&c->RefLock,&old);
+        LONG refs=ReadAcquire(&c->PendingRefs);
+        if(refs)KeClearEvent(&c->Drained);
+        KeReleaseSpinLock(&c->RefLock,old);
+        if(!refs)return;
+        UnlockBridge();
+        KeWaitForSingleObject(&c->Drained,Executive,KernelMode,FALSE,NULL);
+        LockBridge();
     }
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
-    KIRQL old;KeAcquireSpinLock(&c->RefLock,&old);KeReleaseSpinLock(&c->RefLock,old);
 }
 static NTSTATUS StartHardware(A830_BRIDGE *g) {
     if(!g->Adapter || !g->Hardware)return STATUS_DEVICE_NOT_READY;
@@ -652,7 +658,7 @@ NTSTATUS A830BridgeReset(VOID) {
     KeWaitForSingleObject(&Bridge.VideoLock,Executive,KernelMode,FALSE,NULL);
     NTSTATUS status=CloseAllVideo();
     if(!NT_SUCCESS(status)){KeReleaseMutex(&Bridge.VideoLock,FALSE);return status;}
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     status=STATUS_DEVICE_NOT_READY;
     if(Bridge.Adapter && Bridge.Hardware) {
         PauseClock(&Bridge);
@@ -674,28 +680,28 @@ NTSTATUS A830BridgeReset(VOID) {
         if(!NT_SUCCESS(status))GpuStop(Bridge.Hardware);
         ResumeClock(&Bridge);
     }
-    KeReleaseMutex(&Bridge.Lock,FALSE);KeReleaseMutex(&Bridge.VideoLock,FALSE);return status;
+    UnlockBridge();KeReleaseMutex(&Bridge.VideoLock,FALSE);return status;
 }
 NTSTATUS A830BridgeMap(GPU_BO *bo,ULONGLONG address) {
     if(!bo || !KernelRange(address,bo->Size))
         return STATUS_INVALID_PARAMETER;
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     NTSTATUS status=StartHardware(&Bridge);
     if(NT_SUCCESS(status))status=GpuMap(Bridge.Hardware,0,bo,address);
-    KeReleaseMutex(&Bridge.Lock,FALSE);return status;
+    UnlockBridge();return status;
 }
 NTSTATUS A830BridgeUnmap(GPU_BO *bo) {
     if(!bo || !KernelRange(bo->Address,bo->Size))return STATUS_INVALID_PARAMETER;
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     NTSTATUS status=STATUS_DEVICE_NOT_READY;
     GPU *hardware=Bridge.Hardware;
     if(Bridge.Adapter && hardware && hardware->Online) {
         ULONGLONG waitFence=hardware->Submitted;
         if(waitFence && !FenceComplete(hardware,waitFence) && ExAcquireRundownProtection(&Bridge.ClockAccess)) {
-            KeReleaseMutex(&Bridge.Lock,FALSE);
+            UnlockBridge();
             status=GpuWait(hardware,waitFence,10000000);
             ExReleaseRundownProtection(&Bridge.ClockAccess);
-            KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+            LockBridge();
             if(!Bridge.Adapter || Bridge.Hardware!=hardware || !hardware->Online)status=STATUS_DEVICE_NOT_READY;
         } else status=STATUS_SUCCESS;
         if(NT_SUCCESS(status))GpuUnmap(hardware,0,bo);
@@ -703,16 +709,16 @@ NTSTATUS A830BridgeUnmap(GPU_BO *bo) {
             PauseClock(&Bridge);GpuStop(hardware);ResumeClock(&Bridge);
         }
     }
-    KeReleaseMutex(&Bridge.Lock,FALSE);return status;
+    UnlockBridge();return status;
 }
 NTSTATUS A830BridgeExecute(const GPU_COMMAND *commands,ULONG count) {
     if(!commands || !count || count>GPU_MAX_COMMANDS)return STATUS_INVALID_PARAMETER;
     for(ULONG i=0;i<count;i++)if(!commands[i].Buffer ||
         !KernelRange(commands[i].Buffer->Address,commands[i].Buffer->Size))return STATUS_INVALID_PARAMETER;
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     NTSTATUS status=Bridge.Adapter && Bridge.Hardware?GpuSubmitBatch(Bridge.Hardware,commands,count):STATUS_DEVICE_NOT_READY;
     if(NT_SUCCESS(status))status=GpuWait(Bridge.Hardware,Bridge.Hardware->Submitted,10000000);
-    KeReleaseMutex(&Bridge.Lock,FALSE);return status;
+    UnlockBridge();return status;
 }
 NTSTATUS A830BridgeTimestamp(PULONGLONG counter) {
     if(!ExAcquireRundownProtection(&Bridge.ClockAccess))return STATUS_DEVICE_NOT_READY;
@@ -984,9 +990,9 @@ static NTSTATUS Io(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG i
 static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,ULONG outLength) {
     if(c->Draining)return STATUS_DEVICE_NOT_READY;
     InterlockedIncrement(&c->PendingRefs);
-    KeReleaseMutex(&Bridge.Lock,FALSE);
+    UnlockBridge();
     KeWaitForSingleObject(&Bridge.VideoLock,Executive,KernelMode,FALSE,NULL);
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     NTSTATUS status=STATUS_INVALID_PARAMETER;
     PVOID data=request->AssociatedIrp.SystemBuffer;
     if(!Bridge.Adapter || !Bridge.Hardware || !Bridge.Hardware->Online || Bridge.Adapter->Stopping || c->Draining)status=STATUS_DEVICE_NOT_READY;
@@ -994,23 +1000,23 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
         if(Bridge.Video || c->Decoder)status=STATUS_DEVICE_BUSY;
         else {
             Bridge.VideoConfig=*(GPU_VIDEO_CONFIG *)data;Bridge.VideoClient=c;
-            KeReleaseMutex(&Bridge.Lock,FALSE);
+            UnlockBridge();
             status=IrisCreate(Bridge.Hardware,Bridge.Device->DriverObject,&Bridge.Video);
             if(NT_SUCCESS(status))status=IrisStart(Bridge.Video,&Bridge.VideoConfig);
             if(!NT_SUCCESS(status)) {
                 NTSTATUS closed=CloseVideo();if(!NT_SUCCESS(closed))status=closed;
             }
-            KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+            LockBridge();
         }
     } else if(code==GPU_IOCTL_DECODE_OPEN && data && inLength==sizeof(GPU_DECODE_CONFIG) && !outLength) {
         if(c->Decoder || Bridge.VideoClient==c)status=STATUS_DEVICE_BUSY;
         else {
             GPU_DECODE_CONFIG config=*(GPU_DECODE_CONFIG *)data;
-            KeReleaseMutex(&Bridge.Lock,FALSE);
+            UnlockBridge();
             status=IrisCreate(Bridge.Hardware,Bridge.Device->DriverObject,&c->Decoder);
             if(NT_SUCCESS(status))status=IrisDecodeStart(c->Decoder,&config);
             if(!NT_SUCCESS(status)){NTSTATUS closed=CloseDecoder(c);if(!NT_SUCCESS(closed))status=closed;}
-            KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+            LockBridge();
         }
     } else if(c->Decoder && data &&
               ((code==GPU_IOCTL_DECODE_SURFACE && inLength==sizeof(GPU_DECODE_SURFACE) && !outLength) ||
@@ -1051,7 +1057,7 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
         }
 surfaceDone:
         if(source) {
-            KeReleaseMutex(&Bridge.Lock,FALSE);
+            UnlockBridge();
             status=IrisDecodeSurface(c->Decoder,source,&surface);
             if(code==GPU_IOCTL_DECODE_FRAME && NT_SUCCESS(status)) {
                 GPU_DECODE_FRAME *frame=data;
@@ -1059,10 +1065,10 @@ surfaceDone:
                 if(NT_SUCCESS(status))status=IrisDecodeComplete(c->Decoder,data);
                 if(NT_SUCCESS(status))request->IoStatus.Information=sizeof(GPU_DECODE_OUTPUT);
             }
-            KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+            LockBridge();
         }
     } else if(c->Decoder) {
-        KeReleaseMutex(&Bridge.Lock,FALSE);
+        UnlockBridge();
         if(code==GPU_IOCTL_VIDEO_CLOSE && !inLength && !outLength)status=CloseDecoder(c);
         else if(code==GPU_IOCTL_DECODE_INPUT && data && inLength>sizeof(GPU_DECODE_INPUT) && !outLength) {
             GPU_DECODE_INPUT *input=data;
@@ -1075,11 +1081,11 @@ surfaceDone:
         } else if(code==GPU_IOCTL_DECODE_DEQUEUE && !inLength && data && outLength==sizeof(GPU_DECODE_COMPLETION)) {
             status=IrisDecodeDequeue(c->Decoder,data);if(NT_SUCCESS(status))request->IoStatus.Information=sizeof(GPU_DECODE_COMPLETION);
         } else if(code==GPU_IOCTL_DECODE_DRAIN && !inLength && !outLength)status=IrisDecodeDrain(c->Decoder);
-        KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+        LockBridge();
     } else if(Bridge.VideoClient!=c)status=STATUS_INVALID_HANDLE;
     else if(code==GPU_IOCTL_VIDEO_CLOSE && !inLength && !outLength) {
-        KeReleaseMutex(&Bridge.Lock,FALSE);status=CloseVideo();
-        KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+        UnlockBridge();status=CloseVideo();
+        LockBridge();
     } else if(code==GPU_IOCTL_VIDEO_ENCODE && data && inLength==sizeof(GPU_VIDEO_INPUT) &&
               request->MdlAddress && outLength>sizeof(GPU_VIDEO_OUTPUT)) {
         GPU_VIDEO_INPUT input=*(GPU_VIDEO_INPUT *)data;
@@ -1095,11 +1101,11 @@ surfaceDone:
                 GPU_VIDEO_OUTPUT *out=MmGetSystemAddressForMdlSafe(request->MdlAddress,NormalPagePriority|MdlMappingNoExecute);
                 if(!out){status=STATUS_INSUFFICIENT_RESOURCES;break;}
                 SharedRetain(allocation);Bridge.VideoInput=allocation;
-                KeReleaseMutex(&Bridge.Lock,FALSE);
+                UnlockBridge();
                 BOOLEAN keyframe=FALSE;ULONG bytes=0;
                 status=IrisEncode(Bridge.Video,&allocation->Buffer,input.Time,input.Keyframe!=0,input.Bitrate,
                     (PUCHAR)(out+1),outLength-sizeof(*out),&bytes,&keyframe);
-                KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+                LockBridge();
                 if(NT_SUCCESS(status)) {
                     out->Bytes=bytes;out->Keyframe=keyframe;out->Time=input.Time;
                     request->IoStatus.Information=sizeof(*out)+bytes;
@@ -1116,20 +1122,19 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
     PIO_STACK_LOCATION stack=IoGetCurrentIrpStackLocation(request);
     if(device!=Bridge.Device)return Bridge.Previous[stack->MajorFunction](device,request);
     NTSTATUS status=STATUS_INVALID_DEVICE_REQUEST;request->IoStatus.Information=0;
+    ULONG code=0,input=0,output=0;
+    if(stack->MajorFunction==IRP_MJ_DEVICE_CONTROL || stack->MajorFunction==IRP_MJ_INTERNAL_DEVICE_CONTROL){
+        code=stack->Parameters.DeviceIoControl.IoControlCode;
+        input=stack->Parameters.DeviceIoControl.InputBufferLength;
+        output=stack->Parameters.DeviceIoControl.OutputBufferLength;
+    }
     if(KeGetCurrentIrql()!=PASSIVE_LEVEL)status=STATUS_INVALID_DEVICE_STATE;
-    else if(stack->MajorFunction==IRP_MJ_DEVICE_CONTROL &&
-            stack->Parameters.DeviceIoControl.IoControlCode==GPU_IOCTL_DIRECT_SUBMIT) {
-        status=DirectIo(&Bridge,stack->FileObject->FsContext,request,
-            stack->Parameters.DeviceIoControl.InputBufferLength,
-            stack->Parameters.DeviceIoControl.OutputBufferLength);
-    } else if(stack->MajorFunction==IRP_MJ_DEVICE_CONTROL &&
-              IsClientFastCode(stack->Parameters.DeviceIoControl.IoControlCode)) {
-        status=ClientFastIo(&Bridge,stack->FileObject->FsContext,request,
-            stack->Parameters.DeviceIoControl.IoControlCode,
-            stack->Parameters.DeviceIoControl.InputBufferLength,
-            stack->Parameters.DeviceIoControl.OutputBufferLength);
+    else if(stack->MajorFunction==IRP_MJ_DEVICE_CONTROL && (code==GPU_IOCTL_DIRECT_SUBMIT || IsClientFastCode(code))){
+        A830_CLIENT *client=stack->FileObject->FsContext;
+        status=code==GPU_IOCTL_DIRECT_SUBMIT?DirectIo(&Bridge,client,request,input,output):
+            ClientFastIo(&Bridge,client,request,code,input,output);
     } else {
-        KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+        LockBridge();
         switch(stack->MajorFunction) {
         case IRP_MJ_CREATE:
             if(!Bridge.Adapter)status=STATUS_DEVICE_NOT_READY;
@@ -1163,32 +1168,32 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
             A830_CLIENT *c=stack->FileObject->FsContext;
             if(c && c!=(PVOID)(ULONG_PTR)1) {
                 DisplayBlank(&Bridge,c,FALSE);
-                BlockClient(c);KeReleaseMutex(&Bridge.Lock,FALSE);
+                BlockClient(c);UnlockBridge();
                 KeWaitForSingleObject(&Bridge.VideoLock,Executive,KernelMode,FALSE,NULL);
-                KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+                LockBridge();
                 status=STATUS_SUCCESS;
                 for(PLIST_ENTRY e=Bridge.Clients.Flink;e!=&Bridge.Clients;e=e->Flink) {
                     A830_CLIENT *dependent=CONTAINING_RECORD(e,A830_CLIENT,Entry);BOOLEAN uses=FALSE;
                     for(ULONG i=0;i<RTL_NUMBER_OF(dependent->DecodeSources);i++)if(dependent->DecodeSources[i].Owner==c)uses=TRUE;
                     if(!uses)continue;
-                    KeReleaseMutex(&Bridge.Lock,FALSE);status=CloseDecoder(dependent);
-                    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+                    UnlockBridge();status=CloseDecoder(dependent);
+                    LockBridge();
                     if(!NT_SUCCESS(status))break;
                 }
                 KeReleaseMutex(&Bridge.VideoLock,FALSE);
                 if(!NT_SUCCESS(status))break;
                 if(Bridge.VideoClient==c || c->Decoder) {
-                    KeReleaseMutex(&Bridge.Lock,FALSE);
+                    UnlockBridge();
                     KeWaitForSingleObject(&Bridge.VideoLock,Executive,KernelMode,FALSE,NULL);
                     status=Bridge.VideoClient==c?CloseVideo():STATUS_SUCCESS;
                     if(NT_SUCCESS(status) && c->Decoder)status=CloseDecoder(c);
                     KeReleaseMutex(&Bridge.VideoLock,FALSE);
-                    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+                    LockBridge();
                     if(!NT_SUCCESS(status))break;
                 }
-                KeReleaseMutex(&Bridge.Lock,FALSE);
+                UnlockBridge();
                 A830CancelRenderedClient(Bridge.Adapter,c->Owner,c->Lease);
-                KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+                LockBridge();
                 DrainClient(c);if(Bridge.Hardware)Cleanup(&Bridge,c);
                 KeEnterCriticalRegion();
                 ExAcquirePushLockExclusive(&Bridge.LeaseLock);
@@ -1203,19 +1208,30 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
         }
         case IRP_MJ_CLOSE:status=STATUS_SUCCESS;break;
         case IRP_MJ_INTERNAL_DEVICE_CONTROL: {
-            ULONG code=stack->Parameters.DeviceIoControl.IoControlCode;
-            if(request->RequestorMode==KernelMode && Bridge.Adapter &&
-                (code==GPU_IOCTL_AOD_BUTTON || code==GPU_IOCTL_AOD_WAKE) &&
-                !stack->Parameters.DeviceIoControl.InputBufferLength && !stack->Parameters.DeviceIoControl.OutputBufferLength)
-                status=A830AodButton(Bridge.Adapter,code==GPU_IOCTL_AOD_WAKE);
+            A830_ADAPTER *a=Bridge.Adapter;
+            PVOID data=request->AssociatedIrp.SystemBuffer;
+            if(request->RequestorMode!=KernelMode || !a || output)break;
+            if(!input && (code==GPU_IOCTL_AOD_BUTTON || code==GPU_IOCTL_AOD_WAKE))
+                status=A830AodButton(a,code==GPU_IOCTL_AOD_WAKE);
+            else if(data && code==JFP_GUIDE && input==sizeof(ULONG))
+                status=A830Guide(a,*(PULONG)data);
+            else if(data && code==JFP_BRIGHTNESS_PULSE && input==sizeof(JFP_LIGHT_EVENTS)){
+                status=STATUS_DEVICE_BUSY;
+                if(!a->BridgeAttached || !ExAcquireRundownProtection(&Bridge.FreeRundown))break;
+                if(!InterlockedCompareExchange(&a->FingerPulseBusy,1,0)){
+                    UnlockBridge();
+                    status=A830FingerPulse(a,data);
+                    InterlockedExchange(&a->FingerPulseBusy,0);
+                    ExReleaseRundownProtection(&Bridge.FreeRundown);
+                    LockBridge();
+                }else ExReleaseRundownProtection(&Bridge.FreeRundown);
+            }
             break;
         }
         case IRP_MJ_DEVICE_CONTROL: {
             A830_CLIENT *c=stack->FileObject->FsContext;
-            ULONG code=stack->Parameters.DeviceIoControl.IoControlCode;
             if((code==GPU_IOCTL_DISPLAY_ROTATION || code==GPU_IOCTL_DISPLAY_STATE) && Bridge.Adapter && c) {
-                if(stack->Parameters.DeviceIoControl.InputBufferLength || stack->Parameters.DeviceIoControl.OutputBufferLength<sizeof(ULONG) ||
-                    !request->AssociatedIrp.SystemBuffer)status=STATUS_INVALID_PARAMETER;
+                if(input || output<sizeof(ULONG) || !request->AssociatedIrp.SystemBuffer)status=STATUS_INVALID_PARAMETER;
                 else {
                     ULONG rotation=(ULONG)ReadAcquire(&Bridge.Adapter->DisplayRotation);
                     if(code==GPU_IOCTL_DISPLAY_ROTATION && (rotation<1 || rotation>4))status=STATUS_DEVICE_NOT_READY;
@@ -1231,45 +1247,45 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
             else {
                 status=code==GPU_IOCTL_VIDEO_OPEN || code==GPU_IOCTL_VIDEO_CLOSE || code==GPU_IOCTL_VIDEO_ENCODE ||
                     code==GPU_IOCTL_DECODE_FRAME || code==GPU_IOCTL_DECODE_OPEN || code==GPU_IOCTL_DECODE_INPUT || code==GPU_IOCTL_DECODE_OUTPUT || code==GPU_IOCTL_DECODE_DRAIN || code==GPU_IOCTL_DECODE_SURFACE || code==GPU_IOCTL_DECODE_DEQUEUE?
-                    VideoIo(c,request,code,stack->Parameters.DeviceIoControl.InputBufferLength,stack->Parameters.DeviceIoControl.OutputBufferLength):
-                    Io(&Bridge,c,request,code,stack->Parameters.DeviceIoControl.InputBufferLength,stack->Parameters.DeviceIoControl.OutputBufferLength);
+                    VideoIo(c,request,code,input,output):
+                    Io(&Bridge,c,request,code,input,output);
             }
             break;
         }
         }
-        KeReleaseMutex(&Bridge.Lock,FALSE);
+        UnlockBridge();
     }
     request->IoStatus.Status=status;IoCompleteRequest(request,IO_NO_INCREMENT);return status;
 }
 VOID A830BridgeAttach(A830_ADAPTER *adapter) {
     if(!Bridge.Device)return;
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     Bridge.Adapter=adapter;Bridge.Hardware=&adapter->Hardware;
     adapter->Hardware.GovernorWake=&Bridge.GovernorWake;
     if(adapter->Hardware.Online)LoadPowerPolicy(&adapter->Hardware);
     adapter->BridgeAttached=TRUE;
     if(Bridge.FreeStopped){ExReInitializeRundownProtection(&Bridge.FreeRundown);Bridge.FreeStopped=FALSE;}
     ResumeClock(&Bridge);
-    KeReleaseMutex(&Bridge.Lock,FALSE);
+    UnlockBridge();
 }
 VOID A830BridgeDetach(A830_ADAPTER *adapter) {
     if(!Bridge.Device)return;
-    KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+    LockBridge();
     if(Bridge.Adapter==adapter) {
         adapter->BridgeAttached=FALSE;
         adapter->Hardware.GovernorWake=NULL;
         PauseClock(&Bridge);
         if(!Bridge.FreeStopped) {
-            KeReleaseMutex(&Bridge.Lock,FALSE);
+            UnlockBridge();
             ExWaitForRundownProtectionRelease(&Bridge.FreeRundown);
-            KeWaitForSingleObject(&Bridge.Lock,Executive,KernelMode,FALSE,NULL);
+            LockBridge();
             Bridge.FreeStopped=TRUE;
         }
         for(PLIST_ENTRY entry=Bridge.Clients.Flink;entry!=&Bridge.Clients;entry=entry->Flink)
             Cleanup(&Bridge,CONTAINING_RECORD(entry,A830_CLIENT,Entry));
         Bridge.Adapter=NULL;Bridge.Hardware=NULL;
     }
-    KeReleaseMutex(&Bridge.Lock,FALSE);
+    UnlockBridge();
 }
 static NTSTATUS SetDeviceLabel(PDEVICE_OBJECT device) {
     struct { SYSTEM_MANDATORY_LABEL_ACE Ace; UCHAR Tail[SECURITY_MAX_SID_SIZE]; } entry={0};

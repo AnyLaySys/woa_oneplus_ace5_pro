@@ -1,74 +1,73 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index f7f91d3..41fc222 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -8409,7 +8409,7 @@
+@@ -8623,7 +8623,7 @@ tu_flush_dynamic_input_attachments(struct tu_cmd_buffer *cmd)
     }
  }
- 
+
 -template <chip CHIP>
 +template <chip CHIP, bool composition = false>
  static VkResult
  tu6_draw_common(struct tu_cmd_buffer *cmd,
                  struct tu_cs *cs,
-@@ -8450,21 +8450,21 @@
+@@ -8664,21 +8664,21 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
     rp->drawcall_bandwidth_per_sample_sum +=
        cmd->state.bandwidth.color_bandwidth_per_sample;
- 
+
 -   /* add depth memory bandwidth cost */
 -   const uint32_t depth_bandwidth = cmd->state.bandwidth.depth_cpp_per_sample;
 -   if (cmd->vk.dynamic_graphics_state.ds.depth.write_enable)
 -      rp->drawcall_bandwidth_per_sample_sum += depth_bandwidth;
 -   if (cmd->vk.dynamic_graphics_state.ds.depth.test_enable)
 -      rp->drawcall_bandwidth_per_sample_sum += depth_bandwidth;
--
--   /* add stencil memory bandwidth cost */
--   const uint32_t stencil_bandwidth =
--      cmd->state.bandwidth.stencil_cpp_per_sample;
--   if (cmd->vk.dynamic_graphics_state.ds.stencil.test_enable)
--      rp->drawcall_bandwidth_per_sample_sum += stencil_bandwidth * 2;
--
--   if (cmd->state.dirty & TU_CMD_DIRTY_FS)
--      tu_flush_dynamic_input_attachments(cmd);
 +   if constexpr (!composition) {
 +      const uint32_t depth_bandwidth = cmd->state.bandwidth.depth_cpp_per_sample;
 +      if (cmd->vk.dynamic_graphics_state.ds.depth.write_enable)
 +         rp->drawcall_bandwidth_per_sample_sum += depth_bandwidth;
 +      if (cmd->vk.dynamic_graphics_state.ds.depth.test_enable)
 +         rp->drawcall_bandwidth_per_sample_sum += depth_bandwidth;
-+
+
+-   /* add stencil memory bandwidth cost */
+-   const uint32_t stencil_bandwidth =
+-      cmd->state.bandwidth.stencil_cpp_per_sample;
+-   if (cmd->vk.dynamic_graphics_state.ds.stencil.test_enable)
+-      rp->drawcall_bandwidth_per_sample_sum += stencil_bandwidth * 2;
 +      const uint32_t stencil_bandwidth =
 +         cmd->state.bandwidth.stencil_cpp_per_sample;
 +      if (cmd->vk.dynamic_graphics_state.ds.stencil.test_enable)
 +         rp->drawcall_bandwidth_per_sample_sum += stencil_bandwidth * 2;
-+
+
+-   if (cmd->state.dirty & TU_CMD_DIRTY_FS)
+-      tu_flush_dynamic_input_attachments<CHIP>(cmd);
 +      if (cmd->state.dirty & TU_CMD_DIRTY_FS)
-+         tu_flush_dynamic_input_attachments(cmd);
++         tu_flush_dynamic_input_attachments<CHIP>(cmd);
 +   }
- 
+
     tu_emit_cache_flush_renderpass<CHIP>(cmd);
- 
-@@ -8498,7 +8498,7 @@
+
+@@ -8712,7 +8712,7 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
           cmd->vk.dynamic_graphics_state.ia.primitive_restart_index));
     }
- 
+
 -   if (cmd->device->physical_device->info->props.has_rt_workaround &&
 +   if (!composition && cmd->device->physical_device->info->props.has_rt_workaround &&
         cmd->state.program.uses_ray_intersection) {
        tu_set_render_mode<CHIP>(cs, { .shader_uses_rt = true });
     }
-@@ -8523,7 +8523,7 @@
+@@ -8737,7 +8737,7 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
                 tess_params->output_lower_left));
     }
- 
+
 -   if (((cmd->state.dirty & (TU_CMD_DIRTY_TES | TU_CMD_DIRTY_TCS)) ||
 +   if (!composition && ((cmd->state.dirty & (TU_CMD_DIRTY_TES | TU_CMD_DIRTY_TCS)) ||
          BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
                      MESA_VK_DYNAMIC_TS_PATCH_CONTROL_POINTS)) &&
         cmd->state.shaders[MESA_SHADER_TESS_CTRL]->variant) {
-@@ -8977,6 +8977,32 @@
-    trace_end_draw(&cmd->rp_trace, cs);
+@@ -9235,6 +9235,32 @@ tu_CmdDrawIndexed(VkCommandBuffer commandBuffer,
  }
  TU_GENX(tu_CmdDrawIndexed);
-+
+
 +#ifdef _WIN32
 +extern "C" __declspec(dllexport) void VKAPI_CALL
 +A830DrawTris(VkCommandBuffer commandBuffer, bool indexed, bool strip,
@@ -94,16 +93,18 @@
 +   }
 +}
 +#endif
- 
++
  template <chip CHIP>
  VKAPI_ATTR void VKAPI_CALL
+ tu_CmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer,
+diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
+index 82ed3b4..1bdfc09 100644
 --- a/src/freedreno/vulkan/tu_queue.cc
 +++ b/src/freedreno/vulkan/tu_queue.cc
-@@ -683,3 +683,32 @@
+@@ -681,3 +681,30 @@ tu_queue_finish(struct tu_queue *queue)
        tu_drm_submitqueue_close(queue->device, queue);
  }
- 
-+
+
 +#ifdef _WIN32
 +VkResult tu_windows_submit_streams(tu_queue *, const tu_cs &, const tu_cs *, uint64_t *);
 +
@@ -120,9 +121,8 @@
 +
 +   mtx_lock(&device->submit_mutex);
 +   VkResult result = resolve_vis_stream_patchpoints(queue, nullptr, nullptr, &cmd, 1);
-+   if (result == VK_SUCCESS)
-+      result = resolve_cb_control_patchpoints(queue, nullptr, nullptr, &cmd, 1);
 +   if (result == VK_SUCCESS) {
++      resolve_cb_control_patchpoints(&cmd, 1);
 +      const tu_cs *tune = device->autotune->on_submit(&cmd, 1);
 +      result = tu_windows_submit_streams(queue, cmd->cs, tune, fence);
 +      if (result == VK_SUCCESS)
