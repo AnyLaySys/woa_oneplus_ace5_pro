@@ -38,7 +38,7 @@ internal static class WslgSession
                 error = (await output).Trim();
             throw new InvalidOperationException(error.Length == 0 ? "The WSLg compositor did not start." : error);
         }
-        string endpoint = GetEndpoint(runtime);
+        string endpoint = await GetEndpointAsync(runtime, startup.Token);
         using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         listener.ExclusiveAddressUse = true;
         listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
@@ -95,19 +95,27 @@ internal static class WslgSession
         }
     }
 
-    private static string GetEndpoint(string runtime)
+    private static async Task<string> GetEndpointAsync(string runtime, CancellationToken cancellation)
     {
-        var locatorType = Type.GetTypeFromProgID("WbemScripting.SWbemLocator", throwOnError: true)!;
-        dynamic locator = Activator.CreateInstance(locatorType)!;
-        dynamic service = locator.ConnectServer(".", @"root\cimv2");
-        string vmm = Path.Combine(runtime, "qemu-system-aarch64.exe");
-        foreach (dynamic process in service.ExecQuery(
-            "SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE Name='qemu-system-aarch64.exe'"))
+        var query = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
         {
-            if (!string.Equals((string?)process.ExecutablePath, vmm, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var match = Regex.Match((string)process.CommandLine, "-vsock-unix \"([^\"]+)\"");
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            ArgumentList =
+            {
+                "-NoProfile", "-NonInteractive", "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " +
+                "Get-CimInstance Win32_Process -Filter \"Name='qemu-system-aarch64.exe'\" | " +
+                "Where-Object ExecutablePath -eq $env:WOA_VMM | Select-Object -ExpandProperty CommandLine"
+            }
+        };
+        query.Environment["WOA_VMM"] = Path.Combine(runtime, "qemu-system-aarch64.exe");
+        using var process = Process.Start(query)!;
+        while (await process.StandardOutput.ReadLineAsync(cancellation) is string line)
+        {
+            var match = Regex.Match(line, "-vsock-unix \"([^\"]+)\"");
             if (!match.Success)
                 continue;
 

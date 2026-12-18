@@ -202,7 +202,7 @@ call :copy_files "%INFERENCE%\sdk\lib\hexagon-v79\unsigned" "%DST%\DSP250" "libQ
 call :copy_files "%NPU_OUT%\ggml\runtime" "%DST%\DSP250" "libggml-htp-v79.so" || exit /b 1
 call :copy_files "%NPU_OUT%\ggml\runtime" "%DST%" "GGML-LICENSE.txt" || exit /b 1
 if not exist "%DST%\CDSP\" mkdir "%DST%\CDSP" || exit /b 1
-call :copy_files "%ROOT%\fw\cdsp" "%DST%\CDSP" "cdsp.* cdsp_dtb.*" || exit /b 1
+for %%F in ("%ROOT%\fw\cdsp\cdsp.*" "%ROOT%\fw\cdsp\cdsp_dtb.*") do copy /y "%%~fF" "%DST%\CDSP\" >nul || exit /b 1
 set "CATALOGS=%CATALOGS% qcom_npu_mcdm.cat"
 exit /b 0
 
