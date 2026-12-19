@@ -3,6 +3,10 @@ static const USHORT AdcChannels[]={
     0x74a,0x75e,0x003,0x103,0x303,0x503,0x603,0x703,0x803,0x903,0x718,0x710
 };
 
+static BOOLEAN UsbChannel(ULONG ch) {
+    return ch==0x74a||ch==0x75e;
+}
+
 static LONG AdcTemperature(ULONG channel,ULONG code) {
     static const LONG Ntc[]={
         4250657,3962085,3694875,3447322,3217867,3005082,2807660,2624405,2454218,2296094,2149108,2012414,1885232,1766846,
@@ -32,7 +36,7 @@ static LONG AdcTemperature(ULONG channel,ULONG code) {
         1677,1687,1697,1707,1716,1725
     };
     static const LONG Die[]={433700,473100,512400,551500,590500,629300,667900,706400,744600,782500,820100,857300};
-    if(channel==0x74a||channel==0x75e) {
+    if(UsbChannel(channel)) {
         ULONG mv=code*1875/0x70e4;
         if(mv>=Usb[0])
             for(ULONG i=0;i<RTL_NUMBER_OF(Usb);i++)if(mv<=Usb[i])return 125000-(LONG)i*1000;
@@ -159,23 +163,28 @@ static BOOLEAN AdcClear(ADC_PORT *p) {
     return AdcCommit(p,0);
 }
 
-static BOOLEAN AdcConfig(ADC_PORT *p,ULONG ch,UCHAR slot,UCHAR timer) {
+static BOOLEAN AdcConfig(ADC_PORT *p,ULONG ch,UCHAR slot) {
     UCHAR config[7];
     if(!AdcTransfer(p,0x4f,config,7,FALSE))return FALSE;
     config[0]=(UCHAR)(ch>>8);
     config[1]=0x80|slot;
-    config[2]=timer;
-    config[3]=(config[3]&0xc3)|((ch&0x40)&&ch!=0x74a&&ch!=0x75e?0x10:0x20)|(config[0]==7?4:8);
+    config[2]=slot?4:1;
+    config[3]=(config[3]&0xc3)|((ch&0x40)&&!UsbChannel(ch)?0x10:0x20)|(config[0]==7?4:8);
     config[4]=(config[4]&0x78)|0x80;
     config[5]=(UCHAR)ch;
     config[6]=(config[6]&0xf0)|(ch&0x40?2:0);
     return AdcTransfer(p,0x4f,config,7,TRUE);
 }
 
+static LONG AdcData(ADC_PORT *p,ULONG ch,UCHAR slot) {
+    USHORT code;
+    return AdcTransfer(p,0x5c+2*slot,(UCHAR*)&code,2,FALSE)?AdcTemperature(ch,code):MINLONG;
+}
+
 static LONG AdcRead(ADC_PORT *p,ULONG index) {
     ULONG ch=AdcChannels[index];
     UCHAR state;
-    if(!AdcReady(p)||!AdcClear(p)||!AdcConfig(p,ch,0,1))return MINLONG;
+    if(!AdcReady(p)||!AdcClear(p)||!AdcConfig(p,ch,0))return MINLONG;
     KeClearEvent(&p->Complete);
     if(!AdcWrite(p,0xe5,1))return MINLONG;
     LARGE_INTEGER timeout;timeout.QuadPart=p->Enabled?-5000000:-10000;
@@ -185,8 +194,7 @@ static LONG AdcRead(ADC_PORT *p,ULONG index) {
         if(!AdcTransfer(p,0x46,&state,1,FALSE))return MINLONG;
         if(state&0x81)break;
     } while(KeQueryInterruptTime()<end);
-    USHORT code;
-    LONG t=(state&0x81)==1&&AdcTransfer(p,0x5c,(UCHAR*)&code,2,FALSE)?AdcTemperature(ch,code):MINLONG;
+    LONG t=(state&0x81)==1?AdcData(p,ch,0):MINLONG;
     return AdcClear(p)?t:MINLONG;
 }
 
@@ -204,27 +212,12 @@ static BOOLEAN AdcInterrupt(ADC_PORT *p,BOOLEAN *changed) {
     return TRUE;
 }
 
-static VOID AdcEnable(ADC_PORT *p) {
-    if(!p->Irq||!AdcTransfer(p,0x11,p->Saved,5,FALSE)||(p->Saved[4]&2))return;
-    p->Saved[3]=(UCHAR)(READ_REGISTER_ULONG(p->Irq+0x40)&1);
-    UCHAR cfg[3]={p->Saved[0]|2,p->Saved[1]|2,p->Saved[2]&0xfd};
-    if(!AdcTransfer(p,0x11,cfg,3,TRUE))return;
-    p->Configured=p->Enabled=TRUE;
-    WRITE_REGISTER_ULONG(p->Irq+0x42,2);
-    WRITE_REGISTER_ULONG(p->Irq+0x40,1);
-    if(!AdcWrite(p,0x14,2)||!AdcWrite(p,0x15,2)) {
-        p->Configured=p->Enabled=FALSE;
-        WRITE_REGISTER_ULONG(p->Irq+0x40,p->Saved[3]);
-        AdcTransfer(p,0x11,p->Saved,3,TRUE);
-    }
-}
-
 static VOID AdcDisable(ADC_PORT *p) {
     if(!p->Configured)return;
     AdcWrite(p,0x16,2);
     p->Configured=p->Enabled=FALSE;
     WRITE_REGISTER_ULONG(p->Irq+0x40,p->Saved[3]);
-    for(UCHAR i=0;i<8;i++)if(p->Owned&(1u<<i)) {
+    for(UCHAR i=1;i<8;i++)if(p->Owned&(1u<<i)) {
         if(AdcReady(p)&&AdcWrite(p,0x51,0))AdcCommit(p,0x80|i);
     }
     p->Owned=0;
@@ -233,8 +226,19 @@ static VOID AdcDisable(ADC_PORT *p) {
     AdcTransfer(p,0x11,p->Saved,3,TRUE);
 }
 
+static VOID AdcEnable(ADC_PORT *p) {
+    if(!p->Irq||!AdcTransfer(p,0x11,p->Saved,5,FALSE)||(p->Saved[4]&2))return;
+    p->Saved[3]=(UCHAR)(READ_REGISTER_ULONG(p->Irq+0x40)&1);
+    UCHAR cfg[3]={p->Saved[0]|2,p->Saved[1]|2,p->Saved[2]&0xfd};
+    if(!AdcTransfer(p,0x11,cfg,3,TRUE))return;
+    p->Configured=p->Enabled=TRUE;
+    WRITE_REGISTER_ULONG(p->Irq+0x42,2);
+    WRITE_REGISTER_ULONG(p->Irq+0x40,1);
+    if(!AdcWrite(p,0x14,2)||!AdcWrite(p,0x15,2))AdcDisable(p);
+}
+
 static USHORT AdcBound(ULONG ch,LONG target) {
-    ULONG lo=0,hi=ch==0x74a||ch==0x75e?0x70e4:(ch>>8)==7?65535:16384;
+    ULONG lo=0,hi=UsbChannel(ch)?0x70e4:(ch>>8)==7?65535:16384;
     while(hi-lo>1) {
         ULONG mid=(lo+hi)/2;
         LONG temp=AdcTemperature(ch,mid);
@@ -246,48 +250,44 @@ static USHORT AdcBound(ULONG ch,LONG target) {
 
 static const UCHAR Monitor[]={0,9,12,13,1,2,3,4,5,6,7,8,10,11};
 
-static BOOLEAN AdcArm(ADC_PORT *p,UCHAR slot,ULONG index,LONG temp) {
-    if(!p->Enabled||temp==MINLONG||!AdcReady(p))return FALSE;
+static VOID AdcArm(ADC_PORT *p,UCHAR slot,ULONG index,LONG temp) {
+    if(!p->Enabled||temp==MINLONG||!AdcReady(p))return;
     ULONG ch=AdcChannels[index];
     USHORT low=AdcBound(ch,temp+1000),high=AdcBound(ch,temp-1000);
     UCHAR limits[5]={3,(UCHAR)low,(UCHAR)(low>>8),(UCHAR)high,(UCHAR)(high>>8)};
-    if(low>=high||!AdcConfig(p,ch,slot,4)||!AdcTransfer(p,0x56,limits,5,TRUE))return FALSE;
-    if(!AdcWrite(p,0xe5,1)||!AdcReady(p))return FALSE;
+    if(low>=high||!AdcConfig(p,ch,slot)||!AdcTransfer(p,0x56,limits,5,TRUE))return;
+    if(!AdcWrite(p,0xe5,1)||!AdcReady(p))return;
     p->Owned|=(UCHAR)(1<<slot);
-    return TRUE;
 }
 
-static VOID AdcStart(ADC_PORT *ports,LONG *values) {
-    for(ULONG bank=0;bank<2;bank++) {
-        ADC_PORT *p=ports+bank;
-        UCHAR used;
-        if(!p->Write||!AdcReady(p)||!AdcTransfer(p,0x47,&used,1,FALSE)||used)continue;
-        AdcEnable(p);
-        if(!p->Enabled)continue;
-        for(UCHAR i=0;i<7;i++) {
-            ULONG index=Monitor[bank*7+i];
-            values[index]=AdcRead(ports,index);
-            AdcArm(p,i+1,index,values[index]);
-        }
-    }
+typedef struct { LONG Value; ULONGLONG Time; } ADC_SAMPLE;
+
+static UCHAR AdcTrips(ADC_PORT *p) {
+    UCHAR status[2];
+    if(!p->Owned||!AdcReady(p)||!AdcTransfer(p,0x48,status,2,FALSE))return 0;
+    status[0]&=p->Owned;
+    status[1]&=p->Owned;
+    UCHAR bits=status[0]|status[1];
+    return bits&&AdcTransfer(p,0x4c,status,2,TRUE)&&AdcCommit(p,0)?bits:0;
 }
 
-static ULONG AdcChanged(ADC_PORT *ports,LONG *values) {
+static ULONG AdcUpdate(ADC_PORT *ports,ADC_SAMPLE *samples,BOOLEAN start) {
     ULONG changes=0;
     for(ULONG bank=0;bank<2;bank++) {
         ADC_PORT *p=ports+bank;
-        UCHAR status[2];
-        if(!p->Owned||!AdcReady(p)||!AdcTransfer(p,0x48,status,2,FALSE))continue;
-        status[0]&=p->Owned;
-        status[1]&=p->Owned;
-        UCHAR bits=status[0]|status[1];
-        if(!bits||!AdcTransfer(p,0x4c,status,2,TRUE)||!AdcCommit(p,0))continue;
-        for(UCHAR i=1;i<=7;i++)if(bits&(1<<i)) {
+        UCHAR bits;
+        if(start) {
+            if(!p->Write||!AdcReady(p)||!AdcTransfer(p,0x47,&bits,1,FALSE)||bits)continue;
+            AdcEnable(p);
+            if(!p->Enabled)continue;
+            bits=0xfe;
+        } else bits=AdcTrips(p);
+        for(UCHAR i=1;i<=7;i++)if(bits&(1u<<i)) {
             ULONG index=Monitor[bank*7+i-1];
-            USHORT code;
-            if(!AdcTransfer(p,0x5c+2*i,(UCHAR*)&code,2,FALSE))continue;
-            values[index]=AdcTemperature(AdcChannels[index],code);
-            AdcArm(p,i,index,values[index]);
+            ADC_SAMPLE *sample=samples+index;
+            sample->Value=start?AdcRead(ports,index):AdcData(p,AdcChannels[index],i);
+            sample->Time=KeQueryInterruptTime()/10000;
+            AdcArm(p,i,index,sample->Value);
             changes|=1u<<index;
         }
     }

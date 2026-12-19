@@ -6,7 +6,7 @@ static VOID SeeMagnetometer(ULONG kind, ULONG id, SEE_PB payload) {
         SeeVector(kind, m.Bits, 655360000, 100000000, max(m.Status, 1u));
 }
 static const SEE_TYPE MagnetometerSource = { "mag", QcomMagnetometer, 513, SeeMagnetometer };
-#elif defined(SENSOR_NATIVE)
+#elif defined(SENSORSCX_DRIVER)
 static const PROPERTYKEY MagFields[] = { PKEY_SensorData_Timestamp,
     PKEY_SensorData_MagneticFieldStrengthX_Microteslas, PKEY_SensorData_MagneticFieldStrengthY_Microteslas,
     PKEY_SensorData_MagneticFieldStrengthZ_Microteslas, PKEY_SensorData_MagnetometerAccuracy };
@@ -23,7 +23,7 @@ static VOID ReportMagnetometer(SENSOR *s, const QCOM_ROTATION *q) {
         InitPropVariantFromFloat(q->Micro[i] / 10000.0f, &s->Data->List[i + 1].Value);
     InitPropVariantFromUInt32(q->Accuracy, &s->Data->List[4].Value);
 }
-static const NATIVE_CONFIG MagnetometerConfig = { QcomMagnetometer, &GUID_SensorType_Magnetometer3D,
+static const SENSORSCX_CONFIG MagnetometerConfig = { QcomMagnetometer, &GUID_SensorType_Magnetometer3D,
     &GUID_SensorCategory_Orientation, L"Qualcomm Magnetometer", L"Qualcomm", MagFields, NULL, 5, 4, 3,
     0.0001f, -10000, 10000, FALSE, InitMagnetometer, ReportMagnetometer };
 #endif

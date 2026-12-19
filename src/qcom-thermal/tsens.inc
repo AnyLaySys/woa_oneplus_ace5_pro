@@ -1,8 +1,7 @@
 typedef struct {
     PULONG Base;
     WDFINTERRUPT Interrupt;
-    ULONG Mask,Enable,Trips[16];
-    ULONG Count;
+    ULONG Count,Mask,Enable,Trips[16];
 } TSENS_BANK;
 
 static ULONG TripBits(TSENS_BANK *b) {
@@ -10,8 +9,8 @@ static ULONG TripBits(TSENS_BANK *b) {
     return bits|(bits<<16);
 }
 
-static VOID ClearTrips(TSENS_BANK *b,ULONG bits) {
-    WRITE_REGISTER_ULONG(b->Base+3,bits);
+static VOID ClearTrips(TSENS_BANK *b) {
+    WRITE_REGISTER_ULONG(b->Base+3,TripBits(b));
     WRITE_REGISTER_ULONG(b->Base+3,0);
 }
 
@@ -27,7 +26,7 @@ static VOID RestoreTrips(TSENS_BANK *b) {
     PULONG base=b->Base;
     WRITE_REGISTER_ULONG(base+4,b->Mask|TripBits(b));
     for(ULONG i=0;i<b->Count;i++)WRITE_REGISTER_ULONG(base+8+i,b->Trips[i]);
-    ClearTrips(b,TripBits(b));
+    ClearTrips(b);
     WRITE_REGISTER_ULONG(base+1,b->Enable);
     WRITE_REGISTER_ULONG(base+4,b->Mask);
 }
@@ -36,7 +35,7 @@ static BOOLEAN TripInterrupt(TSENS_BANK *b) {
     ULONG mask=READ_REGISTER_ULONG(b->Base+4);
     if(!(READ_REGISTER_ULONG(b->Base+2)&~mask&TripBits(b)))return FALSE;
     WRITE_REGISTER_ULONG(b->Base+4,mask|TripBits(b));
-    ClearTrips(b,TripBits(b));
+    ClearTrips(b);
     return TRUE;
 }
 
@@ -58,7 +57,7 @@ static VOID ArmTrips(TSENS_BANK *b,const LONG *values) {
         if(t>low)armed|=1u<<i;
         if(t<high)armed|=1u<<(i+16);
     }
-    ClearTrips(b,TripBits(b));
+    ClearTrips(b);
     WRITE_REGISTER_ULONG(base+1,b->Enable|3);
     WRITE_REGISTER_ULONG(base+4,(b->Mask|TripBits(b))&~armed);
     WdfInterruptReleaseLock(b->Interrupt);

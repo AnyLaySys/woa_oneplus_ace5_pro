@@ -14,7 +14,7 @@ static VOID SeePedometer(ULONG kind, ULONG id, SEE_PB payload) {
     if (seen) SeeValue(&Samples[kind], (LONG)count, 0, 0, STATUS_SUCCESS);
 }
 static const SEE_TYPE PedometerSource = { "pedometer", QcomPedometer, 514, SeePedometer };
-#elif defined(SENSOR_NATIVE)
+#elif defined(SENSORSCX_DRIVER)
 static const PROPERTYKEY StepFields[] = { PKEY_SensorData_Timestamp, PKEY_SensorData_PedometerReset,
     PKEY_SensorData_PedometerStepType, PKEY_SensorData_PedometerStepCount,
     PKEY_SensorData_PedometerStepDuration_Ms };
@@ -35,7 +35,7 @@ static VOID ReportPedometer(SENSOR *s, const QCOM_ROTATION *q) {
     InitPropVariantFromUInt32((ULONG)q->Micro[0], &s->Data->List[3].Value);
     InitPropVariantFromInt64(0, &s->Data->List[4].Value);
 }
-static const NATIVE_CONFIG PedometerConfig = { QcomPedometer, &GUID_SensorType_Pedometer,
+static const SENSORSCX_CONFIG PedometerConfig = { QcomPedometer, &GUID_SensorType_Pedometer,
     &GUID_SensorCategory_PersonalActivity, L"Qualcomm Pedometer", L"Qualcomm", StepFields,
     &PKEY_SensorData_SupportedStepTypes, 5, 4, 1, 1, 0, (float)0xffffffffu, TRUE, InitPedometer,
     ReportPedometer };

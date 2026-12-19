@@ -15,16 +15,8 @@ static NTSTATUS HapticOff(KEYS *k) {
     k->HapticPhase=0;return NT_SUCCESS(status)?off:status;
 }
 static VOID HapticPrepare(KEYS *k) {
-    k->HapticDue=0;k->HapticPhase=k->HapticRepeat=0;
+    k->HapticDue=0;k->HapticPhase=k->HapticRepeat=k->HapticReady=0;
     for(ULONG i=0;i<2;i++)if(k->HapticChannel[i]&&k->HapticInterrupt[i])Write(k->HapticChannel[i],0x100,0);
-    UCHAR cfg=0,ptn=0;
-    NTSTATUS status=HapticRead(k,0,1,&cfg);
-    if(NT_SUCCESS(status))status=HapticRead(k,1,1,&ptn);
-    if(NT_SUCCESS(status)) {
-        if(cfg!=5 || ptn!=5)status=STATUS_NOT_SUPPORTED;
-        else if(!k->HapticChannel[0] || !k->HapticChannel[1])status=STATUS_ACCESS_DENIED;
-    }
-    k->HapticStatus=status;
 }
 static VOID HapticPoll(WDFTIMER timer) {
     KEYS *k=Context(WdfTimerGetParentObject(timer));if(!k->Online)return;
@@ -51,7 +43,7 @@ static VOID HapticPoll(WDFTIMER timer) {
     } else if(k->HapticPhase==2) {
         status=HapticRead(k,0,0x0c,&value);
         if(NT_SUCCESS(status) && (value&7))status=STATUS_IO_DEVICE_ERROR;
-        k->HapticStatus=status;status=HapticWrite(k,0,0x4c,1);
+        if(NT_SUCCESS(status))status=HapticWrite(k,0,0x4c,1);
         if(NT_SUCCESS(status)){k->HapticPhase=3;k->HapticDue=KeQueryInterruptTime()+300000;WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(1));return;}
     } else if(k->HapticPhase==3) {
         status=HapticRead(k,0,0x0b,&value);
@@ -59,18 +51,26 @@ static VOID HapticPoll(WDFTIMER timer) {
         if(NT_SUCCESS(status) && (value&3))status=STATUS_IO_TIMEOUT;
         KeStallExecutionProcessor(500);
     } else return;
-    if(!NT_SUCCESS(status))k->HapticStatus=status;
-    status=HapticOff(k);if(!NT_SUCCESS(status))k->HapticStatus=status;
+    NTSTATUS off=HapticOff(k);
     k->HapticDue=KeQueryInterruptTime()+270000;
-    if(k->HapticRepeat && NT_SUCCESS(k->HapticStatus)){k->HapticRepeat--;k->HapticPhase=1;WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(27));}
+    if(k->HapticRepeat && NT_SUCCESS(status) && NT_SUCCESS(off)){k->HapticRepeat--;k->HapticPhase=1;WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(27));}
     else k->HapticRepeat=0;
     if(k->Feedback.Limited==1 && !k->HapticPhase)WdfTimerStart(k->Timer,WDF_REL_TIMEOUT_IN_MS(27));
 }
 static NTSTATUS HapticPulse(KEYS *k,ULONG voltage,ULONG pulses) {
     if(voltage!=800 && voltage!=1200)return STATUS_INVALID_PARAMETER;
     if(!k->Online || !k->DisplayOn || (k->Hall.Sample.Position==1 || k->Hall.Sample.Position==2))return STATUS_DEVICE_NOT_READY;
-    if(!NT_SUCCESS(k->HapticStatus))return k->HapticStatus;
     if(k->HapticPhase || KeQueryInterruptTime()<k->HapticDue)return STATUS_DEVICE_BUSY;
+    if(!k->HapticReady) {
+        for(ULONG i=0;i<2;i++) {
+            if(!k->HapticChannel[i])return STATUS_ACCESS_DENIED;
+            UCHAR revision;
+            NTSTATUS status=HapticRead(k,i,1,&revision);
+            if(!NT_SUCCESS(status))return status;
+            if(revision!=5)return STATUS_NOT_SUPPORTED;
+        }
+        k->HapticReady=TRUE;
+    }
     k->HapticVoltage=(UCHAR)(voltage/50);k->HapticRepeat=(UCHAR)(pulses-1);k->HapticPhase=1;
     WdfTimerStart(k->HapticTimer,WDF_REL_TIMEOUT_IN_MS(1));return STATUS_SUCCESS;
 }
@@ -81,7 +81,7 @@ static NTSTATUS HapticDisplay(LPCGUID setting,PVOID value,ULONG bytes,PVOID cont
     if(k->Online && !wasOn && k->DisplayOn && k->Feedback.Limited==1)WdfTimerStart(k->Timer,WDF_REL_TIMEOUT_IN_MS(1));
     if(!k->DisplayOn) {
         WdfTimerStop(k->HapticTimer,FALSE);k->HapticRepeat=0;
-        if(k->Online && k->HapticPhase){NTSTATUS status=HapticOff(k);if(!NT_SUCCESS(status))k->HapticStatus=status;}
+        if(k->Online && k->HapticPhase)HapticOff(k);
     }
     WdfObjectReleaseLock(device);return STATUS_SUCCESS;
 }

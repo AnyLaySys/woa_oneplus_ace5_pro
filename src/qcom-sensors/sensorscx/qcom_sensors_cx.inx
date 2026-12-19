@@ -3,15 +3,15 @@ Signature="$WINDOWS NT$"
 Class=Sensor
 ClassGuid={5175D334-C371-4806-B3BA-71FD53C9258D}
 Provider=%Provider%
-DriverVer=12/20/2026,26.12.20.2
-CatalogFile=qcom_sensors_native.cat
+DriverVer=12/20/2026,26.12.20.4
+CatalogFile=qcom_sensors_cx.cat
 PnpLockdown=1
 [DestinationDirs]
 DriverCopy=13
 [SourceDisksNames]
 1=%Description%,,,
 [SourceDisksFiles]
-qcom_sensors_native.dll=1
+qcom_sensors_cx.dll=1
 [Manufacturer]
 %Manufacturer%=Devices,NT$ARCH$.10.0...22000
 %HallManufacturer%=HallDevices,NT$ARCH$.10.0...22000
@@ -26,7 +26,7 @@ Include=WUDFRD.inf
 Needs=WUDFRD.NT
 CopyFiles=DriverCopy
 [DriverCopy]
-qcom_sensors_native.dll
+qcom_sensors_cx.dll
 [Install.NT.HW]
 Include=WUDFRD.inf
 Needs=WUDFRD.NT.HW
@@ -34,20 +34,20 @@ Needs=WUDFRD.NT.HW
 Include=WUDFRD.inf
 Needs=WUDFRD.NT.Services
 [Install.NT.Wdf]
-UmdfService=qcom_sensors_native,Service
-UmdfServiceOrder=qcom_sensors_native
+UmdfService=qcom_sensors_cx,Service
+UmdfServiceOrder=qcom_sensors_cx
 UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
 UmdfFsContextUsePolicy=CannotUseFsContexts
 UmdfHostProcessSharing=ProcessSharingDisabled
 [Service]
 UmdfLibraryVersion=$UMDFVERSION$
-ServiceBinary=%13%\qcom_sensors_native.dll
+ServiceBinary=%13%\qcom_sensors_cx.dll
 UmdfExtensions=SensorsCx0102
 [Strings]
 Body="OnePlus Body Temperature Sensor"
 Battery="OnePlus Battery Temperature Sensor"
 Provider="AnyLaySys"
 Manufacturer="Qualcomm"
-Description="Qualcomm Native Sensors"
+Description="Qualcomm SensorsCx Sensors"
 HallManufacturer="AKM"
 HallDescription="AKM AK09970 Hall Sensor"

@@ -1,3 +1,0 @@
-LIBRARY qcom_sensors_native
-EXPORTS
-    DriverEntry

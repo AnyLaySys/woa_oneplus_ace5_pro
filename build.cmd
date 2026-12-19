@@ -124,7 +124,7 @@ if "%NAME%"=="qcom-audio" (
   call :package_audio || exit /b 1
 )
 if "%NAME%"=="qcom-sensors" (
-  call :package_extra "qcom_sensors_native" "dll" "qcom_sensors.exe" || exit /b 1
+  call :package_extra "qcom_sensors_cx" "dll" "qcom_sensors.exe" || exit /b 1
 )
 if "%NAME%"=="qcom-cam" (
   call :package_extra "qcom_cam_video" "sys" "qcom_cam_gpu.exe" || exit /b 1

@@ -31,7 +31,7 @@ typedef struct {
     BOOLEAN HapticInterrupt[2];
     WDFDEVICE HapticDevice;
     WDFTIMER HapticTimer;
-    NTSTATUS HapticStatus;
+    BOOLEAN HapticReady;
     ULONGLONG HapticDue;
     UCHAR HapticVoltage,HapticRepeat,HapticPhase;
     PVOID DisplayCallback;
@@ -178,7 +178,7 @@ static VOID Poll(WDFTIMER timer) {
         if(!k->Feedback.PowerSent)due=min(due,k->Feedback.PowerAt+30000000);
     }
     if(k->Feedback.Volume && !k->Feedback.Limited)due=min(due,k->Feedback.RepeatDue);
-    if(k->Feedback.Limited==1 && !k->HapticPhase && k->DisplayOn && NT_SUCCESS(k->HapticStatus) &&
+    if(k->Feedback.Limited==1 && !k->HapticPhase && k->DisplayOn && k->HapticReady &&
         (k->Hall.Sample.Position==0 || k->Hall.Sample.Position==3))due=min(due,k->HapticDue);
     if(due!=MAXULONGLONG){now=KeQueryInterruptTime();WdfTimerStart(timer,-(LONGLONG)max(due>now?due-now:0,1ULL));}
 }

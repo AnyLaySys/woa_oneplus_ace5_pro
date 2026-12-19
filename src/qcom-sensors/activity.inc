@@ -50,7 +50,7 @@ static VOID SeeClassifier(ULONG kind, ULONG id, SEE_PB payload) {
 }
 static const SEE_TYPE MotionActivitySource = { "rmd", QcomActivity, 514, SeeMotionActivity };
 static const SEE_TYPE ActivitySource = { "activity_recognition", QcomActivity, 514, SeeClassifier };
-#elif defined(SENSOR_NATIVE)
+#elif defined(SENSORSCX_DRIVER)
 static const PROPERTYKEY ActFields[] = { PKEY_SensorData_Timestamp, PKEY_SensorData_CurrentActivityState,
     PKEY_SensorData_CurrentActivityStateConfidence_Percentage };
 static VOID InitActivity(SENSOR *s) {
@@ -71,7 +71,7 @@ static VOID ReportActivity(SENSOR *s, const QCOM_ROTATION *q) {
     InitPropVariantFromUInt32(state, &s->Data->List[1].Value);
     InitPropVariantFromUInt16(0, &s->Data->List[2].Value);
 }
-static const NATIVE_CONFIG ActivityConfig = { QcomActivity, &GUID_SensorType_ActivityDetection,
+static const SENSORSCX_CONFIG ActivityConfig = { QcomActivity, &GUID_SensorType_ActivityDetection,
     &GUID_SensorCategory_PersonalActivity, L"Qualcomm Activity Detection", L"Qualcomm", ActFields,
     &PKEY_SensorData_SupportedActivityStates, 3, 2, 3, 1, 0, 100, TRUE, InitActivity, ReportActivity };
 #endif

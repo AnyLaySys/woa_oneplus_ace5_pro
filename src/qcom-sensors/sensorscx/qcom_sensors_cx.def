@@ -1,0 +1,3 @@
+LIBRARY qcom_sensors_cx
+EXPORTS
+    DriverEntry

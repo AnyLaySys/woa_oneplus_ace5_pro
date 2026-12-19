@@ -31,12 +31,11 @@ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SENSOR_FILE,SensorFile)
 typedef struct { ULONGLONG Deadline; } READ_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(READ_CONTEXT,ReadContext)
 
-enum { Cpu=1,Gpu=2,Npu=4,Ddr=8,Skin=16,Usb=32,Adc=64,Power=128,GpuIrq=256,AllZones=63 };
+enum { Cpu=CpuChanged,Gpu=GpuReady,Npu=4,Ddr=8,Skin=16,Usb=32,Adc=64,Power=128,GpuIrq=256,Initial=512,AllZones=63 };
 enum { CpuWait,GpuWait,NpuWait,BatteryWait,AdcWait,TimedWait };
 static const ULONG Sources[]={Cpu,Gpu,Npu|Ddr,Power,Adc,0};
 
 typedef struct {
-    WDFWAITLOCK Lock;
     PVOID Region,Registration,Subscription;
     PCALLBACK_OBJECT Tsens,Battery,Events;
     volatile LONG64 Sample;
@@ -50,9 +49,10 @@ typedef struct {
     WDFQUEUE Pending[RTL_NUMBER_OF(Sources)];
     ULONGLONG Deadline[RTL_NUMBER_OF(Sources)];
     WDFTIMER Timer;
-    LONG Values[RTL_NUMBER_OF(Sensors)];
-    LONG Zones[6];
-    ULONGLONG BoardTime[RTL_NUMBER_OF(AdcChannels)];
+    LONG Values[Battery];
+    ULONGLONG Sampled;
+    volatile LONG Zones[6];
+    ADC_SAMPLE BoardSamples[RTL_NUMBER_OF(AdcChannels)];
 } THERMAL;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(THERMAL,Thermal)
 
@@ -80,36 +80,38 @@ static VOID BatterySample(PVOID context,PVOID state,PVOID sample) {
 static VOID Signal(PVOID context,PVOID event,PVOID data) {
     UNREFERENCED_PARAMETER(data);
     ULONG kind=(ULONG)(ULONG_PTR)event;
-    if(kind==CpuChanged||kind==GpuReady)
-        Schedule(context,kind==CpuChanged?Cpu:Gpu,KeQueryInterruptTime()/10000+100);
+    if(kind==CpuChanged||kind==GpuReady)Schedule(context,kind,KeQueryInterruptTime()/10000+100);
 }
 
-static VOID ReadSoc(THERMAL *t,ULONG groups) {
-    LONG *v=t->Values;
-    if(groups&(Cpu|Gpu)) {
-        for(ULONG i=0;i<38;i++)v[i]=MINLONG;
-        TSENS_PEAKS peaks=TsensQuery(t->Tsens,v);
-        t->Zones[0]=min(peaks.Cpu[0],peaks.Cpu[1])==MINLONG?MINLONG:max(peaks.Cpu[0],peaks.Cpu[1])*100;
-        t->Zones[1]=peaks.Gpu==MINLONG?MINLONG:peaks.Gpu*100;
-    }
-    if(groups&(Npu|Ddr)) {
-        LONG peak=TsensScan((PUCHAR)t->Banks[1].Base,8,7,v+38,NULL);
-        t->Zones[2]=peak==MINLONG?MINLONG:peak*100;
-        t->Zones[3]=v[46];
-    }
+static ULONG DeciKelvin(LONG value) {
+    return (ULONG)(value+273200)/100;
+}
+
+static VOID ReadClusters(THERMAL *t) {
+    for(ULONG i=0;i<38;i++)t->Values[i]=MINLONG;
+    TSENS_PEAKS peaks=TsensQuery(t->Tsens,t->Values);
+    t->Zones[0]=min(peaks.Cpu[0],peaks.Cpu[1])==MINLONG?MINLONG:max(peaks.Cpu[0],peaks.Cpu[1])*100;
+    t->Zones[1]=peaks.Gpu==MINLONG?MINLONG:peaks.Gpu*100;
+    t->Sampled=KeQueryInterruptTime();
 }
 
 static LONG ReadBoard(THERMAL *t,ULONG i) {
     ULONGLONG now=KeQueryInterruptTime()/10000;
-    if(!t->BoardTime[i]||now-t->BoardTime[i]>=1000) {
-        t->Values[Board+i]=i==22&&!t->Lite?MINLONG:AdcRead(t->Ports,i);
-        t->BoardTime[i]=now;
+    ADC_SAMPLE *sample=t->BoardSamples+i;
+    if(!sample->Time||now-sample->Time>=1000) {
+        sample->Value=i==22&&!t->Lite?MINLONG:AdcRead(t->Ports,i);
+        sample->Time=now;
     }
-    return t->Values[Board+i];
+    return sample->Value;
 }
 
 static VOID ReadZones(THERMAL *t,ULONG mask) {
-    ReadSoc(t,mask);
+    if(mask&(Cpu|Gpu))ReadClusters(t);
+    if(mask&(Npu|Ddr)) {
+        LONG peak=TsensScan((PUCHAR)t->Banks[1].Base,8,7,t->Values+38,NULL);
+        t->Zones[2]=peak==MINLONG?MINLONG:peak*100;
+        t->Zones[3]=t->Values[46];
+    }
     if(mask&Skin)t->Zones[4]=ReadBoard(t,0);
     if(mask&Usb) {
         LONG left=ReadBoard(t,12),right=ReadBoard(t,13),connector=ReadBoard(t,9);
@@ -123,13 +125,11 @@ static NTSTATUS Zone(ULONG access,PVOID region,ULONG offset,ULONG size,PULONG da
     UNREFERENCED_PARAMETER(region);
     UNREFERENCED_PARAMETER(completion);
     UNREFERENCED_PARAMETER(argument);
-    if(access!=ACPI_OPREGION_READ||size!=4||offset%4||offset>=24)return STATUS_INVALID_PARAMETER;
     THERMAL *t=(THERMAL*)context;
-    WdfWaitLockAcquire(t->Lock,NULL);
+    if(access!=ACPI_OPREGION_READ||size!=4||offset%4||offset>=sizeof(t->Zones))return STATUS_INVALID_PARAMETER;
     LONG value=t->Online?t->Zones[offset/4]:MINLONG;
-    WdfWaitLockRelease(t->Lock);
     if(value==MINLONG)return STATUS_DEVICE_NOT_READY;
-    *data=(ULONG)(value+273200)/100;
+    *data=DeciKelvin(value);
     return STATUS_SUCCESS;
 }
 
@@ -163,7 +163,7 @@ static VOID OpenSensor(WDFDEVICE device,WDFREQUEST request,WDFFILEOBJECT file) {
     if(name.Length&&name.Buffer[0]==L'\\') {
         name.Buffer++;
         name.Length-=sizeof(WCHAR);
-        name.MaximumLength=name.Length;
+        name.MaximumLength-=sizeof(WCHAR);
     }
     ULONG index=0;
     for(;index<RTL_NUMBER_OF(Sensors);index++) {
@@ -175,38 +175,39 @@ static VOID OpenSensor(WDFDEVICE device,WDFREQUEST request,WDFFILEOBJECT file) {
     WdfRequestComplete(request,index<RTL_NUMBER_OF(Sensors)||!name.Length?STATUS_SUCCESS:STATUS_OBJECT_NAME_NOT_FOUND);
 }
 
+C_ASSERT(METHOD_FROM_CTL_CODE(IOCTL_THERMAL_READ_TEMPERATURE)==METHOD_BUFFERED);
 static EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL Control;
 static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t out,size_t in,ULONG code) {
     if(code!=IOCTL_THERMAL_READ_TEMPERATURE){WdfRequestComplete(request,STATUS_INVALID_DEVICE_REQUEST);return;}
     if(in!=sizeof(THERMAL_WAIT_READ)||out<sizeof(ULONG)){WdfRequestComplete(request,STATUS_INVALID_PARAMETER);return;}
     THERMAL *t=Thermal(WdfIoQueueGetDevice(queue));
     PTHERMAL_WAIT_READ wait;
-    PULONG result=NULL;
     NTSTATUS status=WdfRequestRetrieveInputBuffer(request,sizeof(*wait),(PVOID*)&wait,NULL);
-    if(NT_SUCCESS(status))status=WdfRequestRetrieveOutputBuffer(request,sizeof(*result),(PVOID*)&result,NULL);
     if(!NT_SUCCESS(status)){WdfRequestComplete(request,status);return;}
     READ_CONTEXT *r=ReadContext(request);
     WDFFILEOBJECT file=WdfRequestGetFileObject(request);
-    if(!file||SensorFile(file)->Index>=RTL_NUMBER_OF(Sensors)){WdfRequestComplete(request,STATUS_INVALID_HANDLE);return;}
-    if(!r->Deadline)r->Deadline=wait->Timeout==THERMAL_WAIT_READ_TIMEOUT_NONE?MAXULONGLONG:KeQueryInterruptTime()/10000+wait->Timeout;
-    ULONG index=SensorFile(file)->Index;
-    WdfWaitLockAcquire(t->Lock,NULL);
+    ULONG index=file?SensorFile(file)->Index:RTL_NUMBER_OF(Sensors);
+    if(index>=RTL_NUMBER_OF(Sensors)){WdfRequestComplete(request,STATUS_INVALID_HANDLE);return;}
+    ULONGLONG now=KeQueryInterruptTime()/10000;
+    if(!r->Deadline)r->Deadline=wait->Timeout==THERMAL_WAIT_READ_TIMEOUT_NONE?MAXULONGLONG:now+wait->Timeout;
     LONG value;
     if(index==Battery) {
         ULONGLONG sample=ReadAcquire64(&t->Sample);
         value=sample&&KeQueryInterruptTime()/10000-(sample>>16)<=QCB_POWER_MAX_AGE_MS?(LONG)(USHORT)sample*100-273150:MINLONG;
     } else if(index>=Board)value=ReadBoard(t,index-Board);
-    else {
-        ReadSoc(t,index<38?Cpu|Gpu:Npu|Ddr);
+    else if(index>=38) {
+        value=TsensValue((PUCHAR)t->Banks[1].Base,index-38);
+        if(value!=MINLONG)value*=100;
+    } else {
+        if(KeQueryInterruptTime()-t->Sampled>=100000)ReadClusters(t);
         value=t->Values[index];
     }
-    WdfWaitLockRelease(t->Lock);
     if(value==MINLONG){WdfRequestComplete(request,STATUS_DEVICE_NOT_READY);return;}
-    ULONG temperature=(ULONG)(value+273200)/100;
-    ULONGLONG now=KeQueryInterruptTime()/10000;
+    ULONG temperature=DeciKelvin(value);
+    now=KeQueryInterruptTime()/10000;
     if(now>=r->Deadline||temperature<wait->LowTemperature||temperature>wait->HighTemperature) {
-        *result=temperature;
-        WdfRequestCompleteWithInformation(request,STATUS_SUCCESS,sizeof(*result));
+        RtlCopyMemory(wait,&temperature,sizeof(temperature));
+        WdfRequestCompleteWithInformation(request,STATUS_SUCCESS,sizeof(temperature));
         return;
     }
     ULONG source=Source(t,index);
@@ -228,23 +229,19 @@ static VOID Dispatch(WDFTIMER timer) {
     ULONG changes=t->Changes;
     t->Changes=0;
     t->Due=0;
-    BOOLEAN online=t->Online;
     KeReleaseSpinLock(&t->Schedule,old);
-    if(!online)return;
+    if(!t->Online)return;
     ULONG mask=changes&AllZones;
-    WdfWaitLockAcquire(t->Lock,NULL);
     if(changes&Adc) {
-        ULONG changed=AdcChanged(t->Ports,t->Values+Board);
-        for(ULONG i=0;i<RTL_NUMBER_OF(Monitor);i++)
-            if(changed&(1u<<i))t->BoardTime[i]=KeQueryInterruptTime()/10000;
+        ULONG changed=AdcUpdate(t->Ports,t->BoardSamples,FALSE);
         if(changed&1)mask|=Skin;
         if(changed&0x3200)mask|=Usb;
     }
     ReadZones(t,mask);
+    if(changes&Initial)mask=AllZones;
     if(mask&Gpu)ArmTrips(t->Banks,t->Values+22);
     if(mask&(Npu|Ddr))ArmTrips(t->Banks+1,t->Values+38);
     for(ULONG i=0;i<RTL_NUMBER_OF(t->Zones);i++)if(t->Zones[i]==MINLONG)mask&=~(1u<<i);
-    WdfWaitLockRelease(t->Lock);
     if(changes&GpuIrq)TsensSignal(t->Events,(mask&Gpu)?GpuChanged:GpuOffline);
     if(mask)Notify(device,mask);
     ULONGLONG now=KeQueryInterruptTime()/10000,next=MAXULONGLONG;
@@ -267,16 +264,14 @@ static EVT_WDF_INTERRUPT_ISR Interrupt;
 static BOOLEAN Interrupt(WDFINTERRUPT irq,ULONG message) {
     UNREFERENCED_PARAMETER(message);
     THERMAL *t=Thermal(WdfInterruptGetDevice(irq));
-    if(!t->Online)return FALSE;
     ULONGLONG now=KeQueryInterruptTime()/10000;
     for(ULONG i=0;i<2;i++)if(t->Banks[i].Interrupt==irq) {
-        if(!TripInterrupt(t->Banks+i))return FALSE;
+        if(!t->Online||!TripInterrupt(t->Banks+i))return FALSE;
         Schedule(t,i?Npu|Ddr:Gpu|GpuIrq,now+20);
         return TRUE;
     }
-    BOOLEAN changed=FALSE;
-    BOOLEAN handled=AdcInterrupt(t->Ports,&changed);
-    if(AdcInterrupt(t->Ports+1,&changed))handled=TRUE;
+    BOOLEAN changed=FALSE,handled=FALSE;
+    for(ULONG i=0;i<2;i++)handled|=AdcInterrupt(t->Ports+i,&changed);
     if(changed)Schedule(t,Adc,now);
     return handled;
 }
@@ -285,19 +280,13 @@ static EVT_WDF_DEVICE_D0_ENTRY_POST_INTERRUPTS_ENABLED Start;
 static NTSTATUS Start(WDFDEVICE device,WDF_POWER_DEVICE_STATE previous) {
     UNREFERENCED_PARAMETER(previous);
     THERMAL *t=Thermal(device);
-    WdfWaitLockAcquire(t->Lock,NULL);
     RtlZeroMemory(t->Deadline,sizeof(t->Deadline));
-    for(ULONG i=0;i<RTL_NUMBER_OF(t->Values);i++)t->Values[i]=MINLONG;
-    for(ULONG i=0;i<RTL_NUMBER_OF(t->Zones);i++)t->Zones[i]=MINLONG;
-    RtlZeroMemory(t->BoardTime,sizeof(t->BoardTime));
+    RtlZeroMemory(t->BoardSamples,sizeof(t->BoardSamples));
     for(ULONG i=0;i<2;i++)SaveTrips(t->Banks+i);
-    t->Online=TRUE;
-    AdcStart(t->Ports,t->Values+Board);
-    for(ULONG i=0;i<RTL_NUMBER_OF(Monitor);i++)
-        if(t->Values[Board+i]!=MINLONG)t->BoardTime[i]=KeQueryInterruptTime()/10000;
+    AdcUpdate(t->Ports,t->BoardSamples,TRUE);
     ReadZones(t,AllZones);
-    WdfWaitLockRelease(t->Lock);
-    Schedule(t,AllZones,KeQueryInterruptTime()/10000+100);
+    t->Online=TRUE;
+    Schedule(t,Initial|Adc,KeQueryInterruptTime()/10000+100);
     return STATUS_SUCCESS;
 }
 
@@ -312,7 +301,6 @@ static NTSTATUS Stop(WDFDEVICE device,WDF_POWER_DEVICE_STATE next) {
     t->Due=0;
     KeReleaseSpinLock(&t->Schedule,old);
     WdfTimerStop(t->Timer,TRUE);
-    WdfWaitLockAcquire(t->Lock,NULL);
     for(ULONG i=0;i<2;i++) {
         TSENS_BANK *b=t->Banks+i;
         WdfInterruptAcquireLock(b->Interrupt);
@@ -320,7 +308,6 @@ static NTSTATUS Stop(WDFDEVICE device,WDF_POWER_DEVICE_STATE next) {
         WdfInterruptReleaseLock(b->Interrupt);
         AdcDisable(t->Ports+i);
     }
-    WdfWaitLockRelease(t->Lock);
     TsensSignal(t->Events,GpuOffline);
     return STATUS_SUCCESS;
 }
@@ -353,8 +340,7 @@ static NTSTATUS Prepare(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST translate
         if(vector==778)t->Ports[0].Interrupt=t->Ports[1].Interrupt=irq;
         else t->Banks[vector-805].Interrupt=irq;
     }
-    if(!t->Banks[0].Base||!t->Banks[1].Base||!t->Banks[0].Interrupt||!t->Banks[1].Interrupt||!t->Ports[0].Interrupt)
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    for(ULONG i=0;i<2;i++)if(!t->Banks[i].Base||!t->Banks[i].Interrupt||!t->Ports[i].Interrupt)return STATUS_DEVICE_CONFIGURATION_ERROR;
     PULONG bus=ThermalMap(0x0c400000,0x30000,PAGE_READONLY);
     if(!bus)return STATUS_INSUFFICIENT_RESOURCES;
     ULONG count=READ_REGISTER_ULONG(bus+1)&0x7ff;
@@ -398,11 +384,7 @@ static NTSTATUS Release(WDFDEVICE device,WDFCMRESLIST translated) {
         if(t->Banks[i].Base)MmUnmapIoSpace(t->Banks[i].Base,PAGE_SIZE);
         AdcClose(t->Ports+i);
     }
-    RtlZeroMemory(t->Banks,sizeof(t->Banks));
-    t->Subscription=t->Registration=t->Region=NULL;
-    t->Events=t->Tsens=t->Battery=NULL;
-    t->Lite=FALSE;
-    t->Sample=0;
+    RtlZeroMemory(t,FIELD_OFFSET(THERMAL,Online));
     return STATUS_SUCCESS;
 }
 
@@ -429,10 +411,7 @@ static NTSTATUS Add(WDFDRIVER driver,PWDFDEVICE_INIT init) {
     WDFDEVICE device;
     NTSTATUS status=WdfDeviceCreate(&init,&a,&device);
     if(!NT_SUCCESS(status))return status;
-    WDF_OBJECT_ATTRIBUTES_INIT(&a);
-    a.ParentObject=device;
-    status=WdfWaitLockCreate(&a,&Thermal(device)->Lock);
-    if(!NT_SUCCESS(status))return status;
+    THERMAL *t=Thermal(device);
     for(ULONG i=0;i<RTL_NUMBER_OF(Sensors);i++) {
         UNICODE_STRING name;
         RtlInitUnicodeString(&name,Sensors[i]);
@@ -440,14 +419,15 @@ static NTSTATUS Add(WDFDRIVER driver,PWDFDEVICE_INIT init) {
         if(!NT_SUCCESS(status))return status;
     }
     WDF_TIMER_CONFIG timer;
-    KeInitializeSpinLock(&Thermal(device)->Schedule);
+    KeInitializeSpinLock(&t->Schedule);
     WDF_TIMER_CONFIG_INIT(&timer,Dispatch);
+    WDF_OBJECT_ATTRIBUTES_INIT(&a);
+    a.ParentObject=device;
     a.ExecutionLevel=WdfExecutionLevelPassive;
-    status=WdfTimerCreate(&timer,&a,&Thermal(device)->Timer);
+    status=WdfTimerCreate(&timer,&a,&t->Timer);
     if(!NT_SUCCESS(status))return status;
     WDF_IO_QUEUE_CONFIG q;
     WDF_IO_QUEUE_CONFIG_INIT(&q,WdfIoQueueDispatchManual);
-    THERMAL *t=Thermal(device);
     for(ULONG i=0;i<RTL_NUMBER_OF(t->Pending);i++) {
         status=WdfIoQueueCreate(device,&q,WDF_NO_OBJECT_ATTRIBUTES,&t->Pending[i]);
         if(!NT_SUCCESS(status))return status;

@@ -1,4 +1,4 @@
-#if defined(SENSOR_NATIVE)
+#if defined(SENSORSCX_DRIVER)
 static const GUID HallType = { 0x9a123699, 0x2026, 0x1120,
     { 0xa1, 0x61, 0x41, 0x4b, 0x30, 0x39, 0x39, 0x70 } };
 static const PROPERTYKEY HallFields[] = { PKEY_SensorData_Timestamp, PKEY_SensorData_CustomValue0,
@@ -32,7 +32,7 @@ static BOOLEAN ReadHall(HANDLE backend, QCOM_ROTATION *sample) {
     sample->Micro[3] = (LONG)raw.Position;
     return TRUE;
 }
-static const NATIVE_CONFIG HallConfig = { QcomHall, &GUID_SensorType_Custom, &GUID_SensorCategory_Other,
+static const SENSORSCX_CONFIG HallConfig = { QcomHall, &GUID_SensorType_Custom, &GUID_SensorCategory_Other,
     L"AKM AK09970 Hall Sensor", L"AKM", HallFields, &DEVPKEY_Sensor_VendorDefinedSubType, 5, 3, 3, 1, -32768,
     32767, FALSE, InitHall, ReportHall };
 #elif defined(SENSOR_SERVICE)
