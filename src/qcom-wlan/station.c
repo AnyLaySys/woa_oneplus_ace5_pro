@@ -1,5 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Per-link DMA is retained until physical endpoint DMA has stopped. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "hotspot.h"
 #include "stage7-util.h"
@@ -14,7 +13,6 @@ VOID WcnStage7Cleanup(PWCN_DEVICE D)
     if(D->Runtime.TxDma.Buffer){RtlSecureZeroMemory(D->Runtime.TxDma.Va,D->Runtime.TxDma.Length);WdfObjectDelete(D->Runtime.TxDma.Buffer);}RtlSecureZeroMemory(&D->Runtime,sizeof(D->Runtime));
 }
 
-/* Shared serialization only; callers retain retry and ownership policy. */
 NTSTATUS WcnVdevParam(PWCN_DEVICE D,ULONG Vdev,ULONG Param,ULONG Value)
 {ULONG B[]={Jtlv(95,12),Vdev,Param,Value};return WcnWmiSend(D,0x5008,B,sizeof(B));}
 NTSTATUS WcnPeerParam(PWCN_DEVICE D,ULONG Vdev,const UCHAR Peer[6],ULONG Param,ULONG Value)

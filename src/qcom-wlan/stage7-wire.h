@@ -1,5 +1,4 @@
-/* Wire definitions extracted from the project's ath12k/wmi.h, BSD-3-Clause-Clear.
- * Layouts independently checked against the running PEACH firmware schema. */
+/* Wire definitions extracted from the project's ath12k/wmi.h, BSD-3-Clause-Clear. */
 #pragma once
 #pragma pack(push,1)
 #define WMI_MAX_NUM_SS 8
@@ -17,7 +16,7 @@ struct ath12k_wmi_ssid_params {
 	UCHAR ssid[ATH12K_WMI_SSID_LEN];
 } ;
 struct ath12k_wmi_ppe_threshold_params {
-	ULONG numss_m1; /** NSS - 1*/
+	ULONG numss_m1;
 	ULONG ru_info;
 	ULONG ppet16_ppet8_ru3_ru0[WMI_MAX_NUM_SS];
 } ;
@@ -33,10 +32,10 @@ struct ath12k_wmi_channel_params {
 struct ath12k_wmi_vht_rate_set_params {
 	ULONG tlv_header;
 	ULONG rx_max_rate;
-	/* MCS at which the peer can transmit */
+
 	ULONG rx_mcs_set;
 	ULONG tx_max_rate;
-	/* MCS at which the peer can receive */
+
 	ULONG tx_mcs_set;
 	ULONG tx_max_mcs_nss;
 } ;
@@ -58,7 +57,7 @@ struct wmi_vdev_start_request_cmd {
 	ULONG cac_duration_ms;
 	ULONG regdomain;
 	ULONG min_data_rate;
-	ULONG mbssid_flags; /* uses enum wmi_vdev_mbssid_flags */
+	ULONG mbssid_flags;
 	ULONG mbssid_tx_vdev_id;
 	ULONG eht_ops;
 	ULONG punct_bitmap;
@@ -158,9 +157,6 @@ struct wmi_vdev_install_key_cmd {
 	ULONG is_group_key_id_valid;
 	ULONG group_key_id;
 
-	/* Followed by key_data containing key followed by
-	 * tx mic and then rx mic
-	 */
 } ;
 struct wmi_mgmt_send_cmd {
 	ULONG tlv_header;
@@ -173,14 +169,11 @@ struct wmi_mgmt_send_cmd {
 	ULONG buf_len;
 	ULONG tx_params_valid;
 
-	/* This TLV is followed by struct wmi_mgmt_frame */
-
-	/* Followed by struct ath12k_wmi_mlo_mgmt_send_params */
 } ;
 struct wmi_vdev_start_resp_event {
 	ULONG vdev_id;
 	ULONG requestor_id;
-	/* enum wmi_start_event_param */
+
 	ULONG resp_type;
 	ULONG status;
 	ULONG chain_mask;

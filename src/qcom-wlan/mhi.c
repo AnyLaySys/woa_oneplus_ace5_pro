@@ -1,11 +1,3 @@
-/*
- * MHI host bring-up to mission mode, following drivers/bus/mhi/host:
- * init.c (mhi_init_dev_ctxt, mhi_init_mmio, mhi_prepare_for_power_up),
- * boot.c (BHI SBL load, BHIe AMSS load for FBC), pm.c (mhi_async_power_up,
- * ready/M0 transitions) and main.c (control event ring). WCN7861 PEACH uses
- * IPCR channels 20/21 on event ring 1, control events on ring 0, MSI vectors
- * 0 (BHI), 1 (control) and 2 (data).
- */
 #include "wcn7861.h"
 
 #define MHI_BHI_TIMEOUT_MS      10000
@@ -38,10 +30,6 @@ MhiNowMs (
     return (LONGLONG)(KeQueryInterruptTime () / 10000);
 }
 
-/*
- * Context pointers are 64-bit fields at 4-byte alignment (the MHI layout), so
- * they are accessed as two 32-bit halves.
- */
 static
 VOID
 MhiCtxtSet (
@@ -118,7 +106,6 @@ MhiSetState (
     WcnBarWrite (Dev, MHI_CTRL, (Value & ~0xFF00UL) | (State << MHI_CTRL_STATE_SHIFT));
 }
 
-/* Polls a BAR0 register field; interrupts only shorten the 25 ms interval. */
 static
 BOOLEAN
 MhiPoll (
@@ -159,7 +146,7 @@ MhiRingAlloc (
     if (!NT_SUCCESS (Status)) {
         return Status;
     }
-    /* MHI rings must be aligned to their (power of two) length */
+
     if ((Ring->Mem.La & (Ring->Length - 1)) != 0) {
         return STATUS_DATATYPE_MISALIGNMENT;
     }
@@ -192,7 +179,6 @@ WcnMhiPrepare (
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
-    /* PEACH sets rddm_size: clear the BHIe RX registers, then hand over the RDDM table */
     for (Index = BHIE_RXVECADDR_LOW; Index <= BHIE_RXVECSTATUS; Index += 4) {
         WcnBarWrite (Dev, Mhi->Bhie + Index, 0);
     }
@@ -213,7 +199,6 @@ WcnMhiPrepare (
         return Status;
     }
 
-    /* IPCR: 20 to the device, 21 from the device, both on event ring 1 */
     Chan = (PMHI_CTXT)Mhi->ChanCtxt.Va;
     for (Index = 20; Index <= 21; Index++) {
         Chan[Index].Dword0 = MHI_DB_BRST_DISABLE << 8;
@@ -242,7 +227,6 @@ WcnMhiPrepare (
     return STATUS_SUCCESS;
 }
 
-/* boot.c mhi_fw_load_bhi: one contiguous image, PBL pulls it in. */
 static
 NTSTATUS
 MhiLoadBhi (
@@ -290,10 +274,6 @@ MhiLoadBhi (
     return (TxStatus == 0) ? STATUS_IO_TIMEOUT : STATUS_DEVICE_HARDWARE_ERROR;
 }
 
-/*
- * boot.c mhi_alloc_bhie_table + mhi_firmware_copy_bhie: seg_len segments and a
- * trailing vector table. Image is NULL for the RDDM (receive) table.
- */
 static
 NTSTATUS
 MhiAllocBhie (
@@ -342,7 +322,6 @@ MhiAllocBhie (
     return STATUS_SUCCESS;
 }
 
-/* boot.c mhi_rddm_prepare: where the device uploads its RAM if it crashes */
 static
 VOID
 MhiRddmPrepare (
@@ -359,7 +338,6 @@ MhiRddmPrepare (
     WcnBarWrite (Dev, Mhi->Bhie + BHIE_RXVECDB, (Value & ~0x3FFFFFFFUL) | MhiSequence ());
 }
 
-/* boot.c mhi_fw_load_bhie, issued when SBL reports its EE */
 static
 NTSTATUS
 MhiLoadBhie (
@@ -399,7 +377,6 @@ MhiLoadBhie (
     return (TxStatus == 0) ? STATUS_IO_TIMEOUT : STATUS_DEVICE_HARDWARE_ERROR;
 }
 
-/* pm.c mhi_ready_state_transition + init.c mhi_init_mmio */
 static
 NTSTATUS
 MhiReady (
@@ -452,7 +429,6 @@ MhiReady (
     Config &= ~0xFF000000UL;
     WcnBarWrite (Dev, MHI_CFG, Config);
 
-    /* hand every software event ring to the device, minus one element */
     for (Index = 0; Index < MHI_EVENT_RINGS; Index++) {
         Ring = &Mhi->Event[Index];
         Ring->Wp = Ring->Length - sizeof (MHI_ELEMENT);
@@ -495,7 +471,6 @@ MhiChannel (
     return NULL;
 }
 
-/* main.c mhi_ring_chan_db */
 static
 VOID
 MhiRingChannelDoorbell (
@@ -510,7 +485,6 @@ MhiRingChannelDoorbell (
     MhiWriteDoorbell (Dev, Chan->Ring.Doorbell, Wp);
 }
 
-/* main.c mhi_gen_tre with MHI_EOT: one buffer per transfer, event at its end */
 static
 BOOLEAN
 MhiQueueTre (
@@ -535,7 +509,6 @@ MhiQueueTre (
     return TRUE;
 }
 
-/* main.c mhi_send_cmd + mhi_ring_cmd_db */
 static
 NTSTATUS
 MhiSendCommand (
@@ -564,7 +537,6 @@ MhiSendCommand (
     return STATUS_SUCCESS;
 }
 
-/* main.c mhi_process_cmd_completion */
 static
 VOID
 MhiCommandCompletion (
@@ -590,7 +562,6 @@ MhiCommandCompletion (
     Ring->Rp = (Ring->Rp + sizeof (MHI_ELEMENT)) % Ring->Length;
 }
 
-/* main.c mhi_process_ctrl_ev_ring, limited to what boot needs */
 static
 VOID
 MhiProcessControlEvents (
@@ -669,7 +640,6 @@ MhiProcessControlEvents (
     }
 }
 
-/* pm.c mhi_async_power_up + mhi_sync_power_up, FBC download */
 NTSTATUS
 WcnMhiPowerUp (
     _In_ PWCN_DEVICE Dev
@@ -705,7 +675,6 @@ WcnMhiPowerUp (
             return Status;
         }
 
-        /* amss.bin carries SBL and the WLAN image as two ELF files */
         Rest = Dev->Firmware;
         RestSize = Dev->FirmwareSize;
         if (Dev->FirmwareSize > MHI_SBL_SIZE + 4 &&
@@ -758,7 +727,6 @@ WcnMhiPowerUp (
     return STATUS_SUCCESS;
 }
 
-/* ath12k_pci_power_down: MSI off, MHI reset, SoC reset */
 VOID
 WcnMhiPowerDown (
     _In_ PWCN_DEVICE Dev
@@ -775,7 +743,6 @@ WcnMhiPowerDown (
     Dev->Mhi.WakeAsserted = FALSE;
 }
 
-/* main.c mhi_prepare_channel: init.c mhi_init_chan_ctxt, then START and wait */
 static
 NTSTATUS
 MhiStartChannel (
@@ -827,10 +794,6 @@ MhiStartChannel (
     return STATUS_SUCCESS;
 }
 
-/*
- * qrtr mhi.c probe: mhi_prepare_for_transfer (UL, then DL) and fill the DL
- * ring with receive buffers.
- */
 NTSTATUS
 WcnMhiStartChannels (
     _In_ PWCN_DEVICE Dev
@@ -858,7 +821,6 @@ WcnMhiStartChannels (
     return STATUS_SUCCESS;
 }
 
-/* One QRTR packet on IPCR UL: header and payload, payload padded to 4 bytes. */
 NTSTATUS
 WcnMhiSend (
     _In_ PWCN_DEVICE Dev,
@@ -892,7 +854,6 @@ WcnMhiSend (
     return STATUS_SUCCESS;
 }
 
-/* main.c parse_xfer_event for single-TRE transfers */
 static
 VOID
 MhiTransferEvent (
@@ -957,7 +918,6 @@ MhiTransferEvent (
     }
 }
 
-/* main.c mhi_process_data_event_ring for event ring 1 (IPCR) */
 static
 VOID
 MhiProcessDataEvents (
@@ -998,13 +958,11 @@ MhiProcessDataEvents (
     }
 }
 
-/* Latch firmware failure; stop traffic without collecting a memory dump. */
 static VOID MhiLatchRddm(PWCN_DEVICE Dev)
 {
     Dev->Mhi.RddmFailed=TRUE;
 }
 
-/* Called from the bring-up thread after power up: keeps the event rings drained. */
 VOID
 WcnMhiService (
     _In_ PWCN_DEVICE Dev

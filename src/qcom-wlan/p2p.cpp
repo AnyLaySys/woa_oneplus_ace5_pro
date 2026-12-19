@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Native WiFiCx P2P. Windows owns pairing, credentials, role selection and IP.
- * A fourth, device-only vdev uses bounded scan/ROC windows; no third radio,
- * guessed firmware ABI, active DFS probing or descriptor reuse on timeout. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "stage8-internal.h"
 extern "C" {
 #include "stage7-wire.h"
@@ -33,6 +30,8 @@ static P2P_PEER *Ppeer(P2P *P,const UCHAR Mac[6],bool Create=false)
 {ULONG I;for(I=0;I<P->PeerCount;I++)if(Jeq(Mac,P->Peers[I].Mac,6))return &P->Peers[I];if(!Create)return nullptr;
  if(I==ARRAYSIZE(P->Peers)){I=0;for(ULONG K=1;K<P->PeerCount;K++)if(P->Peers[K].At<P->Peers[I].At)I=K;}else P->PeerCount++;
  auto E=&P->Peers[I];RtlZeroMemory(E,sizeof(*E));RtlCopyMemory(E->Mac,Mac,6);return E;}
+static void PcancelScan(P2P *P,LONGLONG Now)
+{if(P->OwnScan&&!P->Cancel){P->Cancel=TRUE;P->CancelAt=Now;}}
 static void PfinishDiscover(P2P *P,NTSTATUS St)
 {if(P->Discover&&!P->Background)S8Indicate(Primary(P),&P->DiscoverHeader,WDI_INDICATION_P2P_DISCOVERY_COMPLETE,St);P->Discover=P->Background=FALSE;P->ScanExtraLength=0;}
 static void PfinishTx(P2P *P,NTSTATUS St)
@@ -127,7 +126,7 @@ static NTSTATUS Padvert(P2P *P,const UCHAR *B,ULONG N,bool Role)
  if(NT_SUCCESS(St)&&A.Optional.DeviceInformation_IsPresent){auto I=&A.DeviceInformation;auto M=HotspotDeviceMac(P->D);if(!M||!Jeq(I->DeviceInfoParameters.DeviceAddress,M,6)||!I->DeviceName.ElementCount||I->DeviceName.ElementCount>32)St=STATUS_INVALID_PARAMETER;}
  if(NT_SUCCESS(St)&&A.Optional.SecondaryDeviceTypeList_IsPresent&&A.SecondaryDeviceTypeList.ElementCount>4)St=STATUS_NOT_SUPPORTED;
  if(NT_SUCCESS(St)&&!Role&&A.Optional.AdditionalIEs_IsPresent&&(!Pvendor(A.AdditionalIEs.AdditionalProbeResponseIEs.pElements,A.AdditionalIEs.AdditionalProbeResponseIEs.ElementCount)||!Pvendor(A.AdditionalIEs.AdditionalBeaconIEs.pElements,A.AdditionalIEs.AdditionalBeaconIEs.ElementCount)))St=STATUS_NOT_SUPPORTED;
- if(NT_SUCCESS(St)&&A.Optional.AdvertisedServices_IsPresent&&A.AdvertisedServices.ServiceEntry.ElementCount)St=STATUS_NOT_SUPPORTED; /* ASP service publication is not generic device discovery. */
+ if(NT_SUCCESS(St)&&A.Optional.AdvertisedServices_IsPresent&&A.AdvertisedServices.ServiceEntry.ElementCount)St=STATUS_NOT_SUPPORTED;
  if(NT_SUCCESS(St)){
   if(A.Optional.DeviceInformation_IsPresent){auto I=&A.DeviceInformation;RtlCopyMemory(P->Mac,I->DeviceInfoParameters.DeviceAddress,6);P->Methods=I->DeviceInfoParameters.ConfigurationMethods;P->NameLength=I->DeviceName.ElementCount;RtlCopyMemory(P->Name,I->DeviceName.pElements,P->NameLength);P2pBe16(P->DeviceType,I->DeviceInfoParameters.DeviceType.CategoryID);RtlCopyMemory(P->DeviceType+2,I->DeviceInfoParameters.DeviceType.OUI,4);P2pBe16(P->DeviceType+6,I->DeviceInfoParameters.DeviceType.SubcategoryID);}
   if(A.Optional.DeviceCapability_IsPresent)P->DeviceCap=(A.DeviceCapability.DeviceCapabilityBitmap&A.DeviceCapability.OSSetDeviceCapabilities&0x30)|4;
@@ -142,13 +141,10 @@ static NTSTATUS Padvert(P2P *P,const UCHAR *B,ULONG N,bool Role)
 }
 static NTSTATUS Pdiscover(P2P *P,const WDI_MESSAGE_HEADER &H,const UCHAR *B,ULONG N,bool Background)
 {
- if(!Primary(P)->Radio)return STATUS_DEVICE_NOT_READY;if(P->Discover)return STATUS_DEVICE_BUSY;WDI_TASK_P2P_DISCOVER_PARAMETERS A;WDI_SET_P2P_START_BACKGROUND_DISCOVERY_PARAMETERS Bg;
+ if(!Primary(P)->Radio)return STATUS_DEVICE_NOT_READY;if(P->Discover||(P->OwnScan&&P->Cancel))return STATUS_DEVICE_BUSY;WDI_TASK_P2P_DISCOVER_PARAMETERS A;WDI_SET_P2P_START_BACKGROUND_DISCOVERY_PARAMETERS Bg;
  auto Ns=Background?ParseWdiSetP2pStartBackgroundDiscoveryToIhv(N,B,&Primary(P)->Tlv,&Bg):ParseWdiTaskP2pDiscoverToIhv(N,B,&Primary(P)->Tlv,&A);NTSTATUS St=Ns==NDIS_STATUS_SUCCESS?STATUS_SUCCESS:STATUS_INVALID_PARAMETER;
  auto Type=Background?Bg.DiscoverMode.DiscoveryType:A.DiscoverMode.DiscoveryType;auto Service=Background?Bg.DiscoverMode.ServiceDiscoveryType:A.DiscoverMode.ServiceDiscoveryType;
  auto &Settings=Background?Bg.DiscoveryChannelSettings:A.DiscoveryChannelSettings;auto &Vendor=Background?Bg.VendorIEs:A.VendorIEs;
- // Windows also sends zero for ordinary device discovery. Accept that
- // host encoding alongside NO_SERVICE_DISCOVERY; the service-filter checks
- // below still reject ASP/GAS requests that this driver cannot perform.
  bool DeviceDiscovery=Service==0||Service==WDI_P2P_SERVICE_DISCOVERY_TYPE_NO_SERVICE_DISCOVERY;
  if(NT_SUCCESS(St)&&(Type<WDI_P2P_DISCOVER_TYPE_SCAN_ONLY||Type>WDI_P2P_DISCOVER_TYPE_SCAN_SOCIAL_CHANNELS||!DeviceDiscovery||!Pvendor(Vendor.pElements,Vendor.ElementCount)))St=STATUS_NOT_SUPPORTED;
  if(NT_SUCCESS(St)&&!Background&&(A.SSIDList.ElementCount>1||A.ServiceNameHash.ElementCount||A.ServiceInformationDiscoveryEntry.ElementCount))St=STATUS_NOT_SUPPORTED;
@@ -225,14 +221,34 @@ NTSTATUS P2pConnectIes(S8 *S,const WDI_BYTE_BLOB &General,const WDI_BYTE_BLOB *S
 }
 bool P2pCommand(S8 *S,WIFIREQUEST R,const WDI_MESSAGE_HEADER &H,UINT16 Id,const UCHAR *B,ULONG N)
 {
- auto D=S->D;auto P=Ps(D);if(!P)return false;bool Device=H.PortId==HotspotDevicePort(D),Role=D->RoleStage8&&((S8*)D->RoleStage8)->Adapter&&!((S8*)D->RoleStage8)->AdapterGone&&H.PortId==((S8*)D->RoleStage8)->Port;
- if(!Device&&!Role)return false;NTSTATUS St=STATUS_NOT_SUPPORTED;
+ auto D=S->D;auto P=Ps(D);if(!P)return false;auto Port=HotspotDevicePort(D);auto RoleState=(S8*)D->RoleStage8;
+ bool Device=H.PortId==Port,Role=RoleState&&RoleState->Adapter&&!RoleState->AdapterGone&&H.PortId==RoleState->Port;
+ if(!Device&&!Role&&Id!=WDI_ABORT_TASK)return false;NTSTATUS St=STATUS_NOT_SUPPORTED;
  if(P->ResetPending&&Device&&Id!=WDI_ABORT_TASK){S8Complete(R,STATUS_DEVICE_BUSY);return true;}
  if(P->Failed&&Device&&Id!=WDI_TASK_DOT11_RESET){S8Complete(R,STATUS_DEVICE_HARDWARE_ERROR);return true;}
- if(Id==WDI_ABORT_TASK){WDI_TASK_ABORT_PARAMETERS A;auto Ns=ParseWdiAbortTaskToIhv(N,B,&Primary(P)->Tlv,&A);bool Discovery=Ns==NDIS_STATUS_SUCCESS&&P->Discover&&!P->Background&&A.CancelParameters.OriginalTaskOID==OID_WDI_TASK_P2P_DISCOVER&&A.CancelParameters.OriginalPortId==P->DiscoverHeader.PortId&&A.CancelParameters.OriginalTransactionId==P->DiscoverHeader.TransactionId;
- bool Action=Ns==NDIS_STATUS_SUCCESS&&P->TxTask&&A.CancelParameters.OriginalTaskOID==(P->TxResponse?OID_WDI_TASK_P2P_SEND_RESPONSE_ACTION_FRAME:OID_WDI_TASK_P2P_SEND_REQUEST_ACTION_FRAME)&&A.CancelParameters.OriginalPortId==P->TxHeader.PortId&&A.CancelParameters.OriginalTransactionId==P->TxHeader.TransactionId;
- bool Mode=Ns==NDIS_STATUS_SUCCESS&&P->ModePending&&A.CancelParameters.OriginalTaskOID==OID_WDI_TASK_CHANGE_OPERATION_MODE&&A.CancelParameters.OriginalPortId==P->ModeHeader.PortId&&A.CancelParameters.OriginalTransactionId==P->ModeHeader.TransactionId;CleanupParsedWdiAbortTaskToIhv(&A);if(!Discovery&&!Action&&!Mode)return false;
- if(Discovery){if(P->OwnScan&&!P->ScanForTx){P->Cancel=TRUE;P->CancelAt=WcnNowMs();}else PfinishDiscover(P,STATUS_CANCELLED);}if(Action)PfinishTx(P,STATUS_CANCELLED);if(Mode)P->ModeCancel=TRUE;S8Complete(R,STATUS_SUCCESS);return true;}
+ if(Id==WDI_ABORT_TASK){
+  WDI_TASK_ABORT_PARAMETERS A;
+  auto Ns=ParseWdiAbortTaskToIhv(N,B,&Primary(P)->Tlv,&A);
+  auto K=A.CancelParameters;
+  CleanupParsedWdiAbortTaskToIhv(&A);
+  if(Ns!=NDIS_STATUS_SUCCESS){S8Complete(R,STATUS_INVALID_PARAMETER);return true;}
+  auto Matches=[&](const WDI_MESSAGE_HEADER &Task,ULONG Message){
+   return (K.OriginalTaskOID==Message||K.OriginalTaskOID==WDI_DEFINE_OID(Message))&&
+    K.OriginalPortId==Task.PortId&&K.OriginalTransactionId==Task.TransactionId;
+  };
+  bool Discovery=P->Discover&&!P->Background&&Matches(P->DiscoverHeader,WDI_TASK_P2P_DISCOVER);
+  bool Action=P->TxTask&&Matches(P->TxHeader,P->TxResponse?WDI_TASK_P2P_SEND_RESPONSE_ACTION_FRAME:WDI_TASK_P2P_SEND_REQUEST_ACTION_FRAME);
+  bool Mode=P->ModePending&&Matches(P->ModeHeader,WDI_TASK_CHANGE_OPERATION_MODE);
+  if(!Discovery&&!Action&&!Mode&&K.OriginalPortId!=Port)return false;
+  S8Complete(R,STATUS_SUCCESS);
+  if(Discovery){
+   if(!P->ScanForTx)PcancelScan(P,WcnNowMs());
+   PfinishDiscover(P,(NTSTATUS)NDIS_STATUS_REQUEST_ABORTED);
+  }
+  if(Action)PfinishTx(P,STATUS_CANCELLED);
+  if(Mode)P->ModeCancel=TRUE;
+  return true;
+ }
  if(P->ModePending&&Role){S8Complete(R,STATUS_DEVICE_BUSY);return true;}
  switch(Id){
  case WDI_GET_NEXT_ACTION_FRAME_DIALOG_TOKEN:return S8ActionCommand(S,R,H,Id,B,N);
@@ -240,14 +256,9 @@ bool P2pCommand(S8 *S,WIFIREQUEST R,const WDI_MESSAGE_HEADER &H,UINT16 Id,const 
  case WDI_SET_P2P_WPS_ENABLED:{WDI_SET_P2P_WPS_ENABLED_PARAMETERS A;auto Ns=ParseWdiSetP2pWpsEnabledToIhv(N,B,&Primary(P)->Tlv,&A);St=Ns==NDIS_STATUS_SUCCESS&&A.WPSEnabled<=1?STATUS_SUCCESS:STATUS_INVALID_PARAMETER;if(NT_SUCCESS(St)&&Role)S->WpsEnabled=A.WPSEnabled?TRUE:FALSE;CleanupParsedWdiSetP2pWpsEnabled(&A);break;}
  case WDI_TASK_CHANGE_OPERATION_MODE:{WDI_TASK_CHANGE_OPERATION_MODE_PARAMETERS A;auto Ns=ParseWdiTaskChangeOperationModeToIhv(N,B,&Primary(P)->Tlv,&A);ULONG Mode=A.OperationMode;St=Ns==NDIS_STATUS_SUCCESS?STATUS_SUCCESS:STATUS_INVALID_PARAMETER;
  if(NT_SUCCESS(St)&&Device&&Mode==WDI_OPERATION_MODE_P2P_DEVICE){CleanupParsedWdiTaskChangeOperationMode(&A);S8Complete(R,St);S8Indicate(S,&H,WDI_INDICATION_CHANGE_OPERATION_MODE_COMPLETE,St);return true;}
- // A successful GO negotiation may finish before the off-channel scan's
- // completion has been reconciled by the service worker. Queue the role
- // change and drain that scan instead of rejecting Windows with DEVICE_BUSY.
  if(NT_SUCCESS(St)&&(!Role||(Mode!=WDI_OPERATION_MODE_P2P_GO&&Mode!=WDI_OPERATION_MODE_P2P_CLIENT)||S->Connect||S->Resetting||S->AdapterGone||P->TxTask))St=STATUS_DEVICE_BUSY;
  if(NT_SUCCESS(St)){P->ModePending=TRUE;P->ModeCancel=FALSE;P->Mode=Mode;P->ModeHeader=H;P->ModeAt=WcnNowMs();
-  // Only an unsent probe response can remain after the action task finished.
-  // Its buffer has no firmware ownership; an in-flight TX must still drain.
-  P->TxPending=FALSE;if(P->OwnScan&&!P->Cancel){P->Cancel=TRUE;P->CancelAt=P->ModeAt;}}CleanupParsedWdiTaskChangeOperationMode(&A);break;}
+  P->TxPending=FALSE;PcancelScan(P,P->ModeAt);}CleanupParsedWdiTaskChangeOperationMode(&A);break;}
  case WDI_TASK_P2P_DISCOVER:St=Device?Pdiscover(P,H,B,N,false):STATUS_NOT_SUPPORTED;break;
  case WDI_SET_P2P_START_BACKGROUND_DISCOVERY:St=Device?Pdiscover(P,H,B,N,true):STATUS_NOT_SUPPORTED;break;
  case WDI_SET_P2P_STOP_BACKGROUND_DISCOVERY:if(!Device)return false;if(P->Background){if(P->OwnScan&&!P->ScanForTx){P->Cancel=TRUE;P->CancelAt=WcnNowMs();}else PfinishDiscover(P,STATUS_CANCELLED);}St=STATUS_SUCCESS;break;
@@ -269,7 +280,7 @@ extern "C" VOID WcnP2pService(PWCN_DEVICE D)
 {
  auto P=Ps(D);if(!P||P->Failed)return;LONGLONG Now=WcnNowMs();NTSTATUS St;
  if(D->Mhi.SysErr||D->Mhi.RddmFailed||D->Ce.SourceFailed||D->Dp.Failed){Pfail(P);return;}
- if(!Primary(P)->Radio){P->Listen=FALSE;PfinishDiscover(P,STATUS_DEVICE_NOT_READY);PfinishTx(P,STATUS_DEVICE_NOT_READY);if(P->OwnScan&&!P->Cancel){P->Cancel=TRUE;P->CancelAt=Now;}}
+ if(!Primary(P)->Radio){P->Listen=FALSE;PfinishDiscover(P,STATUS_DEVICE_NOT_READY);PfinishTx(P,STATUS_DEVICE_NOT_READY);PcancelScan(P,Now);}
  if(P->ResetPending&&Now-P->ResetAt>5000){Pfail(P);return;}
  if(P->ModePending&&Now-P->ModeAt>15000){Pfail(P);return;}
  if(P->LoActive){if((P->LoStopping||P->LoStopAt)&&Now-P->LoStopAt>5000){Pfail(P);return;}if(!P->Listen||P->Discover||P->TxPending||P->ModePending||P->LoRefresh||P->ResetPending){St=PstopLo(P);if(St!=STATUS_DEVICE_BUSY&&!NT_SUCCESS(St)){Pfail(P);}return;}}
@@ -344,9 +355,6 @@ extern "C" VOID WcnP2pWmi(PWCN_DEVICE D,ULONG Event,const UCHAR *Data,ULONG N)
   ULONG Status=Jle32(V+4);P->TxBusy=FALSE;D->MgmtInUse[3]=0;if(P->TxTask)PfinishTx(P,Status?STATUS_UNSUCCESSFUL:STATUS_SUCCESS);return;
  }
  if(Event==0x3001&&P->OwnScan){V=Jfind(Data,N,36,&L);if(!V||L<24||Jle32(V+16)!=P->ScanId||Jle32(V+20)!=3)return;ULONG Type=Jle32(V);if(Type&8){P->Frequency=Jle32(V+8);P->OnChannel=TRUE;}if(Type&(2|4|64|256))P->OnChannel=FALSE;
-  // Submit while the firmware reports the requested off-channel window.
-  // A dwell may finish before the worker's next 100-ms service iteration,
-  // or both entry/exit events may already be queued in the same CE batch.
   if(!P->Failed&&(Type&8)&&P->OnChannel&&P->TxPending&&P->Frequency==P->TxFrequency){
    if(WcnNowMs()>P->TxDeadline)PfinishTx(P,STATUS_IO_TIMEOUT);
    else{NTSTATUS St=Psubmit(P);if(St!=STATUS_DEVICE_BUSY&&!NT_SUCCESS(St))PfinishTx(P,St);}

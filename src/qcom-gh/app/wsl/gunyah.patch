@@ -169,7 +169,7 @@ index d2c26cc..851289f 100644
  wil::unique_socket Listen(_In_ const GUID& VmId, _In_ unsigned long Port, _In_ int Backlog = -1);
 diff --git a/src/windows/service/exe/GunyahVirtualMachineBackend.h b/src/windows/service/exe/GunyahVirtualMachineBackend.h
 new file mode 100755
-index 0000000..315a237
+index 0000000..f6a0ad6
 --- /dev/null
 +++ b/src/windows/service/exe/GunyahVirtualMachineBackend.h
 @@ -0,0 +1,222 @@
@@ -193,14 +193,16 @@ index 0000000..315a237
 +        }
 +        m_description.Identity = std::move(identity);
 +        m_description.Backend = BackendKind::Gunyah;
-+        DWORD memoryGiB = 4;
-+        if (FAILED(wil::reg::get_value_dword_nothrow(
-+                HKEY_LOCAL_MACHINE, L"SOFTWARE\\Emulation", L"MemoryGiB", &memoryGiB)) ||
-+            memoryGiB < 1 || memoryGiB > 4)
++        constexpr auto key = L"SOFTWARE\\Emulation";
++        DWORD mib = 0;
++        if (FAILED(wil::reg::get_value_dword_nothrow(HKEY_LOCAL_MACHINE, key, L"MemoryMiB", &mib)))
 +        {
-+            memoryGiB = 4;
++            DWORD gib = 0;
++            (void)wil::reg::get_value_dword_nothrow(HKEY_LOCAL_MACHINE, key, L"MemoryGiB", &gib);
++            mib = gib >= 1 && gib <= 4 ? gib * 1024 : 4096;
 +        }
-+        m_description.Memory.SizeBytes = static_cast<UINT64>(memoryGiB) << 30;
++        THROW_HR_IF(E_INVALIDARG, mib < 256 || mib > 4096);
++        m_description.Memory.SizeBytes = static_cast<UINT64>(mib) << 20;
 +        m_description.Processor.Count = 4;
 +        m_description.Boot.Method = VmBootMethod::LinuxDirect;
 +        m_endpoint = m_directory / wsl::shared::string::GuidToString<wchar_t>(m_description.Identity.VmId);
@@ -243,13 +245,11 @@ index 0000000..315a237
 +    void Start() override
 +    {
 +        auto exe = m_directory / L"qemu-system-aarch64.exe";
-+        const auto memoryGiB = m_description.Memory.SizeBytes >> 30;
-+        const auto dtb = memoryGiB == 4 ? L"guest.dtb" : std::format(L"guest-{}g.dtb", memoryGiB);
 +        auto command = std::format(
-+            L"\"{}\" -accel gunyah -machine virt -m {}G -kernel kernel -initrd initrd.img -dtb {} "
++            L"\"{}\" -accel gunyah -machine virt -m {}M -kernel kernel -initrd initrd.img -dtb-template guest.dtb "
 +            L"-drive \"file={},format=vhdx,if=none,id=dr0\" -device virtio-blk-device,drive=dr0 "
 +            L"-netdev tap,id=net0 -device virtio-net-device,netdev=net0 -nographic -vsock-unix \"{}\"",
-+            exe.wstring(), memoryGiB, dtb, m_disk.wstring(), m_endpoint.wstring());
++            exe.wstring(), m_description.Memory.SizeBytes >> 20, m_disk.wstring(), m_endpoint.wstring());
 +
 +        SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};
 +        wil::unique_hfile log{CreateFileW((m_directory / L"vmm.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ,

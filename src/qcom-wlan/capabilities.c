@@ -1,6 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Retain mode-specific firmware capabilities.
- * Neither unknown tails nor generic chip features become advertised support. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage7-util.h"
 BOOLEAN WcnService(PWCN_DEVICE D,ULONG Service)
@@ -8,7 +6,7 @@ BOOLEAN WcnService(PWCN_DEVICE D,ULONG Service)
 static VOID Cservices(PWCN_DEVICE D,ULONG Event,const UCHAR *P,ULONG N)
 {
     ULONG L,T,I,Offset=0,Count;const UCHAR *V;
-    /* Legacy service-ready packs FOUR bits per u32; service-available uses 32. */
+
     while(N>=4){L=Jle32(P)&65535;T=Jle32(P)>>16;if(L>N-4)return;V=P+4;
         if(Event==1&&T==16){
             Count=L/4;if(Count>32)Count=32;

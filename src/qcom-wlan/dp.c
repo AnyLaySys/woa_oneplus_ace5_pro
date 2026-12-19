@@ -1,11 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * PEACH hw2.0 pre-WMI DP bring-up, ported from the local ath12k tree:
- * dp.c, dp_rx.c, wifi7/hal.c, hal_rx.c, hal_tx.c, hal_qcc2072.c.
- *
- * QCC2072 R0 offsets differ from WCN7850. R2 pointers stay the same.
- * This prepares resources, not a working TX/RX stack. DP MSI/HTT ring
- * advertisement and completion handling belong to the later data stage.
- */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage6-protocol.h"
 
@@ -19,7 +12,6 @@
 #define DP_BUFFER_CHUNK (256u * DP_BUFFER_SIZE)
 #define DP_SPT_ENTRIES 512u
 
-/* ath12k default profile. Hardware ring sizes are in DWORDS, not bytes. */
 static NTSTATUS
 DpRingCreate (PWCN_DEVICE Dev, ULONG Id, ULONG Entries, ULONG EntryDwords,
               ULONG RegBase, ULONG PointerReg, BOOLEAN Source, BOOLEAN Lmac,
@@ -42,9 +34,9 @@ DpRingCreate (PWCN_DEVICE Dev, ULONG Id, ULONG Entries, ULONG EntryDwords,
     if (!NT_SUCCESS (Status)) return Status;
     if (Result) *Result = Ring;
     if (!Lmac) {
-        /* Clear stale enable/MSI state before writing a new DMA address. */
+
         WcnWrite (Dev, RegBase + 0x10, 0);
-        WcnWrite (Dev, RegBase + 0x4c, 0); /* MSI1_BASE_MSB: MSI disabled */
+        WcnWrite (Dev, RegBase + 0x4c, 0);
         Address = Ring->Desc.La;
         WcnWrite (Dev, RegBase, (ULONG)Address);
         WcnWrite (Dev, RegBase + 4, (ULONG)(Address >> 32) | (Entries * EntryDwords << 8));
@@ -98,9 +90,7 @@ DpLinksInitialize (PWCN_DEVICE Dev)
     Status = DpRingCreate (Dev, 120, DP_LINK_COUNT, 2, DP_WBM + 0xd3c,
                           DP_WBM + 0x30b8, TRUE, FALSE, 1, 256, &Ring);
     if (!NT_SUCCESS (Status)) return Status;
-    /* 4 MiB of 128-byte links plus alignment space: same three-bank split
-     * as ath12k. The IDLE RING is only 256 KiB, so scatter is NOT needed.
-     * Scatter selection depends on idle-ring size, not link-bank size. */
+
     for (Bank = 0; Bank < 3; Bank++) {
         Size = Bank == 2 ? 384 : DP_LINK_BANK_SIZE;
         Status = WcnDmaAllocAligned (Dev, Size, 0xfff, &Dev->Dp.LinkBank[Bank]);
@@ -182,7 +172,7 @@ DpDscpInitialize (PWCN_DEVICE Dev)
     Value = WcnRead (Dev, DP_TCL + 0x20);
     WcnWrite (Dev, DP_TCL + 0x20, Value | (1u << 23));
     RtlZeroMemory (Map, sizeof (Map));
-    /* Default dscp2tid(dscp) == dscp >> 3, tightly packed 3-bit entries. */
+
     for (Dscp = 0; Dscp < 64; Dscp++) {
         Bit = Dscp * 3;
         Map[Bit / 8] |= (UCHAR)((Dscp >> 3) << (Bit % 8));
@@ -214,7 +204,7 @@ DpFillBuffers (PWCN_DEVICE Dev, PWCN_DP_RING Ring, ULONG ChunkBase, BOOLEAN Moni
     for (Index = 0; Index < Ring->Entries - 1; Index++) {
         Address = Dev->Dp.RxBuffer[ChunkBase + Index / 256].La +
                   (ULONG64)(Index % 256) * DP_BUFFER_SIZE;
-        /* Monitor uses per-ring ID cookies, ordinary RX uses CC cookies. */
+
         Cookie = Monitor ? Index : (WCN_DP_RX_PPT_BASE << 9) + Index;
         Desc = (ULONG *)(Ring->Desc.Va + Index * 8);
         Desc[0] = (ULONG)Address;
@@ -257,7 +247,7 @@ WcnDpInitialize (_In_ PWCN_DEVICE Dev)
                           FALSE, FALSE, 1, 256, NULL));
     DP_TRY (DpRingCreate (Dev, 0, 128, 8, DP_REO + 0x8c0, DP_REO + 0x3088,
                           FALSE, FALSE, 1, 256, NULL));
-    /* QCC2072 uses a 32-bit TLV header, not the WCN7850 64-bit layout. */
+
     DP_TRY (DpRingCreate (Dev, 20, 256, 10, DP_REO + 0x2a8, DP_REO + 0x3020,
                           TRUE, FALSE, 1, 256, &Ring));
     for (Index = 0; Index < Ring->Entries; Index++) {
@@ -267,8 +257,7 @@ WcnDpInitialize (_In_ PWCN_DEVICE Dev)
                           FALSE, FALSE, 1, 256, NULL));
     DpReoInitialize (Dev);
     DpDscpInitialize (Dev);
-    /* LMAC rings are host memory only here, as in ath12k_hal_srng_setup.
-     * Their MMIO is firmware-owned and is advertised later by HTT. */
+
     DP_TRY (DpRingCreate (Dev, 160, 4096, 2, 0, 0, TRUE, TRUE, 0, 0, &Ring));
     DP_TRY (DpFillBuffers (Dev, Ring, 0, FALSE));
     for (Index = 0; Index < 2; Index++) {
@@ -306,7 +295,7 @@ WcnDpPrepareWmi (_In_ PWCN_DEVICE Dev)
     Value = WcnRead (Dev, DP_WBM + 0x90);
     WcnWrite (Dev, DP_WBM + 0x90, Value | 0xb);
     Value = WcnRead (Dev, DP_WBM + 0x94);
-    WcnWrite (Dev, DP_WBM + 0x94, Value | 0x13a); /* WBM rings 0,2,3,4, global */
+    WcnWrite (Dev, DP_WBM + 0x94, Value | 0x13a);
     if (WcnRead (Dev, DP_REO + 0x6c) != Cmem ||
         (WcnRead (Dev, DP_REO + 0x70) & 0x1fffff) != 0x1d1310) {
         Dev->Dp.Failed = TRUE;
@@ -331,8 +320,7 @@ VOID
 WcnDpCleanup (_In_ PWCN_DEVICE Dev)
 {
     ULONG Index;
-    /* Caller must have stopped endpoint DMA. WDF owns all allocations;
-     * do not free on an initialization error while rings may still run. */
+
 #define DP_FREE(Dma) do { if ((Dma).Buffer) WdfObjectDelete ((Dma).Buffer); } while (0)
     for (Index = 0; Index < Dev->Dp.RingCount; Index++) DP_FREE (Dev->Dp.Ring[Index].Desc);
     for (Index = 0; Index < 3; Index++) DP_FREE (Dev->Dp.LinkBank[Index]);
@@ -345,9 +333,6 @@ WcnDpCleanup (_In_ PWCN_DEVICE Dev)
 #undef DP_FREE
 }
 
-/* Post-READY counterpart of ath12k_dp_rx_htt_setup. Ring memory/buffers
- * already exist; firmware must learn their addresses before receiver use.
- * No data TX rings are advertised, no network connection is initiated. */
 static PWCN_DP_RING
 DpFindRxRing (PWCN_DEVICE Dev, ULONG Id)
 {
@@ -360,7 +345,7 @@ NTSTATUS
 WcnDpHttRxPrepare (PWCN_DEVICE Dev)
 {
     static const ULONG Ids[6] = {160, 161, 169, 186, 185, 193};
-    static const ULONG Types[6] = {2, 1, 1, 0, 1, 1}; /* SW2SW, SW2HW, HW2SW */
+    static const ULONG Types[6] = {2, 1, 1, 0, 1, 1};
     static const ULONG HttIds[6] = {5, 0, 0, 7, 1, 1};
     static const ULONG Macs[6] = {0, 0, 1, 0, 0, 1};
     PWCN_DP_RING Ring;
@@ -382,22 +367,20 @@ WcnDpHttRxPrepare (PWCN_DEVICE Dev)
         Tp = Ring->Source ? Dev->Dp.Rdp.La + Ring->Id * 4 : Dev->Dp.Wrp.La + (Ring->Id - 160) * 4;
         B[4] = (ULONG)Hp; B[5] = (ULONG)(Hp >> 32);
         B[6] = (ULONG)Tp; B[7] = (ULONG)(Tp >> 32);
-        /* MSI is not advertised: the stage6 worker/firmware owns these
-         * resources. Data-path MSI and OS receive queues remain stage7. */
+
         Batch = Step == 3 || Step >= 4 ? 1 : 0; Timer = Step == 3 ? 256 : 500;
         Low = Step == 3 ? 0 : Ring->Entries / 8;
         B[11] = Batch * Ring->EntryDwords | ((Timer >> 3) << 16);
         B[12] = Low;
         Status = WcnHttSend (Dev, B, 52);
     } else {
-        /* ath12k_dp_rxdma_ring_sel_config_qcc2072, normal receive filter.
-         * No monitor-mode capture and no direct data-packet injection. */
+
         Mac = Step - 6;
         B[0] = 0xcu | ((Mac + 1) << 8) | (1u << 26) | (1u << 28);
         B[1] = 2048;
-        B[4] = 1u << 24; /* filter-pass BAR */
-        B[5] = (1u << 18) | (1u << 21) | (1u << 24); /* data MC/UC/null */
-        B[6] = 0xdu; /* MPDU_START | RX_PACKET | MSDU_END */
+        B[4] = 1u << 24;
+        B[5] = (1u << 18) | (1u << 21) | (1u << 24);
+        B[6] = 0xdu;
         B[7] = S6_QCC_DESCRIPTOR_BYTES | (S6_QCC_PACKET_HEADER_OFFSET << 16);
         B[8] = S6_QCC_MPDU_START_TAG_OFFSET << 16;
         B[9] = S6_QCC_MSDU_END_TAG_OFFSET;

@@ -1,8 +1,3 @@
-/*
- * BAR0 access, endpoint configuration and the ath12k power-on reset
- * (ath12k pci.c: ath12k_pci_read32/write32, ath12k_pci_sw_reset,
- * ath12k_pci_msi_alloc; wifi7/pci.c PEACH probe).
- */
 #include "wcn7861.h"
 #include "../qcom-smmu/client.h"
 
@@ -79,7 +74,6 @@ WcnSelectWindow (
     }
 }
 
-/* SoC address space access through the BAR0 sliding window. */
 ULONG
 WcnRead (
     _In_ PWCN_DEVICE Dev,
@@ -147,12 +141,6 @@ WcnCfgFindCapability (
     return 0;
 }
 
-/*
- * Identity, bus mastering, ASPM off (ath12k_pci_aspm_disable) and MSI pointed
- * at the DWC iMSI-RX target UEFI programmed into the root port. All 32 vectors
- * land in iMSI controller 0, i.e. on msi0. MSI itself is enabled after the
- * SoC reset, as ath12k_pci_power_up does.
- */
 NTSTATUS
 WcnPcieSetup (
     _In_ PWCN_DEVICE Dev
@@ -243,7 +231,6 @@ WcnPcieMsiEnable (
     WcnCfgWrite (Dev, Msi, Value);
 }
 
-/* ath12k_pci_sw_reset */
 VOID
 WcnPcieSwReset (
     _In_ PWCN_DEVICE Dev,
@@ -293,7 +280,6 @@ WcnPcieSwReset (
     WcnSleep (10);
     Value = WcnRead (Dev, WCN_SOC_GLOBAL_RESET);
 
-    /* the window register is cleared by the global reset */
     WcnBarWrite (Dev, WCN_WINDOW_REG, WCN_WINDOW_ENABLE | Dev->Window);
     (VOID)WcnBarRead (Dev, WCN_WINDOW_REG);
 
@@ -312,7 +298,6 @@ WcnCrc8 (
     ULONG Index;
     ULONG Bit;
 
-    /* crc8_populate_msb with polynomial x^2 + x + 1 (QCOM_PCIE_CRC8_POLYNOMIAL) */
     for (Index = 0; Index < Length; Index++) {
         Crc ^= Data[Index];
         for (Bit = 0; Bit < 8; Bit++) {
@@ -322,7 +307,6 @@ WcnCrc8 (
     return Crc;
 }
 
-/* pcie-qcom qcom_pcie_config_sid_1_9_0 for the two iommu-map entries */
 NTSTATUS
 WcnPcieConfigSid (
     _In_ PWCN_DEVICE Dev

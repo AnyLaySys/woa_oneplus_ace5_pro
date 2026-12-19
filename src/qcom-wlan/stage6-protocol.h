@@ -1,5 +1,3 @@
-/* Generated from local ath12k/wmi.h enum values (aliases honored).
- * Outbound command tags independently checked against current PEACH ELF. */
 #pragma once
 #define S6_WMI_PDEV_SET_PARAM_CMDID 0x4003u
 #define S6_WMI_TAG_PDEV_SET_PARAM_CMD 0x52u
@@ -35,7 +33,6 @@
 #define S6_WMI_TAG_ARRAY_STRUCT 0x12u
 #define S6_WMI_TAG_ARRAY_FIXED_STRUCT 0x13u
 
-/* QCC2072 descriptor layout measured from local hal_rx_desc.h structs. */
 #define S6_QCC_DESCRIPTOR_BYTES 392u
 #define S6_QCC_MSDU_END_TAG_OFFSET 0u
 #define S6_QCC_MPDU_START_TAG_OFFSET 140u

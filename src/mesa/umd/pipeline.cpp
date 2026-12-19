@@ -265,21 +265,6 @@ bool dispatch(Device *d,UINT x,UINT y,UINT z,Resource *args,UINT offset) {
  return d->allocated_descriptor_sets<1500 || flush(d);
 }
 
-static void trace_draw(Device *d,const wchar_t *path,UINT count,UINT instances,bool indexed) {
- auto shader_hash=[d](UINT stage)->size_t {
-   const Shader *s=d->shaders[stage];
-   return s && s->owner && s->owner->key?s->owner->key->hash:0;
- };
- const Shader *fragment=d->shaders[Fragment];
- WCHAR event[256];
- swprintf_s(event,L"path=%ls indexed=%u topology=%u count=%u instances=%u vs=%016llx ps=%016llx rt=%u textures=%u blend=%u",
-   path,(UINT)indexed,(UINT)d->topology,count,instances,(unsigned long long)shader_hash(Vertex),
-   (unsigned long long)shader_hash(Fragment),d->targets[0]?(UINT)d->targets[0]->format:0u,
-   fragment?(UINT)fragment->data->textures.size():0u,
-   d->blend?(UINT)d->blend->desc.RenderTarget[0].BlendEnable:0u);
- EventWriteString(d->draw_provider,4,1,event);
-}
-
 static void set_dynamic_state(Device *d,UINT vp_count) {
  const UINT width=d->draw_width,height=d->draw_height;
  std::array<VkViewport,16> vps;
@@ -330,17 +315,13 @@ bool draw(Device *d,UINT count,UINT first,INT bias,UINT instances,UINT first_ins
  if(d->allocation_handle && !indexed && !args && !draw_auto && instances==1 && !first_instance) {
    bool handled=false;
    if(!draw_native_graphics(d,count,first,handled))return false;
-   if(handled){
-     if(ReadAcquire(&d->trace_draws))trace_draw(d,L"adreno-batch",count,instances,indexed);
-     return true;
-   }
+   if(handled)return true;
  }
  if(d->bound.repeat_indexed && indexed && !args && !draw_auto && instances==1 && !first_instance &&
     !d->pipeline_dirty && !d->targets_dirty && d->active_queries.empty() &&
     !d->descriptor_dirty[Vertex] && !d->descriptor_dirty[Fragment] && SUCCEEDED(d->failure)) {
    set_dynamic_state(d,std::max(1u,d->viewport_count));
    d->draw_triangles(d->cmd,true,d->topology==D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,count,first,bias);
-   if(ReadAcquire(&d->trace_draws))trace_draw(d,L"adreno-turnip",count,instances,true);
    return true;
  }
  d->bound.repeat_indexed=false;
@@ -564,7 +545,6 @@ bool draw(Device *d,UINT count,UINT first,INT bias,UINT instances,UINT first_ins
    else if(args)d->vk.CmdDrawIndirect(d->cmd,args->storage.buffer,args_offset,1,sizeof(VkDrawIndirectCommand));
    else d->vk.CmdDraw(d->cmd,count,instances,first,first_instance);
  }
- if(ReadAcquire(&d->trace_draws))trace_draw(d,native_draw?L"adreno-turnip":L"vulkan",count,instances,indexed);
  if(so_active)d->vk.CmdEndTransformFeedbackEXT(d->cmd,0,4,cnt_bufs,nullptr);
  for(auto *q:d->active_queries) {
    if(q->vktype==VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT)d->vk.CmdEndQueryIndexedEXT(d->cmd,q->pool,q->count,q->stream);

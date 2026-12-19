@@ -1,10 +1,5 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * WiFiCx station: Windows owns network choice, authentication, keys and IP.
- * Firmware MLME negotiates board/regulatory-limited 2.4/5GHz HT/VHT/HE/EHT.
- * Microsoft WDK TLV parser/generator is used; never sample synthetic BSS data. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "stage8-internal.h"
-#include <TraceLoggingProvider.h>
-TRACELOGGING_DECLARE_PROVIDER(WcnScanProvider);
 extern "C" {
 
 #include "stage7-wire.h"
@@ -24,8 +19,7 @@ NTSTATUS S8Configure(S8 *S,const UCHAR *P,ULONG N,const UCHAR ExpectedMac[6])
     if(NT_SUCCESS(St)&&C.Optional.DisallowedBandList_IsPresent)for(ULONG I=0;I<C.DisallowedBandList.ElementCount;I++){
         auto B=C.DisallowedBandList.pElements[I];if(B==WDI_BAND_ID_2400)Mask|=1;else if(B==WDI_BAND_ID_5000)Mask|=2;else{St=STATUS_NOT_SUPPORTED;break;}}
     if(NT_SUCCESS(St)&&S->Connect&&(Mask&(WcnIs2g(S->J->Ap.Frequency)?1:2)))St=STATUS_DEVICE_BUSY;
-    // The driver reports continuous 0..100 quality; Windows owns the supplied bar map.
-    // PLDR/GO-reset permissions never trigger an unsolicited reset in this driver.
+
     if(NT_SUCCESS(St)){S->DisabledBands=Mask;if(C.Optional.UnreachableDetectionThreshold_IsPresent)S->UnreachableMs=C.UnreachableDetectionThreshold;}
 
     CleanupParsedWdiSetAdapterConfigurationToIhv(&C);return St;
@@ -45,15 +39,13 @@ static NTSTATUS S8WpsCommand(S8 *S,const WDI_MESSAGE_HEADER &H,const UCHAR *P,UL
     WDI_SET_P2P_WPS_ENABLED_PARAMETERS K;auto Ns=ParseWdiSetP2pWpsEnabledToIhv(N,P,&S->Tlv,&K);
     NTSTATUS St=Ns==NDIS_STATUS_SUCCESS&&K.WPSEnabled<=1?STATUS_SUCCESS:STATUS_INVALID_PARAMETER;
     if(NT_SUCCESS(St)&&(!S->Adapter||H.PortId!=S->Port||S->P2pRole))St=STATUS_NOT_SUPPORTED;
-    if(NT_SUCCESS(St))S->WpsEnabled=K.WPSEnabled?TRUE:FALSE; // Never change a pinned provisioning session.
+    if(NT_SUCCESS(St))S->WpsEnabled=K.WPSEnabled?TRUE:FALSE;
     CleanupParsedWdiSetP2pWpsEnabledToIhv(&K);return St;
 }
 static bool S8CipherAllowed(const WDI_CIPHER_ALGORITHM_LIST_CONTAINER &List,ULONG Cipher)
 {for(ULONG I=0;I<List.ElementCount;I++)if((ULONG)List.pElements[I]==Cipher)return true;return false;}
 static UCHAR S8Quality(LONG Rssi){LONG Q=(Rssi+100)*2;return (UCHAR)(Q<0?0:Q>100?100:Q);}
-// The WDK TLV library calls these operators; bounded allocations are zeroed
-// before release, including parsed key material. No exceptions or C++ runtime.
-// Keep a 16-byte prefix so generated TLV buffers retain allocation alignment.
+
 struct S8_ALLOC { SIZE_T Length; ULONGLONG Reserved; };
 static void *S8Alloc(size_t N)
 {
@@ -115,8 +107,7 @@ static NTSTATUS S8Caps(S8 *S)
     C.MFPCapable=S->PmfAvailable;C.NumSupportedUnicastAlgorithms=C.NumSupportedMulticastDataAlgorithms=S->PmfAvailable?ARRAYSIZE(Pairs):4;
     C.UnicastAlgorithmsList=C.MulticastDataAlgorithmsList=Pairs;
     if(S->PmfAvailable){C.NumSupportedMulticastMgmtAlgorithms=ARRAYSIZE(Mgmt);C.MulticastMgmtAlgorithmsList=Mgmt;}
-    // WCN uses Open/WEP as an EAP-WSC enrollment placeholder. Only explicit WPS
-    // IEs admit it; no WEP keys/data or TKIP are implemented or accepted.
+
     WIFI_STA_BANDS_COMBINATION Dual={};Dual.NumStaBands=2;Dual.BandIDs[0]=WDI_BAND_ID_2400;Dual.BandIDs[1]=WDI_BAND_ID_5000;C.NumSecondaryStaBandCombinations=1;C.SecondaryStaBandsCombinations=&Dual;
     St=WifiDeviceSetStationCapabilities(S->D->Device,&C);if(!NT_SUCCESS(St))return St;
     St=HotspotCapabilities(S->D);if(!NT_SUCCESS(St))return St;
@@ -163,8 +154,7 @@ extern "C" NTSTATUS WcnStage8Create(PWCN_DEVICE D)
 extern "C" NTSTATUS WcnStage8Ready(PWCN_DEVICE D)
 {
     auto S=(S8*)D->Stage8;LARGE_INTEGER Timeout;Timeout.QuadPart=-150000000LL;
-    // Hardware queries require interrupts. Publish capabilities from D0-post,
-    // not DeviceAdd, only after the serialized firmware worker has real READY.
+
     NTSTATUS St=KeWaitForSingleObject(&S->ReadyEvent,Executive,KernelMode,FALSE,&Timeout);
     if(St==STATUS_TIMEOUT)return STATUS_IO_TIMEOUT;
     if(!NT_SUCCESS(St)||!D->Ce.WmiReady)return STATUS_DEVICE_NOT_READY;
@@ -175,7 +165,7 @@ extern "C" NTSTATUS WcnStage8Ready(PWCN_DEVICE D)
 static void S8Cleanup(WDFOBJECT Device)
 {
     auto H=S8GetHolder(Device);if(!H->S)return;
-    // WDF destroys queue children first; worker joined during D0 exit.
+
     WcnP2pDestroy(H->S->D);HotspotDestroy(H->S->D);
     WcnTdlsDestroy(H->S->D);
     auto D=H->S->D;auto Secondary=(S8*)D->SecondaryStage8;if(Secondary){RtlSecureZeroMemory(Secondary,sizeof(S8));ExFreePoolWithTag(Secondary,WCN_TAG);D->SecondaryStage8=nullptr;}
@@ -260,7 +250,7 @@ extern "C" VOID WcnStage8Observe(PWCN_DEVICE D,const UCHAR *F,ULONG N,ULONG Freq
     auto B=&S->Bss[I];LONGLONG Now=WcnNowMs();
     if(!Existing){B->Rssi=-127;B->SignalAt=0;B->PrimarySample=FALSE;B->ProbeLength=0;}
     bool Direct=Frequency==Primary;
-    // Prefer primary-channel measurements. A short peak window is only a fallback for passive scan misses.
+
     if(Rssi<0&&Rssi>-127&&(Direct||!B->PrimarySample||Now-B->SignalAt>=2000)){
         if(Direct||!Existing||Now-B->SignalAt>=2000||Rssi>B->Rssi){
             B->Rssi=Direct&&B->PrimarySample&&Now-B->SignalAt<5000?(B->Rssi*3+Rssi)/4:Rssi;B->SignalAt=Now;B->PrimarySample=Direct;
@@ -271,8 +261,7 @@ extern "C" VOID WcnStage8Observe(PWCN_DEVICE D,const UCHAR *F,ULONG N,ULONG Freq
     if(!Existing||B->ScanId!=ScanId)B->Reported=FALSE;
     B->UpdatedSinceReport=TRUE;
     B->ScanId=ScanId;
-    // Keep a real, recently named probe response when a hidden beacon follows;
-    // never synthesize an SSID or refresh the age of the old named frame.
+
     if(Existing&&Name&&WcnSsidHidden(Name,NameLength)&&Now-B->At<=30000){ULONG OldLength;auto Old=WcnBssSsid(B->Bytes,B->Length,&OldLength);if(Old&&!WcnSsidHidden(Old,OldLength))return;}
     if(B->ProbeLength&&!WcnSsidHidden(Name,NameLength)&&!WcnBssSsidMatches(B->Probe,B->ProbeLength,Name,NameLength))B->ProbeLength=0;
     if((F[0]&0xfc)==0x50){B->ProbeLength=N;B->ProbeScanId=B->ScanId;B->ProbeAt=Now;RtlCopyMemory(B->Probe,F,N);}
@@ -288,15 +277,15 @@ extern "C" VOID WcnStage8Mgmt(PWCN_DEVICE D,PWCN_JOIN J,const UCHAR *F,ULONG N,B
 static S8 *S8Cache(S8 *S){return (S8*)S->D->Stage8;}
 static constexpr ULONG ScanBatchSize=3;
 
-static NTSTATUS S8IndicateScanBatch(S8 *S,S8_BSS *const *Batch,ULONG Count,bool Final)
+static NTSTATUS S8IndicateScanBatch(S8 *S,S8_BSS *const *Batch,ULONG Count)
 {
     WDI_BSS_ENTRY_CONTAINER Entries[ScanBatchSize];
     for(ULONG I=0;I<Count;I++){
         auto B=Batch[I];auto &E=Entries[I];RtlCopyMemory(E.BSSID.Address,B->Bytes+16,6);
-        // WDI requires the management frame body (timestamp through IEs).
+
         if((B->Bytes[0]&0xfc)==0x80){E.Optional.BeaconFrame_IsPresent=TRUE;E.BeaconFrame.SimpleAssign(B->Bytes+24,B->Length-24);}
         else{E.Optional.ProbeResponseFrame_IsPresent=TRUE;E.ProbeResponseFrame.SimpleAssign(B->Bytes+24,B->Length-24);}
-        // A following beacon must not erase WPS/device information from a real probe response.
+
         if(!E.Optional.ProbeResponseFrame_IsPresent&&B->ProbeLength>=36&&WcnNowMs()-B->ProbeAt<=30000&&
            B->ProbeScanId==S->ExpectedScanId){
             E.Optional.ProbeResponseFrame_IsPresent=TRUE;E.ProbeResponseFrame.SimpleAssign(B->Probe+24,B->ProbeLength-24);
@@ -317,9 +306,6 @@ static NTSTATUS S8IndicateScanBatch(S8 *S,S8_BSS *const *Batch,ULONG Count,bool 
             Batch[I]->Reported=TRUE;
             Batch[I]->UpdatedSinceReport=FALSE;
         }
-        TraceLoggingWrite(WcnScanProvider,"ScanBssBatch",
-            TraceLoggingUInt32(S->ExpectedScanId,"ScanId"),TraceLoggingUInt32(Count,"Entries"),
-            TraceLoggingBoolean(Final,"Final"),TraceLoggingUInt32((ULONG)(WcnNowMs()-S->ScanAt),"ElapsedMs"));
     }
     return St;
 }
@@ -341,7 +327,7 @@ static NTSTATUS S8ReportScanResults(S8 *S,bool Final)
         if(K==S->ScanFrequencyCount)continue;
         Batch[Count++]=B;
         if(Count==ScanBatchSize){
-            NTSTATUS St=S8IndicateScanBatch(S,Batch,Count,Final);
+            NTSTATUS St=S8IndicateScanBatch(S,Batch,Count);
             if(!NT_SUCCESS(St))return St;
             Count=0;
         }
@@ -349,7 +335,7 @@ static NTSTATUS S8ReportScanResults(S8 *S,bool Final)
     if(!Count){S->BssPendingSince=0;return STATUS_SUCCESS;}
     if(!S->BssPendingSince)S->BssPendingSince=Now;
     if(!Final&&Now-S->BssPendingSince<500)return STATUS_SUCCESS;
-    return S8IndicateScanBatch(S,Batch,Count,Final);
+    return S8IndicateScanBatch(S,Batch,Count);
 }
 static NTSTATUS S8Authorize(S8 *S)
 {if(S->Provisioning)return STATUS_DEVICE_BUSY;NTSTATUS St=WcnPeerParam(S->D,S->J->Vdev,S->J->Ap.Bssid,S7_WMI_PEER_AUTHORIZE,1);if(NT_SUCCESS(St))S->J->Authorized=TRUE;return St;}
@@ -368,10 +354,6 @@ static NTSTATUS S8Association(S8 *S)
     WDI_PHY_TYPE Type=J->Ap.Eht?WDI_PHY_TYPE_EHT:J->Ap.He?WDI_PHY_TYPE_HE:J->Ap.Vht?WDI_PHY_TYPE_VHT:J->Ap.Ht?WDI_PHY_TYPE_HT:J->Ap.PhyMode==2?WDI_PHY_TYPE_HRDSSS:WcnIs2g(J->Ap.Frequency)?WDI_PHY_TYPE_ERP:WDI_PHY_TYPE_OFDM;A.ActivePhyTypeList.SimpleAssign(&Type,1);
     WDI_INDICATION_ASSOCIATION_RESULT_LIST List;List.AssociationResults.SimpleAssign(&A,1);UCHAR *Out=nullptr;ULONG N;
     NDIS_STATUS Ns=GenerateWdiIndicationAssociationResultFromIhv(&List,0,&S->Tlv,&N,&Out);if(Ns!=NDIS_STATUS_SUCCESS)return STATUS_INSUFFICIENT_RESOURCES;
-    /* One shared TX queue: no WifiAdapterInitAddTxDemux was registered.
-     * WifiAdapterAddPeer is ONLY for configured peer-address demultiplexing,
-     * not the hardware peer/association already confirmed by WMI/HTT.
-     * Calling it here exceeds the configured (zero) demux-peer limit. */
 
     NTSTATUS St=S8Indicate(S,&S->ConnectHeader,WDI_INDICATION_ASSOCIATION_RESULT,STATUS_SUCCESS,Out,N,true);FreeGenerated(Out);
     if(!NT_SUCCESS(St))return St;
@@ -383,8 +365,7 @@ static NTSTATUS S8Association(S8 *S)
 WcnStage8RxReady(S->D,S->J);
     return STATUS_SUCCESS;
 }
-/* Clear software staging only under its lock. Never zero/reuse firmware
- * descriptors or drop ownership merely because a control request arrived. */
+
 void S8ClearStaging(S8 *S)
 {
     KIRQL Irql;KeAcquireSpinLock(&S->Lock,&Irql);
@@ -532,7 +513,7 @@ static NTSTATUS S8Connect(S8 *S,const WDI_MESSAGE_HEADER &H,const UCHAR *P,ULONG
                 ExtraLength=WcnExtraIesMerge(Common.pElements,Common.ElementCount,B->Optional.AssociationRequestVendorIE_IsPresent?Specific.pElements:nullptr,B->Optional.AssociationRequestVendorIE_IsPresent?Specific.ElementCount:0,Extra,sizeof(Extra));
                 if(ExtraLength==MAXULONG)continue;UCHAR Type;LONG Info=WcnWpsInfo(Extra,ExtraLength,&Type);if(Info<0)continue;
                 CandidateWps=Info==1&&(Type==1||Type==2)&&(Auth==WCN_AUTH_OPEN||Auth==WCN_AUTH_PSK);
-                // MFPEnabled permits PMF advertisement; WCN Open/WEP enrollment has no RSN/PMF.
+
                 if((Cipher==WDI_CIPHER_ALGO_WEP&&!CandidateWps)||(Info==1&&(!CandidateWps||Roam||(Pmf&&Cipher!=WDI_CIPHER_ALGO_WEP))))continue;}
             WCN_JOIN_AP Candidate;UCHAR Akm,Mode;if(!S8FtCandidate(S,*B,F,Length,Auth,&Akm,&Mode))continue;
             bool Match=!(S->DisabledBands&(WcnIs2g(Frequency)?1u:2u))&&WcnJoinCandidate(S->D,F,Length,Frequency,Rssi,Name->pElements,Name->ElementCount,CandidateWps?WCN_AUTH_PSK:Auth,CandidateWps?FALSE:Pmf,CandidateWps?2:Akm,Q->ConnectionSettings.HiddenNetwork,&Candidate);
@@ -562,11 +543,7 @@ static bool S8OwnScan(S8 *S)
 static void S8ScanFinish(S8 *S,NTSTATUS Status)
 {
     S->ScanPending=S->ScanIssued=S->ScanAborting=FALSE;S->ScanAbortStatus=STATUS_SUCCESS;RtlSecureZeroMemory(&S->ScanTarget,sizeof(S->ScanTarget));
-    NTSTATUS Sent=S8Indicate(S,&S->ScanHeader,WDI_INDICATION_SCAN_COMPLETE,Status);
-    TraceLoggingWrite(WcnScanProvider,"ScanTaskComplete",
-        TraceLoggingUInt32(S->ExpectedScanId,"ScanId"),TraceLoggingBoolean(S->ScanLiveUpdates,"LiveUpdates"),
-        TraceLoggingNTStatus(Status,"Status"),TraceLoggingNTStatus(Sent,"IndicationStatus"),
-        TraceLoggingUInt32((ULONG)(WcnNowMs()-S->ScanAt),"ElapsedMs"));
+    S8Indicate(S,&S->ScanHeader,WDI_INDICATION_SCAN_COMPLETE,Status);
 }
 static NTSTATUS S8Scan(S8 *S,const WDI_MESSAGE_HEADER &H,const UCHAR *P,ULONG N)
 {
@@ -578,7 +555,7 @@ static NTSTATUS S8Scan(S8 *S,const WDI_MESSAGE_HEADER &H,const UCHAR *P,ULONG N)
         S->ScanLiveUpdates=Params.ScanModeParameters.LiveUpdatesNeeded;
         S->BssPendingSince=0;
         if(Type!=WDI_SCAN_TYPE_ACTIVE_ONLY&&Type!=WDI_SCAN_TYPE_PASSIVE_ONLY&&Type!=WDI_SCAN_TYPE_AUTO)St=STATUS_INVALID_PARAMETER;
-        if(Params.SSIDList.ElementCount>1)St=STATUS_NOT_SUPPORTED; // Matches advertised ScanSSIDListSize.
+        if(Params.SSIDList.ElementCount>1)St=STATUS_NOT_SUPPORTED;
         else if(Params.SSIDList.ElementCount){auto Name=&Params.SSIDList.pElements[0];if(Name->ElementCount>32||(Name->ElementCount&&!Name->pElements))St=STATUS_INVALID_PARAMETER;
             else{Target.SsidLength=(UCHAR)Name->ElementCount;if(Name->ElementCount)RtlCopyMemory(Target.Ssid,Name->pElements,Name->ElementCount);}}
         Target.Active=Type==WDI_SCAN_TYPE_PASSIVE_ONLY?0:Type==WDI_SCAN_TYPE_ACTIVE_ONLY?1:2;
@@ -633,8 +610,7 @@ static void S8Handle(S8 *S,WIFIREQUEST R)
             K.CancelParameters.OriginalTransactionId==ConnectTask->TransactionId&&K.CancelParameters.OriginalPortId==ConnectTask->PortId;
         bool CancelAction=Ns==NDIS_STATUS_SUCCESS&&S->ActionPending&&K.CancelParameters.OriginalTaskOID==(S->ActionKind==WDI_TASK_SEND_REQUEST_ACTION_FRAME?OID_WDI_TASK_SEND_REQUEST_ACTION_FRAME:OID_WDI_TASK_SEND_RESPONSE_ACTION_FRAME)&&
             K.CancelParameters.OriginalTransactionId==S->ActionHeader.TransactionId&&K.CancelParameters.OriginalPortId==S->ActionHeader.PortId;
-        // WDI_ABORT_TASK is a signal/property, not a task: acknowledge it
-        // immediately and complete the ORIGINAL scan only after HW stops.
+
         St=Ns==NDIS_STATUS_SUCCESS?STATUS_SUCCESS:STATUS_INVALID_PARAMETER;
         CleanupParsedWdiAbortTaskToIhv(&K);
         if(CancelAction){S8Complete(R,St);S8ActionCancel(S,(NTSTATUS)NDIS_STATUS_REQUEST_ABORTED);return;}
@@ -673,8 +649,7 @@ static void S8Handle(S8 *S,WIFIREQUEST R)
         return;}
     case WDI_TASK_DISCONNECT:
     case WDI_TASK_DOT11_RESET:
-        /* real bounded reset - cancel the session, stop the firmware
-         * vdev and re-arm scans/reconnect; never claim a full MAC re-init. */
+
         if(S->ResetPending){S8Complete(R,STATUS_DEVICE_BUSY);return;}
         S8CancelPendingRoam(S,(NTSTATUS)NDIS_STATUS_REQUEST_ABORTED);S8Complete(R,STATUS_SUCCESS);S->ResetPending=TRUE;S->ResetHeader=H;S->ResetMessage=Id;S8ResetSession(S);return;
     }
@@ -686,7 +661,7 @@ static void S8Signal(S8 *S)
     S->SignalAttemptAt=Now;
     auto J=S->J;auto A=&J->Ap;WDI_INDICATION_LINK_STATE_CHANGE_PARAMETERS P;auto L=&P.LinkStateChangeParameters;
     RtlCopyMemory(L->PeerMACAddress.Address,A->Bssid,6);L->TxLinkSpeed=L->RxLinkSpeed=A->RateKbps;L->LinkQuality=S8Quality(A->Rssi);
-    // LinkInfo is mandatory from WDI 2.0.3 onward, including single-link STA.
+
     WDI_LINK_INFO_CONTAINER Info;RtlCopyMemory(Info.LocalLinkMACAddress.Address,S->Mac,6);RtlCopyMemory(Info.PeerLinkMACAddress.Address,A->Bssid,6);
     Info.BandId=WcnIs2g(A->Frequency)?WDI_BAND_ID_2400:WDI_BAND_ID_5000;Info.ChannelNumber=WcnFrequencyChannel(A->Frequency);
     Info.RSSI=A->Rssi;Info.Bandwidth=A->Width;Info.TxMCS=J->TxMcs;Info.RxMCS=J->RxMcs;P.LinkInfo.SimpleAssign(&Info,1);
@@ -698,7 +673,7 @@ static void S8SecondaryPolicy(S8 *S)
     if(!S->Secondary)return;auto D=S->D;auto Primary=(S8*)D->Stage8;auto Target=Primary->RoamPending?&Primary->RoamAp:&D->Join.Ap;
     ULONG PrimaryBand=Target->Frequency?(WcnIs2g(Target->Frequency)?1u:2u):0;
     bool Busy=S->Connect||S->J->Started||S->LinkUp;
-    // Before a BSS is selected, scan/connect constrain the shared channel.
+
     BOOLEAN Limited=(D->P2pClient&&WcnHotspotActive(D))||!WcnHotspotTriple(D,Target,Busy?&S->J->Ap:nullptr)||S->Resetting||!PrimaryBand||Primary->Radio==FALSE||(Busy&&(Primary->Connect||Primary->RoamPending)&&WcnIs2g(S->J->Ap.Frequency)==WcnIs2g(Target->Frequency));
     if(S->Limited!=Limited||S->SecondaryBand!=PrimaryBand){S->Limited=Limited;S->SecondaryBand=PrimaryBand;
         WDI_INDICATION_SECONDARY_STA_CONNECTIVITY_PARAMETERS P;P.LimitedConnectivity=Limited;
@@ -727,10 +702,10 @@ static void S8ScanService(S8 *S)
         else if(!S->ScanIssued&&S->J->VdevAt&&WcnNowMs()-S->J->VdevAt<200){}
         else if(!S->ScanIssued){
             if(!D->Scan.Passed||D->Scan.RuntimeScan){
-                // Only an initial untargeted passive scan can satisfy this request.
+
                 if(!D->Scan.Passed&&!S->ScanTarget.Active&&!S->ScanTarget.SsidLength&&S->ScanTarget.Bssid[0]==255&&D->Scan.ScanSent&&D->Scan.ScanVdev==S->J->Vdev){S->ExpectedScanId=D->Scan.ScanId;S->ScanIssued=TRUE;}
             }else{
-                // Topology may change while this request waits behind the other STA.
+
                 ULONG Count=0;for(ULONG I=0;I<S->ScanFrequencyCount;I++){ULONG F=S->ScanFrequency[I];
                     if(!S->Secondary||(WcnIs2g(F)!=WcnIs2g(D->Join.Ap.Frequency)&&WcnTripleChannel(D->Join.Ap.Frequency,F,WcnHotspotFrequency(D))))S->ScanFrequency[Count++]=F;}
                 S->ScanFrequencyCount=Count;St=Count?WcnTdlsPause(D,S->J):STATUS_NOT_SUPPORTED;
@@ -744,7 +719,7 @@ static void S8ScanService(S8 *S)
             if(D->Scan.ScanCompleted&&!D->Scan.RuntimeScan&&D->Scan.State==7){
                 St=D->Scan.ScanReason?STATUS_DEVICE_NOT_READY:S8ReportScanResults(S,true);Finish=true;
             }else if(S->ScanLiveUpdates&&D->Scan.ScanStarted&&!D->Scan.ScanReason){
-                // Failed intermediate indications remain eligible for retry, including at completion.
+
                 (void)S8ReportScanResults(S,false);
             }
         }

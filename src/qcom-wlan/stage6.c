@@ -1,24 +1,15 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * PEACH CN regulatory discovery, firmware-rule-intersected passive channels,
- * one STA vdev, bounded passive scans, and beacon/probe-response decoding.
- * Wire formats: local ath12k/wmi.c,wmi.h and PEACH command TLV schema.
- * Legacy regulatory and DBS response fields also checked against Qualcomm
- * fw-api/wmi_unified.h. No credentials, association or data-TX is performed.
- */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage6-protocol.h"
 #include "stage7-util.h"
 #include "network-policy.h"
-#include <TraceLoggingProvider.h>
-
-TRACELOGGING_DECLARE_PROVIDER(WcnScanProvider);
 
 #define S6_PDEV 1u
 #define S6_PDEV_SECOND 2u
 #define S6_VDEV 0u
 #define S6_SCAN_ID 0xa000u
 #define S6_REQUESTOR 1u
-#define S6_PASSIVE_FLAGS 0x10001u /* Linux passive + strict-passive; no CCXv4 promiscuous flag */
+#define S6_PASSIVE_FLAGS 0x10001u
 
 static VOID S6Fail(PWCN_DEVICE Dev)
 {Dev->Scan.Failed=TRUE;}
@@ -32,14 +23,14 @@ static VOID S6Regulatory (PWCN_DEVICE Dev, const UCHAR *Data, ULONG Length, BOOL
     if (!Fixed || Size < 56) { return; }
     Status = Jle32 (Fixed); Phy = Jle32 (Fixed + 4); Alpha = Jle32 (Fixed + 8);
 
-    if (!Scan->CountrySent || Phy != 0) return; /* pdev1 maps to firmware phy0 */
+    if (!Scan->CountrySent || Phy != 0) return;
     if (Status) {
 
         S6Fail(Dev); return;
     }
     if ((Alpha & 0xffff) != 0x4e43u) {
         if (Scan->CountryReady) S6Fail(Dev);
-        return; /* Do not silently use a board's default US or assume user country. */
+        return;
     }
 
     N2 = Jle32 (Fixed + 48); N5 = Jle32 (Fixed + 52);
@@ -51,7 +42,7 @@ static VOID S6Regulatory (PWCN_DEVICE Dev, const UCHAR *Data, ULONG Length, BOOL
     if (!Array || !Jtlvs (Array, ArraySize)) { S6Fail(Dev); return; }
     Tag = Extended ? S6_WMI_TAG_REGULATORY_RULE_EXT_STRUCT : S6_WMI_TAG_REGULATORY_RULE_STRUCT;
     MinSize = Extended ? 16 : 12;
-    /* Validate all required rules before changing the cached domain. */
+
     Offset = 0;
     for (Index = 0; Index < Count; Index++) {
         if (ArraySize - Offset < 4) { S6Fail(Dev); return; }
@@ -64,7 +55,7 @@ static VOID S6Regulatory (PWCN_DEVICE Dev, const UCHAR *Data, ULONG Length, BOOL
         Offset += Size + 4;
     }
     if (Scan->ScanSent) {
-        /* A repeated identical country notification is not a domain change. */
+
         BOOLEAN Same = Count == Scan->RuleCount && N2 == Scan->Rules2g;
         Offset = 0;
         for (Index = 0; Index < Count && Same; Index++) {
@@ -105,7 +96,7 @@ static BOOLEAN S6ChannelAdd (PWCN_DEVICE Dev, ULONG Frequency)
     BOOLEAN Matched = FALSE;
     PWCN_SCAN_RULE Rule;
     if (Scan->ChannelCount >= WCN_SCAN_MAX_CHANNELS) return FALSE;
-    /* 20 MHz channel edges must fit. No 6 GHz or channel14 in this version. */
+
     if (Frequency < 2500) { Start = 2402; End = 2482; MaxPower = 25; }
     else if (Frequency >= 5150 && Frequency <= 5350) { Start = 5140; End = 5360; MaxPower = 25; }
     else if (Frequency >= 5725 && Frequency <= 5850) { Start = 5715; End = 5860; MaxPower = 33; }
@@ -147,7 +138,7 @@ static NTSTATUS S6CountrySend (PWCN_DEVICE Dev)
 {
     ULONG Body[4] = { 0 };
     Body[0] = Jtlv (S6_WMI_TAG_SET_INIT_COUNTRY_CMD, 12);
-    Body[1] = S6_PDEV; Body[2] = 0; Body[3] = 0x4e43u; /* Explicit CN, confirmed status0 rules required. */
+    Body[1] = S6_PDEV; Body[2] = 0; Body[3] = 0x4e43u;
     return WcnWmiSend (Dev, S6_WMI_SET_INIT_COUNTRY_CMDID, Body, sizeof (Body));
 }
 static NTSTATUS S6ChannelListSend (PWCN_DEVICE Dev)
@@ -162,9 +153,9 @@ static NTSTATUS S6ChannelListSend (PWCN_DEVICE Dev)
         C = B + 5 + I * 7;
         C[0] = Jtlv (S6_WMI_TAG_CHANNEL, 24);
         C[1] = C[2] = Scan->Channel[I].Frequency;
-        Info = (1u << 9) | (1u << 11); /* AP disabled, HT; passive restriction follows the validated channel. */
+        Info = (1u << 9) | (1u << 11);
         if(!WcnProbeAllowed(C[1],Scan->Channel[I].Flags))Info|=1u<<7;
-        if (C[1] < 2500) Info |= 1; /* MODE_11G else MODE_11A */
+        if (C[1] < 2500) Info |= 1;
         if (Scan->Channel[I].Flags & 8) Info |= 1u << 10;
         C[4] = Info;
         Power = Scan->Channel[I].Power * 2; if (Power > 127) Power = 127;
@@ -191,10 +182,10 @@ static NTSTATUS S6VdevSend (PWCN_DEVICE Dev)
     if (!Chains || Chains > 2) return STATUS_DEVICE_CONFIGURATION_ERROR;
     RtlZeroMemory (B, sizeof (Dev->Scan.Tx));
     B[0] = Jtlv (S6_WMI_TAG_VDEV_CREATE_CMD, 44);
-    B[1] = S6_VDEV; B[2] = 2; /* STA */ B[3] = 0;
+    B[1] = S6_VDEV; B[2] = 2;   B[3] = 0;
     RtlCopyMemory (B + 4, Dev->Ce.MacAddress, 6);
     B[6] = 2; B[7] = S6_PDEV;
-    /* stats-id-valid=0; no MLD or MBSSID capabilities claimed */
+
     B[12] = Jtlv (S6_WMI_TAG_ARRAY_STRUCT, 32);
     for (I = 0; I < 2; I++) {
         B[13 + I * 4] = Jtlv (S6_WMI_TAG_VDEV_TXRX_STREAMS, 12);
@@ -206,19 +197,18 @@ static NTSTATUS S6ScanSend (PWCN_DEVICE Dev)
 {
     PWCN_SCAN Scan = &Dev->Scan; ULONG *B = Scan->Tx, I, Offset, Count=Scan->RequestedCount?Scan->RequestedCount:Scan->ChannelCount;
     if (!Scan->ChannelCount || Scan->ChannelCount > WCN_SCAN_MAX_CHANNELS||Scan->Target.SsidLength>32||Scan->Target.IeLength>sizeof(Scan->Target.Ies)||Count>WCN_SCAN_MAX_CHANNELS) return STATUS_INVALID_PARAMETER;
-    /* Keep the full firmware-validated list for initial and runtime scans. */
+
     if(!Scan->ScanId)Scan->ScanId=S6_SCAN_ID;
     RtlZeroMemory (B, sizeof (Scan->Tx));
-    /* Exact 160-byte Linux fixed layout; firmware's 172-byte schema accepts
-     * the backwards-compatible shorter struct. Do not guess new fields. */
+
     B[0] = Jtlv (S6_WMI_TAG_START_SCAN_CMD, 156);
     B[1] = Scan->ScanId; B[2] = S6_REQUESTOR; B[3] = Scan->ScanVdev; B[4] = 1;
     B[5] = 0x1ff; B[6] = 50; B[7] = 150; B[8] = 50; B[9] = 500;
-    B[10]=Scan->Target.Active?20u:0u; /* second probe after 20ms, capped by n_probes */
+    B[10]=Scan->Target.Active?20u:0u;
     B[13] = 20000; B[14] = 5; B[15] = Scan->Target.Active?(0x10000u|4u|8u|(Scan->Target.SsidLength?0u:2u)):S6_PASSIVE_FLAGS;
     if(Scan->Target.DwellTime)B[6]=B[7]=Scan->Target.DwellTime;B[15]|=Scan->Target.Flags;B[20]=Scan->Target.IeLength;
     B[17] = Count; B[18] = 1;B[19]=Scan->Target.Active?1u:0u;B[21]=Scan->Target.Active?2u:0u;
-    B[36] = Scan->Target.Active?50u:0u;B[37] = 70; B[38] = 70; /* active/passive6g fields unused, no6g channels */
+    B[36] = Scan->Target.Active?50u:0u;B[37] = 70; B[38] = 70;
     Offset = 40;
     B[Offset++] = Jtlv (S6_WMI_TAG_ARRAY_UINT32, Count * 4);
     for (I = 0; I < Count; I++) B[Offset++] = Scan->RequestedCount?Scan->RequestedFrequency[I]:Scan->Channel[I].Frequency;
@@ -270,11 +260,7 @@ static VOID S6Management (PWCN_DEVICE Dev, const UCHAR *Data, ULONG Length)
     if (!Header || HdrSize < 68 || !Frame) { return; }
     FrameSize = Jle32 (Header + 16);
     if (FrameSize < 36 || FrameSize > ArraySize || (Jle32 (Header + 20) & 0x29)) { return; }
-    /* PEACH is a two-pdev DBS device: the firmware tags scan mgmt frames with
-     * the receiving MAC's pdev. 5GHz-only runtime scans are served by the
-     * second MAC (hardware evidence 2026-11-01: boot-scan frames pdev=1, every
-     * runtime-rescan frame pdev=2; the old pdev==1 filter rejected them all).
-     * Accept both own pdevs; any other pdev still counts as rejected. */
+
     if (Jle32 (Header + 60) != S6_PDEV && Jle32 (Header + 60) != S6_PDEV_SECOND) { return; }
     Fc = Jle16 (Frame);
     if ((Fc & 0xfc) != 0x80 && (Fc & 0xfc) != 0x50) { return; }
@@ -295,19 +281,14 @@ static VOID S6Management (PWCN_DEVICE Dev, const UCHAR *Data, ULONG Length)
         }
     }
     if (!Ssid) { return; }
-    if (S->ScanCompleted) {
-        S->TailFrames++;
-        S->LastTailMs = (ULONG)(WcnNowMs() - S->CompletedAt);
-    }
     Rssi = (LONG)Jle32 (Header + 44);
-    if (Rssi > 0 || Rssi < -127) Rssi = -127; /* unknown, never invent a noise floor */
+    if (Rssi > 0 || Rssi < -127) Rssi = -127;
     if(S->ScanVdev!=3||(Jle16(Frame+34)&1))WcnStage8Observe (Dev, Frame, FrameSize, Frequency, Rssi);
     for (I = 0; I < S->ApCount; I++) {
         Ap = &S->Ap[I];
         if (Ap->Frequency == Frequency && RtlCompareMemory (Ap->Bssid, Frame + 16, 6) == 6) return;
     }
     if (S->ApCount == WCN_SCAN_MAX_APS) return;
-    if (S->ScanCompleted) S->TailNewAps++;
     Ap = &S->Ap[S->ApCount++];
     RtlZeroMemory (Ap, sizeof (*Ap)); RtlCopyMemory (Ap->Bssid, Frame + 16, 6);
     Ap->Frequency = Frequency;
@@ -399,7 +380,7 @@ VOID WcnStage6Service (PWCN_DEVICE Dev)
 
         break;
     case 4:
-        /* Runtime scans on vdev 0 reuse the STA created by the passed boot scan. */
+
         if ((!S->RuntimeScan || S->ScanVdev != S6_VDEV) && Now - S->StateAt < 200) return;
         if (!S->NssSent) {
             Status = S6NssSend (Dev);
@@ -420,19 +401,10 @@ VOID WcnStage6Service (PWCN_DEVICE Dev)
         else if (Now - S->ScanAt > 25000) S6Fail(Dev);
         break;
     case 6:
-        /* Station scans finish after this worker pass drains CE. Boot and P2P collect trailing frames. */
+
         if ((!S->RuntimeScan || S->ScanVdev == 3) && Now - S->CompletedAt < 300) return;
         if(S->RuntimeScan){
             if(!S->CountryReady||!S->VdevSubmitted||!S->ScanStarted||!S->ScanCompleted||S->ScanReason||!S->ForeignChannels){S6Fail(Dev);return;}
-            TraceLoggingWrite(WcnScanProvider, "RuntimeScanComplete",
-                TraceLoggingUInt32(S->ScanId, "ScanId"),
-                TraceLoggingUInt32(S->ScanVdev, "Vdev"),
-                TraceLoggingUInt32((ULONG)(S->ScanAt - S->StartedAt), "SubmitMs"),
-                TraceLoggingUInt32((ULONG)(S->CompletedAt - S->ScanAt), "FirmwareMs"),
-                TraceLoggingUInt32((ULONG)(Now - S->CompletedAt), "DrainMs"),
-                TraceLoggingUInt32(S->TailFrames, "TailFrames"),
-                TraceLoggingUInt32(S->TailNewAps, "TailNewAps"),
-                TraceLoggingUInt32(S->LastTailMs, "LastTailMs"));
             S->RuntimeScan=FALSE;S->State=7;return;
         }
         if (S->CountryReady && S->ChannelListSent && Dev->Dp.HttRxReady && S->TxMaskSent && S->RxMaskSent &&
@@ -448,16 +420,13 @@ VOID WcnStage6Service (PWCN_DEVICE Dev)
     }
 }
 
-/* Reuse the firmware-created STA vdev and confirmed CN table. The stage6
- * baseline stays valid; a new scan has its own ID and completion evidence. */
 NTSTATUS WcnStage6Rescan(PWCN_DEVICE Dev,ULONG Vdev,const ULONG *Frequency,ULONG Count,const WCN_SCAN_TARGET *Target)
 {
     PWCN_SCAN S=&Dev->Scan;
     if(!Dev->Ce.WmiReady||Dev->Mhi.SysErr||Dev->Mhi.RddmFailed||S->Failed||
        !S->Passed||!S->CountryReady||!S->ChannelListSent||!S->VdevSubmitted||!S->NssSent)return STATUS_DEVICE_NOT_READY;
     if(S->RuntimeScan||S->State!=7)return STATUS_DEVICE_BUSY;
-    /* Do not take the radio off-channel in the middle of auth/association or
-     * the Windows four-way handshake. Pending OS scans are bounded/deferred. */
+
     if((Dev->Join.Started&&!Dev->Join.Authorized)||(Dev->Secondary.Started&&!Dev->Secondary.Authorized)||(Dev->P2pClient&&Dev->P2pJoin.Started&&!Dev->P2pJoin.Authorized))return STATUS_DEVICE_BUSY;
     if(Count>WCN_SCAN_MAX_CHANNELS||(Count&&!Frequency)||!Target||Target->Active>2||Target->SsidLength>32||(Vdev!=0&&Vdev!=2&&Vdev!=3&&!(Vdev==1&&Dev->P2pClient))||(Vdev!=0&&!Count)||(Target->Active&&!Count))return STATUS_INVALID_PARAMETER;
     if(Target->IeLength>sizeof(Target->Ies)||(Target->Flags&~0x2100u)||Target->DwellTime>500||(Vdev!=3&&(Target->Flags||Target->DwellTime)))return STATUS_INVALID_PARAMETER;
@@ -467,7 +436,6 @@ NTSTATUS WcnStage6Rescan(PWCN_DEVICE Dev,ULONG Vdev,const ULONG *Frequency,ULONG
     S->ScanId=S6_SCAN_ID|((S->ScanId+1)&0xfff);
     S->RuntimeScan=TRUE;S->ScanSent=S->ScanStarted=S->ScanCompleted=S->AbortSent=FALSE;
     S->ScanReason=S->ForeignChannels=S->ApCount=0;
-    S->TailFrames=S->TailNewAps=S->LastTailMs=0;
     S->AbortAttempts=0;S->ScanAt=S->CompletedAt=0;
     S->StartedAt=S->StateAt=WcnNowMs();S->State=4;
     if (Vdev == S6_VDEV) KeSetEvent(&Dev->WorkEvent, IO_NO_INCREMENT, FALSE);

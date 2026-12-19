@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * HE/EHT single-link negotiation. IEEE maps and PPE fields are intersected
- * with mode-specific firmware data. MLO/concurrent ports are not advertised
- * until their independent key, peer and queue ownership paths exist. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage7-wire.h"
 #include "stage6-protocol.h"
@@ -71,7 +68,7 @@ VOID WcnPhyLocalEht(const WCN_RADIO_CAP *C,ULONG Band,PWCN_JOIN_AP A)
 }
 static BOOLEAN Abasic(USHORT Map,USHORT Basic)
 {
-    ULONG I,R,M;if(!Basic)return TRUE; /* interoperable all-zero AP quirk, as mac80211 */
+    ULONG I,R,M;if(!Basic)return TRUE;
     for(I=0;I<8;I++){R=(Basic>>(I*2))&3;M=(Map>>(I*2))&3;if(R!=3&&(M==3||M<R))return FALSE;}return TRUE;
 }
 static BOOLEAN Apunct(ULONG Width,ULONG Bitmap,ULONG Primary)
@@ -137,7 +134,7 @@ BOOLEAN WcnPhyAdvancedSelect(PWCN_DEVICE D,const UCHAR *F,ULONG N,PWCN_JOIN_AP A
         }
         M=A->Width==160?1:0;A->Eht=A->EhtMcs[M][0]!=0;
         for(I=0;I<4;I++){ULONG V=A->EhtMcs[M][I],R=Eo[I+1];if((R&15)>(V&15)||(R>>4)>(V>>4))A->Eht=FALSE;}
-        if(!A->Eht&&A->Punctured)return FALSE; /* HE fallback must not transmit in disabled subchannels. */
+        if(!A->Eht&&A->Punctured)return FALSE;
         if(A->Eht){
             A->EhtLength=(UCHAR)En;
             A->EhtOps=Eo[0];
@@ -167,7 +164,7 @@ ULONG WcnPhyAdvancedIes(PWCN_DEVICE D,PWCN_JOIN_AP A,UCHAR *Out,BOOLEAN Ap)
     const WCN_RADIO_CAP *C=WcnRadioCaps(D);ULONG B=WcnIs2g(A->Frequency)?0:1,N=0,K,I;UCHAR *P,*Phy;
     if(!A->He||!C)return 0;
     P=Out;P[0]=255;P[2]=35;RtlCopyMemory(P+3,C->HeMac[B],6);RtlCopyMemory(P+9,C->HePhy[B],11);Phy=P+9;
-    P[3]&=(UCHAR)(1|(D->Ce.TwtEnable[0]==2&&D->Ce.TwtEnable[1]==2?2:0));P[4]&=12;P[5]&=~16;P[6]&=~96; /* requester TWT only after firmware ACK; no fragmentation claim */
+    P[3]&=(UCHAR)(1|(D->Ce.TwtEnable[0]==2&&D->Ce.TwtEnable[1]==2?2:0));P[4]&=12;P[5]&=~16;P[6]&=~96;
     Phy[0]&=B?12:2;
     {ULONG Lo=Phy[5]&7,Hi=(Phy[5]>>3)&7;if(Lo>=A->Nss)Lo=A->Nss-1;if(Hi>=A->Nss)Hi=A->Nss-1;Phy[5]=(UCHAR)((Phy[5]&~63u)|Lo|(Hi<<3));}
     if(B&&(C->WidthCode[1]<3||(A->HeMcs[1]&3)==3))Phy[0]&=~8;
@@ -209,7 +206,7 @@ ULONG WcnPhyAdvancedRates(PWCN_JOIN_AP A,ULONG *Out)
     ULONG N=0,I,Count=A->Width==160?2:1,M;
     Out[N++]=Jtlv(18,A->He?Count*12:0);
     if(A->He)for(I=0;I<Count;I++){M=Amap(A->HeMcs[I],A->HeMcs[I],65530,A->Nss);Out[N++]=Jtlv(645,8);Out[N++]=M;Out[N++]=M;}
-    Out[N++]=Jtlv(18,0); /* no MLO partner/key ownership advertised */
+    Out[N++]=Jtlv(18,0);
     Out[N++]=Jtlv(18,A->Eht?Count*12:0);
     if(A->Eht)for(I=0;I<Count;I++){
         ULONG J,Rx=0,Tx=0;Out[N++]=Jtlv(964,8);

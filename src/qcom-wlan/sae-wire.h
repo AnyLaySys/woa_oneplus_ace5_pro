@@ -1,5 +1,5 @@
 #pragma once
-/* Windows owns SAE. Encode only its public authentication parameters. */
+
 static __inline ULONG S8SaeEncode(const WDI_SET_SAE_AUTH_PARAMS_COMMAND &P,UCHAR Out[488],ULONG Group,bool Ap)
 {
     if(P.SAERequestType==WDI_SAE_REQUEST_TYPE_CONFIRM_PARAMS){

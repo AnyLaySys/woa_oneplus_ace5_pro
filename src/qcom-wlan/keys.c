@@ -1,9 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Live CCMP rotation: one in-flight firmware key per peer, independent GTK
- * slots/PN streams, identical-key idempotence and deleted-key tombstones.
- * Windows owns the handshake. New key state commits only after firmware ACK
- * and the next RX drain; replacement PTKs also reset checked hardware PN state.
- */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage7-util.h"
 #include "stage7-wire.h"
@@ -31,9 +26,9 @@ static NTSTATUS Kbegin(PWCN_DEVICE D,PWCN_JOIN J,BOOLEAN Group,UCHAR Index,const
     else{
         if(!Key||!Rsc)return STATUS_INVALID_PARAMETER;Floor=Kpn(Rsc);
         if(K->Known&&Jeq(K->Key,Key,16)){
-            if(!K->Installed)return STATUS_INVALID_DEVICE_STATE; // Never revive a deleted key with a reset PN.
+            if(!K->Installed)return STATUS_INVALID_DEVICE_STATE;
             if(Floor>K->Floor)K->Floor=Floor;for(I=0;I<17;I++)if(J->RxPn[Slot][I]<Floor)J->RxPn[Slot][I]=Floor;
-            return STATUS_SUCCESS; // No hardware install: TX PN and management PN remain untouched.
+            return STATUS_SUCCESS;
         }
         for(I=0;I<5;I++)if((J->Cipher[I].Known&&Jeq(J->Cipher[I].Key,Key,16))||
             (J->Cipher[I].PreviousKnown&&Jeq(J->Cipher[I].Previous,Key,16)))return STATUS_INVALID_PARAMETER;
@@ -73,8 +68,7 @@ NTSTATUS WcnStationKeysService(PWCN_DEVICE D,PWCN_JOIN J)
         return STATUS_PENDING;
     }
     if(!U->Ack||!WcnStage7RxIdle(D))return STATUS_PENDING;
-    /* CE ACK is handled before DpPoll. This worker runs after DpPoll, so RX
-     * decrypted under the replaced slot is discarded before its PN is reset. */
+
     if(U->ResetPn&&J->RuntimeReady){
         if(U->ReoSent){
             if(!D->Runtime.ReoPending||D->Runtime.ReoOwner!=J->Vdev||D->Runtime.ReoBase!=J->ReoQueue.La||D->Runtime.ReoTid!=U->Tid)return Kfail(J);
@@ -88,7 +82,7 @@ NTSTATUS WcnStationKeysService(PWCN_DEVICE D,PWCN_JOIN J)
         if(K->Known){RtlCopyMemory(K->Previous,K->Key,16);K->PreviousKnown=TRUE;}RtlCopyMemory(K->Key,U->Key,16);K->Known=K->Installed=TRUE;K->Floor=Kpn(U->Rsc);
         RtlZeroMemory(J->RxPn[Slot],sizeof(J->RxPn[Slot]));
         if(!Slot)J->MgmtRxPn=J->MgmtTxPn=0;
-    }else K->Installed=FALSE; // Retain a tombstone until session teardown.
+    }else K->Installed=FALSE;
     if(!Slot)for(I=0;I<ARRAYSIZE(D->Runtime.RxMpdu);I++)if(((D->Runtime.RxMpdu[I].Peer>>16)&255)==J->Vdev)D->Runtime.RxMpdu[I].Left=0;
     Kflags(J);J->KeyHold=FALSE;RtlSecureZeroMemory(U,sizeof(*U));return STATUS_SUCCESS;
 }

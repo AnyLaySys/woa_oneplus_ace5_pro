@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * WiFiCx owns RSNA handshakes. Validate a complete property before touching
- * hardware, serialize key operations, and complete only after matching ACKs.
- */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "stage8-internal.h"
 extern "C" {
 #include "stage7-util.h"
@@ -28,7 +25,7 @@ template<bool Delete,class T>static NTSTATUS Kparse(S8 *S,const T &List)
             if(K->Optional.ReceiveSequenceCount_IsPresent)RtlCopyMemory(To->Rsc,K->ReceiveSequenceCount.ReceiveSequenceCount,6);
         }
     }
-    // Firmware requires PTK before GTK on initial association, regardless of TLV order.
+
     if constexpr(!Delete)for(ULONG I=1;I<List.ElementCount;I++)if(!S->Keys[I].Group){S8_KEY Tmp=S->Keys[0];S->Keys[0]=S->Keys[I];S->Keys[I]=Tmp;RtlSecureZeroMemory(&Tmp,sizeof(Tmp));break;}
     S->KeyCount=List.ElementCount;S->KeyNext=0;S->KeyDelete=Delete;return STATUS_SUCCESS;
 }

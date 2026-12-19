@@ -1,7 +1,7 @@
 #pragma once
 #include <math.h>
 
-template<class Visit> static int countRidges(const unsigned short *p,Visit visit) {
+static int countRidges(const unsigned short *p) {
     const int n=24;
     double tile[n][n],cs[12*12][n],sn[12*12][n];
     for(int d=0;d<12;d++) for(int period=5;period<=16;period++){
@@ -27,24 +27,19 @@ template<class Visit> static int countRidges(const unsigned short *p,Visit visit
         }
         avg/=n*n;
         for(auto &row:tile) for(double &v:row){ v-=avg; power+=v*v; }
-        double best=0;
-        int spacing=0;
-        for(int d=0;d<12;d++) for(int period=5;period<=16;period++){
-            int k=d*12+period-5, l=((d+6)%12)*12+period-5;
+        if(sqrt(power/(n*n))<8)continue;
+        for(int k=0;k<144;k++){
+            int l=(k+72)%144;
             double re=0,im=0;
             for(int y=0;y<n;y++){
                 double a=0,b=0;
                 for(int x=0;x<n;x++){a+=tile[y][x]*cs[k][x]; b+=tile[y][x]*sn[k][x];}
-                double u=cs[l][y],v=(d<6?-1:1)*sn[l][y];
+                double u=cs[l][y],v=(k<72?-1:1)*sn[l][y];
                 re+=a*u-b*v; im+=a*v+b*u;
             }
             double peak=2*(re*re+im*im)/(n*n*(power+1e-9));
-            if(peak>best){best=peak;spacing=period;}
+            if(peak>=.25){good++;break;}
         }
-        double rms=sqrt(power/(n*n));
-        bool valid=rms>=8 && best>=.25;
-        good+=valid;
-        visit(bx,by,rms,best,spacing,valid);
     }
     SecureZeroMemory(tile,sizeof(tile));
     return good;

@@ -4,7 +4,6 @@
 #define D3D10DDI_MINOR_HEADER_VERSION 2
 #define VK_NO_PROTOTYPES
 #include <windows.h>
-#include <evntprov.h>
 #include <winternl.h>
 #include <d3d10_1.h>
 #include <d3d10umddi.h>
@@ -402,8 +401,6 @@ struct Device : Batch {
  Submit native_submit=nullptr;
  Completion native_completion=nullptr;
  SyncWddm sync_wddm=nullptr;
- REGHANDLE draw_provider=0;
- volatile LONG trace_draws=0;
  static constexpr UINT PendingBatches=3;
  Batch pending[PendingBatches];
  size_t loaded_cache_size=0;

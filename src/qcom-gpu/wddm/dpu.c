@@ -172,7 +172,6 @@ typedef struct { ULONG Base,Mask; } DPU_CTL;
 #define DPU_QSEED_RGB_SIZE 0x40u
 #define DPU_QSEED_DST_SIZE 0x48u
 #define DPU_QSEED_RGB_BILINEAR 0x80034001u
-#define DPU_QSEED_MODE_READ_MASK 0x7fffffffu
 #define DPU_QSEED_ALPHA_BILINEAR 0x20000400u
 #define DPU_VIG_CSC_MODE 0x1a00u
 static const ULONG ScalerRegisters[]={DPU_VIG_CSC_MODE,0xb4,
@@ -444,91 +443,52 @@ static ULONG Read(A830_DPU *d,ULONG offset) {
 static VOID Write(A830_DPU *d,ULONG offset,ULONG value) {
     WRITE_REGISTER_ULONG((PULONG)(d->Registers+offset),value);
 }
-static ULONG TxFrame(A830_DPU *d);
-static VOID CaptureTransaction(A830_DPU *d) {
-    A830_DISPLAY_TOPOLOGY *t=&d->Adapter->DisplayTopology;
-    t->TransactionState=d->TransactionState;t->TransactionLine=Read(d,d->Intf+0x2b0)&0xffffu;
-    t->TransactionEvent=Read(d,d->Intf+0x804);t->TransactionPingpong=Read(d,0x14)&d->PpMask;
-    t->TransactionFrame=TxFrame(d);
-    t->TransactionFetchActive=Read(d,d->Ctls[0].Base+0xfc);
-    t->TransactionPipeActive=Read(d,d->Ctls[0].Base+0x12c);
-    t->TransactionLayerActive=Read(d,d->Ctls[0].Base+0x130);
-    t->TransactionLayer0=Read(d,d->Ctls[0].Base);
-    t->TransactionLayer1=Read(d,d->Ctls[0].Base+4);
-    t->TransactionLayerExt0=Read(d,d->Ctls[0].Base+0x40);
-    t->TransactionLayerExt1=Read(d,d->Ctls[0].Base+0x44);
-    t->TransactionFlush=Read(d,d->Ctls[0].Base+0x18);
-    if(t->OverlayCapacity==2){
-        t->TransactionStage0=Read(d,d->OverlayHalves[0].Mixer+0x224);
-        t->TransactionStage1=Read(d,d->OverlayHalves[1].Mixer+0x224);
-        t->TransactionPipe0Address=Read(d,d->OverlayHalves[0].Pipe+0x14);
-        t->TransactionPipe1Address=Read(d,d->OverlayHalves[1].Pipe+0x14);
-        t->TransactionDma0Control=Read(d,d->OverlayHalves[0].Pipe+0x38);
-        t->TransactionDma1Control=Read(d,d->OverlayHalves[1].Pipe+0x38);
-        t->TransactionDma0Format=Read(d,d->OverlayHalves[0].Pipe+0x30);
-        t->TransactionDma1Format=Read(d,d->OverlayHalves[1].Pipe+0x30);
-    }else{
-        t->TransactionStage0=0;t->TransactionStage1=0;t->TransactionPipe0Address=0;t->TransactionPipe1Address=0;
-        t->TransactionDma0Control=0;t->TransactionDma1Control=0;t->TransactionDma0Format=0;t->TransactionDma1Format=0;
-    }
-}
 static BOOLEAN FindOverlayHalves(A830_DPU *d,ULONG active,ULONG mixers) {
-    A830_DISPLAY_TOPOLOGY *topology=&d->Adapter->DisplayTopology;
-    topology->BlankReady=QcomGpuScanoutBlankPhysical(d->Adapter)!=0;
     if(Platform.HwVersion!=0xc0000000 || active!=0x30000 || mixers!=3 || d->CtlCount!=1 || d->PipeCount!=2)return FALSE;
-    for(ULONG i=0;i<2;i++){
-        ULONG mixer=0x44000+i*0x1000,vig=0x4000+i*0x2000;
-        topology->MixerSize[i]=Read(d,mixer+4);
-        topology->VigSize[i]=Read(d,vig+0xc);topology->VigPosition[i]=Read(d,vig+0x10);
-        for(ULONG j=0;j<12;j++)topology->MixerSources[i][j]=Read(d,mixer+(j?0x44+(j-1)*0x30:0x14));
-    }
-    if(!topology->BlankReady)return FALSE;
-    ULONG totalWidth=0,origin=0;
+    if(!QcomGpuScanoutBlankPhysical(d->Adapter))return FALSE;
+    ULONG origin=0;
     for(ULONG i=0;i<2;i++){
         DPU_OVERLAY_HALF *half=d->OverlayHalves+i;
         half->Mixer=0x44000+i*0x1000;half->Pipe=0x24000+i*0x2000;
-        ULONG size=topology->MixerSize[i];
+        ULONG size=Read(d,half->Mixer+4);
         half->Width=size&0xffff;
         if(!half->Width || (size>>16)!=d->Adapter->DisplayInfo.Height)return FALSE;
         ULONG sourcePair=0;
         for(ULONG j=0;j<=11;j++){
-            ULONG selector=topology->MixerSources[i][j]&0xffff;
+            ULONG offset=j?0x44+(j-1)*0x30:0x14,value=Read(d,half->Mixer+offset),selector=value&0xffff;
             if(j==11 && selector!=0xc0c0)return FALSE;
             ULONG low=selector&0xff,high=(selector>>8)&0xff;
             if((low==0x40 && high==0x41) || (low==0x41 && high==0x40)){
                 if(sourcePair)return FALSE;
                 sourcePair=selector;
-                half->BaseSelector=j?0x44+(j-1)*0x30:0x14;
-                half->OriginalBaseSelector=topology->MixerSources[i][j];
+                half->BaseSelector=offset;
+                half->OriginalBaseSelector=value;
             }else if(low!=0xc0 || high!=0xc0)return FALSE;
         }
         if(!sourcePair)return FALSE;
-        ULONG pipe=MAXULONG;
-        for(ULONG j=0;j<2;j++)if(topology->VigSize[j]==size && !(topology->VigPosition[j]>>16) &&
-            (topology->VigPosition[j]&0xffff)==origin)pipe=j;
-        if(pipe==MAXULONG)return FALSE;
-        if(topology->VigSize[pipe]!=size || topology->VigPosition[pipe]>>16)return FALSE;
-
-        totalWidth+=half->Width;
+        BOOLEAN found=FALSE;
+        for(ULONG j=0;j<2;j++){
+            ULONG vig=0x4000+j*0x2000;
+            if(Read(d,vig+0xc)==size && Read(d,vig+0x10)==origin){found=TRUE;break;}
+        }
+        if(!found)return FALSE;
         origin+=half->Width;
         for(ULONG j=0;j<3;j++)half->Stage[j]=Read(d,half->Mixer+0x220+j*4);
         for(ULONG j=0;j<RTL_NUMBER_OF(OverlayRegisters);j++)half->Original[j]=Read(d,half->Pipe+OverlayRegisters[j]);
     }
-    return totalWidth==d->Adapter->DisplayInfo.Width && totalWidth<=2048;
+    return origin==d->Adapter->DisplayInfo.Width && origin<=2048;
 }
 
 static VOID DetectOverlayScaler(A830_DPU *d) {
-    A830_DISPLAY_TOPOLOGY *topology=&d->Adapter->DisplayTopology;
     ULONG ctl=d->Ctls[0].Base;
     if((Read(d,ctl+0xfc)|Read(d,ctl+0x12c))&DPU_VIG2_ACTIVE)return;
     ULONG version=Read(d,DPU_VIG2_BASE+DPU_QSEED_BASE);
-    topology->ScalerVersion=version;
     if(version!=0x3004u || version!=Read(d,0x4000+DPU_QSEED_BASE))return;
     for(ULONG i=0;i<RTL_NUMBER_OF(OverlayRegisters);i++)
         d->VigOriginal[i]=Read(d,DPU_VIG2_BASE+OverlayRegisters[i]);
     for(ULONG i=0;i<RTL_NUMBER_OF(ScalerRegisters);i++)
         d->ScalerOriginal[i]=Read(d,DPU_VIG2_BASE+ScalerRegisters[i]);
-    topology->ScaleAvailable=1;
+    d->Adapter->DisplayTopology.ScaleAvailable=1;
 }
 #define DPU_DMA0_SOURCE 0xc000u
 #define DPU_OVERLAY_FLUSH 0x208c0u
@@ -841,65 +801,12 @@ static VOID CompleteTransaction(A830_DPU *d) {
     d->Adapter->LatchedBaseLayer=d->TransactionBaseLayer;
     d->ActiveScaled=d->TransactionScaled;
     d->ActiveOverlay=d->TransactionOverlay;d->Adapter->OverlayPresentId=d->ActiveOverlay.PresentId;
-    d->Adapter->DisplayTopology.OverlayActiveMask=d->OverlayMask;
-    d->Adapter->DisplayTopology.PrimaryPresentId=(ULONG)d->TransactionPresentId;
-    d->Adapter->DisplayTopology.OverlayPresentId=(ULONG)d->ActiveOverlay.PresentId;
-    if(d->OverlayChanged && !d->TransactionAod){
-        A830_DISPLAY_TOPOLOGY *t=&d->Adapter->DisplayTopology;
-        t->LatchedPipeMask=0;t->LatchedMixerMask=0;
-        ULONG active=Read(d,d->Ctls[0].Base+0x12c);
-        ULONG mask=d->OverlayMask;
-        BOOLEAN scaled=mask==DPU_VIG2_ACTIVE;
-        ULONG base=scaled?DPU_VIG2_BASE:d->OverlayHalves[0].Pipe;
-        if(mask && (active&mask) && Read(d,base+0x14)==(ULONG)d->ActiveOverlay.Physical)
-            t->LatchedPipeMask=mask;
-        for(ULONG i=0;i<2 && mask;i++){
-            ULONG sources=Read(d,d->OverlayHalves[i].Mixer+0x224)&0xffff;
-            if(sources==(scaled?DPU_VIG2_SOURCE:DPU_DMA0_SOURCE))t->LatchedMixerMask|=1u<<i;
-        }
-        if(scaled || d->ActiveScaled.Physical){
-            const A830_OVERLAY *layer=scaled?&d->ActiveOverlay:&d->ActiveScaled;
-            BOOLEAN routed=(active&DPU_VIG2_ACTIVE) && Read(d,DPU_VIG2_BASE+0x14)==(ULONG)layer->Physical;
-            for(ULONG i=0;i<2;i++){
-                const DPU_OVERLAY_HALF *half=&d->OverlayHalves[i];
-                ULONG selector=scaled?0x224:half->BaseSelector;
-                if((Read(d,half->Mixer+selector)&0xffff)!=DPU_VIG2_SOURCE)routed=FALSE;
-            }
-            ULONG scaler=DPU_VIG2_BASE+DPU_QSEED_BASE;
-            t->ScaleMode=Read(d,scaler+DPU_QSEED_MODE);
-            t->ScaleStepX=Read(d,scaler+DPU_QSEED_STEP_X);
-            t->ScaleStepY=Read(d,scaler+DPU_QSEED_STEP_Y);
-            t->ScaleSourceSize=Read(d,scaler+DPU_QSEED_RGB_SIZE);
-            t->ScaleDestinationSize=Read(d,scaler+DPU_QSEED_DST_SIZE);
-            if(!routed || (t->ScaleMode&DPU_QSEED_MODE_READ_MASK)!=(ScalerMode(layer)&DPU_QSEED_MODE_READ_MASK) ||
-               t->ScaleStepX!=ScalePhaseStep(layer->SourceWidth,layer->Width) ||
-               t->ScaleStepY!=ScalePhaseStep(layer->SourceHeight,layer->Height) ||
-               t->ScaleSourceSize!=((layer->SourceHeight<<16)|layer->SourceWidth) ||
-               t->ScaleDestinationSize!=((layer->Height<<16)|layer->Width))
-                InterlockedIncrement((LONG *)&t->ScaleMismatch);
-            InterlockedIncrement((LONG *)&t->ScaleCommits);
-        }
-        if(d->ActiveOverlay.Physical)InterlockedIncrement((LONG *)&t->OverlayCommits);
-        if(d->ActiveOverlay.Physical && d->ActiveOverlay.Blend){
-            BOOLEAN match=mask && t->LatchedPipeMask==mask && t->LatchedMixerMask==3u;
-            t->LastAlphaMask=mask;
-            for(ULONG i=0;i<2;i++){
-                DPU_OVERLAY_HALF *half=d->OverlayHalves+i;
-                t->LastAlphaOp[i]=Read(d,half->Mixer+0x220);
-                t->LastAlphaConstant[i]=Read(d,half->Mixer+0x228);
-                t->LastAlphaFormat[i]=Read(d,i?half->Pipe+0x30:base+0x30);
-                if(t->LastAlphaOp[i]!=DPU_BLEND_PREMULTIPLIED ||
-                   t->LastAlphaConstant[i]!=DPU_FG_FULL_ALPHA || (!i && !(t->LastAlphaFormat[i]&DPU_SRC_ALPHA)))match=FALSE;
-            }
-            if(!match)InterlockedIncrement((LONG *)&t->AlphaMismatch);
-            InterlockedIncrement((LONG *)&t->AlphaCommits);
-        }
-    }
     if(d->OverlayChanged){
-        const A830_DISPLAY_TOPOLOGY *top=&d->Adapter->DisplayTopology;
-        BOOLEAN filled=!d->TransactionAod && d->GuideLayer.Physical &&
-            d->ActiveOverlay.Physical==FillAddress(d) &&
-            top->LatchedPipeMask==1 && top->LatchedMixerMask==3;
+        BOOLEAN filled=!d->TransactionAod && d->GuideLayer.Physical && d->ActiveOverlay.Physical==FillAddress(d) &&
+            d->OverlayMask==1 && (Read(d,d->Ctls[0].Base+0x12c)&1) &&
+            Read(d,d->OverlayHalves[0].Pipe+0x14)==(ULONG)d->ActiveOverlay.Physical;
+        for(ULONG i=0;filled && i<2;i++)
+            filled=(Read(d,d->OverlayHalves[i].Mixer+0x224)&0xffff)==DPU_DMA0_SOURCE;
         InterlockedExchange(&d->Adapter->FingerFillLatched,filled);
     }
     d->OverlayChanged=FALSE;RtlZeroMemory(&d->TransactionOverlay,sizeof(d->TransactionOverlay));
@@ -916,7 +823,6 @@ static VOID CompleteTransaction(A830_DPU *d) {
 static VOID FailTransaction(A830_DPU *d,NTSTATUS status) {
     d->TransactionState=4;
     UpdateDpuIrq(d);
-    CaptureTransaction(d);
     RestoreTransaction(d);
     A830SetFailure(d->Adapter,status);InterlockedExchange(&d->WakeNeeded,1);
 }
@@ -1235,8 +1141,7 @@ static NTSTATUS Start(A830_ADAPTER *a) {
     }
     if(!d->CtlCount || !intfs){status=STATUS_NOT_SUPPORTED;goto failed;}
     ULONG mixers=0;for(ULONG i=0;i<d->CtlCount;i++)mixers|=Read(d,d->Ctls[i].Base+0x130);
-    a->DisplayTopology.ActivePipes=active;a->DisplayTopology.Mixers=mixers;
-    a->DisplayTopology.Interfaces=intfs;a->DisplayTopology.PipeCount=d->PipeCount;a->DisplayTopology.CtlCount=d->CtlCount;
+    a->DisplayTopology.ActivePipes=active;
     a->DisplayTopology.OverlayCapacity=FindOverlayHalves(d,active,mixers)?2u:1u;
     if(a->DisplayTopology.OverlayCapacity==2)DetectOverlayScaler(d);
 
@@ -1299,7 +1204,6 @@ NTSTATUS A830DpuInitialize(PVOID context) {
         NTSTATUS restored=RestoreAhb(a);
         if(!NT_SUCCESS(restored))status=restored;
     }
-    a->DisplayTopology.DpuStatus=(ULONG)status;a->DisplayTopology.HardwareVersion=Platform.HwVersion;
     return status;
 }
 BOOLEAN A830DpuEnabled(PVOID context) {
@@ -1392,8 +1296,12 @@ NTSTATUS A830QueuePlanes(PVOID context,const A830_PRIMARY_FLIP *primary,const A8
     NTSTATUS status=adapter->Dxgk.DxgkCbSynchronizeExecution(adapter->Dxgk.DeviceHandle,QueueSynchronized,&request,0,&result);
     return NT_SUCCESS(status)?request.Status:status;
 }
-NTSTATUS A830DpuQueue(PVOID context,ULONGLONG physical,ULONG pitch,ULONGLONG address,ULONG format,BOOLEAN hdr,ULONGLONG presentId) {
+NTSTATUS A830DpuQueue(PVOID context,ULONGLONG physical,ULONG pitch,ULONGLONG address,ULONG format,BOOLEAN hdr,ULONGLONG presentId,ULONG width,ULONG height) {
     A830_PRIMARY_FLIP primary={physical,address,presentId,pitch,format,hdr};
+    A830_ADAPTER *a=context;
+    if(width!=a->DisplayInfo.Width)
+        primary.Scaled=(A830_OVERLAY){physical,presentId,pitch,format,0,0,0,0,
+            a->DisplayInfo.Width,a->DisplayInfo.Height,width,height};
     A830_OVERLAY disabled={0};
     return A830QueuePlanes(context,&primary,&disabled);
 }

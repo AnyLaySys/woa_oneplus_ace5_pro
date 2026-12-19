@@ -1,8 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Individual announced STA TWT. This is D0 radio power saving, not WoWLAN.
- * Firmware owns the over-air negotiation; every dialog is ACK-gated. Busy
- * traffic, scans and shared-radio conflicts return to the awake path.
- * Wire layouts follow OnePlus SM8750 fw-api and wmi_unified_twt_tlv.c. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage7-util.h"
 #include "hotspot.h"
@@ -12,7 +8,7 @@ enum {Tidle,Tps,Tadd,Tadding,Tactive,Tdel,Tdeleting,Tawake,Tcooldown};
 static NTSTATUS Tdialog(PWCN_DEVICE D,PWCN_JOIN J,BOOLEAN Add)
 {
     ULONG B[22]={0};B[0]=Jtlv(Add?727:728,Add?84:24);B[1]=J->Vdev;RtlCopyMemory(B+2,J->Ap.Bssid,6);
-    if(Add){B[5]=65536;B[6]=256;B[7]=16384;} /* request, announced, unicast, dialog 0 */
+    if(Add){B[5]=65536;B[6]=256;B[7]=16384;}
     return WcnWmiSend(D,Add?0x3e003:0x3e004,B,Add?sizeof(B):28);
 }
 static VOID Tenable(PWCN_DEVICE D)
@@ -22,7 +18,7 @@ static VOID Tenable(PWCN_DEVICE D)
     for(I=0;I<2;I++){
         if(D->Ce.TwtEnable[I]==1){if(Now-D->Ce.TwtEnableAt[I]>3000)D->Ce.TwtEnable[I]=3;return;}
         if(D->Ce.TwtEnable[I])continue;
-        {ULONG B[19]={0};B[0]=Jtlv(725,72);B[1]=I+1;B[18]=8; /* split config: individual requester, never AP responder */
+        {ULONG B[19]={0};B[0]=Jtlv(725,72);B[1]=I+1;B[18]=8;
         St=WcnWmiSend(D,0x3e001,B,sizeof(B));if(NT_SUCCESS(St)){D->Ce.TwtEnable[I]=1;D->Ce.TwtEnableAt[I]=Now;}
         else if(St!=STATUS_DEVICE_BUSY)D->Ce.TwtEnable[I]=3;return;}
     }

@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Windows owns BSS selection/authentication. Forward verified associated-peer
- * action frames (RRM/WNM) and firmware roam triggers, never invent a PMK or
- * perform a firmware-authenticated handover behind the OS's controlled port. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "stage8-internal.h"
 extern "C" {
 #include "stage7-util.h"

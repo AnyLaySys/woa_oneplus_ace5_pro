@@ -1,8 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Associated-STA CSA/eCSA, retaining peer keys, replay counters and REO queues.
- * Only a validated same-band channel and already-negotiated width may switch.
- * Ambiguous geometry/shared-radio conflicts keep the safe reconnect path.
- * A STA follows its AP on DFS channels; it never becomes a DFS master. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage7-wire.h"
 #include "stage7-util.h"
@@ -82,7 +78,7 @@ BOOLEAN WcnPhyChannelChanged(PWCN_DEVICE D,PWCN_JOIN J,const UCHAR *F,ULONG N,UL
             if(F[I]==60){if(!F[I+3])return TRUE;Class=F[I+3];}Mode=M;Channel=C;Count=K;Found=TRUE;
         }else if(F[I]==62){if(L!=1||Sec!=MAXULONG)return FALSE;Sec=F[I+2];}
         else if(F[I]==194){if(L!=3||Wide)return FALSE;Wide=F+I+2;}
-        else if(F[I]==196){ /* Channel Switch Wrapper: bounded nested IE stream. */
+        else if(F[I]==196){
             ULONG K,Q;for(K=I+2;K<I+2+L;K+=Q+2){if(I+2+L-K<2||(Q=F[K+1])>I+L-K)return FALSE;
                 if(F[K]==194){if(Q!=3||Wide)return FALSE;Wide=F+K+2;}}
         }
@@ -93,7 +89,7 @@ BOOLEAN WcnPhyChannelChanged(PWCN_DEVICE D,PWCN_JOIN J,const UCHAR *F,ULONG N,UL
         return FALSE;
     }
     if(Mode>1||!Channel)return TRUE;
-    /* Only the CN global operating classes in our exported channel table. */
+
     if(Class&&Class!=81&&Class!=83&&Class!=84&&(Class<115||Class>129))return TRUE;
     if(!Cgeometry(D,J,Channel,Class,Sec,Wide,&Next))return TRUE;
     if(Next.Frequency==J->Ap.Frequency&&Next.Width==J->Ap.Width&&Next.CenterFrequency==J->Ap.CenterFrequency)return FALSE;

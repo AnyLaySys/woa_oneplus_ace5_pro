@@ -11,7 +11,7 @@ typedef struct {
     A830_ALLOCATION *Allocation;
     ULONGLONG Source,Address,DirectPhysical;
     ULONGLONG PresentId;
-    ULONG Size,Pitch,Format;
+    ULONG Size,Pitch,Format,Width,Height;
     BOOLEAN Valid,Hdr;
 } SCANOUT_REQUEST;
 typedef struct {
@@ -52,6 +52,7 @@ NTSTATUS QcomGpuScanoutQueue(PVOID context,PVOID allocation,ULONGLONG offset,ULO
     REQUEST_ACCESS access={0};access.Adapter=a;
     access.Request.Allocation=bo;access.Request.Pitch=pitch;access.Request.Address=address;access.Request.Valid=TRUE;
     access.Request.PresentId=presentId;access.Request.DirectPhysical=directPhysical;
+    access.Request.Width=a->SourceWidth;access.Request.Height=a->SourceHeight;
     access.Request.Format=bo?bo->Resource.Format:a->SourceFormat;
     access.Request.Hdr=a->HdrEnabled!=0;
     if(bo && bo->Buffer.Mdl) {
@@ -76,6 +77,7 @@ NTSTATUS QcomGpuScanoutQueueBlank(PVOID context,ULONGLONG presentId) {
     if(!s || !s->Blank.Address)return STATUS_DEVICE_NOT_READY;
     REQUEST_ACCESS access={0};access.Adapter=a;
     access.Request.Source=s->Blank.Address;access.Request.Size=s->Blank.Size;
+    access.Request.Width=a->DisplayInfo.Width;access.Request.Height=a->DisplayInfo.Height;
     access.Request.Pitch=a->DisplayInfo.Pitch;access.Request.Format=a->DisplayInfo.ColorFormat;
     access.Request.PresentId=presentId;access.Request.Valid=TRUE;
     if(A830DpuEnabled(a)) {
@@ -147,7 +149,7 @@ static NTSTATUS Issue(A830_ADAPTER *a) {
     if(A830DpuEnabled(a)) {
         if(!request->DirectPhysical)return STATUS_NOT_SUPPORTED;
         return A830DpuQueue(a,request->DirectPhysical,request->Pitch,request->Address,
-                            request->Format,request->Hdr,request->PresentId);
+                            request->Format,request->Hdr,request->PresentId,request->Width,request->Height);
     }
     if(!a->Hardware.Online || !a->Hardware.Memory.Cpu)return STATUS_DEVICE_NOT_READY;
     if(a->Hardware.Fault)return (NTSTATUS)a->Hardware.Fault;

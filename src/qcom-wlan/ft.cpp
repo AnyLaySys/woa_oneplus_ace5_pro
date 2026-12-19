@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * WiFiCx FT-over-802.1X: Windows owns PMK-R0/R1, PTK derivation and MIC checks.
- * The driver transports OTA FT authentication and only associates after the
- * OS returns a successful, nonce/MDID-bound SET command. No PSK/SAE FT claim. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "stage8-internal.h"
 extern "C" {
 #include "stage7-util.h"

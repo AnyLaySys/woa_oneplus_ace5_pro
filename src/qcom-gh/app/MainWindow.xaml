@@ -28,7 +28,17 @@
         </Grid>
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="12" Padding="16,0,16,16">
-                <Border Style="{StaticResource Card}">
+                <Border x:Name="DownloadCard" Style="{StaticResource Card}" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <TextBlock x:Name="DownloadTitle" Style="{StaticResource SectionTitle}" />
+                        <TextBlock x:Name="DownloadHint" TextWrapping="Wrap" />
+                        <HyperlinkButton x:Name="DownloadWsl" Padding="0"
+                            NavigateUri="https://github.com/microsoft/WSL/releases/download/3.0.5/wsl.3.0.5.0.arm64.msi" />
+                        <HyperlinkButton x:Name="ReleasePage" Padding="0"
+                            NavigateUri="https://github.com/microsoft/WSL/releases/tag/3.0.5" />
+                    </StackPanel>
+                </Border>
+                <Border x:Name="DistroCard" Style="{StaticResource Card}">
                     <StackPanel Spacing="12">
                         <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
@@ -72,13 +82,14 @@
                         </StackPanel>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource Card}">
+                <Border x:Name="MemoryCard" Style="{StaticResource Card}">
                     <StackPanel Spacing="12">
                         <TextBlock x:Name="MemoryTitle" Style="{StaticResource SectionTitle}" />
                         <TextBlock x:Name="MemoryHint" TextWrapping="Wrap"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <ComboBox x:Name="Memory" MinWidth="96" SelectionChanged="SelectionChanged" />
+                            <TextBox x:Name="Memory" Width="104" InputScope="Number" TextChanged="SelectionChanged" />
+                            <TextBlock Text="MiB" VerticalAlignment="Center" />
                             <Button x:Name="SaveMemoryButton" Click="SaveMemory" />
                         </StackPanel>
                     </StackPanel>

@@ -1,4 +1,3 @@
-/* WCN7861 PEACH CE SRNG setup and HTC/WMI event decoding. */
 #include "wcn7861.h"
 #include "hotspot.h"
 
@@ -12,8 +11,7 @@
 #define HTC_FLAG_DISABLE_CREDIT     (1u << 3)
 #define HTC_MAX_CONTROL             2048
 #define WMI_CMD_HDR_INIT            1
-/* enum wmi_tlv_tag contains aliases: INIT/RESOURCE are 74/75, not
- * 78/79. Also independently confirmed in PEACH's command-1 TLV table. */
+
 #define WMI_TAG_INIT_CMD            74
 #define WMI_TAG_RESOURCE_CONFIG     75
 #define WMI_TAG_ARRAY_STRUCT        18
@@ -154,7 +152,7 @@ WcnCeInitialize (
             if (!NT_SUCCESS (Status)) {
                 return Status;
             }
-            /* CE destination descriptors are a host-produced ring; leave two slots empty. */
+
             Ring->Head = Ring->Entries - 2;
             WcnWrite (Dev, Base + WCN_CE_RING_HP,
                       Ring->Head * (Ring->EntrySize / sizeof (ULONG)));
@@ -179,8 +177,6 @@ WcnCeInitialize (
     return STATUS_SUCCESS;
 }
 
-/* Source TP is a hardware consumer measured in DWORDS. Head is the
- * corresponding software-reaped slot. HTC credits are a separate resource. */
 static NTSTATUS
 WcnCeReapSource (PWCN_DEVICE Dev, ULONG Pipe)
 {
@@ -198,14 +194,13 @@ WcnCeReapSource (PWCN_DEVICE Dev, ULONG Pipe)
     Used=(Ring->Tail+Ring->Entries-Ring->Head)%Ring->Entries;
     Next=(Ring->Tail+1)%Ring->Entries;
     if(!Ring->SourceMmio&&Raw/Words==Ring->Head&&Next==Ring->Head){
-        /* Bounded fallback if DMA shadow stalls at a full ring. Once MMIO
-         * becomes authoritative, never mix in a stale shadow after wrap. */
+
         Other=WcnRead(Dev,WCN_CE_SRC_BASE+Pipe*WCN_CE_STRIDE+WCN_CE_RING_TP);
         if(Other!=Raw){Raw=Other;Switch=TRUE;}
         if(Raw>=Ring->Entries*Words||Raw%Words)goto Bad;
     }
     Advance=(Raw/Words+Ring->Entries-Ring->Head)%Ring->Entries;
-    if(Advance>Used)goto Bad; /* Never release an uncompleted/unpublished slot. */
+    if(Advance>Used)goto Bad;
     if(Switch){Ring->SourceMmio=TRUE;}
     Slot=Ring->Head;
     for(I=0;I<Advance;I++){
@@ -255,8 +250,6 @@ WcnCeSendHtc (
     return Status;
 }
 
-/* KMDF worker serializes these sends. Each WMI command consumes target HTC
- * credits; request updates and replenish them from HTC trailer records. */
 NTSTATUS
 WcnWmiSend (PWCN_DEVICE Dev, ULONG Command, const VOID *Body, ULONG Length)
 {
@@ -282,8 +275,6 @@ WcnWmiSend (PWCN_DEVICE Dev, ULONG Command, const VOID *Body, ULONG Length)
     return Status;
 }
 
-/* HTT endpoints negotiate disabled credit flow. Preserve one CE4 buffer
- * per packet and publish descriptors only after the payload is complete. */
 NTSTATUS
 WcnHttSend (PWCN_DEVICE Dev, const VOID *Body, ULONG Length)
 {
@@ -303,7 +294,7 @@ static BOOLEAN
 WcnHtcCredits (PWCN_DEVICE Dev, const UCHAR *Data, ULONG Length)
 {
     ULONG Offset = 0, Size, Index;
-    /* Validate the entire trailer before accepting any credits. */
+
     while (Offset < Length) {
         if (Length - Offset < 4) return FALSE;
         Size = Data[Offset + 1];
@@ -316,7 +307,7 @@ WcnHtcCredits (PWCN_DEVICE Dev, const UCHAR *Data, ULONG Length)
         for (Index = Offset + 4; Index < Offset + 4 + Size; Index += 4) {
             if (Data[Index] == Dev->Ce.EndpointWmi && Dev->Ce.EndpointWmi) {
                 Dev->Ce.WmiCredits += Data[Index + 1];
-                /* Only two credits were negotiated for WMI. */
+
                 if (Dev->Ce.WmiCredits > 2) Dev->Ce.WmiCredits = 2;
             }
         }
@@ -338,8 +329,7 @@ WcnHtcSendConnect (
     *(ULONG *)(Packet + 0) = 8u << 16;
     *(ULONG *)(Packet + 8) = HTC_MSG_CONNECT_SERVICE | ((ULONG)Service << 16);
     if (Service == HTC_SVC_WMI_CONTROL) {
-        /* WMI control keeps HTC credit flow enabled; PEACH advertises two
-           startup credits and expects them allocated in this request. */
+
         Flags = 2u << 8;
     }
     *(ULONG *)(Packet + 12) = Flags;
@@ -358,7 +348,7 @@ WcnHtcAdvance (
 
     switch (Dev->Ce.HtcState) {
     case 1:
-        /* The pseudo control service is endpoint 0 and has no response. */
+
         Dev->Ce.HtcState = 2;
         WcnHtcSendConnect (Dev, HTC_SVC_WMI_CONTROL);
 
@@ -402,7 +392,7 @@ WcnWmiSendInitPeach (
     R[0] = 4; R[1] = 16; R[2] = 3; R[3] = 3; R[4] = 2; R[5] = 32;
     R[6] = 16; R[7] = ChainMask; R[8] = ChainMask;
     R[9] = 100; R[10] = 100; R[11] = 100; R[12] = 40;
-    R[13] = 2; /* Ethernet RX, converted to Native802.11 at the OS boundary */ R[14] = 4; R[15] = 3; R[16] = 3; R[17] = 8;
+    R[13] = 2;   R[14] = 4; R[15] = 3; R[16] = 3; R[17] = 8;
     R[21] = 1024; R[27] = 2; R[28] = 0x400; R[29] = 0xa;
     R[30] = WcnService(Dev,363)?2:1; R[31] = 8; R[32] = 2; R[33] = 0x20; R[34] = 0x16;
     R[43] = 0x40020; R[53] = 1; R[56] = 1;
@@ -415,21 +405,20 @@ WcnWmiSendInitPeach (
     }
 }
 
-/* Same post-READY order as ath12k_core_start: DBS mode, then HTT version. */
 static VOID
 WcnCeAdvanceReady (PWCN_DEVICE Dev)
 {
     NTSTATUS Status;
     if (!Dev->Ce.WmiReady || Dev->Mhi.SysErr || Dev->Mhi.RddmFailed) return;
     if (!Dev->Ce.HwModeSent) {
-        /* WMI_PDEV_SET_HW_MODE: SOC pdev0, WMI_HOST_HW_MODE_DBS, no mappings. */
+
         ULONG Packet[] = { (515u << 16) | 12, 0, 1, 0 };
         Status = WcnWmiSend (Dev, 0x401e, Packet, sizeof (Packet));
         if (!NT_SUCCESS (Status)) return;
         Dev->Ce.HwModeSent = TRUE;
     }
     if (!Dev->Ce.HttVersionSent) {
-        /* HTT version request, TCL metadata v2; WcnHttSend owns the HTC header. */
+
         ULONG Packet[] = { 0, 5u | (4u << 8) | (2u << 16) };
         Status = WcnHttSend (Dev, Packet, sizeof (Packet));
         if (!NT_SUCCESS (Status)) return;

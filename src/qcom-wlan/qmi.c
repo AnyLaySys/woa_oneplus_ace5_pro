@@ -1,14 +1,3 @@
-/*
- * QMI client for the WLAN firmware service (WLFW, service 0x45), following
- * ath12k qmi.c for PEACH (hw_params: m3 loaded by the driver, cnss feature
- * bitmap WLAN_EN | AUX_UC, no internal sleep clock, MLO not advertised).
- *
- * The exchange is strictly one request at a time:
- *   server arrive  -> PHY_CAP, IND_REGISTER, HOST_CAP
- *   REQUEST_MEM_IND -> RESPOND_MEM with host DMA chunks
- *   FW_MEM_READY_IND -> CAP -> TME-L -> REGDB -> board ELF -> M3 -> AUX-UC
- *   -> FW_READY_IND
- */
 #include "wcn7861.h"
 
 #define QMI_REQUEST                 0
@@ -23,23 +12,22 @@
 #define QMI_WLFW_FW_MEM_READY_IND   0x0037
 #define QMI_WLFW_FW_READY_IND       0x0038
 #define QMI_WLFW_BDF_DOWNLOAD       0x0025
+#define QMI_WLFW_QDSS_CONFIG        0x0044
+#define QMI_WLFW_WLAN_INI           0x002F
 #define QMI_WLFW_M3_INFO            0x003C
 #define QMI_WLFW_AUX_UC_INFO        0x005A
 #define QMI_WLFW_TME_LITE_INFO      0x005B
-#define QMI_WLFW_QDSS_CONFIG        0x0044
 #define QMI_WLFW_PHY_CAP            0x0057
 #define QMI_WLFW_WLAN_MODE          0x0022
 #define QMI_WLFW_WLAN_CFG           0x0023
-#define QMI_WLFW_WLAN_INI           0x002F
 
-/* ath12k qmi.h target memory types the host backs with memory */
 #define QMI_MEM_HOST_DDR            0x1
 #define QMI_MEM_M3_DUMP             0x3
 #define QMI_MEM_CALDB               0x4
 #define QMI_MEM_MLO_GLOBAL          0x8
 #define QMI_MEM_PAGEABLE            0x9
 #define QMI_MEM_LPASS_SHARED        0xB
-#define QMI_MAX_CHUNK_SIZE          (2 * 1024 * 1024)   /* ATH12K_QMI_MAX_CHUNK_SIZE */
+#define QMI_MAX_CHUNK_SIZE          (2 * 1024 * 1024)
 #define QMI_MEM_ALIGNMENT           0x10000
 #define QMI_BDF_TYPE_ELF            1
 #define QMI_BDF_TYPE_REGDB          4
@@ -53,10 +41,9 @@
 #define WCN_M3_FILE                 WCN_FIRMWARE_DIR L"m3.bin"
 #define WCN_TME_FILE                WCN_FIRMWARE_DIR L"tmel.bin"
 #define WCN_AUX_UC_FILE             WCN_FIRMWARE_DIR L"aux_ucode.bin"
-#define WCN_QDSS_FILE               WCN_FIRMWARE_DIR L"qdss_trace_config.bin"
 
-#define QMI_CLIENT_ID               0x4B4E454C          /* QMI_WLANFW_CLIENT_ID */
-#define QMI_CNSS_FEATURES           0x44                /* BIT(CNSS_WLAN_EN_SUPPORT) | BIT(CNSS_AUX_UC_SUPPORT) */
+#define QMI_CLIENT_ID               0x4B4E454C
+#define QMI_CNSS_FEATURES           0x44
 
 enum {
     QmiStepIdle,
@@ -116,8 +103,6 @@ QmiGet64 (
 {
     return QmiGet32 (Data) | ((ULONG64)QmiGet32 (Data + 4) << 32);
 }
-
-/* --- request encoding (qmi_encdec.c layout: type u8, length u16, value) --- */
 
 static
 VOID
@@ -212,7 +197,6 @@ QmiSend (
     Qmi->Outstanding = Qmi->TxMsgId;
 }
 
-/* ath12k_qmi_host_cap_send for PEACH */
 static
 VOID
 QmiSendHostCap (
@@ -222,13 +206,13 @@ QmiSendHostCap (
     PWCN_QMI Qmi = &Dev->Qmi;
 
     QmiBegin (Qmi, QMI_WLFW_HOST_CAP);
-    QmiPutU32 (Qmi, 0x10, 1);                   /* num_clients */
-    QmiPutU8 (Qmi, 0x14, 1);                    /* bdf_support */
-    QmiPutU8 (Qmi, 0x16, 1);                    /* m3_support */
-    QmiPutU8 (Qmi, 0x17, 1);                    /* m3_cache_support */
-    QmiPutU8 (Qmi, 0x1A, 0);                    /* cal_done */
-    QmiPutU8 (Qmi, 0x1C, 0);                    /* mem_cfg_mode = ATH12K_QMI_MEMORY_MODE_DEFAULT */
-    QmiPutU64 (Qmi, 0x27, QMI_CNSS_FEATURES);   /* feature_list */
+    QmiPutU32 (Qmi, 0x10, 1);
+    QmiPutU8 (Qmi, 0x14, 1);
+    QmiPutU8 (Qmi, 0x16, 1);
+    QmiPutU8 (Qmi, 0x17, 1);
+    QmiPutU8 (Qmi, 0x1A, 0);
+    QmiPutU8 (Qmi, 0x1C, 0);
+    QmiPutU64 (Qmi, 0x27, QMI_CNSS_FEATURES);
     QmiSend (Dev);
 }
 
@@ -305,66 +289,42 @@ QmiSendAddressInfo (
 
 static
 VOID
-QmiStartBdfDownload (
-    _In_ PWCN_DEVICE Dev,
-    _In_z_ PCWSTR Path,
-    _In_ ULONG Type,
-    _In_ ULONG NextStep
-    )
+QmiDownload (PWCN_DEVICE Dev, PCWSTR Path, UCHAR BdfType, ULONG NextStep)
 {
     PWCN_QMI Qmi = &Dev->Qmi;
-    NTSTATUS Status;
-
-    Status = WcnReadFile (Path, &Qmi->DownloadData, &Qmi->DownloadSize);
-    if (!NT_SUCCESS (Status) || Qmi->DownloadSize == 0 || Qmi->DownloadSize > MAXULONG) {
-
-        if (Qmi->DownloadData != NULL) {
-            ExFreePoolWithTag (Qmi->DownloadData, WCN_TAG);
+    if (!Qmi->DownloadData) {
+        NTSTATUS Status = WcnReadFile (Path, &Qmi->DownloadData, &Qmi->DownloadSize);
+        if (!NT_SUCCESS (Status) || !Qmi->DownloadSize || Qmi->DownloadSize > MAXULONG) {
+            if (Qmi->DownloadData) ExFreePoolWithTag (Qmi->DownloadData, WCN_TAG);
             Qmi->DownloadData = NULL;
+            Qmi->Failed = TRUE;
+            return;
         }
-        Qmi->Failed = TRUE;
-        return;
+        Qmi->DownloadOffset = Qmi->DownloadSegment = 0;
+        Qmi->DownloadNextStep = NextStep;
     }
-    Qmi->DownloadOffset = 0;
-    Qmi->DownloadSegment = 0;
-    Qmi->DownloadType = Type;
-    Qmi->DownloadNextStep = NextStep;
-}
 
-static
-VOID
-QmiSendBdfChunk (
-    _In_ PWCN_DEVICE Dev
-    )
-{
-    PWCN_QMI Qmi = &Dev->Qmi;
-    ULONG Remaining;
-    ULONG Chunk;
-    ULONG Position;
-
-    if (Qmi->DownloadData == NULL || Qmi->DownloadOffset >= Qmi->DownloadSize) {
-        Qmi->Failed = TRUE;
-        return;
+    ULONG Remaining = (ULONG)(Qmi->DownloadSize - Qmi->DownloadOffset);
+    USHORT Chunk = (USHORT)min (Remaining, WCN_QMI_MAX_DATA);
+    UCHAR Tag = 0x10;
+    QmiBegin (Qmi, BdfType ? QMI_WLFW_BDF_DOWNLOAD : QMI_WLFW_QDSS_CONFIG);
+    if (BdfType) {
+        QmiPutU8 (Qmi, 0x01, 1);
+        QmiPutU32 (Qmi, Tag++, Qmi->BoardId);
     }
-    Remaining = (ULONG)(Qmi->DownloadSize - Qmi->DownloadOffset);
-    Chunk = (Remaining < WCN_QMI_MAX_DATA) ? Remaining : WCN_QMI_MAX_DATA;
-
-    QmiBegin (Qmi, QMI_WLFW_BDF_DOWNLOAD);
-    QmiPutU8 (Qmi, 0x01, 1);
-    QmiPutU32 (Qmi, 0x10, Qmi->BoardId);
-    QmiPutU32 (Qmi, 0x11, Remaining);
-    QmiPutU32 (Qmi, 0x12, Qmi->DownloadSegment);
-    Position = Qmi->TxLength;
-    Qmi->Tx[Position] = 0x13;
-    Qmi->Tx[Position + 1] = (UCHAR)(Chunk + 2);
-    Qmi->Tx[Position + 2] = (UCHAR)((Chunk + 2) >> 8);
-    Qmi->Tx[Position + 3] = (UCHAR)Chunk;
-    Qmi->Tx[Position + 4] = (UCHAR)(Chunk >> 8);
-    RtlCopyMemory (Qmi->Tx + Position + 5, Qmi->DownloadData + Qmi->DownloadOffset, Chunk);
+    QmiPutU32 (Qmi, Tag++, Remaining);
+    QmiPutU32 (Qmi, Tag++, Qmi->DownloadSegment);
+    C_ASSERT (sizeof (QMI_HDR) + 4 + 3 * 7 + 5 + WCN_QMI_MAX_DATA + 8 <= WCN_QMI_TX_MAX);
+    UCHAR *Data = Qmi->Tx + Qmi->TxLength;
+    Data[0] = Tag++;
+    Data[1] = (UCHAR)(Chunk + 2);
+    Data[2] = (UCHAR)((Chunk + 2) >> 8);
+    Data[3] = (UCHAR)Chunk;
+    Data[4] = (UCHAR)(Chunk >> 8);
+    RtlCopyMemory (Data + 5, Qmi->DownloadData + Qmi->DownloadOffset, Chunk);
     Qmi->TxLength += 5 + Chunk;
-    QmiPutU8 (Qmi, 0x14, (Remaining <= WCN_QMI_MAX_DATA) ? 1 : 0);
-    QmiPutU8 (Qmi, 0x15, (UCHAR)Qmi->DownloadType);
-
+    QmiPutU8 (Qmi, Tag++, Chunk == Remaining);
+    if (BdfType) QmiPutU8 (Qmi, Tag, BdfType);
     QmiSend (Dev);
 }
 
@@ -411,41 +371,6 @@ QmiStartInfoRequest (
 
 static
 VOID
-QmiSendQdssChunk (
-    _In_ PWCN_DEVICE Dev
-    )
-{
-    PWCN_QMI Qmi = &Dev->Qmi;
-    ULONG Remaining;
-    ULONG Chunk;
-    ULONG Position;
-
-    if (Qmi->DownloadData == NULL || Qmi->DownloadOffset >= Qmi->DownloadSize) {
-        Qmi->Failed = TRUE;
-        return;
-    }
-    Remaining = (ULONG)(Qmi->DownloadSize - Qmi->DownloadOffset);
-    Chunk = (Remaining < WCN_QMI_MAX_DATA) ? Remaining : WCN_QMI_MAX_DATA;
-
-    QmiBegin (Qmi, QMI_WLFW_QDSS_CONFIG);
-    QmiPutU32 (Qmi, 0x10, Remaining);
-    QmiPutU32 (Qmi, 0x11, Qmi->DownloadSegment);
-    Position = Qmi->TxLength;
-    Qmi->Tx[Position] = 0x12;
-    Qmi->Tx[Position + 1] = (UCHAR)(Chunk + 2);
-    Qmi->Tx[Position + 2] = (UCHAR)((Chunk + 2) >> 8);
-    Qmi->Tx[Position + 3] = (UCHAR)Chunk;
-    Qmi->Tx[Position + 4] = (UCHAR)(Chunk >> 8);
-    RtlCopyMemory (Qmi->Tx + Position + 5, Qmi->DownloadData + Qmi->DownloadOffset, Chunk);
-    Qmi->TxLength += 5 + Chunk;
-    QmiPutU8 (Qmi, 0x13, (Remaining <= WCN_QMI_MAX_DATA) ? 1 : 0);
-
-    QmiSend (Dev);
-}
-
-/* ath12k_qmi_fw_ind_register_send */
-static
-VOID
 QmiSendIndRegister (
     _In_ PWCN_DEVICE Dev
     )
@@ -453,16 +378,15 @@ QmiSendIndRegister (
     PWCN_QMI Qmi = &Dev->Qmi;
 
     QmiBegin (Qmi, QMI_WLFW_IND_REGISTER);
-    QmiPutU8 (Qmi, 0x10, 1);                    /* fw_ready_enable */
-    QmiPutU32 (Qmi, 0x15, QMI_CLIENT_ID);       /* client_id */
-    QmiPutU8 (Qmi, 0x16, 1);                    /* request_mem_enable */
-    QmiPutU8 (Qmi, 0x17, 1);                    /* fw_mem_ready_enable */
-    QmiPutU8 (Qmi, 0x18, 1);                    /* fw_init_done_enable */
-    QmiPutU8 (Qmi, 0x1B, 1);                    /* cal_done_enable */
+    QmiPutU8 (Qmi, 0x10, 1);
+    QmiPutU32 (Qmi, 0x15, QMI_CLIENT_ID);
+    QmiPutU8 (Qmi, 0x16, 1);
+    QmiPutU8 (Qmi, 0x17, 1);
+    QmiPutU8 (Qmi, 0x18, 1);
+    QmiPutU8 (Qmi, 0x1B, 1);
     QmiSend (Dev);
 }
 
-/* ath12k_qmi_respond_fw_mem_request; an empty list asks for smaller chunks */
 static
 VOID
 QmiSendRespondMem (
@@ -484,7 +408,7 @@ QmiSendRespondMem (
         RtlCopyMemory (Value + Length, &Address, 8);
         RtlCopyMemory (Value + Length + 8, &Qmi->Mem[Index].Size, 4);
         RtlCopyMemory (Value + Length + 12, &Type, 4);
-        Value[Length + 16] = 0;                 /* restore */
+        Value[Length + 16] = 0;
         Length += 17;
     }
     QmiBegin (Qmi, QMI_WLFW_RESPOND_MEM);
@@ -508,7 +432,6 @@ QmiFreeMem (
     }
 }
 
-/* ath12k_qmi_msg_mem_request_cb + ath12k_qmi_alloc_target_mem_chunk */
 static
 VOID
 QmiRequestMem (
@@ -549,7 +472,7 @@ QmiRequestMem (
 
         Offset += 9;
         if(Configs>(Length-Offset)/13)Configs=(Length-Offset)/13;
-        Offset+=Configs*13; /* Skip firmware per-segment configuration records. */
+        Offset+=Configs*13;
         Qmi->MemSegCount = Index + 1;
     }
 
@@ -561,11 +484,7 @@ QmiRequestMem (
         case QMI_MEM_MLO_GLOBAL:
         case QMI_MEM_PAGEABLE:
         case QMI_MEM_LPASS_SHARED:
-            /* QuRT maps these chunks into its fixed virtual regions. Match
-             * Linux coherent allocations' power-of-two address alignment;
-             * v0.5 asserted while mapping the page-aligned CALDB chunk.
-             * Keep the firmware's requested size in RESPOND_MEM.
-             */
+
             Alignment = QMI_MEM_ALIGNMENT;
             while (Alignment < Qmi->Mem[Index].Size && Alignment < 0x80000000UL) {
                 Alignment <<= 1;
@@ -591,7 +510,6 @@ QmiRequestMem (
     Qmi->MemRequestPending = TRUE;
 }
 
-/* Decode only capability fields used by resource and firmware setup. */
 static VOID QmiParseCap(PWCN_DEVICE Dev,UCHAR Type,const UCHAR *Value,ULONG Length)
 {
     if(Type==0x11&&Length>=4)Dev->Qmi.BoardId=QmiGet32(Value);
@@ -720,32 +638,17 @@ QmiAdvance (
         QmiStartInfoRequest (Dev, Qmi->Step);
         break;
     case QmiStepRegdb:
-        if (Qmi->DownloadData == NULL) {
-            QmiStartBdfDownload (Dev, WCN_REGDB_FILE, QMI_BDF_TYPE_REGDB, QmiStepBoard);
-        }
-        if (!Qmi->Failed) {
-            QmiSendBdfChunk (Dev);
-        }
+        QmiDownload (Dev, WCN_REGDB_FILE, QMI_BDF_TYPE_REGDB, QmiStepBoard);
         break;
     case QmiStepBoard:
-        if (Qmi->DownloadData == NULL) {
-            QmiStartBdfDownload (Dev, WCN_BOARD_FILE, QMI_BDF_TYPE_ELF, QmiStepM3);
-        }
-        if (!Qmi->Failed) {
-            QmiSendBdfChunk (Dev);
-        }
+        QmiDownload (Dev, WCN_BOARD_FILE, QMI_BDF_TYPE_ELF, QmiStepM3);
         break;
     case QmiStepQdss:
-        if (Qmi->DownloadData == NULL) {
-            QmiStartBdfDownload (Dev, WCN_QDSS_FILE, 0, QmiStepWaitFwReady);
-        }
-        if (!Qmi->Failed) {
-            QmiSendQdssChunk (Dev);
-        }
+        QmiDownload (Dev, WCN_FIRMWARE_DIR L"qdss_trace_config.bin", 0, QmiStepWaitFwReady);
         break;
     case QmiStepWlanIni:
         QmiBegin (Qmi, QMI_WLFW_WLAN_INI);
-        QmiPutU8 (Qmi, 0x10, 1);
+        QmiPutU8 (Qmi, 0x10, 0);
         QmiSend (Dev);
         break;
     case QmiStepWlanCfg:
@@ -779,7 +682,7 @@ QmiResponse (
 
     switch (MsgId) {
     case QMI_WLFW_PHY_CAP:
-        /* ath12k falls back to the default link count when this fails */
+
         Qmi->Step = QmiStepIndRegister;
         return;
     case QMI_WLFW_IND_REGISTER:
@@ -790,17 +693,16 @@ QmiResponse (
         break;
     case QMI_WLFW_RESPOND_MEM:
         if (Result != 0 && Qmi->MemDelayed && Error == 0) {
-            /* expected: the firmware comes back with a new REQUEST_MEM_IND */
+
             return;
         }
         Qmi->Step = QmiStepWaitMemReady;
         break;
+    case QMI_WLFW_QDSS_CONFIG:
     case QMI_WLFW_BDF_DOWNLOAD:
         if (Result == 0 && Qmi->DownloadData != NULL) {
             ULONG Remaining = (ULONG)(Qmi->DownloadSize - Qmi->DownloadOffset);
-            ULONG Chunk = (Remaining < WCN_QMI_MAX_DATA) ? Remaining : WCN_QMI_MAX_DATA;
-
-            Qmi->DownloadOffset += Chunk;
+            Qmi->DownloadOffset += min (Remaining, WCN_QMI_MAX_DATA);
             Qmi->DownloadSegment++;
             if (Qmi->DownloadOffset == Qmi->DownloadSize) {
 
@@ -810,24 +712,6 @@ QmiResponse (
                 Qmi->DownloadOffset = 0;
                 Qmi->DownloadSegment = 0;
                 Qmi->Step = Qmi->DownloadNextStep;
-            }
-        }
-        break;
-    case QMI_WLFW_QDSS_CONFIG:
-        if (Result == 0 && Qmi->DownloadData != NULL) {
-            ULONG Remaining = (ULONG)(Qmi->DownloadSize - Qmi->DownloadOffset);
-            ULONG Chunk = (Remaining < WCN_QMI_MAX_DATA) ? Remaining : WCN_QMI_MAX_DATA;
-
-            Qmi->DownloadOffset += Chunk;
-            Qmi->DownloadSegment++;
-            if (Qmi->DownloadOffset == Qmi->DownloadSize) {
-
-                ExFreePoolWithTag (Qmi->DownloadData, WCN_TAG);
-                Qmi->DownloadData = NULL;
-                Qmi->DownloadSize = 0;
-                Qmi->DownloadOffset = 0;
-                Qmi->DownloadSegment = 0;
-                Qmi->Step = QmiStepWaitFwReady;
             }
         }
         break;
@@ -960,7 +844,6 @@ WcnQmiReceive (
             break;
         case QMI_WLFW_FW_READY_IND:
 
-            /* FW_READY completes QMI setup; firmware may still access M3/AUX-UC. */
             Dev->Qmi.Step = QmiStepWlanIni;
             break;
         }

@@ -609,12 +609,6 @@ static HRESULT WINAPI host_synchronize(void *user,unsigned object,uint64_t value
  }
  LeaveCriticalSection(&d->lock);return hr;
 }
-#include <evntrace.h>
-#pragma comment(lib,"advapi32.lib")
-static const GUID DrawProvider={0xe2c78c4f,0x82eb,0x484b,{0xbd,0xdb,0x21,0x92,0xf8,0xa1,0x83,0x01}};
-static void NTAPI enable_draw_trace(LPCGUID,ULONG enabled,UCHAR,ULONGLONG,ULONGLONG,PEVENT_FILTER_DESCRIPTOR,PVOID context) {
- if(enabled!=EVENT_CONTROL_CODE_CAPTURE_STATE)InterlockedExchange(&static_cast<Device *>(context)->trace_draws,enabled==EVENT_CONTROL_CODE_ENABLE_PROVIDER);
-}
 bool initialize(Device *d) {
  HMODULE self=nullptr;WCHAR path[MAX_PATH];
  if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCWSTR)(uintptr_t)initialize,&self) || !GetModuleFileNameW(self,path,MAX_PATH))return false;
@@ -626,7 +620,6 @@ bool initialize(Device *d) {
  d->native_submit=reinterpret_cast<Device::Submit>(GetProcAddress(d->module,"A830Submit"));
  d->native_completion=reinterpret_cast<Device::Completion>(GetProcAddress(d->module,"A830Completion"));
  d->sync_wddm=reinterpret_cast<Device::SyncWddm>(GetProcAddress(d->module,"A830SyncWddm"));
- EventRegister(&DrawProvider,enable_draw_trace,d,&d->draw_provider);
  auto gpa=(PFN_vkGetInstanceProcAddr)GetProcAddress(d->module,"vk_icdGetInstanceProcAddr");
  if(!gpa)gpa=(PFN_vkGetInstanceProcAddr)GetProcAddress(d->module,"vkGetInstanceProcAddr");
  if(!set || !gpa || !d->graphics_pipeline || !d->shader_stage_key || !d->native_submit || !d->native_completion){error(d,E_FAIL);return false;}
@@ -778,7 +771,6 @@ bool initialize(Device *d) {
  return flush(d,true);
 }
 void destroy(Device *d) {
- if(d->draw_provider)EventUnregister(d->draw_provider);
  if(d->device) {
    if(!flush(d,true)) {
      uint64_t last=d->native_fence;

@@ -38,12 +38,13 @@ VOID A830Edid(const A830_ADAPTER *a,UCHAR e[128]) {
     }
     ULONG sum=0;for(ULONG i=0;i<127;i++)sum+=e[i];e[127]=(UCHAR)(0u-sum);
 }
-BOOLEAN A830PathSupport(D3DKMDT_VIDPN_PRESENT_PATH *path,const DXGKARG_ENUMVIDPNCOFUNCMODALITY *args) {
+BOOLEAN A830PathSupport(BOOLEAN scale,D3DKMDT_VIDPN_PRESENT_PATH *path,const DXGKARG_ENUMVIDPNCOFUNCMODALITY *args) {
     BOOLEAN changed=FALSE;
     BOOLEAN pivot=args->EnumPivot.VidPnSourceId==path->VidPnSourceId && args->EnumPivot.VidPnTargetId==path->VidPnTargetId;
     if(!(pivot && args->EnumPivotType==D3DKMDT_EPT_SCALING) && path->ContentTransformation.Scaling==D3DKMDT_VPPS_UNPINNED) {
         RtlZeroMemory(&path->ContentTransformation.ScalingSupport,sizeof(path->ContentTransformation.ScalingSupport));
-        path->ContentTransformation.ScalingSupport.Identity=1;changed=TRUE;
+        path->ContentTransformation.ScalingSupport.Identity=1;
+        path->ContentTransformation.ScalingSupport.Stretched=scale;changed=TRUE;
     }
     if(!(pivot && args->EnumPivotType==D3DKMDT_EPT_ROTATION) && path->ContentTransformation.Rotation==D3DKMDT_VPPR_UNPINNED) {
         RtlZeroMemory(&path->ContentTransformation.RotationSupport,sizeof(path->ContentTransformation.RotationSupport));
@@ -192,15 +193,6 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
             A830_ADAPTER_INFO info={A830_ABI_VERSION,(3u)|((ULONG)a->Generation<<16),(ULONG)a->Failed,0x44050001};
             if(a->DisplayTopology.OverlayCapacity==2)info.Flags|=A830_ADAPTER_DUAL_PLANE;
             if(a->DisplayTopology.ScaleAvailable)info.Flags|=A830_ADAPTER_RGB_SCALE;
-            if(q->OutputDataSize==sizeof(A830_DISPLAY_TOPOLOGY) ||
-               q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,StretchQuality) ||
-               q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,ScalerVersion) ||
-               q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,AlphaQueries) || q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,OverlayCapacity) ||
-               q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,SupportQueries) ||
-               q->OutputDataSize==(ULONG)FIELD_OFFSET(A830_DISPLAY_TOPOLOGY,SetPlaneCalls)){
-                A830_DISPLAY_TOPOLOGY topology=a->DisplayTopology;topology.Adapter=info;
-                RtlCopyMemory(q->pOutputData,&topology,q->OutputDataSize);return STATUS_SUCCESS;
-            }
             RtlCopyMemory(q->pOutputData,&info,sizeof(info));return STATUS_SUCCESS;
         }
         *(PULONG)q->pOutputData=A830_ABI_VERSION;return STATUS_SUCCESS;

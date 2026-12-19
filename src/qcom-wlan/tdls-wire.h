@@ -1,6 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * IEEE 802.11 TDLS TPK wire rules. MAC/nonce ordering and MIC input order
- * checked against the BSD-licensed AOSP wpa_supplicant TDLS implementation. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #pragma once
 #define WCN_TDLS_PEERS 8
 static __inline int WcnTdlsOrder(const UCHAR *A,const UCHAR *B,ULONG N)

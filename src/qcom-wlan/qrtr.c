@@ -1,12 +1,3 @@
-/*
- * QRTR (IPC router) over the IPCR MHI channels, following net/qrtr
- * (af_qrtr.c, ns.c, mhi.c).
- *
- * Once channel 21 has receive buffers the firmware says HELLO. The host
- * answers the way the Linux name service does (ns.c ctrl_cmd_hello ->
- * say_hello), and the firmware then announces its services with NEW_SERVER.
- * WLFW traffic is handed to the QMI client in qmi.c.
- */
 #include "wcn7861.h"
 
 #define QRTR_PROTO_VER_1        1
@@ -20,10 +11,10 @@
 
 #define QRTR_PORT_CTRL          0xFFFFFFFE
 #define QRTR_PORT_CTRL_LEGACY   0xFFFF
-#define QRTR_LOCAL_NODE         1           /* af_qrtr.c qrtr_local_nid */
-#define QRTR_CLIENT_PORT        0x4000      /* first ephemeral port */
+#define QRTR_LOCAL_NODE         1
+#define QRTR_CLIENT_PORT        0x4000
 
-#define QMI_WLFW_SERVICE        0x45        /* ATH12K_QMI_WLFW_SERVICE_ID_V01 */
+#define QMI_WLFW_SERVICE        0x45
 
 #pragma pack(push, 1)
 typedef struct _QRTR_HDR_V1 {
@@ -49,7 +40,6 @@ typedef struct _QRTR_HDR_V2 {
     USHORT  DstPort;
 } QRTR_HDR_V2;
 
-/* qrtr_ctrl_pkt: server = service, instance, node, port; client = node, port */
 typedef struct _QRTR_CTRL {
     ULONG   Cmd;
     ULONG   Arg[4];
@@ -60,7 +50,6 @@ C_ASSERT (sizeof (QRTR_HDR_V1) == 32);
 C_ASSERT (sizeof (QRTR_HDR_V2) == 16);
 C_ASSERT (sizeof (QRTR_CTRL) == 20);
 
-/* af_qrtr.c qrtr_node_enqueue: always a v1 header */
 static
 NTSTATUS
 QrtrSend (
@@ -89,7 +78,6 @@ QrtrSend (
     return Status;
 }
 
-/* ns.c say_hello */
 static
 VOID
 QrtrSayHello (
@@ -104,7 +92,6 @@ QrtrSayHello (
     QrtrSend (Dev, QRTR_TYPE_HELLO, QRTR_PORT_CTRL, Node, QRTR_PORT_CTRL, &Ctrl, sizeof (Ctrl));
 }
 
-/* af_qrtr.c qrtr_send_resume_tx */
 static
 VOID
 QrtrResumeTx (
@@ -123,7 +110,6 @@ QrtrResumeTx (
     QrtrSend (Dev, QRTR_TYPE_RESUME_TX, LocalPort, RemoteNode, RemotePort, &Ctrl, sizeof (Ctrl));
 }
 
-/* A QMI message from the client port to the WLFW service. */
 NTSTATUS
 WcnQrtrSendToService (
     _In_ PWCN_DEVICE Dev,
@@ -145,7 +131,6 @@ WcnQrtrStart (
     RtlZeroMemory (&Dev->Qrtr, sizeof (Dev->Qrtr));
 }
 
-/* af_qrtr.c qrtr_endpoint_post + the ns.c control handling the host needs */
 VOID
 WcnQrtrReceive (
     _In_ PWCN_DEVICE Dev,

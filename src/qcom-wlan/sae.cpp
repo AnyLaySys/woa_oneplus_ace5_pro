@@ -1,8 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * SAE transport, not an SAE cryptographic implementation. Windows supplies
- * commit/confirm bytes, validates peer scalars/reflection and authorizes SAE
- * success. Only the active connection and selected BSSID/port can reach this state.
- * Each SAE SET command has its own transaction ID, separate from CONNECT. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "stage8-internal.h"
 extern "C" {
 #include "security-policy.h"

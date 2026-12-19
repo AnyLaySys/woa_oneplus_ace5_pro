@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Radio geometry is an intersection of AP, firmware, board and CN rules.
- * 5GHz adjacent regulatory rules combine as ath12k/cfg80211 AUTO_BW does;
- * width flags and the firmware's band-wide limit remain mandatory. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage7-wire.h"
 #include "stage7-util.h"
@@ -134,12 +131,12 @@ ULONG WcnPhyBuildIes(PWCN_DEVICE D,PWCN_JOIN_AP A,UCHAR *Out,BOOLEAN Ap)
     if(D->Ce.HtCap&2)Cap|=32;if(D->Ce.HtCap&0x800)Cap|=64;if(D->Ce.HtCap&0x1000)Cap|=1;
     Jputle16(P+2,Cap);P[4]=3;for(I=0;I<A->Nss;I++)P[5+I]=255;P[17]=1;N+=28;
     if(A->Vht){P=Out+N;RtlZeroMemory(P,14);P[0]=191;P[1]=12;
-        Cap=D->Ce.VhtCap&0x303ff8f3u;if((Cap&3)==3)Cap&=~3u;Cap&=~(1u<<19); /* STA is not a MU beamformer. */
+        Cap=D->Ce.VhtCap&0x303ff8f3u;if((Cap&3)==3)Cap&=~3u;Cap&=~(1u<<19);
         if(C&&C->WidthCode[1]>=3)Cap|=D->Ce.VhtCap&12;
         Cap&=~(7u<<16);Cap|=(ULONG)(A->Nss-1)<<16;if(A->Nss<2)Cap&=~128u;
         Cap|=D->Ce.VhtCap&(7u<<23);Jputle32(P+2,Cap);Jputle16(P+6,A->VhtMcs);Jputle16(P+10,A->VhtMcs);N+=14;
     }
-    I=WcnPhyAdvancedIes(D,A,Out+N,Ap);if((Ap||A->Tdls)&&I)Out[N+3]&=~6u; /* AP responder scheduling is not enabled by the STA role. */
+    I=WcnPhyAdvancedIes(D,A,Out+N,Ap);if((Ap||A->Tdls)&&I)Out[N+3]&=~6u;
     return N+I;
 }
 NTSTATUS WcnPhyWmm(PWCN_DEVICE D,PWCN_JOIN_AP A,ULONG Vdev)
@@ -156,9 +153,8 @@ NTSTATUS WcnPhyPeer(PWCN_DEVICE Dev,PWCN_JOIN_AP A,const UCHAR Peer[6],ULONG Vde
     struct ath12k_wmi_vht_rate_set_params *V;ULONG Offset,I,N=(A->RateCount+3)&~3u;
     RtlZeroMemory(Wire,512*sizeof(ULONG));JHDR(C,S7_WMI_TAG_PEER_ASSOC_COMPLETE_CMD);
     C->vdev_id=Vdev;RtlCopyMemory(C->peer_macaddr.addr,Peer,6);C->peer_new_assoc=1;C->peer_associd=Aid;
-    /* A private AP still needs firmware EAPOL handling during Open WPS enrollment.
-     * Match ath12k AP-RSN fallback; do not authorize the Windows controlled port. */
-    C->peer_flags=((A->Auth==WCN_AUTH_OPEN&&!(A->Capability&16))||A->Tdls||A->FtMode==2?0:S7_WMI_PEER_NEED_PTK_4_WAY)|(A->Pmf?0x08000000u:0); /* GTK two-way flag is WPA1-only, not RSN. */
+
+    C->peer_flags=((A->Auth==WCN_AUTH_OPEN&&!(A->Capability&16))||A->Tdls||A->FtMode==2?0:S7_WMI_PEER_NEED_PTK_4_WAY)|(A->Pmf?0x08000000u:0);
     C->peer_caps=A->Capability;C->peer_listen_intval=Listen;C->peer_nss=A->Nss;C->peer_phymode=A->PhyMode;C->num_peer_legacy_rates=A->RateCount;
     if(A->Qos)C->peer_flags|=2;
     if(A->Ht){
@@ -185,7 +181,6 @@ NTSTATUS WcnPhyPeer(PWCN_DEVICE Dev,PWCN_JOIN_AP A,const UCHAR Peer[6],ULONG Vde
     return WcnWmiSend(Dev,S7_WMI_PEER_ASSOC_CMDID,Wire,Offset*4);
 }
 
-/* AP operation IEs share the exact channel geometry negotiated by clients. */
 ULONG WcnPhyOperationIes(PWCN_JOIN_AP A,UCHAR *Out)
 {
     ULONG N=0;UCHAR *P;ULONG Channel=WcnFrequencyChannel(A->Frequency);

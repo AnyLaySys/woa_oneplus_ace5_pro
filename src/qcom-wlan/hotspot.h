@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #pragma once
-/* Worker-only firmware hooks; queue callbacks only access their own S8 state. */
+
 NTSTATUS WcnHotspotTx(PWCN_DEVICE D,const UCHAR *F,ULONG N,BOOLEAN Eapol);
 BOOLEAN WcnHotspotRx(PWCN_DEVICE D,const UCHAR *Buffer,ULONG Length,ULONG Pad,BOOLEAN Error,const ULONG *Desc);
 VOID WcnHotspotWmi(PWCN_DEVICE D,ULONG Event,const UCHAR *P,ULONG N);

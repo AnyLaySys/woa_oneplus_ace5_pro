@@ -16,7 +16,10 @@ static const ProfileInfo Profiles[]={
 static const GUID NoEncrypt={0x1b81bed0,0xa0c7,0x11d3,{0xb9,0x84,0x00,0xc0,0x4f,0x2e,0x73,0xc5}};
 static UINT Codec(const GUID &guid){for(const auto &p:Profiles)if(p.guid==guid)return p.codec;return 0;}
 static bool Supported(const GUID &guid,DXGI_FORMAT format){for(const auto &p:Profiles)if(p.guid==guid)return format==p.format;return false;}
-static bool Supported(const D3D11_1DDI_VIDEO_DECODER_DESC &p){bool large=Codec(p.Guid)==1 || Codec(p.Guid)==3 || Codec(p.Guid)==5;UINT dimension=large?8192:4096,pixels=large?8192*4320:4096*2160;return Supported(p.Guid,p.OutputFormat) && p.SampleWidth>=64 && p.SampleHeight>=64 && p.SampleWidth<=dimension && p.SampleHeight<=dimension && (uint64_t)p.SampleWidth*p.SampleHeight<=pixels && !((p.SampleWidth|p.SampleHeight)&1);}
+static bool Supported(const D3D11_1DDI_VIDEO_DECODER_DESC &p){
+ return Supported(p.Guid,p.OutputFormat) && p.SampleWidth>=64 && p.SampleHeight>=64 && p.SampleWidth<=8192 && p.SampleHeight<=8192 &&
+        p.SampleWidth*p.SampleHeight<=8192*4320 && !((p.SampleWidth|p.SampleHeight)&1);
+}
 static UINT PictureSize(const GUID &guid){switch(Codec(guid)){case 1:return sizeof(DXVA_PicParams_H264);case 3:return sizeof(DXVA_PicParams_HEVC);case 5:return sizeof(DXVA_PicParams_VP9);default:return 0;}}
 static UINT MatrixSize(const GUID &guid){return Codec(guid)==1?sizeof(DXVA_Qmatrix_H264):sizeof(DXVA_Qmatrix_HEVC);}
 static HRESULT Io(HANDLE gpu,DWORD code,const void *data=nullptr,DWORD bytes=0,void *output=nullptr,DWORD capacity=0){DWORD used=0;return DeviceIoControl(gpu,code,const_cast<void *>(data),bytes,output,capacity,&used,nullptr)?S_OK:HRESULT_FROM_WIN32(GetLastError());}
@@ -61,11 +64,14 @@ struct Decoder {
  ~Decoder(){if(gpu!=INVALID_HANDLE_VALUE){if(opened)Io(gpu,GPU_IOCTL_VIDEO_CLOSE);CloseHandle(gpu);}}
  HRESULT Frame(Device *d) {
   if(!target || !hasPicture || bitstream.empty() || control.empty())return E_INVALIDARG;
-  UINT codec=Codec(desc.Guid),width=desc.SampleWidth,height=desc.SampleHeight;
+  UINT codec=Codec(desc.Guid),width=desc.SampleWidth,height=desc.SampleHeight,depthMinus8=desc.OutputFormat==DXGI_FORMAT_P010?2:0;
   if(codec==3){
-   if((!hasMatrix && picture.scaling_list_enabled_flag) || (picture.bit_depth_luma_minus8==2)!=(desc.OutputFormat==DXGI_FORMAT_P010) || picture.log2_min_luma_coding_block_size_minus3>3)return E_INVALIDARG;
+   if((!hasMatrix && picture.scaling_list_enabled_flag) || (picture.bit_depth_luma_minus8==2)!=(depthMinus8==2) || picture.log2_min_luma_coding_block_size_minus3>3)return E_INVALIDARG;
    width=std::min(width,(UINT)picture.PicWidthInMinCbsY<<(picture.log2_min_luma_coding_block_size_minus3+3));height=std::min(height,(UINT)picture.PicHeightInMinCbsY<<(picture.log2_min_luma_coding_block_size_minus3+3));
-  }else if(codec==5){if(vp9.width!=width || vp9.height!=height || vp9.BitDepthMinus8Luma!=(desc.OutputFormat==DXGI_FORMAT_P010?2:0) || vp9.BitDepthMinus8Chroma!=vp9.BitDepthMinus8Luma || vp9.profile!=(desc.OutputFormat==DXGI_FORMAT_P010?2:0) || !vp9.subsampling_x || !vp9.subsampling_y)return E_INVALIDARG;}
+  }else if(codec==5){
+   if(vp9.width>width || vp9.height>height || vp9.profile!=depthMinus8 || vp9.BitDepthMinus8Luma!=depthMinus8 || vp9.BitDepthMinus8Chroma!=depthMinus8 || !vp9.subsampling_x || !vp9.subsampling_y)return E_INVALIDARG;
+   width=vp9.width;height=vp9.height;
+  }
   if(opened && (config.Width!=width || config.Height!=height))return DXGI_ERROR_UNSUPPORTED;
   input.resize(sizeof(GPU_DECODE_FRAME));
   input.reserve(sizeof(GPU_DECODE_FRAME)+bitstream.size()+4096);
@@ -94,7 +100,7 @@ struct Decoder {
    bool valid=codec==1?H264Stream::Append(input,avc,avcMatrix,data,bytes,width,height,i==0,avcParameters):HevcStream::Append(input,picture,matrix,data,bytes,width,height,i==0);
    if(!valid)return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
   }
-  if(!opened){config={};config.Width=width;config.Height=height;config.Codec=codec;config.BitDepth=desc.OutputFormat==DXGI_FORMAT_P010?10:8;config.Flags=GPU_DECODE_ORDER|GPU_DECODE_SURFACES;
+  if(!opened){config={};config.Width=width;config.Height=height;config.Codec=codec;config.BitDepth=8+depthMinus8;config.Flags=GPU_DECODE_ORDER|GPU_DECODE_SURFACES;
    HRESULT hr=Io(gpu,GPU_IOCTL_DECODE_OPEN,&config,sizeof(config));if(FAILED(hr))return hr;opened=true;
   }
   Resource *r=target->resource;Storage &storage=r->storage;
@@ -103,7 +109,7 @@ struct Decoder {
   if(!(state?state->initialized:storage.initialized))access(d,storage,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_WRITE_BIT,false,0,1,target->sub,1);
   if(!wait_for(d,state?state->used:storage.used,true))return d->failure;
   auto *header=(GPU_DECODE_FRAME *)input.data();header->Surface=target->surface;header->Input={++sequence,(UINT)(input.size()-sizeof(*header)),0};
-  UINT bytes=width*height*3/2*(config.BitDepth==10?2:1);GPU_DECODE_OUTPUT frame{};
+  UINT bytes=width*height*3/2*(depthMinus8?2:1);GPU_DECODE_OUTPUT frame{};
   hr=Io(gpu,GPU_IOCTL_DECODE_FRAME,input.data(),(DWORD)input.size(),&frame,sizeof(frame));if(FAILED(hr))return hr;
   if(frame.Time!=sequence || frame.Bytes!=bytes || frame.Width!=width || frame.Height!=height || frame.BitDepth!=config.BitDepth)return E_FAIL;
   if(state)*state={VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_WRITE_BIT,0,true};

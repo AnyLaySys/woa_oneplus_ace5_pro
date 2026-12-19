@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * QCC2072 interrupt-driven multi-vdev data path, based on ath12k's
- * wifi7/{hal_tx,dp_tx,dp_rx,hal_qcc2072}. Cookie/DMA ownership is validated
- * before every recycle; firmware-provided virtual pointers are never dereferenced. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage6-protocol.h"
 #include "stage7-util.h"
@@ -55,13 +52,12 @@ NTSTATUS WcnStage7DpInit(PWCN_DEVICE D,PWCN_JOIN J)
     for(Tid=0;Tid<S7_RX_TID_COUNT;Tid++){
         Q=(ULONG*)(J->ReoQueue.Va+Tid*S7_RX_QUEUE_STRIDE);
         Q[0]=(0xddbeefu<<8)|(8u<<4)|4u;Q[1]=Tid;
-        /* ath12k_tid_to_ac uses WME order BE0/BK1/VI2/VO3, not the
-         * different mac80211 queue-number order. Non-QoS16 maps to VO3. */
+
         Ac=(Tid==0||Tid==3)?0:((Tid==1||Tid==2)?1:((Tid==4||Tid==5)?2:3));
         Q[2]=1u|2u|(Ac<<5)|(1u<<21)|(1u<<25)|(1u<<27);
-        if(Tid==16)Q[2]|=1u<<8; /* non-QoS window1, retry check */
+        if(Tid==16)Q[2]|=1u<<8;
         else{
-            Q[2]|=1u<<11; /* Linux promotes QoS no-BA window1 to window2 */
+            Q[2]|=1u<<11;
             for(Ext=0;Ext<3;Ext++)Q[(128+Ext*128)/4]=((0xadbeefu+Ext*0x100000u)<<8)|(9u<<4)|4u;
         }
     }
@@ -70,17 +66,16 @@ NTSTATUS WcnStage7DpInit(PWCN_DEVICE D,PWCN_JOIN J)
     if(!D->Runtime.Ready){
         ULONG Low=WcnDbiRead(D,DBI_MSI_ADDR_LO),High=WcnDbiRead(D,DBI_MSI_ADDR_HI),Vector=D->MultiMsi?16u:0u;
         if((!Low&&!High)||(High&~255u))return STATUS_DEVICE_CONFIGURATION_ERROR;
-        /* QCC2072 destination SRNG offsets/enable bit match ath12k wifi7/hal.
-         * Vector16 uses the existing DWC aggregate ISR; no per-packet polling. */
+
         for(I=0;I<D->Dp.RingCount;I++)if(DcompletionRing(&D->Dp.Ring[I])){
             PWCN_DP_RING R=&D->Dp.Ring[I];ULONG Base=R->RegBase;
             WcnWrite(D,Base+0x4c,0);WcnWrite(D,Base+0x48,Low);WcnWrite(D,Base+0x50,Vector);
-            WcnWrite(D,Base+0x24,(8u*R->EntryDwords)|(8u<<16)); /* 8 entries or 64us */
+            WcnWrite(D,Base+0x24,(8u*R->EntryDwords)|(8u<<16));
             WcnWrite(D,Base+0x4c,High|0x100u);
             if(WcnRead(D,Base+0x48)!=Low||WcnRead(D,Base+0x4c)!=(High|0x100u)||WcnRead(D,Base+0x50)!=Vector)return STATUS_DEVICE_HARDWARE_ERROR;
         }
     }
-    /* Each vdev owns two constant encapsulation banks. */
+
     WcnWrite(D,0xa4408c+J->Vdev*8,(1u<<1)|(1u<<9)|(1u<<11)|(1u<<14));
     WcnWrite(D,0xa44090+J->Vdev*8,(2u<<1)|(1u<<9)|(1u<<11)|(1u<<14));
     KeMemoryBarrier();D->Runtime.Ready=TRUE;J->RuntimeReady=TRUE;
@@ -94,8 +89,7 @@ NTSTATUS WcnStage7Tx(PWCN_DEVICE D,PWCN_JOIN J,const UCHAR *F,ULONG N,BOOLEAN Cl
     if(ClearEapol){if(N<14||Jbe16(F+12)!=0x888e||(!Jeq(F,J->Ap.Bssid,6)&&!Jeq(F,(const UCHAR*)"\x01\x80\xc2\x00\x00\x03",6)))return STATUS_INVALID_PARAMETER;}
     else if(!J->Authorized||(J->Ap.Auth!=WCN_AUTH_OPEN&&(!J->PairwiseInstalled||!J->GroupInstalled)))return STATUS_DEVICE_NOT_READY;
     NTSTATUS St=WcnTdlsAwake(D,J);if(!NT_SUCCESS(St))return St;if(!ClearEapol){St=WcnTdlsTx(D,J,F,N);if(St!=STATUS_NOT_FOUND){if(NT_SUCCESS(St))J->TxFrames++;return St;}}
-    // EAPOL remains permitted through a closed controlled port; once a PTK
-    // exists, use normal firmware encryption for four-way/group-key replies.
+
     St=WcnDataTx(D,F,N,ClearEapol&&!J->PairwiseInstalled,J->Vdev,J->MacId,J->Mac,J->Ap.Bssid,J->AstIndex,J->AstHash,FALSE);
     if(NT_SUCCESS(St))J->TxFrames++;return St;
 }
@@ -108,21 +102,18 @@ NTSTATUS WcnDataTx(PWCN_DEVICE D,const UCHAR *F,ULONG N,BOOLEAN ClearEapol,ULONG
     if(!Dpointer(D,R,&Tail))return STATUS_DEVICE_HARDWARE_ERROR;
     Next=(R->Head+8)%(R->Entries*8);if(Next==Tail)return STATUS_DEVICE_BUSY;
     for(I=0;I<WCN_TX_SLOTS;I++)if(!D->Runtime.TxUsed[I])break;if(I==WCN_TX_SLOTS)return STATUS_DEVICE_BUSY;
-    Out=D->Runtime.TxDma.Va+I*2048;Pa=D->Runtime.TxDma.La+I*2048; /* zeroed on allocation and before completion releases ownership */
+    Out=D->Runtime.TxDma.Va+I*2048;Pa=D->Runtime.TxDma.La+I*2048;
     if(ClearEapol){
-        /* Native WiFi, unprotected legacy data ToDS. Firmware supplies the
-         * sequence and uses the AP AST index; no WMI data-frame shortcut. */
+
         Out[0]=8;Out[1]=Vdev==1&&!D->P2pClient?2:1;RtlCopyMemory(Out+4,Receiver,6);RtlCopyMemory(Out+10,Local,6);RtlCopyMemory(Out+16,Vdev==1&&!D->P2pClient?F+6:F,6);
         RtlCopyMemory(Out+24,"\xaa\xaa\x03\x00\x00\x00",6);RtlCopyMemory(Out+30,F+12,N-12);
     }else RtlCopyMemory(Out,F,N);
-    /* Native-WiFi and Ethernet banks use firmware peer keys (the bank's
-     * encryption selector only applies to RAW). Linux STA requires addressY,
-     * index lookup and vdev checking; AST comes from the actual HTT map. */
+
     B=(ULONG*)(R->Desc.Va+R->Head*4);RtlZeroMemory(B,32);
-    B[0]=(ULONG)Pa;B[1]=(ULONG)(Pa>>32)|(5u<<8)|(I<<12); /* SW0_BM -> WBM ring128 */
-    B[2]=(ClearEapol?0u:4u)+(Vdev*8u); /* bank0 native, bank1 Ethernet */
-    B[3]=(1u|(Vdev<<3)|(1u<<11))<<16; /* actual vdev, pdev1; no HTT extension */
-    B[4]=Length;B[5]=1u|(MacId<<9)|(Vdev<<24); /* TID overwrite0, actual firmware MAC routing */
+    B[0]=(ULONG)Pa;B[1]=(ULONG)(Pa>>32)|(5u<<8)|(I<<12);
+    B[2]=(ClearEapol?0u:4u)+(Vdev*8u);
+    B[3]=(1u|(Vdev<<3)|(1u<<11))<<16;
+    B[4]=Length;B[5]=1u|(MacId<<9)|(Vdev<<24);
     B[6]=(Ast&0xfffffu)|((Hash&15)<<20)|(LookupOverride?(1u<<24):0);
     D->Runtime.TxUsed[I]=(UCHAR)((ClearEapol?2:1)|WcnTxOwner(Vdev)|((LookupOverride&&Vdev!=1)?0x20:0));R->Head=Next;
 
@@ -143,7 +134,7 @@ static VOID DtxDone(PWCN_DEVICE D,const ULONG *B)
     Source=(Info&S7_TX_SOURCE_MASK)>>S7_TX_SOURCE_SHIFT;
     if(Source==S7_TX_SOURCE_FW){
         Status=(Info&S7_HTT_TX_STATUS_MASK)>>S7_HTT_TX_STATUS_SHIFT;
-        Ack=Status==S7_HTT_TX_STATUS_OK; /* ath12k's HTT FW completion sets ts.acked */
+        Ack=Status==S7_HTT_TX_STATUS_OK;
     }else if(Source==S7_TX_SOURCE_TQM){
         Status=(Info&S7_TQM_TX_REASON_MASK)>>S7_TQM_TX_REASON_SHIFT;
         Ack=Status==S7_TQM_TX_FRAME_ACKED;
@@ -159,10 +150,6 @@ static VOID DtxDone(PWCN_DEVICE D,const ULONG *B)
 Bad:D->Runtime.Failed=TRUE;WcnStage7FailAll(D);
 }
 
-/* NULL queue means REO could not perform reordering/PN validation. Do not
- * treat it as generic success: only the observed REO/NULL/MSDU class is
- * eligible, then hardware CCMP integrity plus our per-key/TID replay check
- * is mandatory. The same replay table is shared with normal REO delivery. */
 BOOLEAN WcnStage7RxReplay(PWCN_DEVICE D,PWCN_JOIN J,const UCHAR *Buffer,const ULONG *B,BOOLEAN Error,ULONG Fc,const UCHAR *F)
 {
     ULONG Valid=Jle32(Buffer+176),I2=Jle32(Buffer+148),Key=Jle32(Buffer+192)&255;
@@ -280,8 +267,7 @@ NTSTATUS WcnReoBaUpdate(PWCN_DEVICE D,ULONG Owner,ULONG64 Reo,ULONG Tid,ULONG Wi
 NTSTATUS WcnReoKeyUpdate(PWCN_DEVICE D,PWCN_JOIN J,ULONG Tid,BOOLEAN Enable)
 {
     if(Tid>=S7_RX_TID_COUNT)return STATUS_INVALID_PARAMETER;
-    /* PEACH PN reset matches ath12k: update PN/check/size/valid + SVLD;
-     * leave BA window, SSN, queue identity and DMA ownership untouched. */
+
     return DreoCommand(D,J->Vdev,J->ReoQueue.La,Tid,0,339,(1u<<19)|(1u<<23)|(1u<<25)|(1u<<29)|(1u<<30),Enable?1u<<27:0,Enable?1u<<10:0);
 }
 static VOID DreoStatus(PWCN_DEVICE D,const ULONG *B)
@@ -306,14 +292,13 @@ NTSTATUS WcnStage7ReoRelease(PWCN_DEVICE D,PWCN_JOIN J)
     }
     if(J->ReoReleaseStep<S7_RX_TID_COUNT){
         Tid=J->ReoReleaseStep;Tag=339;Info0=1u<<9;Info1=1u<<16;
-        // Match ath12k's PEACH workaround: retain VLD during the delete update.
+
     }else{
         if(WcnNowMs()-J->ReoReleaseAt<1000)return STATUS_PENDING;
         ULONG Block=J->ReoReleaseStep-S7_RX_TID_COUNT;
         if(Block==65){J->RuntimeReady=FALSE;return STATUS_SUCCESS;}
         Tid=Block<64?Block/4:16;Offset=Block<64?(3-Block%4)*128:0;Tag=283;Info0=Offset?0:1u<<8;
-        // Our QoS descriptors are 512 bytes, not Linux's 1KB layout. Flush
-        // each 128-byte extension before its base, with a checked completion.
+
     }
     St=DreoCommand(D,J->Vdev,J->ReoQueue.La,Tid,Offset,Tag,Info0,Info1,0);
     return NT_SUCCESS(St)?STATUS_PENDING:St;
@@ -346,8 +331,7 @@ VOID WcnStage7DpPoll(PWCN_DEVICE D)
 BOOLEAN WcnStage7DataIdle(PWCN_DEVICE D,PWCN_JOIN J)
 {
     for(ULONG I=0;I<WCN_TX_SLOTS;I++)if(D->Runtime.TxUsed[I]&&WcnOwnerVdev(D->Runtime.TxUsed[I])==J->Vdev)return FALSE;
-    // RX DMA and other links remain live; only this owner's completed BA
-    // command is retired before its asynchronous REO cleanup begins.
+
     if(D->Runtime.ReoPending&&D->Runtime.ReoOwner==J->Vdev&&D->Runtime.ReoBase==J->ReoQueue.La){if(!D->Runtime.ReoDone)return FALSE;D->Runtime.ReoPending=D->Runtime.ReoDone=FALSE;}
     return !J->MgmtBusy;
 }

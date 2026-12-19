@@ -1,6 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Extracted from local ath12k/{hal.h,dp_htt.h,wifi7/hal_desc.h}.
- * FW completions use HTT status, TQM completions use TQM release reason. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #pragma once
 #define S7_TX_SOURCE_MASK 0x7u
 #define S7_TX_SOURCE_SHIFT 0x0u

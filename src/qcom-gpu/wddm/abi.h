@@ -15,29 +15,6 @@ typedef struct { unsigned Version,Flags,Status,Chip; } A830_ADAPTER_INFO;
 #define A830_ADAPTER_DUAL_PLANE 4u
 #define A830_ADAPTER_RGB_SCALE 8u
 #define A830_OVERLAY_MAX_SCALE 2u
-typedef struct {
-    A830_ADAPTER_INFO Adapter;
-    unsigned DpuStatus,HardwareVersion,ActivePipes,Mixers,Interfaces,PipeCount,CtlCount;
-    unsigned OverlayCapacity,OverlayCommits;
-    unsigned MixerSize[2],MixerSources[2][12],VigSize[2],VigPosition[2],BlankReady;
-    unsigned OverlayActiveMask,PrimaryPresentId,OverlayPresentId;
-    unsigned SupportQueries[3],LastPlaneCount,LastPostCount,Hdr;
-    unsigned Layer[2],Format[2],AllocationWidth[2],AllocationHeight[2],Direct[2];
-    unsigned Rotation[2],ColorSpace[2],PlaneFlags[2],Blend[2];
-    int SourceRect[2][4],DestinationRect[2][4];
-    unsigned SetPlaneCalls,LastSetStatus,LatchedPipeMask,LatchedMixerMask;
-    unsigned TransactionState,TransactionLine,TransactionEvent,TransactionPingpong,TransactionFlush,TransactionFrame;
-    unsigned TransactionFetchActive,TransactionPipeActive,TransactionLayerActive,TransactionStage0,TransactionStage1;
-    unsigned TransactionPipe0Address,TransactionPipe1Address;
-    unsigned TransactionLayer0,TransactionLayer1,TransactionLayerExt0,TransactionLayerExt1;
-    unsigned TransactionDma0Control,TransactionDma1Control,TransactionDma0Format,TransactionDma1Format;
-    unsigned AlphaQueries,AlphaAccepted,AlphaCommits,AlphaMismatch;
-    unsigned LastAlphaMask,LastAlphaOp[2],LastAlphaFormat[2],LastAlphaConstant[2];
-    unsigned ScalerVersion,ScaleAvailable,ScaleQueries,ScaleAccepted,ScaleCommits,ScaleMismatch;
-    unsigned ScaleMode,ScaleStepX,ScaleStepY,ScaleSourceSize,ScaleDestinationSize;
-    unsigned StretchQuality[2];
-    int ClipRect[2][4];
-} A830_DISPLAY_TOPOLOGY;
 typedef struct { unsigned Version,Reserved; GPU_U64 CompletionEvent,CompletionPage; } A830_CONTEXT_DATA;
 typedef struct { GPU_U64 Submitted,Completed; unsigned Status,Generation; } A830_COMPLETION;
 typedef struct { unsigned Version,Reserved; GPU_U64 CompletionPage; } A830_CONTEXT_QUERY;

@@ -1,8 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Firmware-scheduled TDLS, automatic LAN discovery and TPK handshake. Independent
- * peer keys/replay/REO queues; AP authentication and OS IP configuration stay
- * untouched. Failed optional peers fall back to the AP, never to cleartext.
- * A-MSDU and DBS reuse the existing data path; no software IP proxy/bridge. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage7-util.h"
 #include "stage7-wire.h"
@@ -44,8 +40,6 @@ static ULONG Tclass(const WCN_JOIN_AP *A)
  if(A->Width>=80)return A->Width==160?129:128;if(Ch>=149)return A->Width==40?(A->CenterFrequency>A->Frequency?126:127):(Ch>161?125:124);return A->Width==40?(Ch<52?(A->CenterFrequency>A->Frequency?116:117):(A->CenterFrequency>A->Frequency?119:120)):(Ch<52?115:118);}
 static VOID Tdrop(TPEER *P,BOOLEAN Notify);
 
-/* Firmware owns channel-switch and PTI/PTR timing. Host policy supplies only
- * the peer/regulatory intersection; no guessed off-channel frame injection. */
 static ULONG Toptions(PWCN_DEVICE D,PWCN_JOIN J)
 {return (WcnService(D,56)&&!J->Ap.TdlsSwitchProhibited?1u:0u)|(WcnService(D,57)?2u:0u)|(WcnService(D,58)?4u:0u);}
 ULONG WcnTdlsCapabilities(PWCN_DEVICE D,PWCN_JOIN J,UCHAR *P)
@@ -71,7 +65,7 @@ static BOOLEAN TnonDfs(PWCN_DEVICE D,ULONG Center,ULONG Width)
 static VOID Tlocal(PWCN_DEVICE D,PWCN_JOIN J,PWCN_JOIN_AP A,BOOLEAN Wide)
 {
     const WCN_RADIO_CAP *C=WcnRadioCaps(D);ULONG I,B=J->Ap.Frequency<2500?0:1;*A=J->Ap;A->Tdls=TRUE;A->Eht=FALSE;A->Qos=TRUE;
-    A->Ht=(D->Ce.HtCap&1)!=0; /* legacy rates stay from the associated band */
+    A->Ht=(D->Ce.HtCap&1)!=0;
     A->Vht=B&&D->Ce.VhtCap!=0;A->He=C&&WcnService(D,288)&&C->HeMcs[B]!=0;A->Nss=J->NssLimit?(UCHAR)J->NssLimit:D->Ce.NumRfChains;
     if(!A->Nss||A->Nss>2)A->Nss=1;A->VhtMcs=65535;for(I=0;I<A->Nss;I++)A->VhtMcs=(USHORT)(A->VhtMcs&~(1u<<(I*2)));
     if(C){A->HeMcs[0]=(USHORT)C->HeMcs[B];A->HeMcs[1]=(USHORT)(C->HeMcs[B]>>16);}

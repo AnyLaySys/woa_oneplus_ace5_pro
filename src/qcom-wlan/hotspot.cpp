@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Native Windows mobile hotspot. WiFiCx owns credentials, the authenticator,
- * DHCP and NAT. AP vdev1 and its peer/keys never borrow the STA vdev0 context.
- * Independent AP PHY and peer state; no password or handshake implementation in the driver. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "stage8-internal.h"
 extern "C" {
 #include "aggregation-policy.h"
@@ -20,7 +17,8 @@ struct HOTSPOT_CLIENT {
     UCHAR Client[6];USHORT ClientListen;ULONG Auth;HOTSPOT_SAE Sae;ULONG64 MgmtRxPn,MgmtTxPn;BOOLEAN SaQueryPending;UCHAR SaQueryId[2];
     WCN_JOIN_AP ClientPhy;WCN_BA Ba[16];ULONG ClientStep,ClientRetry,QueueTid,PeerId,Ast,Hash;
     BOOLEAN Provisioning,P2pPeer;
-    BOOLEAN Used,ClientMapped,ClientCreated,OsPeer,NotifyDisconnect,Associated,Authorized,AssocConfirmed,DeleteSent,DeleteConfirmed,Unmapped,MgmtBusy;
+    UCHAR DisconnectType,PeerReason[2];
+    BOOLEAN Used,ClientMapped,ClientCreated,OsPeer,Associated,Authorized,AssocConfirmed,DeleteSent,DeleteConfirmed,Unmapped,MgmtBusy;
     ULONG MgmtStatus;LONGLONG ClientAt;WCN_DMA Reo,Retired[8];ULONG RetiredCount;
     UCHAR Assoc[1024];ULONG AssocLength;WDI_MESSAGE_HEADER AssocHeader;BOOLEAN AssocPending;
     HOTSPOT_KEY PairKey;ULONG64 PnFloor,Pn[17];
@@ -65,7 +63,7 @@ static void HfinishAdvert(HOTSPOT *H,NTSTATUS Status)
 static void Hstop(HOTSPOT *H)
 {
     H->Running=H->ResizeRequested=FALSE;if(!H->Failed||H->Step<20)H->Step=H->Failed?20:19;H->At=WcnNowMs();H->StopClient=0;
-    for(auto &C:H->Clients){C.NotifyDisconnect=FALSE;if(C.ClientStep<19)C.ClientStep=0;}
+    for(auto &C:H->Clients){C.DisconnectType=0;if(C.ClientStep<19)C.ClientStep=0;}
     H->Go->Resetting=TRUE;H->Go->AssocIndicated=FALSE;S8SetLink(H->Go,false);
 }
 static void Hfail(HOTSPOT *H)
@@ -87,7 +85,7 @@ NTSTATUS HotspotCapabilities(PWCN_DEVICE D)
     RtlCopyMemory(H->DeviceMac,H->Mac,6);H->DeviceMac[5]^=2;
     auto &C=H->Caps;WIFI_WIFIDIRECT_CAPABILITIES_INIT(&C);C.WFDRoleCount=C.ConcurrentGOCount=C.ConcurrentClientCount=1;
     C.ServiceDiscoverySupported=C.BackgroundDiscoverySupported=C.PassiveAvailabilityListenStateSupported=TRUE;
-    C.GOClientTableSize=(UCHAR)WCN_HOTSPOT_CLIENTS;C.AssociationTableSize=WCN_HOTSPOT_CLIENTS;C.DiscoveryFilterListSize=C.DesiredSSIDListSize=C.PrivacyExemptionListSize=1;C.ScanSSIDListSize=4; // Native ExtAP attach requires at least four scan SSIDs.
+    C.GOClientTableSize=(UCHAR)WCN_HOTSPOT_CLIENTS;C.AssociationTableSize=WCN_HOTSPOT_CLIENTS;C.DiscoveryFilterListSize=C.DesiredSSIDListSize=C.PrivacyExemptionListSize=1;C.ScanSSIDListSize=4;
     C.DefaultKeyTableSize=4;C.MaxVendorSpecificExtensionIESize=512;C.GOon5GHzBandSupported=TRUE;
     RtlCopyMemory(C.DeviceAddress,H->DeviceMac,6);RtlCopyMemory(H->RoleAddress.Address,H->Mac,6);C.NumInterfaceAddresses=1;C.InterfaceAddressList=&H->RoleAddress;
     auto S=(S8*)D->Stage8;H->SaeCapable=S->PmfAvailable&&S->Tlv.PeerVersion>=WDI_VERSION_2_0_11;H->DefaultMgmtKey=4;
@@ -230,7 +228,7 @@ static void HassocComplete(HOTSPOT *H,NTSTATUS Status)
     WDI_INDICATION_SEND_AP_ASSOCIATION_RESPONSE_COMPLETE_PARAMETERS P;auto A=&P.AssocResponseResult;RtlCopyMemory(A->PeerMACAddress.Address,H->Current->Client,6);
     A->AuthAlgorithm=(WDI_AUTH_ALGORITHM)H->Current->Auth;A->UnicastCipherAlgorithm=A->MulticastCipherAlgorithm=WDI_CIPHER_ALGO_CCMP;
     if(NT_SUCCESS(Status)&&H->Current->Associated&&!H->Current->OsPeer){NET_EUI48_ADDRESS Mac;RtlCopyMemory(Mac.Value,H->Current->Client,6);WifiAdapterAddPeer(Ref.Handle,&Mac);H->Current->OsPeer=TRUE;}
-    P.AssocResponseFrame.SimpleAssign(H->Current->Assoc+24,H->Current->AssocLength-24);// The Windows GO security path skips the 12-byte beacon fixed body before parsing RSN.
+    P.AssocResponseFrame.SimpleAssign(H->Current->Assoc+24,H->Current->AssocLength-24);
     P.BeaconIEs.SimpleAssign(H->Beacon+24,H->BeaconLength-24);auto C=&H->Current->ClientPhy;WDI_PHY_TYPE Type=C->Eht?WDI_PHY_TYPE_EHT:C->He?WDI_PHY_TYPE_HE:C->Vht?WDI_PHY_TYPE_VHT:C->Ht?WDI_PHY_TYPE_HT:C->PhyMode==2?WDI_PHY_TYPE_HRDSSS:WcnIs2g(H->Frequency)?WDI_PHY_TYPE_ERP:WDI_PHY_TYPE_OFDM;P.ActivePhyList.SimpleAssign(&Type,1);
     UCHAR *Out=nullptr;ULONG N=0;auto Ns=GenerateWdiIndicationSendApAssociationResponseCompleteFromIhv(&P,0,&S->Tlv,&N,&Out);
     if(Ns==NDIS_STATUS_SUCCESS){S8Indicate(S,&H->Current->AssocHeader,WDI_INDICATION_SEND_AP_ASSOCIATION_RESPONSE_COMPLETE,Status,Out,N);FreeGenerated(Out);}else Hfail(H);
@@ -314,7 +312,7 @@ bool HotspotCommand(S8 *S,WIFIREQUEST R,const WDI_MESSAGE_HEADER &Header,UINT16 
     if(H->Failed&&Id!=WDI_TASK_STOP_AP&&Id!=WDI_TASK_DOT11_RESET){S8Complete(R,STATUS_DEVICE_HARDWARE_ERROR);return true;}
     switch(Id){
     case WDI_SET_ADAPTER_CONFIGURATION:St=S8Configure(Role?H->Go:S,P,N,Role?H->Mac:H->DeviceMac);break;
-    case WDI_SET_CONNECTION_QUALITY:return false; // Use the shared port-generic parser.
+    case WDI_SET_CONNECTION_QUALITY:return false;
     case WDI_TASK_START_AP:{
         WDI_TASK_START_AP_PARAMETERS A;auto Ns=ParseWdiTaskStartApToIhv(N,P,&S->Tlv,&A);St=STATUS_INVALID_PARAMETER;
         bool Psk=false,Sae=false,Security=Ns==NDIS_STATUS_SUCCESS&&A.AuthenticationAlgorithms.ElementCount>0&&A.AuthenticationAlgorithms.ElementCount<=2;
@@ -342,7 +340,6 @@ bool HotspotCommand(S8 *S,WIFIREQUEST R,const WDI_MESSAGE_HEADER &Header,UINT16 
                 if(H->ProbeAdvertLength)RtlCopyMemory(H->ProbeAdvert,B->AdditionalProbeResponseIEs.pElements,H->ProbeAdvertLength);
             }}
         CleanupParsedWdiSetAdvertisementInformation(&A);
-        // Role-specific IEs stay port-scoped; shared P2P identity refreshes the GO.
         if(NT_SUCCESS(St)&&(Role||Shared)&&H->Running&&Changed){
             H->AdvertRequest=R;H->AdvertAt=WcnNowMs();return true;}
         break;}
@@ -368,7 +365,7 @@ bool HotspotCommand(S8 *S,WIFIREQUEST R,const WDI_MESSAGE_HEADER &Header,UINT16 
             else{H->DefaultKey=(UCHAR)KeyId;H->DefaultPending=TRUE;H->DefaultRequest=R;H->DefaultAt=WcnNowMs();for(auto &C:H->Clients)C.Authorized=FALSE;}}
         CleanupParsedWdiSetDefaultKeyId(&A);if(NT_SUCCESS(St)&&KeyId<=3)return true;break;}
     case WDI_TASK_DISCONNECT:{WDI_TASK_DISCONNECT_PARAMETERS A;auto Ns=ParseWdiTaskDisconnectToIhv(N,P,&S->Tlv,&A);auto Peer=Ns==NDIS_STATUS_SUCCESS?Hfind(H,A.DisconnectParameters.MacAddress.Address):nullptr;if(Peer)H->Current=Peer;St=Ns==NDIS_STATUS_SUCCESS&&Role&&!H->Task&&H->Running&&Peer?STATUS_SUCCESS:STATUS_INVALID_DEVICE_STATE;
-        if(NT_SUCCESS(St)){H->Task=Id;H->TaskHeader=Header;H->TaskClient=H->Current;H->Current->NotifyDisconnect=FALSE;H->Step=H->Current->ClientStep>=20?H->Current->ClientStep+10:30;H->Current->ClientStep=0;H->At=WcnNowMs();H->Current->Authorized=H->Current->Associated=FALSE;}CleanupParsedWdiTaskDisconnect(&A);break;}
+        if(NT_SUCCESS(St)){H->Task=Id;H->TaskHeader=Header;H->TaskClient=H->Current;H->Current->DisconnectType=0;H->Step=H->Current->ClientStep>=20?H->Current->ClientStep+10:30;H->Current->ClientStep=0;H->At=WcnNowMs();H->Current->Authorized=H->Current->Associated=FALSE;}CleanupParsedWdiTaskDisconnect(&A);break;}
     case WDI_SET_RECEIVE_PACKET_FILTER:{WDI_SET_RECEIVE_PACKET_FILTER_PARAMETERS A;auto Ns=ParseWdiSetReceivePacketFilterToIhv(N,P,&S->Tlv,&A);St=Ns==NDIS_STATUS_SUCCESS&&!(A.PacketFilterType&(WDI_PACKET_FILTER_PROMISCUOUS|WDI_PACKET_FILTER_802_11_RAW_DATA))?STATUS_SUCCESS:STATUS_NOT_SUPPORTED;if(NT_SUCCESS(St)&&Role)H->Go->PacketFilter=A.PacketFilterType&15u;CleanupParsedWdiSetReceivePacketFilter(&A);break;}
     case WDI_SET_MULTICAST_LIST:{WDI_SET_MULTICAST_LIST_PARAMETERS A;auto Ns=ParseWdiSetMulticastListToIhv(N,P,&S->Tlv,&A);St=Ns==NDIS_STATUS_SUCCESS?STATUS_SUCCESS:STATUS_INVALID_PARAMETER;CleanupParsedWdiSetMulticastList(&A);break;}
     case WDI_SET_PRIVACY_EXEMPTION_LIST:{WDI_SET_PRIVACY_EXEMPTION_LIST_PARAMETERS A;auto Ns=ParseWdiSetPrivacyExemptionListToIhv(N,P,&S->Tlv,&A);St=Ns==NDIS_STATUS_SUCCESS?STATUS_SUCCESS:STATUS_INVALID_PARAMETER;CleanupParsedWdiSetPrivacyExemptionList(&A);break;}
@@ -405,8 +402,14 @@ static NTSTATUS HstartStep(HOTSPOT *H)
 }
 static void Hdisconnected(HOTSPOT *H)
 {
-    if(!H->Current->NotifyDisconnect)return;H->Current->NotifyDisconnect=FALSE;auto S=(S8*)H->D->Stage8;WDI_INDICATION_DISASSOCIATION_PARAMETERS P;
-    RtlCopyMemory(P.DisconnectIndicationParameters.MacAddress.Address,H->Current->Client,6);P.DisconnectIndicationParameters.DisassociationWABIReason=WDI_ASSOC_STATUS_DISASSOCIATE_UNABLE_TO_MAINTAIN;
+    auto C=H->Current;if(!C->DisconnectType)return;
+    bool Deauth=C->DisconnectType==0xc0;C->DisconnectType=0;
+    auto S=(S8*)H->D->Stage8;WDI_INDICATION_DISASSOCIATION_PARAMETERS P;
+    auto &Info=P.DisconnectIndicationParameters;
+    RtlCopyMemory(Info.MacAddress.Address,C->Client,6);
+    Info.DisassociationWABIReason=Deauth?WDI_ASSOC_STATUS_PEER_DEAUTHENTICATED:WDI_ASSOC_STATUS_PEER_DISASSOCIATED;
+    P.Optional.DeauthFrame_IsPresent=Deauth;P.Optional.DisassociationFrame_IsPresent=!Deauth;
+    (Deauth?P.DeauthFrame:P.DisassociationFrame).SimpleAssign(C->PeerReason,sizeof(C->PeerReason));
     P.Optional.NeedPeerStateCleanup_IsPresent=TRUE;P.NeedPeerStateCleanup=FALSE;UCHAR *Out=nullptr;ULONG N=0;
     if(GenerateWdiIndicationDisassociationFromIhv(&P,0,&S->Tlv,&N,&Out)==NDIS_STATUS_SUCCESS){WDI_MESSAGE_HEADER Header={};Header.PortId=(WDI_PORT_ID)H->Go->Port;S8Indicate(S,&Header,WDI_INDICATION_DISASSOCIATION,STATUS_SUCCESS,Out,N,true);FreeGenerated(Out);}
 }
@@ -482,7 +485,6 @@ static bool HresizeService(HOTSPOT *H)
     case 3:
         if(H->ResizePeer<WCN_HOTSPOT_CLIENTS*2){auto C=&H->Clients[H->ResizePeer/2];if(C->Associated&&C->ClientPhy.Width>20){
                 auto Next=C->ClientPhy;Next.Width=20;Next.CenterFrequency=H->Frequency;Next.Sgi=!!((D->Ce.HtCap&2)&&(Jle16(Next.HtCap)&32));Next.PhyMode=WcnPhyMode(&Next);Next.RateKbps=WcnPhyRate(&Next);
-                // Downgrade CHWIDTH before PHYMODE, as required by firmware sanity checks.
                 St=WcnPeerParam(D,1,C->Client,(H->ResizePeer&1)?13:4,(H->ResizePeer&1)?Next.PhyMode:0);
                 if(NT_SUCCESS(St)){if(H->ResizePeer&1)C->ClientPhy=Next;H->ResizePeer++;}}
             else H->ResizePeer=(H->ResizePeer/2+1)*2;
@@ -591,7 +593,11 @@ static void HmgmtRx(HOTSPOT *H,const UCHAR *P,ULONG N)
 
         WDI_INDICATION_AP_ASSOCIATION_REQUEST_PARAMETERS A;RtlCopyMemory(A.IncomingRequestInfo.AssocRequestParams.PeerMacAddress.Address,H->Current->Client,6);A.IncomingRequestInfo.AssocRequestFrame.SimpleAssign((UCHAR*)F+24,Len-24);auto S=(S8*)H->D->Stage8;WDI_MESSAGE_HEADER Header={};Header.PortId=(WDI_PORT_ID)H->Go->Port;UCHAR *Out=nullptr;ULONG Size=0;
         if(GenerateWdiIndicationApAssociationRequestReceivedFromIhv(&A,0,&S->Tlv,&Size,&Out)==NDIS_STATUS_SUCCESS){S8Indicate(S,&Header,WDI_INDICATION_AP_ASSOCIATION_REQUEST_RECEIVED,STATUS_SUCCESS,Out,Size,true);FreeGenerated(Out);}return;}
-    if((Type==0xa0||Type==0xc0)&&Len>=26&&H->Current->ClientCreated&&Jeq(H->Current->Client,F+10,6)&&!H->Task&&H->Current->ClientStep<19){H->Current->NotifyDisconnect=H->Current->OsPeer;HclientDrop(H);}
+    if((Type==0xa0||Type==0xc0)&&Len>=Off+2&&Peer->ClientCreated&&!H->Task&&Peer->ClientStep<19){
+        Peer->DisconnectType=Peer->OsPeer?(UCHAR)Type:0;
+        RtlCopyMemory(Peer->PeerReason,F+Off,2);
+        HclientDrop(H);
+    }
 }
 extern "C" VOID WcnHotspotWmi(PWCN_DEVICE D,ULONG Event,const UCHAR *P,ULONG N)
 {
@@ -652,7 +658,6 @@ extern "C" BOOLEAN WcnHotspotTriple(PWCN_DEVICE D,const WCN_JOIN_AP *Primary,con
 {
     ULONG F=WcnHotspotFrequency(D);if(!WcnTripleChannel(Primary->Frequency,Secondary?Secondary->Frequency:0,F))return FALSE;
     if(!F)return TRUE;auto H=Hs(D);auto A=F==Primary->Frequency?Primary:Secondary;if(!A)return TRUE;
-    // Same primary, nested channel geometry; never opposite HT40 extensions.
     ULONG Low=H->Radio.CenterFrequency-H->Radio.Width/2,High=H->Radio.CenterFrequency+H->Radio.Width/2;
     ULONG PeerLow=A->CenterFrequency-A->Width/2,PeerHigh=A->CenterFrequency+A->Width/2;
     return (Low>=PeerLow&&High<=PeerHigh)||(PeerLow>=Low&&PeerHigh<=High);

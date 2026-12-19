@@ -39,7 +39,7 @@ struct S8 {
     BOOLEAN Fatal,Resetting,ResetPending;ULONG ResetStep,ResetMessage;WDI_MESSAGE_HEADER ResetHeader;LONGLONG ResetAt;
     ULONG UnreachableMs,DisabledBands,PacketFilter,MulticastCount;UCHAR Multicast[32][6];
 };
-// Hold the adapter only while invoking an adapter API, never across PnP stop.
+
 struct S8_ADAPTER_REF {
     NETADAPTER Handle;
     explicit S8_ADAPTER_REF(S8 *S):Handle(nullptr){

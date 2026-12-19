@@ -1,5 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Bounded Wi-Fi Direct/WPS IE codec. No authentication decisions or secrets. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #pragma once
 static __inline BOOLEAN P2pIesValid(const UCHAR *P,ULONG N)
 {if(N&&!P)return FALSE;while(N){ULONG L;if(N<2||(L=P[1]+2)>N)return FALSE;P+=L;N-=L;}return TRUE;}
@@ -40,9 +39,6 @@ static __inline ULONG P2pFrameType(UCHAR Subtype)
 static __inline BOOLEAN P2pAttributesValid(const UCHAR *P,ULONG N)
 {ULONG L;return P2pAttr(P,N,256,NULL,0,&L);}
 
-// A legacy Provision Discovery Response may contain only the WPS Config
-// Methods IE (hostap p2p_build_prov_disc_resp). Other action exchanges still
-// require P2P attributes. Validate any P2P attributes present in either form.
 static __inline BOOLEAN P2pActionIesValid(ULONG Action,const UCHAR *P,ULONG N)
 {
     static const UCHAR P2pOui[]={0x50,0x6f,0x9a,9},WpsOui[]={0,0x50,0xf2,4};
@@ -50,7 +46,5 @@ static __inline BOOLEAN P2pActionIesValid(ULONG Action,const UCHAR *P,ULONG N)
         (P2pVendor(P,N,P2pOui)||(Action==7&&P2pVendor(P,N,WpsOui)));
 }
 
-// Windows manages EAPOL key IP address allocation (Group Capability bit 7).
-// Preserve its requested flag; intra-BSS forwarding (bit 3) is unsupported.
 static __inline UCHAR P2pGroupCapability(ULONG Capability)
 {return (UCHAR)(Capability&0xf7u);}

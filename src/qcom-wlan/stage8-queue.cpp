@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * NetAdapterCx owns its rings; the firmware worker owns hardware rings.
- * Bounded copied queues separate those lifetimes. No OS buffer is retained
- * after completion, and no firmware-supplied VA is dereferenced. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "stage8-internal.h"
 #include "stage8-frame.h"
 #include "security-policy.h"
@@ -89,7 +86,7 @@ static void S8Advance(NETPACKETQUEUE Handle)
 
             if(!Bad){Data->Length=Size;S->TxHead=Next;}
             else{B->Ignore=1;RtlSecureZeroMemory(Data,sizeof(*Data));}
-            // Fragments belong to this packet even if its payload was rejected.
+
             if(B->FragmentIndex<F->NumberOfElements&&B->FragmentCount<=F->NumberOfElements)F->BeginIndex=NetRingAdvanceIndex(F,B->FragmentIndex,B->FragmentCount);
         }
         P->BeginIndex=NetRingIncrementIndex(P,P->BeginIndex);
@@ -149,9 +146,7 @@ void S8ReceiveEthernet(S8 *S,const UCHAR *F,ULONG N,bool Direct)
     KeReleaseSpinLock(&S->Lock,Irql);
     if(Notify){NetRxQueueNotifyMoreReceivedPacketsAvailable(Notify);WdfObjectDereference(Notify);}
 }
-/* the association-result indication is out, so the OS now has the
- * peer/port context; release any RX frame that was queued earlier (the AP's
- * M1 arrives before the indication on hardware). PASSIVE caller only. */
+
 extern "C" VOID WcnStage8RxReady(PWCN_DEVICE D,PWCN_JOIN J)
 {
     auto S=S8Station(D,J);if(!S)return;KIRQL Irql;NETPACKETQUEUE Notify=nullptr;ULONG Pending;
@@ -169,9 +164,9 @@ void S8QueuesService(S8 *S)
         if(S->TxTail==S->TxHead||S->Stopped||S->Resetting||S->Fatal){KeReleaseSpinLock(&S->Lock,Irql);break;}
         Slot=S->TxTail;Generation=S->TxGeneration;Copy.Length=S->Tx[Slot].Length;RtlCopyMemory(Copy.Bytes,S->Tx[Slot].Bytes,Copy.Length);KeReleaseSpinLock(&S->Lock,Irql);
         bool Eapol=Copy.Bytes[12]==0x88&&Copy.Bytes[13]==0x8e;
-        // Controlled port only admits EAPOL before Windows installs both keys.
+
         if(!S->HotspotRole&&!Eapol&&!S->J->Authorized){
-            // Never let an early IPv6/DHCP packet head-of-line block EAPOL.
+
             KeAcquireSpinLock(&S->Lock,&Irql);
             if(S->TxGeneration==Generation&&S->TxTail==Slot&&S->TxTail!=S->TxHead){RtlSecureZeroMemory(&S->Tx[Slot],sizeof(S8_FRAME));S->TxTail=(Slot+1)%S8_TX_FRAMES;Freed=true;
                 }
@@ -184,7 +179,7 @@ void S8QueuesService(S8 *S)
         RtlSecureZeroMemory(&Copy,sizeof(Copy));if(St==STATUS_DEVICE_BUSY)break;
         if(NT_SUCCESS(St))Submitted=true;
         KeAcquireSpinLock(&S->Lock,&Irql);
-        // Cancel may have emptied the queue while the copied buffer was submitted.
+
         if(S->TxGeneration==Generation&&S->TxTail==Slot&&S->TxTail!=S->TxHead){RtlSecureZeroMemory(&S->Tx[Slot],sizeof(S8_FRAME));S->TxTail=(Slot+1)%S8_TX_FRAMES;Freed=true;}
 
         KeReleaseSpinLock(&S->Lock,Irql);

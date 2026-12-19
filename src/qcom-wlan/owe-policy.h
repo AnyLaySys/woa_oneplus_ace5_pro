@@ -1,6 +1,5 @@
 #pragma once
-/* RFC8110: Windows owns ephemeral secrets, public-point validation, PMK and
- * four-way handshake. Only bounded, exact OS DH IEs are transported here. */
+
 static __inline ULONG WcnOweDhGroup(const UCHAR *P,ULONG N)
 {
     ULONG G,L;if(!P||N<5||P[0]!=255||P[1]!=N-2||P[2]!=32)return 0;
@@ -14,8 +13,7 @@ static __inline BOOLEAN WcnOweResponse(const UCHAR *P,ULONG N,ULONG Group,const 
         if(P[I]==48){if(Rsn)return FALSE;Rsn=P+I+2;RsnLength=L;}
         if(P[I]==255&&L&&P[I+2]==32){if(Dh)return FALSE;Dh=P+I;DhLength=L+2;}}
     if(!Rsn||!WcnRsnAccept(Rsn,RsnLength,WCN_AUTH_OWE,&Pmf))return FALSE;
-    /* WcnRsnAccept already checked these nested lengths. Cache reuse requires
-     * the exact OS-requested PMKID, not merely any PMKID in the response. */
+
     if(Pmkid){const UCHAR *Q=Rsn+6;ULONG Left=RsnLength-6;K=Q[0]|((ULONG)Q[1]<<8);Q+=2+4*K;Left-=2+4*K;
         K=Q[0]|((ULONG)Q[1]<<8);Q+=2+4*K;Left-=2+4*K;
         if(Left>=4){Q+=2;K=Q[0]|((ULONG)Q[1]<<8);Q+=2;

@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=Display
 ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/17/2026,26.12.17.16
+DriverVer=12/19/2026,26.12.19.6
 CatalogFile=qcom_gpu.cat
 PnpLockdown=1
 [DestinationDirs]
@@ -77,7 +77,7 @@ HKR,,OpenGLFlags,0x00010001,1
 HKLM,"SOFTWARE\Classes\CLSID\%EncoderClsid%\InprocServer32",,0,"%13%\a830_encoder.dll"
 HKLM,"SOFTWARE\Classes\CLSID\%EncoderClsid%\InprocServer32","ThreadingModel",0,"Both"
 HKLM,"%EncoderMft%",,0,%EncoderName%
-HKLM,"%EncoderMft%","MFTFlags",0x00010001,2
+HKLM,"%EncoderMft%","MFTFlags",0x00010001,4
 HKLM,"%EncoderMft%","InputTypes",1,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,4e,56,31,32,00,00,10,00,80,00,00,aa,00,38,9b,71
 HKLM,"%EncoderMft%","OutputTypes",1,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,48,32,36,34,00,00,10,00,80,00,00,aa,00,38,9b,71
 HKLM,"%EncoderMft%","Attributes",1,41,46,4d,49,05,00,00,00,c8,4f,6b,20,f9,fc,51,4c,af,e3,97,64,36,9e,33,a0,13,00,00,00,00,00,00,00,\

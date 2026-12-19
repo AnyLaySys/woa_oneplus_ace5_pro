@@ -58,31 +58,22 @@ diff --git a/src/windows/service/exe/GunyahVirtualMachineBackend.h b/src/windows
          m_directory(std::move(directory)), m_disk(std::move(disk))
      {
          {
-@@ -28,6 +28,12 @@
-         m_description.Memory.SizeBytes = static_cast<UINT64>(memoryGiB) << 30;
+@@ -30,6 +30,11 @@
+         m_description.Memory.SizeBytes = static_cast<UINT64>(mib) << 20;
          m_description.Processor.Count = 4;
          m_description.Boot.Method = VmBootMethod::LinuxDirect;
 +        auto systemDisk = m_directory.parent_path() / L"system.vhd";
-+        if (guiApps && std::filesystem::exists(systemDisk) &&
-+            std::filesystem::exists(m_directory / std::format(L"guest-wslg-{}g.dtb", memoryGiB)))
++        if (guiApps && std::filesystem::exists(systemDisk))
 +        {
 +            m_systemDisk = std::move(systemDisk);
 +        }
          m_endpoint = m_directory / wsl::shared::string::GuidToString<wchar_t>(m_description.Identity.VmId);
      }
  
-@@ -69,12 +75,18 @@
-     {
-         auto exe = m_directory / L"qemu-system-aarch64.exe";
-         const auto memoryGiB = m_description.Memory.SizeBytes >> 30;
--        const auto dtb = memoryGiB == 4 ? L"guest.dtb" : std::format(L"guest-{}g.dtb", memoryGiB);
-+        const auto dtb = !m_systemDisk.empty() ? std::format(L"guest-wslg-{}g.dtb", memoryGiB) :
-+            memoryGiB == 4 ? L"guest.dtb" : std::format(L"guest-{}g.dtb", memoryGiB);
-         auto command = std::format(
-             L"\"{}\" -accel gunyah -machine virt -m {}G -kernel kernel -initrd initrd.img -dtb {} "
+@@ -75,6 +80,11 @@
              L"-drive \"file={},format=vhdx,if=none,id=dr0\" -device virtio-blk-device,drive=dr0 "
              L"-netdev tap,id=net0 -device virtio-net-device,netdev=net0 -nographic -vsock-unix \"{}\"",
-             exe.wstring(), memoryGiB, dtb, m_disk.wstring(), m_endpoint.wstring());
+             exe.wstring(), m_description.Memory.SizeBytes >> 20, m_disk.wstring(), m_endpoint.wstring());
 +
 +        if (!m_systemDisk.empty())
 +        {
@@ -91,7 +82,7 @@ diff --git a/src/windows/service/exe/GunyahVirtualMachineBackend.h b/src/windows
  
          SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};
          wil::unique_hfile log{CreateFileW((m_directory / L"vmm.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ,
-@@ -170,6 +182,8 @@
+@@ -170,6 +180,8 @@
      IpAddress CreateVirtualAddress(VmDeviceId, const IpAddress&) override { Unsupported(); }
      void CreateDnsRecord(VmDeviceId, const VmDnsRecord&) override { Unsupported(); }
  
@@ -100,7 +91,7 @@ diff --git a/src/windows/service/exe/GunyahVirtualMachineBackend.h b/src/windows
      static bool IsDiskPath(const std::filesystem::path& disk, const std::filesystem::path& expected)
      {
          auto view = [](const std::filesystem::path& path) {
-@@ -212,7 +226,7 @@
+@@ -212,7 +224,7 @@
          return {{m_description.Identity, 1}, {0, 0}, false, false, m_disk.wstring(), false};
      }
  

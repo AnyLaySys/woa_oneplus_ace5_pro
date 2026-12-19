@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #pragma once
-/* Full IE, never a body-only blob; reject duplicate security elements. */
+
 static __inline const UCHAR *WcnFtIe(const UCHAR *P,ULONG N,UCHAR Id,ULONG *Length)
 {
     const UCHAR *Found=NULL;ULONG L;*Length=0;

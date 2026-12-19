@@ -1,6 +1,5 @@
 #pragma once
-/* Windows owns WPS PBC/PIN, overlap detection, credentials and EAP-WSC.
- * Only explicit OS request IEs permit a temporary EAPOL-only association. */
+
 static __inline BOOLEAN WcnExtraIesValid(const UCHAR *P,ULONG N)
 {
     ULONG I,L;if(N>768||(N&&!P))return FALSE;
@@ -13,8 +12,7 @@ static __inline ULONG WcnExtraIesMerge(const UCHAR *A,ULONG Na,const UCHAR *B,UL
     if(!WcnExtraIesValid(A,Na)||!WcnExtraIesValid(B,Nb)||Na>Capacity||Nb>Capacity-Na||Na+Nb>768)return MAXULONG;
     if(Na)RtlCopyMemory(Out,A,Na);if(Nb)RtlCopyMemory(Out+Na,B,Nb);return Na+Nb;
 }
-/* WPS attributes are network-order TLVs, possibly split across vendor IEs.
- * Return -1 for malformed WPS, 0 for no WPS, 1 for a valid attribute stream. */
+
 static __inline LONG WcnWpsInfo(const UCHAR *P,ULONG N,UCHAR *RequestType)
 {
     UCHAR Bytes[768];ULONG I,L,Used=0;BOOLEAN Seen=FALSE,Version=FALSE,Request=FALSE;

@@ -1,19 +1,3 @@
-/*
- * WCN7861 (Qualcomm PEACH, 17cb:110e) on hummer (OnePlus Ace 5 Pro, SM8750).
- *
- * Windows never enumerates the DWC root complex: WindowsBoot (UEFI Pcie0.c)
- * trains the link, places BAR0 and sets up the DWC internal MSI controller,
- * and the WLN0 ACPI node hands this driver the raw windows (Dsdt.asl):
- *   0  BAR0        0x40400000  2 MB   MHI/BHI registers + windowed SoC space
- *   1  config      0x40100000  4 KB   endpoint config space (iATU CFG0)
- *   2  DBI         0x40000000  4 KB   root port, iMSI-RX at +0x820
- *   3  PARF        0x01C00000  12 KB
- *   IRQ 173 = msi0 (SPI 141), level, all 32 iMSI vectors of controller 0.
- *
- * The bring-up follows the Linux ath12k PEACH hardware profile
- * (wifi7/pci.c PEACH entry, wifi7/hal_qcc2072.c and mhi.c)
- * and the MHI host stack (drivers/bus/mhi/host boot.c, pm.c, init.c, main.c).
- */
 #pragma once
 
 #include <ntddk.h>
@@ -26,7 +10,6 @@
 
 #define WCN_PCI_ID                  0x110E17CB
 
-/* WCN7861 PEACH PCIe window register (shared PEACH/QCC2072 aperture). */
 #define WCN_WINDOW_ENABLE           0x40000000
 #define WCN_WINDOW_SHIFT            19
 #define WCN_WINDOW_MASK             0x3F
@@ -50,7 +33,6 @@
 #define WCN_RXVECDB                 0x394
 #define WCN_RXVECSTATUS             0x39C
 
-/* WCN7861 PEACH CE SRNG windows, accessed through BAR0's SoC window. */
 #define WCN_CE_SRC_BASE             0x01B80000
 #define WCN_CE_DST_BASE             0x01B81000
 #define WCN_CE_STRIDE               0x2000
@@ -76,7 +58,6 @@
 #define WCN_CE_RX_BUFFER_SIZE       2048
 #define WCN_CE_RING_COUNT           5
 
-/* MHI registers (drivers/bus/mhi/common.h), relative to BAR0 */
 #define MHI_CFG                     0x10
 #define MHI_CHDBOFF                 0x18
 #define MHI_ERDBOFF                 0x20
@@ -148,7 +129,6 @@
 #define MHI_EV_CC_DB_MODE           0x6
 #define MHI_CH_STATE_ENABLED        1
 
-/* WCN7861 PEACH MHI/IPCR channel layout. */
 #define MHI_MAX_CHANNELS            128
 #define MHI_DEV_WAKE_DB             127
 #define MHI_EVENT_RINGS             2
@@ -159,27 +139,21 @@
 #define MHI_SBL_SIZE                (512 * 1024)
 #define MHI_SEG_LEN                 (512 * 1024)
 #define MHI_MAX_SEGMENTS            32
-#define MHI_DMA_LIMIT               0xFFFFFFFFFULL      /* 36-bit, ATH12K_PCI_DMA_MASK */
-#define MHI_RDDM_SIZE               0x780000            /* PEACH hw_params rddm_size */
+#define MHI_DMA_LIMIT               0xFFFFFFFFFULL
+#define MHI_RDDM_SIZE               0x780000
 
-/* PEACH IPCR channels (QRTR) and buffer geometry. */
 #define MHI_IPCR_UL                 20
 #define MHI_IPCR_DL                 21
 #define MHI_CHAN_ELEMENTS           64
 #define MHI_CHAN_BUF_LEN            8192
-#define MHI_TRE_DWORD1_EOT          ((2UL << 16) | (1UL << 9))  /* transfer TRE, IEOT */
+#define MHI_TRE_DWORD1_EOT          ((2UL << 16) | (1UL << 9))
 
-/*
- * PCIe0 stream IDs (sm8750.dtsi iommu-map): root port 0x1400, endpoint 01:00.0
- * 0x1401, through the PARF BDF-to-SID hash table (pcie-qcom config_sid_1_9_0).
- */
 #define PARF_BDF_TO_SID_TABLE       0x2000
 #define PARF_BDF_TO_SID_CFG         0x2C00
 #define PARF_BDF_TO_SID_BYPASS      0x1
 #define WCN_SID_BASE                0x1400
 #define WCN_EP_BDF                  0x0100
 
-/* DWC iMSI-RX, controller 0 */
 #define DBI_MSI_ADDR_LO             0x820
 #define DBI_MSI_ADDR_HI             0x824
 #define DBI_MSI_INTR0_ENABLE        0x828
@@ -187,10 +161,10 @@
 #define DBI_MSI_INTR0_STATUS        0x830
 
 #pragma pack(push, 4)
-typedef struct _MHI_CTXT {          /* event, channel and command contexts share the layout */
-    ULONG   Dword0;                 /* intmod / chcfg */
-    ULONG   Dword1;                 /* ertype / chtype */
-    ULONG   Dword2;                 /* msivec / erindex */
+typedef struct _MHI_CTXT {
+    ULONG   Dword0;
+    ULONG   Dword1;
+    ULONG   Dword2;
     ULONG64 RBase;
     ULONG64 RLen;
     ULONG64 Rp;
@@ -214,10 +188,10 @@ typedef struct _WCN_DMA {
 typedef struct _WCN_RING {
     WCN_DMA         Mem;
     ULONG           Length;
-    ULONG           Rp;             /* byte offsets into Mem */
+    ULONG           Rp;
     ULONG           Wp;
     PMHI_CTXT       Ctxt;
-    ULONG           Doorbell;       /* BAR0 offset */
+    ULONG           Doorbell;
 } WCN_RING, *PWCN_RING;
 
 typedef struct _WCN_BHIE_TABLE {
@@ -229,11 +203,11 @@ typedef struct _WCN_BHIE_TABLE {
 typedef struct _WCN_CHAN {
     ULONG           Id;
     WCN_RING        Ring;
-    WCN_DMA         Buffers;        /* MHI_CHAN_ELEMENTS slots of MHI_CHAN_BUF_LEN */
-    UCHAR           Slot[MHI_CHAN_ELEMENTS];  /* buffer slot behind each TRE */
+    WCN_DMA         Buffers;
+    UCHAR           Slot[MHI_CHAN_ELEMENTS];
     BOOLEAN         Running;
     BOOLEAN         Completed;
-    ULONG           Ccs;            /* START command completion code */
+    ULONG           Ccs;
 } WCN_CHAN, *PWCN_CHAN;
 
 typedef struct _WCN_MHI {
@@ -246,7 +220,7 @@ typedef struct _WCN_MHI {
     WCN_DMA         CmdCtxt;
     WCN_RING        Event[MHI_EVENT_RINGS];
     WCN_RING        Cmd;
-    WCN_CHAN        Chan[2];        /* 0 = IPCR UL (20), 1 = IPCR DL (21) */
+    WCN_CHAN        Chan[2];
     WCN_BHIE_TABLE  Amss;
     WCN_BHIE_TABLE  Rddm;
     BOOLEAN         Ready;
@@ -263,7 +237,6 @@ typedef struct _WCN_QRTR {
     ULONG           WlfwPort;
 } WCN_QRTR, *PWCN_QRTR;
 
-/* ath12k qmi.h ATH12K_QMI_WLANFW_MAX_NUM_MEM_SEG_V01 */
 #define WCN_QMI_MAX_MEM_SEG         52
 #define WCN_QMI_TX_MAX              6200
 #define WCN_QMI_MAX_DATA            6144
@@ -282,7 +255,7 @@ typedef struct _WCN_QMI {
     BOOLEAN         MemDelayed;
     ULONG           Step;
     USHORT          TxnId;
-    USHORT          Outstanding;        /* message id awaiting its response, 0 = none */
+    USHORT          Outstanding;
     ULONG           MemSegCount;
     WCN_QMI_MEM     Mem[WCN_QMI_MAX_MEM_SEG];
     WCN_DMA         M3;
@@ -292,7 +265,6 @@ typedef struct _WCN_QMI {
     SIZE_T          DownloadSize;
     SIZE_T          DownloadOffset;
     ULONG           DownloadSegment;
-    ULONG           DownloadType;
     ULONG           DownloadNextStep;
     ULONG           BoardId;
     ULONG64         FirmwareCaps;
@@ -318,7 +290,7 @@ typedef struct _WCN_CE_RING {
 } WCN_CE_RING, *PWCN_CE_RING;
 
 #define WCN_MAX_RADIO_CAPS 8
-/* Mode-specific firmware capabilities; band index0=2.4GHz, 1=5GHz. */
+
 typedef struct _WCN_RADIO_CAP {
     ULONG Mode,Pdev,Phy,Bands,WidthCode[2],NssRatio;
     ULONG HeMcs[2],HePpe[2][10],EhtMcs[2][4],EhtPpe[2][10];
@@ -351,11 +323,10 @@ typedef struct _WCN_CE {
     BOOLEAN         WmiCreditInitialized, HwModeValidated;
 } WCN_CE;
 
-/* PEACH stage-5 data path resources (RX/TX runtime is a later stage). */
 #define WCN_DP_MAX_RINGS 32
-#define WCN_DP_SPT_PAGES 280 /* default ath12k profile: 4*64 TX + 24 RX */
+#define WCN_DP_SPT_PAGES 280
 #define WCN_DP_RX_PPT_BASE 256
-#define WCN_DP_RX_CHUNKS 24 /* 4096 RX + 2*1024 monitor buffers, 256/chunk */
+#define WCN_DP_RX_CHUNKS 24
 
 typedef struct _WCN_DP_RING {
     WCN_DMA Desc;
@@ -363,7 +334,6 @@ typedef struct _WCN_DP_RING {
     BOOLEAN Source, Lmac, Active;
 } WCN_DP_RING, *PWCN_DP_RING;
 
-/* Hardware conversion returns a software-cookie pointer; keep its 16-byte stride. */
 typedef struct _WCN_DP_COOKIE {
     ULONG64 Reserved,BufferAddress;
 } WCN_DP_COOKIE, *PWCN_DP_COOKIE;
@@ -384,7 +354,6 @@ typedef struct _WCN_DP {
     BOOLEAN Initialized, ReadyForWmi, Failed;
 } WCN_DP;
 
-/* Stage 6 is bounded passive discovery only. No association or TX data. */
 #define WCN_SCAN_MAX_RULES 64
 #define WCN_SCAN_MAX_CHANNELS 64
 #define WCN_SCAN_MAX_APS 128
@@ -400,7 +369,7 @@ typedef struct _WCN_SCAN_AP {
     ULONG Frequency;
 } WCN_SCAN_AP, *PWCN_SCAN_AP;
 typedef struct _WCN_SCAN_TARGET {
-    UCHAR Ssid[32],SsidLength,Bssid[6],Active; /* 0 passive, 1 active-only, 2 auto: firmware enforces per-channel strict-passive. */
+    UCHAR Ssid[32],SsidLength,Bssid[6],Active;
     ULONG IeLength,DwellTime,Flags;UCHAR Ies[768];
 } WCN_SCAN_TARGET;
 typedef struct _WCN_SCAN {
@@ -411,7 +380,6 @@ WCN_SCAN_RULE Rule[WCN_SCAN_MAX_RULES];
     ULONG State, RuleCount, Rules2g, ChannelCount, ApCount;
     ULONG MaxBw2g,MaxBw5g,PhyBitmap;
     ULONG CountryGeneration, ForeignChannels, ScanReason, ScanId;
-    ULONG TailFrames, TailNewAps, LastTailMs;
     ULONG AbortAttempts;
 BOOLEAN TxMaskSent, RxMaskSent, NssSent;
     UCHAR Alpha2[2];
@@ -422,7 +390,6 @@ BOOLEAN TxMaskSent, RxMaskSent, NssSent;
     LONGLONG StateAt, StartedAt, ScanAt, CompletedAt;
 } WCN_SCAN, *PWCN_SCAN;
 
-/* Firmware station state. Windows owns credentials and the IP stack. */
 typedef struct _WCN_JOIN_AP {
     UCHAR Bssid[6], Rates[16], RateCount;
     ULONG Frequency, ChannelFlags, Power, Gain;
@@ -525,7 +492,6 @@ static __inline PWCN_JOIN WcnStation(PWCN_DEVICE D,ULONG Vdev)
 static __inline UCHAR WcnTxOwner(ULONG Vdev){return (UCHAR)(Vdev==1?0x80:Vdev==2?0x40:0);}
 static __inline ULONG WcnOwnerVdev(UCHAR Owner){return (Owner&0x80)?1u:(Owner&0x40)?2u:0u;}
 
-/* TDLS owns its handshake/keys and per-peer queues, never an OS AP key. */
 NTSTATUS WcnTdlsCreate(PWCN_DEVICE D);
 VOID WcnTdlsDestroy(PWCN_DEVICE D);
 VOID WcnTdlsPowerDown(PWCN_DEVICE D);
@@ -551,7 +517,7 @@ NTSTATUS WcnStage7PublicAction(PWCN_DEVICE D,PWCN_JOIN J,const UCHAR Peer[6],con
 BOOLEAN WcnStage7RxReplay(PWCN_DEVICE D,PWCN_JOIN J,const UCHAR *Buffer,const ULONG *Desc,BOOLEAN Error,ULONG Fc,const UCHAR *F);
 VOID WcnStage8DirectEthernet(PWCN_DEVICE D,PWCN_JOIN J,const UCHAR *F,ULONG N);
 BOOLEAN WcnStage8RxBlocked(PWCN_DEVICE Dev,ULONG Vdev);
-/* Firmware feature gates are actual service bits, not chip-name assumptions. */
+
 BOOLEAN WcnService(PWCN_DEVICE D,ULONG Service);
 NTSTATUS WcnVdevParam(PWCN_DEVICE D,ULONG Vdev,ULONG Param,ULONG Value);
 NTSTATUS WcnPeerParam(PWCN_DEVICE D,ULONG Vdev,const UCHAR Peer[6],ULONG Param,ULONG Value);
@@ -576,7 +542,6 @@ ULONG WcnStage8FtIes(PWCN_DEVICE D,PWCN_JOIN J,UCHAR *Out);
 VOID WcnStage8RoamEvent(PWCN_DEVICE D,ULONG Event,const UCHAR *P,ULONG N);
 VOID WcnStage8ActionReceive(PWCN_DEVICE D,PWCN_JOIN J,const UCHAR *Body,ULONG Length);
 
-/* driver.c */
 VOID WcnSleep (_In_ ULONG Milliseconds);
 BOOLEAN WcnWait (_In_ PWCN_DEVICE Dev, _In_ ULONG Milliseconds);
 NTSTATUS WcnReadFile (_In_ PCWSTR Path, _Outptr_ PUCHAR *Data, _Out_ SIZE_T *Size);
@@ -584,7 +549,6 @@ NTSTATUS WcnDmaAlloc (_In_ PWCN_DEVICE Dev, _In_ SIZE_T Length, _Out_ PWCN_DMA D
 NTSTATUS WcnDmaAllocAligned (_In_ PWCN_DEVICE Dev, _In_ SIZE_T Length, _In_ ULONG AlignmentMask, _Out_ PWCN_DMA Dma);
 LONGLONG WcnNowMs (VOID);
 
-/* pcie.c */
 ULONG WcnRead (_In_ PWCN_DEVICE Dev, _In_ ULONG Offset);
 VOID WcnWrite (_In_ PWCN_DEVICE Dev, _In_ ULONG Offset, _In_ ULONG Value);
 ULONG WcnBarRead (_In_ PWCN_DEVICE Dev, _In_ ULONG Offset);
@@ -599,7 +563,6 @@ NTSTATUS WcnSmmuSetup (VOID);
 VOID WcnPcieSwReset (_In_ PWCN_DEVICE Dev, _In_ BOOLEAN PowerOn);
 VOID WcnPcieMsiEnable (_In_ PWCN_DEVICE Dev, _In_ BOOLEAN Enable);
 
-/* mhi.c */
 NTSTATUS WcnMhiPrepare (_In_ PWCN_DEVICE Dev);
 NTSTATUS WcnMhiPowerUp (_In_ PWCN_DEVICE Dev);
 VOID WcnMhiPowerDown (_In_ PWCN_DEVICE Dev);
@@ -608,27 +571,22 @@ NTSTATUS WcnMhiStartChannels (_In_ PWCN_DEVICE Dev);
 NTSTATUS WcnMhiSend (_In_ PWCN_DEVICE Dev, _In_reads_bytes_ (HeaderLength) const VOID *Header, _In_ ULONG HeaderLength,
                      _In_reads_bytes_opt_ (PayloadLength) const VOID *Payload, _In_ ULONG PayloadLength);
 
-/* qrtr.c */
 VOID WcnQrtrStart (_In_ PWCN_DEVICE Dev);
 VOID WcnQrtrReceive (_In_ PWCN_DEVICE Dev, _In_reads_bytes_ (Length) const UCHAR *Data, _In_ ULONG Length);
 NTSTATUS WcnQrtrSendToService (_In_ PWCN_DEVICE Dev, _In_reads_bytes_ (Size) const VOID *Data, _In_ ULONG Size);
 
-/* qmi.c */
 VOID WcnQmiServiceArrive (_In_ PWCN_DEVICE Dev);
 VOID WcnQmiReceive (_In_ PWCN_DEVICE Dev, _In_reads_bytes_ (Size) const UCHAR *Data, _In_ ULONG Size);
 
-/* ce.c */
 NTSTATUS WcnCeInitialize (_In_ PWCN_DEVICE Dev);
 VOID WcnCeService (_In_ PWCN_DEVICE Dev);
 NTSTATUS WcnCeSendHtc (_In_ PWCN_DEVICE Dev, _In_reads_bytes_ (Length) const UCHAR *Data, _In_ ULONG Length);
 VOID WcnWmiReceive (_In_ PWCN_DEVICE Dev, _In_reads_bytes_ (Length) const UCHAR *Data, _In_ ULONG Length);
 
-/* dp.c: PEACH/QCC2072 hardware tables, not WCN7850 register offsets. */
 NTSTATUS WcnDpInitialize (_In_ PWCN_DEVICE Dev);
 NTSTATUS WcnDpPrepareWmi (_In_ PWCN_DEVICE Dev);
-VOID WcnDpCleanup (_In_ PWCN_DEVICE Dev); /* only after endpoint DMA is stopped */
+VOID WcnDpCleanup (_In_ PWCN_DEVICE Dev);
 
-/* Stage 6, worker-thread serialized command submission and event parsing. */
 NTSTATUS WcnWmiSend (_In_ PWCN_DEVICE Dev, _In_ ULONG Command, _In_reads_bytes_ (Length) const VOID *Body, _In_ ULONG Length);
 VOID WcnStage6Service (_In_ PWCN_DEVICE Dev);
 VOID WcnStage6Receive (_In_ PWCN_DEVICE Dev, _In_ ULONG Event, _In_reads_bytes_ (Length) const UCHAR *Payload, _In_ ULONG Length);
@@ -645,7 +603,7 @@ VOID WcnStage7Fail(PWCN_JOIN J);
 NTSTATUS WcnStage7TeardownCommand(PWCN_DEVICE Dev,PWCN_JOIN J,ULONG Step);
 NTSTATUS WcnStage7DpInit(PWCN_DEVICE Dev,PWCN_JOIN J);
 VOID WcnStage7DpPoll(PWCN_DEVICE Dev);
-/* The passive OS queue worker flushes its successful submissions once per batch. */
+
 ULONG WcnMgmtAllocate(PWCN_DEVICE Dev,ULONG Owner);
 NTSTATUS WcnStage7Tx(PWCN_DEVICE Dev,PWCN_JOIN J, const UCHAR *Frame, ULONG Length, BOOLEAN ClearEapol);
 NTSTATUS WcnDataTx(PWCN_DEVICE Dev,const UCHAR *Frame,ULONG Length,BOOLEAN Eapol,ULONG Vdev,ULONG MacId,const UCHAR Local[6],const UCHAR Receiver[6],ULONG Ast,ULONG Hash,BOOLEAN LookupOverride);

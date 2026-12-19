@@ -9,6 +9,7 @@
 #pragma comment(lib,"advapi32.lib")
 #pragma comment(lib,"bcrypt.lib")
 using namespace texture;
+static constexpr GUID EngineId={0xf9873d13,0x327f,0x4851,{0x83,0xcd,0x56,0x68,0x93,0xea,0x04,0x75}};
 struct Sealed {
     GUID format;
     DWORD calibration;
@@ -18,7 +19,6 @@ struct Sealed {
     DWORD bytes;
     BYTE payload[4096];
 };
-
 struct EnrollmentWindow {
     Descriptor prior[4];
     bool linked[4][4];
@@ -27,19 +27,19 @@ struct EnrollmentWindow {
 struct _WINIBIO_ENGINE_CONTEXT {
     jvcal::Profile cal;
     USHORT corrected[jvcal::N];
-    Band sample,ref;
+    Band sample;
     illumination::Scratch illumination;
     Bank training;
     EnrollmentWindow window;
-    bool enrolling,valid,sha256;
+    bool enrolling,sha256;
     int count;
     BYTE purpose;
     Sealed result;
     BYTE hash[32];
 };
 using Context=_WINIBIO_ENGINE_CONTEXT;
+template<class T> static void wipe(T &value){SecureZeroMemory(&value,sizeof(value));}
 static bool ValidId(PWINBIO_IDENTITY id,BYTE sub){
-
     const bool named=sub>=WINBIO_ANSI_381_POS_RH_THUMB && sub<=WINBIO_ANSI_381_POS_LH_LITTLE_FINGER;
     const bool slot=sub>=WINBIO_FINGER_UNSPECIFIED_POS_01 && sub<=WINBIO_FINGER_UNSPECIFIED_POS_10;
     if(!id || id->Type!=WINBIO_ID_TYPE_SID || !(named || slot))return false;
@@ -62,11 +62,10 @@ static HRESULT WINAPI Attach(Pipe p){
 static HRESULT WINAPI Clear(Pipe p){
     if(!p || !p->EngineContext)return E_INVALIDARG;
     auto c=p->EngineContext;
-    SecureZeroMemory(&c->sample,sizeof(c->sample));
-    SecureZeroMemory(&c->ref,sizeof(c->ref));
-    SecureZeroMemory(&c->result,sizeof(c->result));
-    SecureZeroMemory(c->hash,sizeof(c->hash));
-    c->valid=false;c->purpose=0;
+    wipe(c->sample);
+    wipe(c->result);
+    wipe(c->hash);
+    c->purpose=0;
     return S_OK;
 }
 static HRESULT WINAPI Detach(Pipe p){
@@ -74,9 +73,6 @@ static HRESULT WINAPI Detach(Pipe p){
     SecureZeroMemory(p->EngineContext,sizeof(Context));
     HeapFree(GetProcessHeap(),0,p->EngineContext);p->EngineContext=nullptr;
     return S_OK;
-}
-static int ridgeStats(const USHORT *pixels){
-    return countRidges(pixels,[](int,int,double,double,int,bool){});
 }
 static HRESULT WINAPI Accept(Pipe p,PWINBIO_BIR sample,SIZE_T n,BYTE purpose,PWINBIO_REJECT_DETAIL reject){
     if(FAILED(Clear(p)) || !reject)return E_INVALIDARG;
@@ -94,38 +90,32 @@ static HRESULT WINAPI Accept(Pipe p,PWINBIO_BIR sample,SIZE_T n,BYTE purpose,PWI
     }
     if(clipped>282){*reject=WINBIO_FP_POOR_QUALITY;return WINBIO_E_BAD_CAPTURE;}
     if(!jvcal::apply(c->cal,b->Frame.Samples,c->corrected)){
-        SecureZeroMemory(c->corrected,sizeof(c->corrected));return E_FAIL;
+        wipe(c->corrected);return E_FAIL;
     }
-    int tiles=ridgeStats(c->corrected);
+    auto pixels=c->corrected;
     bool matching=purpose==WINBIO_PURPOSE_VERIFY || purpose==WINBIO_PURPOSE_IDENTIFY;
+    int tiles=countRidges(pixels);
+    if(matching && illumination::normalize(pixels,c->illumination)){
+        int adjusted=countRidges(c->illumination.adjusted);
+        if(adjusted>=tiles){pixels=c->illumination.adjusted;tiles=adjusted;}
+    }
+    if(tiles>=12)extract(pixels,c->sample);
+    if(matching)wipe(c->illumination);
+    wipe(c->corrected);
+    if(tiles<12){*reject=WINBIO_FP_POOR_QUALITY;return WINBIO_E_BAD_CAPTURE;}
     if(matching){
-        int level=illumination::normalize(c->corrected,c->illumination);
-        SecureZeroMemory(&c->illumination,sizeof(c->illumination));
-        int adjusted=level>=100 && level<950?ridgeStats(c->corrected):-1;
-        if(adjusted>=tiles)tiles=adjusted;
-        else if(!jvcal::apply(c->cal,b->Frame.Samples,c->corrected)){
-            SecureZeroMemory(c->corrected,sizeof(c->corrected));return E_FAIL;
-        }
+        Descriptor filtered;
+        prepare(c->sample,filtered,true);
+        wipe(filtered);
     }
-    bool ok=tiles>=12;
-    if(ok){
-        extract(c->corrected,c->sample);
-        if(matching){
-            Descriptor filtered={};
-            quantize(c->sample,filtered);
-            SecureZeroMemory(&filtered,sizeof(filtered));
-        }
-    }
-    SecureZeroMemory(c->corrected,sizeof(c->corrected));
-    if(!ok){*reject=WINBIO_FP_POOR_QUALITY;return WINBIO_E_BAD_CAPTURE;}
-    c->purpose=purpose;c->valid=true;
+    c->purpose=purpose;
     return S_OK;
 }
 static HRESULT WINAPI Discard(Pipe p){
     if(FAILED(Clear(p)))return E_INVALIDARG;
     auto c=p->EngineContext;
-    SecureZeroMemory(&c->training,sizeof(Bank));
-    SecureZeroMemory(&c->window,sizeof(c->window));
+    wipe(c->training);
+    wipe(c->window);
     c->enrolling=false;c->count=0;
     return S_OK;
 }
@@ -138,36 +128,40 @@ static HRESULT WINAPI Progress(Pipe p,PWINBIO_REJECT_DETAIL detail){
     if(!p || !p->EngineContext || !p->EngineContext->enrolling || !detail)return E_INVALIDARG;
     *detail=0;return p->EngineContext->count==3?S_OK:WINBIO_I_MORE_DATA;
 }
+static Vote Compare(Descriptor &descriptor,const Band &sample){
+    Band decoded;
+    prepare(decoded,descriptor);
+    auto vote=compareReference(decoded,sample);
+    wipe(decoded);
+    return vote;
+}
 static HRESULT WINAPI Update(Pipe p,PWINBIO_REJECT_DETAIL detail){
     if(Progress(p,detail)!=WINBIO_I_MORE_DATA)return WINBIO_E_INVALID_DEVICE_STATE;
     auto c=p->EngineContext;
-    if(!c->valid || (c->purpose!=WINBIO_PURPOSE_ENROLL && c->purpose!=WINBIO_PURPOSE_ENROLL_FOR_IDENTIFICATION && c->purpose!=WINBIO_PURPOSE_ENROLL_FOR_VERIFICATION))return WINBIO_E_INVALID_DEVICE_STATE;
+    if(c->purpose!=WINBIO_PURPOSE_ENROLL && c->purpose!=WINBIO_PURPOSE_ENROLL_FOR_IDENTIFICATION && c->purpose!=WINBIO_PURPOSE_ENROLL_FOR_VERIFICATION)return WINBIO_E_INVALID_DEVICE_STATE;
     Descriptor d={};
-    quantize(c->sample,d);
+    prepare(c->sample,d,true);
+    auto reject=[&](WINBIO_REJECT_DETAIL reason){
+        wipe(d);Clear(p);
+        *detail=reason;
+        return WINBIO_E_BAD_CAPTURE;
+    };
+    if(repetitive(c->sample))return reject(WINBIO_FP_POOR_QUALITY);
     auto &w=c->window;
     bool edge[4]={};
     int first=-1,second=-1;
     for(int i=0;i<w.used;i++){
         auto &prior=w.prior[i];
-        if(!memcmp(&d,&prior,sizeof(d))){
-            SecureZeroMemory(&d,sizeof(d));Clear(p);
-            *detail=WINBIO_FP_MERGE_FAILURE;
-            return WINBIO_E_BAD_CAPTURE;
-        }
-        transform(c->ref,prior,false);
-        auto r=compare(c->ref,c->sample);
-        edge[i]=r.score>=.65f && r.support>=14 && r.gradient>=12;
-
+        if(!memcmp(&d,&prior,sizeof(d)))return reject(WINBIO_FP_MERGE_FAILURE);
+        edge[i]=Compare(prior,c->sample)==Vote::Match;
         for(int j=0;edge[i] && j<i;j++)if(edge[j] && w.linked[j][i]){
             first=j;second=i;
         }
     }
     if(first>=0){
-        c->training.ref[0]=w.prior[first];
-        c->training.ref[1]=w.prior[second];
-        c->training.ref[2]=d;
+        c->training={w.prior[first],w.prior[second],d};
         c->count=3;
-        SecureZeroMemory(&w,sizeof(w));
+        wipe(w);
     }else{
         if(w.used==4){
             for(int i=0;i<3;i++){
@@ -183,7 +177,7 @@ static HRESULT WINAPI Update(Pipe p,PWINBIO_REJECT_DETAIL detail){
         for(int i=0;i<w.used;i++)for(int j=0;j<i;j++)
             if(w.linked[j][i])c->count=2;
     }
-    SecureZeroMemory(&d,sizeof(d));Clear(p);
+    wipe(d);Clear(p);
     return Progress(p,detail);
 }
 static HRESULT TemplateHash(Context *c,Bank &bank,PUCHAR *out,PSIZE_T size){
@@ -211,28 +205,24 @@ static bool Unseal(Context *c,WINBIO_STORAGE_RECORD &r,Sealed &data){
         data.bytes<=sizeof(data.payload) && ValidId(&data.id,data.finger) && data.finger==r.SubFactor &&
         EqualSid(data.id.Value.AccountSid.Data,r.Identity->Value.AccountSid.Data);
 }
-
 struct Comparison {
     Descriptor *descriptor;
     const Band *probe;
-    Result result;
+    Vote result;
 };
 static void CALLBACK CompareOne(PTP_CALLBACK_INSTANCE,void *arg,PTP_WORK){
     auto &job=*static_cast<Comparison*>(arg);
-    Band decoded;
-    transform(decoded,*job.descriptor,false);
-    job.result=compare(decoded,*job.probe);
-    SecureZeroMemory(&decoded,sizeof(decoded));
+    job.result=Compare(*job.descriptor,*job.probe);
 }
 static HRESULT Search(Pipe p,PWINBIO_IDENTITY id,BYTE *sub,bool verify,bool duplicate){
     if(!p || !p->EngineContext || !p->StorageInterface || !id || !sub)return E_INVALIDARG;
     auto c=p->EngineContext;
     auto s=p->StorageInterface;
-    SecureZeroMemory(&c->result,sizeof(c->result));
+    wipe(c->result);
     if(duplicate){
         if(c->count!=3)return WINBIO_E_INVALID_DEVICE_STATE;
-        transform(c->sample,c->training.ref[1],false);
-    }else if(!c->valid || c->purpose!=(verify?WINBIO_PURPOSE_VERIFY:WINBIO_PURPOSE_IDENTIFY))
+        prepare(c->sample,c->training.ref[1]);
+    }else if(c->purpose!=(verify?WINBIO_PURPOSE_VERIFY:WINBIO_PURPOSE_IDENTIFY))
         return WINBIO_E_INVALID_DEVICE_STATE;
     HRESULT hr=verify?s->QueryBySubject(p,id,*sub):s->QueryByContent(p,WINBIO_SUBTYPE_ANY,nullptr,0);
     if(hr==WINBIO_E_DATABASE_NO_RESULTS || hr==WINBIO_E_DATABASE_NO_SUCH_RECORD)return WINBIO_E_NO_MATCH;
@@ -241,7 +231,8 @@ static HRESULT Search(Pipe p,PWINBIO_IDENTITY id,BYTE *sub,bool verify,bool dupl
     hr=s->GetRecordCount(p,&n);
     if(FAILED(hr))return hr;
     if(n>64)return WINBIO_E_DATABASE_FULL;
-    bool found=false;
+    if(repetitive(c->sample))return WINBIO_E_NO_MATCH;
+    Vote decision=Vote::None;
     for(SIZE_T i=0;i<n;i++){
         hr=i?s->NextRecord(p):s->FirstRecord(p);
         if(FAILED(hr))return hr;
@@ -250,9 +241,10 @@ static HRESULT Search(Pipe p,PWINBIO_IDENTITY id,BYTE *sub,bool verify,bool dupl
         if(FAILED(hr))return hr;
         Sealed data={};
         if(!Unseal(c,r,data) || (verify && (*sub!=data.finger || !EqualSid(id->Value.AccountSid.Data,data.id.Value.AccountSid.Data)))){
-            SecureZeroMemory(&data,sizeof(data));return WINBIO_E_DATABASE_CORRUPTED;
+            wipe(data);return WINBIO_E_DATABASE_CORRUPTED;
         }
         int votes=0;
+        bool unanimous=true;
         Comparison jobs[3]={};
         PTP_WORK work[2]={};
         for(int k=0;k<3;k++){
@@ -269,24 +261,24 @@ static HRESULT Search(Pipe p,PWINBIO_IDENTITY id,BYTE *sub,bool verify,bool dupl
             CloseThreadpoolWork(task);
         }
         for(const auto &job:jobs){
-            const auto &m=job.result;
-            if(m.score>=.75f && m.support>=15 && m.gradient>=12)votes++;
+            votes+=job.result!=Vote::None;
+            unanimous&=job.result==Vote::Match;
         }
-        bool ambiguous=found && votes>=2;
-        if(votes>=2){c->result=data;found=true;}
-        SecureZeroMemory(&data,sizeof(data));
-        if(ambiguous)return WINBIO_E_DUPLICATE_ENROLLMENT;
+        if(votes>=2){
+            if(decision!=Vote::None){wipe(data);return WINBIO_E_DUPLICATE_ENROLLMENT;}
+            decision=duplicate || unanimous?Vote::Match:Vote::Candidate;
+            if(decision==Vote::Match)c->result=data;
+        }
+        wipe(data);
     }
-    if(!found)return WINBIO_E_NO_MATCH;
+    if(decision!=Vote::Match)return WINBIO_E_NO_MATCH;
     *id=c->result.id;*sub=c->result.finger;return S_OK;
 }
 static HRESULT WINAPI Duplicate(Pipe p,PWINBIO_IDENTITY id,PBYTE sub,PBOOLEAN duplicate){
     if(!duplicate)return E_INVALIDARG;
-    *duplicate=FALSE;
     auto hr=Search(p,id,sub,false,true);
-    if(hr==WINBIO_E_NO_MATCH)return S_OK;
-    if(hr==S_OK)*duplicate=TRUE;
-    return hr;
+    *duplicate=hr==S_OK;
+    return hr==WINBIO_E_NO_MATCH?S_OK:hr;
 }
 static HRESULT WINAPI Commit(Pipe p,PWINBIO_IDENTITY id,BYTE sub,PUCHAR payload,SIZE_T bytes){
     if(!p || !p->EngineContext || !p->StorageInterface || !ValidId(id,sub) || bytes>4096 || (bytes&&!payload))return E_INVALIDARG;
@@ -302,7 +294,7 @@ static HRESULT WINAPI Commit(Pipe p,PWINBIO_IDENTITY id,BYTE sub,PUCHAR payload,
     if(bytes)memcpy(data.payload,payload,bytes);
     DATA_BLOB raw={sizeof(data),(BYTE*)&data},cipher={};
     BOOL ok=CryptProtectData(&raw,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&cipher);
-    SecureZeroMemory(&data,sizeof(data));
+    wipe(data);
     if(!ok)return E_FAIL;
     WINBIO_STORAGE_RECORD record={};
     record.Identity=id;record.SubFactor=sub;record.TemplateBlob=cipher.pbData;record.TemplateBlobSize=cipher.cbData;
@@ -316,7 +308,7 @@ static HRESULT Match(Pipe p,bool verify,PWINBIO_IDENTITY id,PBYTE sub,PUCHAR *pa
     if(!payload || !bytes || !hash || !hashSize || !detail || !sub || !id || (verify&&!ValidId(id,*sub)))return E_INVALIDARG;
     *detail=0;*payload=*hash=nullptr;*bytes=*hashSize=0;
     auto hr=Search(p,id,sub,verify,false);
-    if(p && p->EngineContext)p->EngineContext->valid=false;
+    if(p && p->EngineContext)p->EngineContext->purpose=0;
     if(hr==S_OK){
         auto &data=p->EngineContext->result;
         auto hashed=TemplateHash(p->EngineContext,data.bank,hash,hashSize);
@@ -328,9 +320,8 @@ static HRESULT Match(Pipe p,bool verify,PWINBIO_IDENTITY id,PBYTE sub,PUCHAR *pa
 static HRESULT WINAPI Verify(Pipe p,PWINBIO_IDENTITY id,BYTE sub,PBOOLEAN match,PUCHAR *payload,PSIZE_T bytes,
                      PUCHAR *hash,PSIZE_T size,PWINBIO_REJECT_DETAIL detail){
     if(!match)return E_INVALIDARG;
-    *match=FALSE;
     auto hr=Match(p,true,id,&sub,payload,bytes,hash,size,detail);
-    if(hr==S_OK)*match=TRUE;
+    *match=hr==S_OK;
     return hr;
 }
 static HRESULT WINAPI Identify(Pipe p,PWINBIO_IDENTITY id,PBYTE sub,PUCHAR *payload,PSIZE_T bytes,
@@ -345,7 +336,6 @@ HRESULT WINAPI WbioQueryEngineInterface(PWINBIO_ENGINE_INTERFACE *out){
         a.Version=WINBIO_ENGINE_INTERFACE_VERSION_1;a.Type=WINBIO_ADAPTER_TYPE_ENGINE;
         a.Size=offsetof(WINBIO_ENGINE_INTERFACE,NotifyPowerChange);a.AdapterId=EngineId;
         a.Attach=Attach;a.Detach=Detach;
-
         a.ClearContext=Discard;
         a.QueryPreferredFormat=[](Pipe,PWINBIO_REGISTERED_FORMAT f,PWINBIO_UUID u){
             if(!f||!u)return E_POINTER;

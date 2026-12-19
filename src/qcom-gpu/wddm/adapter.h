@@ -55,7 +55,7 @@ typedef struct { LIST_ENTRY Entry; ULONGLONG HardwareFence; ULONG Fence,Node; BO
 typedef struct {
     GPU Hardware;
     PVOID Dpu,ScanoutPool,GpuScanout;
-    A830_DISPLAY_TOPOLOGY DisplayTopology;
+    struct {ULONG ActivePipes,OverlayCapacity,ScaleAvailable;} DisplayTopology;
     PHYSICAL_ADDRESS GpuRegisters;
     ULONG GpuRegisterSize;
     DXGKRNL_INTERFACE Dxgk;
@@ -94,7 +94,7 @@ typedef struct {
     ULONGLONG OverlayPresentId;
     volatile LONG RequestedBaseLayer;
     ULONG LatchedBaseLayer;
-    ULONG SourceFormat;
+    ULONG SourceFormat,SourceWidth,SourceHeight;
     volatile LONG HdrEnabled;
     HANDLE Thread;
     KEVENT Wake;
@@ -208,7 +208,8 @@ VOID A830BridgeRemove(VOID);
 VOID A830BridgeAttach(A830_ADAPTER *adapter);
 VOID A830BridgeDetach(A830_ADAPTER *adapter);
 VOID A830BridgeCollectShared(VOID);
-BOOLEAN A830PathSupport(D3DKMDT_VIDPN_PRESENT_PATH *path,const DXGKARG_ENUMVIDPNCOFUNCMODALITY *args);
+BOOLEAN A830SourceSize(const A830_ADAPTER *a,ULONG w,ULONG h);
+BOOLEAN A830PathSupport(BOOLEAN scale,D3DKMDT_VIDPN_PRESENT_PATH *path,const DXGKARG_ENUMVIDPNCOFUNCMODALITY *args);
 NTSTATUS A830Map(A830_ADAPTER *adapter,GPU_BO *buffer,ULONGLONG address);
 NTSTATUS A830BridgeExecute(const GPU_COMMAND *commands,ULONG count);
 NTSTATUS A830BridgeMap(GPU_BO *buffer,ULONGLONG address);

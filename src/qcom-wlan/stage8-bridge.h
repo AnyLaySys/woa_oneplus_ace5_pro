@@ -1,5 +1,5 @@
 #pragma once
-/* C transport boundary for the WiFiCx adapter. */
+
 NTSTATUS WcnStage8Init(PWDFDEVICE_INIT Init);
 NTSTATUS WcnStage8Create(PWCN_DEVICE Dev);
 NTSTATUS WcnStage8Ready(PWCN_DEVICE Dev);

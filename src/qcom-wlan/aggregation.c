@@ -1,14 +1,10 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * RX BlockAck setup is serialized: hardware REO completion, firmware queue
- * update, then the management response ACK. No in-use DMA descriptor editing. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage7-wire.h"
 #include "stage7-util.h"
 #include "stage7-rx-protocol.h"
 #include "hotspot.h"
-/* PEACH uses firmware/TQM Ethernet encapsulation and TX aggregation, not a
- * second host-built aggregate. Zero selects the vendor's adaptive A-MSDU mode.
- * RX window remains owned by the checked REO/ADDBA path (disable RX override). */
+
 NTSTATUS WcnAggregationConfigure(PWCN_DEVICE D,ULONG Vdev)
 {ULONG B[]={Jtlv(526,16),Vdev,0,0,0x14};return WcnWmiSend(D,0x5019,B,sizeof(B));}
 static VOID Bfail(PWCN_DEVICE D,ULONG Vdev,const UCHAR Mac[6])
@@ -64,7 +60,7 @@ VOID WcnAggregationServicePeer(PWCN_DEVICE D,ULONG Vdev,PWCN_JOIN_AP Peer,WCN_BA
         if(A->Stop){A->Window=1;A->Ssn=65535;A->Phase=1;return;}
         if(Busy)return;
         B[0]=3;B[1]=1;B[2]=A->Token;Jputle16(B+3,A->Status);
-        Jputle16(B+5,2u|(A->Amsdu&&!A->Status?1u:0)|(Tid<<2)|((ULONG)A->Window<<6)); /* echo A-MSDU permission only for an accepted agreement */
+        Jputle16(B+5,2u|(A->Amsdu&&!A->Status?1u:0)|(Tid<<2)|((ULONG)A->Window<<6));
         Jputle16(B+7,0);St=(Vdev==1?WcnHotspotActionSend(D,B,sizeof(B)):WcnStage7ActionSend(D,WcnTdlsPeer(D,Vdev,Mac)?WcnTdlsPeer(D,Vdev,Mac):WcnStation(D,Vdev),B,sizeof(B)));if(St==STATUS_DEVICE_BUSY)return;
         if(!NT_SUCCESS(St)){Bfail(D,Vdev,Mac);return;}A->Phase=5;return;
     case 5:

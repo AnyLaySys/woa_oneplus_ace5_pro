@@ -1,6 +1,4 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear
- * Firmware station MLME and CCMP key installation. Windows owns security
- * handshakes and the IP stack; network choice comes from its connect task. */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include "wcn7861.h"
 #include "stage6-protocol.h"
 #include "stage7-wire.h"
@@ -61,9 +59,7 @@ static NTSTATUS Jstart(PWCN_DEVICE Dev,PWCN_JOIN J,BOOLEAN Restart)
     struct wmi_vdev_start_request_cmd *C=(void*)J->Wire;
     struct ath12k_wmi_channel_params *Ch;ULONG *End,Power,Gain;
     RtlZeroMemory(J->Wire,sizeof(J->Wire));JHDR(C,S7_WMI_TAG_VDEV_START_REQUEST_CMD);
-    /* ath12k's zero-filled command leaves requestor_id at zero. This
-     * PEACH image returns zero even for our former requestor=7. Match the
-     * reference command instead of inventing a round-tripped transaction ID. */
+
     C->flags=A->Pmf?2:0;C->vdev_id=J->Vdev;C->requestor_id=0;C->beacon_interval=A->BeaconInterval;C->dtim_period=1;
     C->preferred_tx_streams=A->Nss;C->preferred_rx_streams=A->Nss;C->mbssid_flags=1;
     C->he_ops=A->He?A->HeOps&0xffffffu:0;
@@ -74,14 +70,14 @@ static NTSTATUS Jstart(PWCN_DEVICE Dev,PWCN_JOIN J,BOOLEAN Restart)
     Ch->info=(1u<<9)|A->PhyMode|(A->Ht?(1u<<11):0)|(A->Vht?(1u<<12):0)|(A->He?(1u<<17):0)|(A->Dfs?(1u<<10):0)|((A->Width==40&&A->CenterFrequency>A->Frequency)?(1u<<6):0);
     Power=A->Power*2;if(Power>127)Power=127;Gain=A->Gain*2;if(Gain>127)Gain=127;
     Ch->reg_info_1=(Power<<8)|(Power<<16);Ch->reg_info_2=Gain|(Power<<8);
-    End=(void*)(Ch+1);*End=Jtlv(18,0); /* no NoA descriptors */
+    End=(void*)(Ch+1);*End=Jtlv(18,0);
     return WcnWmiSend(Dev,Restart?0x5004u:S7_WMI_VDEV_START_REQUEST_CMDID,J->Wire,(ULONG)((UCHAR*)(End+1)-(UCHAR*)C));
 }
 static NTSTATUS Jcreate(PWCN_DEVICE Dev,PWCN_JOIN J)
 {
     UCHAR B[24]={0};struct wmi_peer_create_cmd *C=(void*)B;JHDR(C,S7_WMI_TAG_PEER_CREATE_CMD);
     C->vdev_id=J->Vdev;C->peer_type=0;RtlCopyMemory(C->peer_macaddr.addr,J->Ap.Bssid,6);
-    *(ULONG*)(B+20)=Jtlv(18,0); /* MLO disabled */
+    *(ULONG*)(B+20)=Jtlv(18,0);
     return WcnWmiSend(Dev,S7_WMI_PEER_CREATE_CMDID,B,sizeof(B));
 }
 static NTSTATUS Jqueue(PWCN_DEVICE Dev,PWCN_JOIN J)
@@ -94,7 +90,7 @@ static NTSTATUS Jqueue(PWCN_DEVICE Dev,PWCN_JOIN J)
     C.tid=C.queue_no=Tid;C.queue_ptr_lo=(ULONG)Pa;C.queue_ptr_hi=(ULONG)(Pa>>32);
     C.ba_window_size_valid=1;C.ba_window_size=1;
     St=WcnWmiSend(Dev,S7_WMI_PEER_REORDER_QUEUE_SETUP_CMDID,&C,sizeof(C));
-    if(!NT_SUCCESS(St))return St; /* including BUSY: no false advancement */
+    if(!NT_SUCCESS(St))return St;
     J->ReoSetupTid++;
 
     return J->ReoSetupTid==S7_RX_TID_COUNT?STATUS_SUCCESS:STATUS_PENDING;
@@ -106,8 +102,7 @@ static NTSTATUS Jsubmit(PWCN_DEVICE Dev,PWCN_JOIN J,UCHAR *F,ULONG N)
     if(J->KeyHold&&J->KeyUpdate.Sent)return STATUS_DEVICE_BUSY;
     St=WcnTdlsAwake(Dev,J);if(!NT_SUCCESS(St))return St;
     C->desc_id=WcnMgmtAllocate(Dev,J->Vdev);if(!C->desc_id)return STATUS_DEVICE_BUSY;J->MgmtId=C->desc_id;
-    /* Vdev already owns the selected channel. ath12k uses chanfreq=0
-     * for ordinary auth/assoc; nonzero is reserved for off-channel ROC. */
+
     C->chanfreq=0;C->paddr_lo=(ULONG)J->MgmtDma.La;C->paddr_hi=(ULONG)(J->MgmtDma.La>>32);
     C->frame_len=C->buf_len=N;J->Wire[sizeof(*C)/4]=Jtlv(17,Aligned);RtlCopyMemory((UCHAR*)J->Wire+sizeof(*C)+4,F,N);
     KeMemoryBarrier();St=WcnWmiSend(Dev,S7_WMI_MGMT_TX_SEND_CMDID,J->Wire,sizeof(*C)+4+Aligned);
@@ -122,7 +117,7 @@ static NTSTATUS Jmanagement(PWCN_DEVICE Dev,PWCN_JOIN J,BOOLEAN Assoc)
     if(J->MgmtBusy)return STATUS_DEVICE_BUSY;
     RtlZeroMemory(F,J->MgmtDma.Length);F[0]=Assoc?(J->Reassociate?0x20:0):0xb0;RtlCopyMemory(F+4,J->Ap.Bssid,6);RtlCopyMemory(F+10,J->Mac,6);RtlCopyMemory(F+16,J->Ap.Bssid,6);
     Jputle16(F+22,(J->Sequence++&4095)<<4);
-    if(!Assoc){Jputle16(F+26,1);N=30;} /* open-system authentication */
+    if(!Assoc){Jputle16(F+26,1);N=30;}
     else{
         Jputle16(F+24,J->Ap.Auth==WCN_AUTH_OPEN||Provisioning?0x0401:0x0411);Jputle16(F+26,10);N=28;if(J->Reassociate){RtlCopyMemory(F+N,J->PreviousBssid,6);N+=6;}
         F[N++]=0;F[N++]=J->SsidLength;RtlCopyMemory(F+N,J->Ssid,J->SsidLength);N+=J->SsidLength;
@@ -157,7 +152,7 @@ static VOID JmgmtRx(PWCN_DEVICE Dev,PWCN_JOIN J,const UCHAR *P,ULONG N)
     if(!Jeq(F+10,J->Ap.Bssid,6)||!Jeq(F+16,J->Ap.Bssid,6)||(!(F[4]&1)&&!Jeq(F+4,J->Mac,6)))return;
     Fc=Jle16(F);if(Fc&0x030f)return;
     if((Fc&0xfc)==0x80||(Fc&0xfc)==0x50){
-        // Scan discovery already forwards these frames; outside scans, keep the associated signal live.
+
         if(Size>=36&&!Dev->Scan.RuntimeScan){ULONG Frequency=Jle32(H+64);if(!Frequency)Frequency=WcnChannelFrequency(Jle32(H));WcnStage8Observe(Dev,F,Size,Frequency,(LONG)Jle32(H+44));}
         if(Size>=36)WcnTdlsObserve(J,F+36,Size-36);
         if(WcnPhyChannelChanged(Dev,J,F,Size,36))WcnStage7Fail(J);return;
@@ -174,7 +169,7 @@ static VOID JmgmtRx(PWCN_DEVICE Dev,PWCN_JOIN J,const UCHAR *P,ULONG N)
         if((Fc&0xfc)==0xd0){if(WcnPhyChannelChanged(Dev,J,F,Size,Off)){WcnStage7Fail(J);return;}WcnStage8ActionReceive(Dev,J,F+Off,Size-Off);if(Size>=Off+2&&F[Off]==3)WcnAggregationReceive(Dev,J,F+Off,Size-Off);if(Size>=Off+4&&F[Off]==8&&F[Off+1]==0){J->SaQueryPending=TRUE;RtlCopyMemory(J->SaQueryId,F+Off+2,2);}return;}
         if(Size>=Off+2){WcnStage7Fail(J);}return;
     }
-    if(Fc&0x4000)return; /* protocol/type, To/FromDS, protected */
+    if(Fc&0x4000)return;
     if((Fc&0xfc)==0xd0){if(WcnPhyChannelChanged(Dev,J,F,Size,24)){WcnStage7Fail(J);return;}WcnStage8ActionReceive(Dev,J,F+24,Size-24);if(Size>=26&&F[24]==3)WcnAggregationReceive(Dev,J,F+24,Size-24);return;}
     WcnStage8Mgmt(Dev,J,F,Size,FALSE);
     if((Fc&0xfc)==0xb0&&J->State==5&&Size>=30){
@@ -185,7 +180,7 @@ static VOID JmgmtRx(PWCN_DEVICE Dev,PWCN_JOIN J,const UCHAR *P,ULONG N)
         if(Jle16(F+26)){if(J->Ap.Auth!=WCN_AUTH_OWE&&WcnRsnCacheRejected(Jle16(F+26),&J->Ap.HasPmkid,J->Ap.Pmkid)){J->Attempts=0;J->LastSendAt=0;return;}WcnStage7Fail(J);return;}
         J->Aid=Jle16(F+28)&0x3fff;
         if(!J->Aid||J->Aid>2007){WcnStage7Fail(J);return;}
-        /* Validate the complete response IE stream before accepting it. */
+
         {BOOLEAN Ht=FALSE,Vht=FALSE,He=FALSE,Eht=FALSE;
         for(N=30;N<Size;N+=L+2){if(Size-N<2){return;}L=F[N+1];if(L>Size-N-2){return;}
             if(F[N]==45&&L==26)Ht=TRUE;if(F[N]==191&&L==12)Vht=TRUE;if(F[N]==255&&L>=22&&F[N+2]==35)He=TRUE;if(F[N]==255&&L>=15&&F[N+2]==108)Eht=TRUE;}
@@ -233,8 +228,7 @@ static VOID Jreceive(PWCN_DEVICE Dev,PWCN_JOIN J,ULONG Event,const UCHAR *P,ULON
         WcnPhyLimitNss(Dev,J,Jle32(F+28)<Jle32(F+32)?Jle32(F+28):Jle32(F+32));
         J->MacId=Jle32(F+24);if(J->MacId>1){WcnStage7Fail(J);return;}J->VdevStarted=TRUE;
     }else if(Event==S7_WMI_MGMT_TX_COMPLETION_EVENTID){
-        /* DBS can migrate vdev0 between firmware pdev1/pdev2. Descriptor IDs
-         * are globally reserved until completion, so match ownership, not the initial pdev. */
+
         if(L<12||!J->MgmtBusy||Jle32(F)!=J->MgmtId||Dev->MgmtInUse[J->Vdev]!=J->MgmtId||Jle32(F+8)<1||Jle32(F+8)>2)return;
         J->MgmtStatus=Jle32(F+4);J->MgmtBusy=FALSE;Dev->MgmtInUse[J->Vdev]=0;
     }else if(Event==S7_WMI_PEER_ASSOC_CONF_EVENTID){
@@ -246,7 +240,7 @@ static NTSTATUS JsaQueryReply(PWCN_DEVICE Dev,PWCN_JOIN J);
 NTSTATUS WcnStage7EnsureVdev(PWCN_DEVICE D,PWCN_JOIN J)
 {
     if(J->Created)return STATUS_SUCCESS;
-    // Stage6 alone creates vdev0. OS scan requests can arrive before it finishes.
+
     if((J->Vdev!=2&&!(J->Vdev==1&&D->P2pClient))||!D->Scan.Passed)return STATUS_DEVICE_BUSY;
     if(!D->Ce.WmiReady)return STATUS_DEVICE_NOT_READY;
     if(J->Vdev==1){NTSTATUS T=WcnTdlsStop(D,&D->Join);if(!NT_SUCCESS(T))return T;T=WcnTdlsStop(D,&D->Secondary);if(!NT_SUCCESS(T))return T;T=WcnTwtStop(D,&D->Secondary);if(!NT_SUCCESS(T))return T;}
@@ -318,7 +312,7 @@ static VOID Jservice(PWCN_DEVICE Dev,PWCN_JOIN J)
     case 8:
         if(!J->AssocConfirmed){if(Now-J->StateAt>2000)WcnStage7Fail(J);return;}
         St=Jup(Dev,J);break;
-    default:return; /* Windows now owns EAPOL, keys and networking. */
+    default:return;
     }
     if(St==STATUS_DEVICE_BUSY)return;
     if(!NT_SUCCESS(St))goto Transport;
@@ -327,8 +321,6 @@ static VOID Jservice(PWCN_DEVICE Dev,PWCN_JOIN J)
 Transport:WcnStage7Fail(J);
 }
 
-/* Serialized teardown: every command honors HTC credits, and the owner waits
- * for firmware response/HTT unmap before permitting descriptor reuse. */
 NTSTATUS WcnStage7TeardownCommand(PWCN_DEVICE Dev,PWCN_JOIN J,ULONG Step)
 {
     UCHAR Body[16]={0};ULONG *B=(ULONG*)Body;

@@ -174,7 +174,7 @@ NTSTATUS A830SharedCreate(A830_ALLOCATION *allocation) {
         if(!pitch || rows>GPU_BUFFER_LIMIT/pitch){status=STATUS_INVALID_PARAMETER;goto done;}
         ULONG size=max(allocation->Resource.Size,pitch*rows);
         A830_ADAPTER *a=Bridge.Adapter;
-        BOOLEAN scanout=A830ScanoutFormat(allocation->Resource.Format) && allocation->Resource.Width==a->DisplayInfo.Width && height==a->DisplayInfo.Height;
+        BOOLEAN scanout=A830ScanoutFormat(allocation->Resource.Format) && A830SourceSize(a,allocation->Resource.Width,height);
         status=allocation->Resource.Format==A830_FORMAT_NV12?
             GpuAllocateContiguous(&allocation->Buffer,size,MmWriteCombined,0xdfffffff,0):
             scanout?A830ScanoutAllocate(a,&allocation->Buffer,size):
