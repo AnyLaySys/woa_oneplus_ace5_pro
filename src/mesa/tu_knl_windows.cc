@@ -207,11 +207,16 @@ static VkResult device_init(tu_device *dev) {
 }
 static void device_finish(tu_device *dev);
 static int gpu_timestamp(tu_device *,uint64_t *) { return -1; }
-static int suspend_count(tu_device *,uint64_t *value) { *value=0;return 0; }
+static int suspend_count(tu_device *dev,uint64_t *value) {
+   uint32_t count;
+   if(!a830_ioctl(dev->windows_handle,GPU_IOCTL_SUSPEND_COUNT,nullptr,0,&count,sizeof(count)))return -1;
+   *value=count;
+   return 0;
+}
 static VkResult check_status(tu_device *dev) {
    return a830_context_status((windows_context *)dev->windows_context,0)==0?VK_SUCCESS:vk_device_set_lost(&dev->vk,nullptr);
 }
-static int queue_new(tu_device *,tu_queue *queue) { queue->msm_queue_id=1;return 0; }
+static int queue_new(tu_device *,tu_queue *queue) { queue->msm_queue_id=(queue->vk.queue_family_index<<16)+queue->vk.index_in_family+1;return 0; }
 
 static VkResult bo_init(tu_device *dev,vk_object_base *base,tu_bo **out,uint64_t size,uint64_t,uint64_t iova,VkMemoryPropertyFlags properties,tu_bo_alloc_flags,tu_sparse_vma *,const char *name) {
    if(!size || size>GPU_MAX_BUFFER_SIZE || (iova && (iova<A830_SHARED_BASE || iova>=A830_SHARED_END || size>A830_SHARED_END-iova)))return VK_ERROR_OUT_OF_DEVICE_MEMORY;

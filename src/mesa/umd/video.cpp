@@ -14,10 +14,12 @@ struct VideoProcessor {
  D3D11_1DDI_VIDEO_COLOR background{};
  D3D11_1DDI_VIDEO_PROCESSOR_ROTATION rotation=D3D11_1DDI_VIDEO_PROCESSOR_ROTATION_IDENTITY;
  D3D11_1DDI_VIDEO_FRAME_FORMAT frame=D3D11_1DDI_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+ UINT inputPeak=0,outputPeak=0;
+ bool inputPQ=false,outputPQ=false;
  bool background_yuv=false,mirror_x=false,mirror_y=false;
 };
 struct VideoView { View image,chroma; };
-static bool rgb(DXGI_FORMAT f){return f==DXGI_FORMAT_B8G8R8A8_UNORM || f==DXGI_FORMAT_R8G8B8A8_UNORM;}
+static bool rgb(DXGI_FORMAT f){return f==DXGI_FORMAT_R10G10B10A2_UNORM || f==DXGI_FORMAT_B8G8R8A8_UNORM || f==DXGI_FORMAT_R8G8B8A8_UNORM;}
 static bool rect_valid(const RECT &r,UINT width,UINT height){return r.left>=0 && r.top>=0 && r.right>r.left && r.bottom>r.top && (UINT)r.right<=width && (UINT)r.bottom<=height;}
 static RECT full(Resource *r,UINT level){return {0,0,(LONG)std::max(1u,r->width>>level),(LONG)std::max(1u,r->height>>level)};}
 static bool video_shader(Device *d) {
@@ -36,6 +38,7 @@ float3 yuv(float3 color,float2 space,bool ten) {
    color*=65535.0/64;
    float y=space.x?(color.x-64)/876:color.x/1023;
    float2 uv=(color.yz-512)/(space.x?896:1023);
+   if(row1.w>0)return float3(y+1.4746*uv.y,y-0.164553*uv.x-0.571353*uv.y,y+1.8814*uv.x);
    return space.y?float3(y+1.5748*uv.y,y-0.187324*uv.x-0.468124*uv.y,y+1.8556*uv.x):
                   float3(y+1.402*uv.y,y-0.344136*uv.x-0.714136*uv.y,y+1.772*uv.x);
  }
@@ -62,6 +65,24 @@ float3 color_at(float2 position) {
        uv=lerp(chroma.Load(int3(position.x,rows.x,0)),chroma.Load(int3(position.x,rows.y,0)),saturate((position.y-rows.x)*0.5));
      }
      color=yuv(float3(texel.x,uv),input.xy,flags.x>1);
+     if(row1.w>0 && row1.w>output.w) {
+       float3 v=pow(saturate(color),32.0/2523);
+       float3 nits=10000*pow(max(v-0.8359375,0)/(18.8515625-18.6875*v),16384.0/2610);
+       float peak=output.w>0?output.w:100;
+       float m=max(nits.r,max(nits.g,nits.b));
+       float knee=0.75*peak;
+       if(m>knee && row1.w>peak) {
+         float t=(m-knee)/(peak-knee);
+         nits*=(knee+(peak-knee)*saturate(t/(1+t)*(1+(peak-knee)/(row1.w-knee))))/m;
+       }
+       if(output.w>0) {
+         v=pow(nits/10000,2610.0/16384);
+         color=pow((0.8359375+18.8515625*v)/(1+18.6875*v),2523.0/32);
+       } else {
+         color=float3(dot(nits,float3(1.66049,-0.58764,-0.07285)),dot(nits,float3(-0.12455,1.1329,-0.00835)),dot(nits,float3(-0.01815,-0.10058,1.11873)));
+         color=pow(saturate(color/peak),1.0/2.2);
+       }
+     }
    }
    else color=input.z?(texel.xyz-16.0/255)*255/219:texel.xyz;
  }
@@ -81,7 +102,7 @@ float4 main(float4 position : SV_Position) : SV_Target {
    color=output.z==1?(output.x?y*219/255+16.0/255:y).xxx:
        float3(uv*(output.x?224.0/255:1)+128.0/255,0);
  } else if(flags.w)color=color*219/255+16.0/255;
- return float4(floor(saturate(color)*255+0.5)/255,1);
+ return float4(saturate(color),1);
 }
 )";
  vkd3d_shader_hlsl_source_info hlsl{};hlsl.type=VKD3D_SHADER_STRUCTURE_TYPE_HLSL_SOURCE_INFO;hlsl.profile="ps_4_0";
@@ -102,7 +123,7 @@ static void APIENTRY DestroyVideoProcessorEnum(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDE
 static void APIENTRY CheckVideoProcessorFormat(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSORENUM,DXGI_FORMAT f,UINT *caps){*caps=rgb(f)||f==DXGI_FORMAT_NV12?3:f==DXGI_FORMAT_P010?D3D11_1DDI_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT:0;}
 static void APIENTRY GetVideoProcessorCaps(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSORENUM,D3D11_1DDI_VIDEO_PROCESSOR_CAPS *p) {
  *p={};p->DeviceCaps=D3D11_1DDI_VIDEO_PROCESSOR_DEVICE_CAPS_YCbCr_MATRIX_CONVERSION|D3D11_1DDI_VIDEO_PROCESSOR_DEVICE_CAPS_NOMINAL_RANGE|D3D11_1DDI_VIDEO_PROCESSOR_DEVICE_CAPS_RGB_RANGE_CONVERSION;
- p->FeatureCaps=D3D11_1DDI_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION;p->RateConversionCapsCount=p->MaxInputStreams=p->MaxStreamStates=1;
+ p->FeatureCaps=D3D11_1DDI_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION|D3DWDDM2_1DDI_VIDEO_PROCESSOR_FEATURE_CAPS_METADATA_HDR10;p->RateConversionCapsCount=p->MaxInputStreams=p->MaxStreamStates=1;
 }
 static void APIENTRY GetVideoProcessorRateConversionCaps(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSORENUM,UINT index,D3D11_1DDI_VIDEO_PROCESSOR_RATE_CONVERSION_CAPS *p){*p={};if(index)error(dev(h),E_INVALIDARG);else p->ConversionCaps=D3D11_1DDI_VIDEO_PROCESSOR_CONVERSION_CAPS_DEINTERLACE_BOB;}
 static SIZE_T APIENTRY CalcPrivateVideoProcessorSize(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEOPROCESSOR *){return sizeof(VideoProcessor);}
@@ -112,12 +133,12 @@ static HRESULT APIENTRY CreateVideoProcessor(D3D10DDI_HDEVICE,const D3D11_1DDIAR
 static void APIENTRY DestroyVideoProcessor(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR h){object<VideoProcessor>(h)->~VideoProcessor();}
 static void APIENTRY VideoProcessorSetOutputTargetRect(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR h,BOOL enabled,const RECT *r){object<VideoProcessor>(h)->target=enabled?*r:RECT{};}
 static void APIENTRY VideoProcessorSetOutputBackgroundColor(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR h,BOOL is_yuv,const D3D11_1DDI_VIDEO_COLOR *color){auto *p=object<VideoProcessor>(h);p->background=*color;p->background_yuv=is_yuv!=FALSE;}
-static void APIENTRY VideoProcessorSetOutputColorSpace(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR h,const D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE *s){object<VideoProcessor>(h)->output=*s;}
+static void APIENTRY VideoProcessorSetOutputColorSpace(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR h,const D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE *s){auto *v=object<VideoProcessor>(h);v->output=*s;v->outputPQ=false;}
 static void APIENTRY VideoProcessorSetOutputAlphaFillMode(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,D3D11_1DDI_VIDEO_PROCESSOR_ALPHA_FILL_MODE mode,UINT){if(mode!=D3D11_1DDI_VIDEO_PROCESSOR_ALPHA_FILL_MODE_OPAQUE)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
 static void APIENTRY VideoProcessorSetOutputConstriction(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,BOOL enabled,SIZE){if(enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
 static void APIENTRY VideoProcessorSetOutputStereoMode(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,BOOL enabled){if(enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
 static void APIENTRY VideoProcessorSetStreamFrameFormat(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,D3D11_1DDI_VIDEO_FRAME_FORMAT format){if(stream || format>D3D11_1DDI_VIDEO_FRAME_FORMAT_INTERLACED_BOTTOM_FIELD_FIRST){error(dev(h),E_INVALIDARG);return;}object<VideoProcessor>(p)->frame=format;}
-static void APIENTRY VideoProcessorSetStreamColorSpace(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,const D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE *s){if(stream){error(dev(h),E_INVALIDARG);return;}object<VideoProcessor>(p)->input=*s;}
+static void APIENTRY VideoProcessorSetStreamColorSpace(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,const D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE *s){if(stream){error(dev(h),E_INVALIDARG);return;}auto *v=object<VideoProcessor>(p);v->input=*s;v->inputPQ=false;}
 static bool video_color_space(D3DDDI_COLOR_SPACE_TYPE type,D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE &space) {
  space={};
  switch(type) {
@@ -145,13 +166,29 @@ static bool video_color_space(D3DDDI_COLOR_SPACE_TYPE type,D3D11_1DDI_VIDEO_PROC
    return false;
  }
 }
+static bool pq_input(D3DDDI_COLOR_SPACE_TYPE type) {
+ return type==D3DDDI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020 || type==D3DDDI_COLOR_SPACE_YCBCR_STUDIO_G2084_TOPLEFT_P2020;
+}
+static void hdr_peak(D3D10DDI_HDEVICE h,UINT &peak,D3DDDI_HDR_METADATA_TYPE type,UINT size,const void *data) {
+ if(type==D3DDDI_HDR_METADATA_TYPE_NONE && !size){peak=0;return;}
+ if(type!=D3DDDI_HDR_METADATA_TYPE_HDR10){error(dev(h),DXGI_ERROR_UNSUPPORTED);return;}
+ if(!data || size!=sizeof(D3DDDI_HDR_METADATA_HDR10)){error(dev(h),E_INVALIDARG);return;}
+ auto *m=static_cast<const D3DDDI_HDR_METADATA_HDR10 *>(data);
+ peak=std::min(10000u,m->MaxContentLightLevel?UINT(m->MaxContentLightLevel):m->MaxMasteringLuminance);
+}
 static void APIENTRY VideoProcessorSetOutputColorSpace1(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,D3DDDI_COLOR_SPACE_TYPE type) {
  D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE space;
+ if(type==D3DDDI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020){
+   auto *v=object<VideoProcessor>(p);v->output={};v->outputPQ=true;return;
+ }
  if(video_color_space(type,space))VideoProcessorSetOutputColorSpace(h,p,&space);
  else error(dev(h),DXGI_ERROR_UNSUPPORTED);
 }
 static void APIENTRY VideoProcessorSetStreamColorSpace1(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,D3DDDI_COLOR_SPACE_TYPE type) {
  D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE space;
+ if(!stream && pq_input(type)){
+   auto *v=object<VideoProcessor>(p);v->input={};v->inputPQ=true;return;
+ }
  if(video_color_space(type,space))VideoProcessorSetStreamColorSpace(h,p,stream,&space);
  else error(dev(h),DXGI_ERROR_UNSUPPORTED);
 }
@@ -161,8 +198,12 @@ static bool video_format_color_space(DXGI_FORMAT format,D3DDDI_COLOR_SPACE_TYPE 
  return space.Nominal_Range?planar(format):rgb(format);
 }
 static void APIENTRY CheckVideoProcessorFormatConversion(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSORENUM,D3DWDDM2_0DDI_CHECK_VIDEO_PROCESSOR_FORMAT_CONVERSION *p) {
+ bool pq=pq_input(p->InputColorSpace) && p->InputFormat==DXGI_FORMAT_P010;
+ if(p->OutputColorSpace==D3DDDI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020){
+   p->Supported=pq && p->OutputFormat==DXGI_FORMAT_R10G10B10A2_UNORM;return;
+ }
  p->Supported=(rgb(p->OutputFormat)||p->OutputFormat==DXGI_FORMAT_NV12) &&
-   video_format_color_space(p->InputFormat,p->InputColorSpace) &&
+   (pq || video_format_color_space(p->InputFormat,p->InputColorSpace)) &&
    video_format_color_space(p->OutputFormat,p->OutputColorSpace);
 }
 static void APIENTRY VideoProcessorSetStreamOutputRate(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,UINT stream,D3D11_1DDI_VIDEO_PROCESSOR_OUTPUT_RATE rate,BOOL,const DXGI_RATIONAL *){if(stream || rate!=D3D11_1DDI_VIDEO_PROCESSOR_OUTPUT_RATE_NORMAL)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
@@ -218,6 +259,12 @@ static HRESULT APIENTRY VideoProcessorBlt(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPR
  bool nv12=src && planar(src->resource->format);
  if(src && (!view_create(d,src,true,true) || (nv12 && !view_create(d,&input->chroma,true,true))))return d->failure;
  float values[32]{};memcpy(values,blit_matrices[p->rotation],32);
+ if(p->outputPQ && (!p->inputPQ || dst->resource->format!=DXGI_FORMAT_R10G10B10A2_UNORM))return DXGI_ERROR_UNSUPPORTED;
+ if(src && p->inputPQ){
+   if(src->resource->format!=DXGI_FORMAT_P010)return DXGI_ERROR_UNSUPPORTED;
+   values[7]=float(p->inputPeak?p->inputPeak:10000);
+   if(p->outputPQ)values[27]=float(p->outputPeak?p->outputPeak:10000);
+ }
  for(UINT row:{0u,4u}) {
    if(p->mirror_x){values[row+2]+=values[row];values[row]=-values[row];}
    if(p->mirror_y){values[row+2]+=values[row+1];values[row+1]=-values[row+1];}
@@ -335,8 +382,8 @@ template<class Table> static void video_functions(Table *f) {
    f->pfnGetCryptoSessionPrivateDataSize=Unsupported<decltype(f->pfnGetCryptoSessionPrivateDataSize)>::call;
  }
  if constexpr(std::is_same_v<Table,D3DWDDM2_1DDI_VIDEODEVICEFUNCS>){
-   f->pfnVideoProcessorSetOutputHDRMetaData=[](D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR,D3DDDI_HDR_METADATA_TYPE,UINT,const void *){};
-   f->pfnVideoProcessorSetStreamHDRMetaData=[](D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR,UINT,D3DDDI_HDR_METADATA_TYPE,UINT,const void *){};
+   f->pfnVideoProcessorSetOutputHDRMetaData=[](D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,D3DDDI_HDR_METADATA_TYPE t,UINT n,const void *data){hdr_peak(h,object<VideoProcessor>(p)->outputPeak,t,n,data);};
+   f->pfnVideoProcessorSetStreamHDRMetaData=[](D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,D3DDDI_HDR_METADATA_TYPE t,UINT n,const void *data){if(stream)error(dev(h),E_INVALIDARG);else hdr_peak(h,object<VideoProcessor>(p)->inputPeak,t,n,data);};
  }
 }
 template<class Output,class Input,class Table>

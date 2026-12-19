@@ -29,6 +29,8 @@ typedef struct {
     PETHREAD Thread;
     BOOLEAN ShutdownRegistered;
     PUCHAR Thermal[2];
+    PVOID TsensRegistration;
+    PCALLBACK_OBJECT ThermalEvents;
     volatile LONG ThermalLimit[2],TemperatureAverage[2];
     ULONGLONG ThermalAt[2];
 } SM_CONTEXT;

@@ -261,23 +261,8 @@ typedef struct SamplerDesc {
   float borderColor[4];
   float minLOD;
   float maxLOD;
-} SamplerDesc;
-typedef struct SamplerDesc2 {
-  uint32_t filter;
-  uint32_t addressU;
-  uint32_t addressV;
-  uint32_t addressW;
-  float mipLODBias;
-  uint32_t maxAnisotropy;
-  uint32_t comparisonFunc;
-  union {
-    float floatBorderColor[4];
-    uint32_t uintBorderColor[4];
-  };
-  float minLOD;
-  float maxLOD;
   uint32_t flags;
-} SamplerDesc2;
+} SamplerDesc;
 typedef struct Barrier {
   uint32_t type;
   uint32_t flags;
@@ -366,6 +351,9 @@ void BackendFenceWaitCpu(BackendFence *f, uint64_t val);
 uint64_t BackendFenceGetCompletedValue(BackendFence *f);
 int BackendFenceSignalCpu(BackendFence *f, uint64_t val);
 int BackendFenceSetEvent(BackendFence *f, uint64_t val, void *win32Event);
+int BackendResidency(BackendHeap *heap, BackendResource *resource, int resident);
+int BackendPriority(BackendResource *resource, uint32_t priority);
+void BackendReapRetired(BackendDevice *dev, int forceDrain);
 void BackendDeviceWaitIdle(BackendDevice *dev);
 BackendHeap *BackendHeapCreate(BackendDevice *dev, const HeapDesc *desc);
 void BackendHeapDestroy(BackendHeap *hp);
@@ -393,8 +381,7 @@ void BackendCreateSrv(BackendDevice *dev, BackendResource *res, const SrvDesc *d
 void BackendCreateUav(BackendDevice *dev, BackendResource *res, const UavDesc *desc, uint64_t dstCpu);
 void BackendCreateRtv(BackendDevice *dev, BackendResource *res, const RtvDesc *desc, uint64_t dstCpu);
 void BackendCreateDsv(BackendDevice *dev, BackendResource *res, const DsvDesc *desc, uint64_t dstCpu);
-void BackendCreateSampler(BackendDevice *dev, const SamplerDesc *desc, uint64_t dstCpu);
-void BackendCreateSampler2(BackendDevice *dev, const SamplerDesc2 *desc, uint64_t dstCpu);
+void BackendCreateSampler(BackendDevice *dev, const SamplerDesc *desc, uint64_t dstCpu, int extended);
 void BackendCopyDescriptors(BackendDevice *dev, uint32_t numDst, const uint64_t *dstStarts, const uint32_t *dstSizes, uint32_t numSrc,
                             const uint64_t *srcStarts, const uint32_t *srcSizes, uint32_t heapType);
 void BackendCopyDescriptorsSimple(BackendDevice *dev, uint32_t count, uint64_t dstStart, uint64_t srcStart, uint32_t heapType);
@@ -421,6 +408,7 @@ void BackendCmdDrawIndexed(BackendCmdList *cl, uint32_t idxCnt, uint32_t instCnt
 void BackendCmdDispatch(BackendCmdList *cl, uint32_t gx, uint32_t gy, uint32_t gz);
 void BackendCmdCopyBufferRegion(BackendCmdList *cl, BackendResource *dst, uint64_t dstOff, BackendResource *src, uint64_t srcOff,
                                 uint64_t numBytes);
+int BackendBlt(BackendCmdList *cl, BackendResource *dst, uint32_t ds, const Rect *dr, BackendResource *src, uint32_t ss, const Rect *sr, uint32_t rotation);
 void BackendCmdCopyTextureRegion(BackendCmdList *cl, const TexCopyLoc *dst, uint32_t dx, uint32_t dy, uint32_t dz, const TexCopyLoc *src,
                                  const Box *srcBox);
 void BackendCmdCopyResource(BackendCmdList *cl, BackendResource *dst, BackendResource *src);

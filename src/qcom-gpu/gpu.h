@@ -20,7 +20,7 @@ typedef struct { ULONGLONG Address; ULONG Words; } GPU_IB;
 typedef VOID (*GPU_SYNCHRONIZE)(PVOID context);
 enum { GPU_WAKE_HFI=1 };
 typedef struct {
-    PUCHAR Registers,Gcc,Rsc,Db,Thermal,CpuThermal,LlcBcast,LlcBcastAnd;
+    PUCHAR Registers,Gcc,Rsc,Db,Thermal,LlcBcast,LlcBcastAnd;
     GPU_VM Vm[2];
     GPU_BO Cache,Dummy,Debug,Log,Hfi,Sqe,Aqe,Ring,Memory,Prr,StatusBuffer;
     KEVENT HfiReply;
@@ -43,10 +43,14 @@ typedef struct {
     KMUTEX MappingLock,PowerLock;
     BOOLEAN Online,Powered,GmuResetReleased,Llc,Ifpc;
     ULONG CbBase;
+    volatile LONG StablePower,SuspendCount;
     ULONG PerfCount,PerfIndex,FixedKhz,MaxKhz;
     ULONG PerfKhz[GPU_PERF_LEVELS],PerfBw[GPU_PERF_LEVELS];
     ULONGLONG PerfLast,BusyLast,IdleDue,LastCompleted;
     ULONGLONG WatchdogDue;
+    PCALLBACK_OBJECT Tsens,ThermalEvents;
+    PVOID TsensRegistration,ThermalRegistration;
+    volatile LONG ThermalIrq,ThermalDirty;
     ULONGLONG ThermalLast,ThermalStep;
     LONG TemperatureAverage;
     ULONG ThermalLimit;

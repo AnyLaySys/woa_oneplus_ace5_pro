@@ -1,4 +1,5 @@
 #include "gpu.h"
+#include "../platform/tsens.h"
 #include "regs.h"
 #include "perf-table.h"
 #include "policy.h"
@@ -230,26 +231,13 @@ static NTSTATUS Configure(GPU *g) {
     }
     return status;
 }
-static LONG PeakTemperature(PUCHAR base,ULONG count) {
-    LONG temperature=MINLONG;
-    if(base)for(ULONG i=1;i<=count;i++) {
-        ULONG raw=GpuRead(base,0xA0+4*i);
-        LONG value=(LONG)(raw<<20)>>20;
-        if(raw!=MAXULONG && (raw&0x200000u) && value>=-400 && value<=2000)
-            temperature=max(temperature,value);
-    }
-    return temperature;
-}
-
 LONG GpuTemperature(GPU *g) {
-    return PeakTemperature(g->Thermal,8);
+    return TsensScan(g->Thermal,15,8,NULL,NULL);
 }
 BOOLEAN HbmThermalReady(GPU *g) {
-    if(!g->CpuThermal)return FALSE;
-    LONG cpu0=PeakTemperature(g->CpuThermal,14),cpu1=PeakTemperature(g->CpuThermal+0x1000,6),gpu=GpuTemperature(g);
-    return cpu0!=MINLONG && cpu1!=MINLONG && gpu!=MINLONG && max(max(cpu0,cpu1),gpu)<=900;
+    TSENS_PEAKS t=TsensQuery(g->Tsens,NULL);
+    return t.Cpu[0]!=MINLONG&&t.Cpu[1]!=MINLONG&&t.Gpu!=MINLONG&&max(max(t.Cpu[0],t.Cpu[1]),t.Gpu)<=900;
 }
-
 static VOID UpdateThermal(GPU *g,ULONGLONG now,ULONG maximum) {
     g->ThermalLast=now;
     LONG temperature=GpuTemperature(g);
@@ -311,7 +299,8 @@ static ULONGLONG GovernLocked(GPU *g) {
     } else g->WatchdogDue=0;
     BOOLEAN start=active && !g->PerfLast;
     g->LastCompleted=completed;
-    if(!g->ThermalLast || start || (active && now-g->ThermalLast>=1000000ULL))
+    BOOLEAN verify=!g->ThermalIrq||g->ThermalLimit<maximum||g->TemperatureAverage>=1090*8;
+    if(InterlockedExchange(&g->ThermalDirty,0)||!g->ThermalLast||start||(active&&verify&&now-g->ThermalLast>=1000000ULL))
         UpdateThermal(g,now,maximum);
     maximum=g->ThermalLimit;
     ULONG floor=GpuChooseLevel(g->PerfKhz,maximum,342000);
@@ -340,7 +329,8 @@ static ULONGLONG GovernLocked(GPU *g) {
         due=g->PerfLast+GPU_DVFS_SAMPLE_100NS;
         if(g->IdleDue && g->IdleDue<due)due=g->IdleDue;
     }
-    if(g->FixedKhz)target=GpuChooseLevel(g->PerfKhz,maximum,g->FixedKhz);
+    if(ReadAcquire(&g->StablePower))target=GpuChooseLevel(g->PerfKhz,maximum,832000);
+    else if(g->FixedKhz)target=GpuChooseLevel(g->PerfKhz,maximum,g->FixedKhz);
     if(target!=g->PerfIndex) {
         NTSTATUS status=SetFrequency(g,target);
         if(!NT_SUCCESS(status)){GpuSetFault(g,(ULONG)status);return 0;}

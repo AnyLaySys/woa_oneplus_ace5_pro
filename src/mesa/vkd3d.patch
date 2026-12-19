@@ -142,7 +142,7 @@ index dcd283f..7a0ee7e 100644
 +
  #endif  /* __VKD3D_SHADER_PRIVATE_H */
 diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
-index df52c85..23b3416 100644
+index df52c85..d68d85b 100644
 --- a/libs/vkd3d/command.c
 +++ b/libs/vkd3d/command.c
 @@ -2144,7 +2144,6 @@ static void d3d12_command_list_check_render_pass_validation(
@@ -189,7 +189,201 @@ index df52c85..23b3416 100644
 
      /* Conditional rendering must be fully inside or fully outside a render pass. */
      d3d12_command_list_update_conditional_rendering_state(list, true);
-@@ -24436,19 +24427,27 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+@@ -9905,7 +9896,7 @@ static void d3d12_command_list_copy_image_barrier_flags(struct d3d12_command_lis
+         struct d3d12_image_copy_barrier *barrier,
+         const struct d3d12_resource *dst_resource, const struct vkd3d_format *dst_format,
+         const struct d3d12_resource *src_resource, const struct vkd3d_format *src_format,
+-        const VkImageCopy2 *region, bool overlapping_subresource)
++        const VkImageCopy2 *region, bool overlapping_subresource, bool blit)
+ {
+     /* Individual aspects of planar images are treated as-if they were using a view-compatible
+      * format, so we can copy between planes and color images as long as the formats are of the
+@@ -9913,9 +9904,9 @@ static void d3d12_command_list_copy_image_barrier_flags(struct d3d12_command_lis
+     static const VkImageAspectFlags compatible_aspects = VK_IMAGE_ASPECT_COLOR_BIT |
+             VK_IMAGE_ASPECT_PLANE_0_BIT | VK_IMAGE_ASPECT_PLANE_1_BIT | VK_IMAGE_ASPECT_PLANE_2_BIT;
+
+-    barrier->use_copy = dst_format->vk_aspect_mask == src_format->vk_aspect_mask ||
++    barrier->use_copy = !blit && (dst_format->vk_aspect_mask == src_format->vk_aspect_mask ||
+             ((dst_format->vk_aspect_mask & compatible_aspects) && (src_format->vk_aspect_mask & compatible_aspects)) ||
+-            d3d12_command_list_check_ds_color_copy_compatibility(list, dst_format, src_format);
++            d3d12_command_list_check_ds_color_copy_compatibility(list, dst_format, src_format));
+     barrier->dst_is_depth_stencil = !!(dst_format->vk_aspect_mask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
+
+     if (barrier->use_copy)
+@@ -9981,7 +9972,7 @@ static void d3d12_command_list_copy_image_transition_images(struct d3d12_command
+         struct d3d12_resource *dst_resource, const struct vkd3d_format *dst_format,
+         struct d3d12_resource *src_resource, const struct vkd3d_format *src_format,
+         const VkImageCopy2 *region, bool writes_full_subresource, bool overlapping_subresource,
+-        VkPipelineStageFlags2 vk_availability_stages)
++        VkPipelineStageFlags2 vk_availability_stages, bool blit)
+ {
+     struct d3d12_image_copy_barrier barrier;
+     VkAccessFlags2 dst_copy_pass_access;
+@@ -9992,7 +9983,7 @@ static void d3d12_command_list_copy_image_transition_images(struct d3d12_command
+     d3d12_command_list_copy_image_barrier_flags(list, &barrier,
+         dst_resource, dst_format,
+         src_resource, src_format,
+-        region, overlapping_subresource);
++        region, overlapping_subresource, blit);
+
+     dst_copy_pass_access = barrier.dst.access;
+     if (overlapping_subresource)
+@@ -10043,12 +10034,13 @@ static void d3d12_command_list_copy_image_transition_images(struct d3d12_command
+     }
+ }
+
+-static void d3d12_command_list_copy_image(struct d3d12_command_list *list,
++static HRESULT d3d12_command_list_copy_image(struct d3d12_command_list *list,
+         struct d3d12_command_list_barrier_batch *batch,
+         struct d3d12_resource *dst_resource, const struct vkd3d_format *dst_format,
+         struct d3d12_resource *src_resource, const struct vkd3d_format *src_format,
+         const VkImageCopy2 *region, bool overlapping_subresource,
+-        VkPipelineStageFlags2 outside_vk_stages, VkAccessFlags2 outside_vk_access)
++        VkPipelineStageFlags2 outside_vk_stages, VkAccessFlags2 outside_vk_access,
++        const struct vkd3d_copy_image_args *blit)
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+     struct vkd3d_texture_view_desc dst_view_desc, src_view_desc;
+@@ -10066,13 +10058,13 @@ static void d3d12_command_list_copy_image(struct d3d12_command_list *list,
+     uint32_t src_index;
+     unsigned int i;
+     bool unified;
+-    HRESULT hr;
++    HRESULT hr = S_OK;
+
+     unified = d3d12_device_supports_unified_layouts(list->device);
+     d3d12_command_list_copy_image_barrier_flags(list, &barrier,
+         dst_resource, dst_format,
+         src_resource, src_format,
+-        region, overlapping_subresource);
++        region, overlapping_subresource, !!blit);
+
+     VKD3D_BREADCRUMB_TAG("Image -> Image");
+     VKD3D_BREADCRUMB_RESOURCE(src_resource);
+@@ -10096,9 +10088,10 @@ static void d3d12_command_list_copy_image(struct d3d12_command_list *list,
+     {
+         VKD3D_BREADCRUMB_TAG("CopyWithRenderpass");
+
++        hr = E_FAIL;
+         dst_view = src_view = NULL;
+
+-        if (!(dst_format = vkd3d_meta_get_copy_image_attachment_format(&list->device->meta_ops, dst_format, src_format,
++        if (!blit && !(dst_format = vkd3d_meta_get_copy_image_attachment_format(&list->device->meta_ops, dst_format, src_format,
+                 region->dstSubresource.aspectMask,
+                 region->srcSubresource.aspectMask)))
+         {
+@@ -10211,6 +10204,8 @@ static void d3d12_command_list_copy_image(struct d3d12_command_list *list,
+         memset(&push_args, 0, sizeof(push_args));
+         push_args.offset.x = region->srcOffset.x - region->dstOffset.x;
+         push_args.offset.y = region->srcOffset.y - region->dstOffset.y;
++        if (blit)
++            push_args = *blit;
+
+         if (src_index == UINT32_MAX)
+         {
+@@ -10310,6 +10305,51 @@ cleanup:
+
+     if (dst_resource->flags & VKD3D_RESOURCE_LINEAR_STAGING_COPY)
+         d3d12_command_list_update_subresource_data(list, dst_resource, region->dstSubresource);
++    return hr;
++}
++
++HRESULT vkd3d_wddm_blt(ID3D12GraphicsCommandList *iface, ID3D12Resource *dst_iface, UINT dst_sub,
++        const D3D12_RECT *dst_rect, ID3D12Resource *src_iface, UINT src_sub, const D3D12_RECT *src_rect, UINT rotation)
++{
++    struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList((d3d12_command_list_iface *)iface);
++    struct d3d12_resource *dst = impl_from_ID3D12Resource(dst_iface);
++    struct d3d12_resource *src = impl_from_ID3D12Resource(src_iface);
++    struct d3d12_command_list_barrier_batch batch;
++    struct vkd3d_copy_image_args args = {0};
++    VkImageCopy2 region = {0};
++    HRESULT hr;
++
++    if (list->type != D3D12_COMMAND_LIST_TYPE_DIRECT || !(dst->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
++            || (src->desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))
++        return E_INVALIDARG;
++
++    region.sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2;
++    region.srcSubresource = vk_image_subresource_layers_from_d3d12(src->format, src_sub, src->desc.MipLevels, src->desc.DepthOrArraySize);
++    region.dstSubresource = vk_image_subresource_layers_from_d3d12(dst->format, dst_sub, dst->desc.MipLevels, dst->desc.DepthOrArraySize);
++    args.rotation = rotation;
++    args.offset.x = src_rect->left;
++    args.offset.y = src_rect->top;
++    args.origin.x = region.dstOffset.x = dst_rect->left;
++    args.origin.y = region.dstOffset.y = dst_rect->top;
++    args.src_size.width = src_rect->right - src_rect->left;
++    args.src_size.height = src_rect->bottom - src_rect->top;
++    args.dst_size.width = region.extent.width = dst_rect->right - dst_rect->left;
++    args.dst_size.height = region.extent.height = dst_rect->bottom - dst_rect->top;
++    region.extent.depth = 1;
++    d3d12_command_list_flush_dgc_batch(list);
++    d3d12_command_list_end_current_render_pass(list, false);
++    d3d12_command_list_end_transfer_batch(list, true);
++    d3d12_command_list_track_resource_usage(list, src, true);
++    d3d12_command_list_track_resource_usage(list, dst, true);
++    d3d12_command_list_barrier_batch_init(&batch);
++    d3d12_command_list_copy_image_transition_images(list, &batch, dst, dst->format, src, src->format,
++            &region, false, false, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, true);
++    d3d12_command_list_barrier_batch_end(list, &batch);
++    d3d12_command_list_barrier_batch_init(&batch);
++    hr = d3d12_command_list_copy_image(list, &batch, dst, dst->format, src, src->format, &region, false,
++            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, &args);
++    d3d12_command_list_barrier_batch_end(list, &batch);
++    return hr;
+ }
+
+ static bool validate_d3d12_box(const D3D12_BOX *box)
+@@ -10827,7 +10867,7 @@ static void d3d12_command_list_before_copy_texture_region(struct d3d12_command_l
+         {
+             d3d12_command_list_copy_image_transition_images(list, batch, dst_resource, info->dst_format,
+                     src_resource, info->src_format, &info->copy.image, info->writes_full_subresource,
+-                    info->overlapping_subresource, VK_PIPELINE_STAGE_2_COPY_BIT);
++                    info->overlapping_subresource, VK_PIPELINE_STAGE_2_COPY_BIT, false);
+         }
+     }
+ }
+@@ -11143,7 +11183,7 @@ static void d3d12_command_list_copy_texture_region(struct d3d12_command_list *li
+     {
+         d3d12_command_list_copy_image(list, batch, dst_resource, info->dst_format,
+             src_resource, info->src_format, &info->copy.image,
+-            info->overlapping_subresource, VK_PIPELINE_STAGE_2_COPY_BIT, 0);
++            info->overlapping_subresource, VK_PIPELINE_STAGE_2_COPY_BIT, 0, NULL);
+     }
+ }
+
+@@ -11569,12 +11609,12 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyResource(d3d12_command_list
+
+                 d3d12_command_list_copy_image_transition_images(list, &barriers, dst_resource, dst_resource->format,
+                         src_resource, src_resource->format, &vk_image_copy, writes_full_subresource, false,
+-                        VK_PIPELINE_STAGE_2_COPY_BIT);
++                        VK_PIPELINE_STAGE_2_COPY_BIT, false);
+                 d3d12_command_list_barrier_batch_end(list, &barriers);
+                 d3d12_command_list_barrier_batch_init(&barriers);
+                 d3d12_command_list_copy_image(list, &barriers, dst_resource, dst_resource->format,
+                         src_resource, src_resource->format, &vk_image_copy, false,
+-                        VK_PIPELINE_STAGE_2_COPY_BIT, 0);
++                        VK_PIPELINE_STAGE_2_COPY_BIT, 0, NULL);
+
+                 if (barriers.image_barrier_count || barriers.vk_memory_barrier.srcStageMask ||
+                         barriers.vk_memory_barrier.dstStageMask)
+@@ -20489,14 +20529,14 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResolveSubresourceRegion(d3d12_
+         d3d12_command_list_copy_image_transition_images(list, &barriers,
+             dst_resource, dst_resource->format, src_resource,
+             src_resource->format, &image_copy, false,
+-            overlapping_subresource, VK_PIPELINE_STAGE_2_RESOLVE_BIT);
++            overlapping_subresource, VK_PIPELINE_STAGE_2_RESOLVE_BIT, false);
+         d3d12_command_list_barrier_batch_end(list, &barriers);
+         d3d12_command_list_barrier_batch_init(&barriers);
+         d3d12_command_list_copy_image(list, &barriers,
+             dst_resource, dst_resource->format, src_resource,
+             src_resource->format, &image_copy,
+             overlapping_subresource, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
+-            VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
++            VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, NULL);
+
+         if (barriers.image_barrier_count == 0 &&
+                 barriers.vk_memory_barrier.dstStageMask == 0 &&
+@@ -24436,19 +24476,27 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
      if (!(buffers = vkd3d_calloc(num_command_buffers, sizeof(*buffers))))
      {
          ERR("Failed to allocate command buffer array.\n");
@@ -219,7 +413,7 @@ index df52c85..23b3416 100644
          return;
      }
 
-@@ -24537,6 +24536,8 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+@@ -24537,6 +24585,8 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
              return;
          }
 
@@ -228,7 +422,7 @@ index df52c85..23b3416 100644
          num_transitions += cmd_list->init_transitions_count;
 
          allocators[i] = cmd_list->submit_allocator;
-@@ -24707,7 +24708,9 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+@@ -24707,7 +24757,9 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
      }
      else if (num_transitions != 0)
      {
@@ -239,7 +433,7 @@ index df52c85..23b3416 100644
          sub.execute.transition_count = num_transitions;
          transitions = sub.execute.transitions;
          for (i = 0; i < command_list_count; ++i)
-@@ -24742,6 +24745,19 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+@@ -24742,6 +24794,19 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
  #endif
      sub.execute.timeline_cookie = timeline_cookie;
      d3d12_command_queue_add_submission(command_queue, &sub);
@@ -259,7 +453,7 @@ index df52c85..23b3416 100644
  }
 
  VKD3D_METHODENTRY(void) d3d12_command_queue_SetMarker(ID3D12CommandQueue *iface,
-@@ -26754,9 +26770,26 @@ void d3d12_command_queue_add_submission_locked(struct d3d12_command_queue *queue
+@@ -26754,9 +26819,26 @@ void d3d12_command_queue_add_submission_locked(struct d3d12_command_queue *queue
                                                 const struct d3d12_command_queue_submission *sub)
  {
      vkd3d_atomic_uint32_increment(&queue->inflight_submissions, vkd3d_memory_order_relaxed);
@@ -289,7 +483,7 @@ index df52c85..23b3416 100644
      pthread_cond_signal(&queue->queue_cond);
  }
 
-@@ -26849,8 +26882,8 @@ static void *d3d12_command_queue_submission_worker_main(void *userdata)
+@@ -26849,8 +26931,8 @@ static void *d3d12_command_queue_submission_worker_main(void *userdata)
              pthread_cond_wait(&queue->queue_cond, &queue->queue_lock);
 
          queue->submissions_count--;
@@ -300,7 +494,7 @@ index df52c85..23b3416 100644
          pthread_mutex_unlock(&queue->queue_lock);
 
          if (submission.type != VKD3D_SUBMISSION_BIND_SPARSE)
-@@ -27015,6 +27048,7 @@ static HRESULT d3d12_command_queue_init(struct d3d12_command_queue *queue,
+@@ -27015,6 +27097,7 @@ static HRESULT d3d12_command_queue_init(struct d3d12_command_queue *queue,
      queue->out_of_band_queue_type = VK_OUT_OF_BAND_QUEUE_TYPE_MAX_ENUM_NV;
      queue->submissions = NULL;
      queue->submissions_count = 0;
@@ -507,6 +701,46 @@ index 2996c13..837f9e6 100644
 
          /* If we can trivially prove the resource has never been used on GPU,
           * ignore this. This is mostly relevant for clear queue.
+diff --git a/libs/vkd3d/shaders/fs_copy_image_float.frag b/libs/vkd3d/shaders/fs_copy_image_float.frag
+index 7f02fcf..ce0a4d1 100644
+--- a/libs/vkd3d/shaders/fs_copy_image_float.frag
++++ b/libs/vkd3d/shaders/fs_copy_image_float.frag
+@@ -12,18 +12,29 @@ layout(binding = 0) uniform texture1DArray tex_1d;
+ layout(binding = 0) uniform texture2DArray tex_2d;
+ layout(binding = 0) uniform texture2DMSArray tex_ms;
+
+-layout(location = 0) out float o_color;
++layout(location = 0) out vec4 o_color;
+
+ layout(push_constant)
+ uniform u_info_t {
+   ivec2 offset;
++  uint mask, rotation;
++  ivec2 origin;
++  uvec2 src_size, dst_size;
+ } u_info;
+
+ void main() {
+   ivec3 coord = ivec3(u_info.offset + ivec2(gl_FragCoord.xy), gl_Layer);
+-  float value;
+-  if (c_mode == MODE_1D) value = texelFetch(tex_1d, coord.xz, 0).r;
+-  if (c_mode == MODE_2D) value = texelFetch(tex_2d, coord, 0).r;
+-  if (c_mode == MODE_MS) value = texelFetch(tex_ms, coord, gl_SampleID).r;
+-  gl_FragDepth = o_color = value;
++  if (u_info.rotation != 0) {
++    vec2 uv = (gl_FragCoord.xy - u_info.origin) / u_info.dst_size;
++    if (u_info.rotation == 2) uv = vec2(uv.y, 1.0 - uv.x);
++    if (u_info.rotation == 3) uv = 1.0 - uv;
++    if (u_info.rotation == 4) uv = vec2(1.0 - uv.y, uv.x);
++    coord.xy = u_info.offset + ivec2(uv * u_info.src_size);
++  }
++  vec4 value;
++  if (c_mode == MODE_1D) value = texelFetch(tex_1d, coord.xz, 0);
++  if (c_mode == MODE_2D) value = texelFetch(tex_2d, coord, 0);
++  if (c_mode == MODE_MS) value = texelFetch(tex_ms, coord, gl_SampleID);
++  o_color = value;
++  gl_FragDepth = value.r;
+ }
 diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
 index b37f66c..ae02707 100644
 --- a/libs/vkd3d/state.c
@@ -654,7 +888,7 @@ index b37f66c..ae02707 100644
              continue;
 
 diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
-index 4da42eb..09cbc2d 100644
+index 4da42eb..c15a527 100644
 --- a/libs/vkd3d/vkd3d_private.h
 +++ b/libs/vkd3d/vkd3d_private.h
 @@ -797,9 +797,15 @@ enum vkd3d_allocation_flag
@@ -681,7 +915,17 @@ index 4da42eb..09cbc2d 100644
      size_t submissions_size;
      uint64_t drain_count;
      uint64_t queue_drain_count;
-@@ -5725,6 +5732,39 @@ void vkd3d_queue_timeline_trace_end_execute_overhead(struct vkd3d_queue_timeline
+@@ -4722,6 +4729,9 @@ struct vkd3d_copy_image_args
+ {
+     VkOffset2D offset;
+     uint32_t bit_mask;
++    uint32_t rotation;
++    VkOffset2D origin;
++    VkExtent2D src_size, dst_size;
+ };
+
+ struct vkd3d_copy_image_info
+@@ -5725,6 +5735,39 @@ void vkd3d_queue_timeline_trace_end_execute_overhead(struct vkd3d_queue_timeline
  void vkd3d_queue_timeline_trace_complete_pso_compile(struct vkd3d_queue_timeline_trace *trace,
          struct vkd3d_queue_timeline_trace_cookie cookie, uint64_t pso_hash, const char *completion_kind);
 

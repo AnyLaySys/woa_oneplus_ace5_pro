@@ -276,9 +276,11 @@ static NTSTATUS APIENTRY StopCapture(HANDLE adapter,const DXGKARG_STOPCAPTURE *p
     UNREFERENCED_PARAMETER(adapter);UNREFERENCED_PARAMETER(p);return STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY StablePower(HANDLE adapter,const DXGKARG_SETSTABLEPOWERSTATE *p) {
-    UNREFERENCED_PARAMETER(p);A830_ADAPTER *a=adapter;
-
-    return a->Hardware.Online?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY;
+    GPU *g=&((A830_ADAPTER *)adapter)->Hardware;
+    if(!g->Online || g->Fault)return STATUS_DEVICE_NOT_READY;
+    InterlockedExchange(&g->StablePower,!!p->Enabled);
+    GpuWakeGovernor(g);
+    return STATUS_SUCCESS;
 }
 static NTSTATUS APIENTRY Calibrate(HANDLE adapter,UINT32 node,UINT32 engine,DXGKARG_CALIBRATEGPUCLOCK *p) {
     A830_ADAPTER *a=adapter;if(node || engine)return STATUS_INVALID_PARAMETER;

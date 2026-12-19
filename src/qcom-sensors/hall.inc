@@ -1,14 +1,4 @@
 #if defined(SENSOR_NATIVE)
-static NTSTATUS HallDevice(WDFDEVICE device, BOOLEAN *hall) {
-    WDF_DEVICE_PROPERTY_DATA property;
-    WDF_DEVICE_PROPERTY_DATA_INIT(&property, &DEVPKEY_Device_MatchingDeviceId);
-    WCHAR id[32] = { 0 };
-    ULONG bytes;
-    DEVPROPTYPE type;
-    NTSTATUS status = WdfDeviceQueryPropertyEx(device, &property, sizeof(id), id, &bytes, &type);
-    if (NT_SUCCESS(status)) *hall = type == DEVPROP_TYPE_STRING && !_wcsicmp(id, L"ACPI\\HMRS0003");
-    return status;
-}
 static const GUID HallType = { 0x9a123699, 0x2026, 0x1120,
     { 0xa1, 0x61, 0x41, 0x4b, 0x30, 0x39, 0x39, 0x70 } };
 static const PROPERTYKEY HallFields[] = { PKEY_SensorData_Timestamp, PKEY_SensorData_CustomValue0,

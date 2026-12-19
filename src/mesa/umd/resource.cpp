@@ -2,29 +2,35 @@
 
 static void update_subresource(Device *,Resource *,UINT,const D3D10_DDI_BOX *,const void *,UINT,UINT);
 
-bool make_resident(Device *d,Resource *r) {
- if(!r || !r->allocation || r->resident)return true;
- if(!d->callbacks.pfnCreatePagingQueueCb || !d->callbacks.pfnMakeResidentCb)return true;
+HRESULT paging_queue(Device *d) {
+ if(!d->callbacks.pfnCreatePagingQueueCb)return DXGI_ERROR_UNSUPPORTED;
  EnterCriticalSection(&d->lock);
  if(!d->paging_queue) {
    D3DDDICB_CREATEPAGINGQUEUE pq{};pq.Priority=D3DDDI_PAGINGQUEUE_PRIORITY_NORMAL;
    HRESULT hr=d->callbacks.pfnCreatePagingQueueCb(d->runtime,&pq);
-   if(FAILED(hr)){LeaveCriticalSection(&d->lock);error(d,hr);return false;}
+   if(FAILED(hr)){LeaveCriticalSection(&d->lock);return hr;}
    d->paging_queue=pq.hPagingQueue;d->paging_sync=pq.hSyncObject;
    d->paging_fence=(const volatile UINT64 *)pq.FenceValueCPUVirtualAddress;
  }
+ LeaveCriticalSection(&d->lock);
+ return S_OK;
+}
+HRESULT paging_result(Device *d,HRESULT hr,UINT64 value) {
+ if(hr!=E_PENDING && (FAILED(hr) || !value || (d->paging_fence && *d->paging_fence>=value)))return hr;
+ if(!d->paging_sync || !d->callbacks.pfnWaitForSynchronizationObjectFromCpuCb)return E_FAIL;
+ D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMCPU wait{};
+ wait.ObjectCount=1;wait.ObjectHandleArray=&d->paging_sync;wait.FenceValueArray=&value;
+ return d->callbacks.pfnWaitForSynchronizationObjectFromCpuCb(d->runtime,&wait);
+}
+bool make_resident(Device *d,Resource *r) {
+ if(!r || !r->allocation || r->resident)return true;
+ if(!d->callbacks.pfnCreatePagingQueueCb || !d->callbacks.pfnMakeResidentCb)return true;
+ HRESULT hr=paging_queue(d);
+ if(FAILED(hr)){error(d,hr);return false;}
  D3DDDI_MAKERESIDENT mr{};mr.hPagingQueue=d->paging_queue;mr.NumAllocations=1;mr.AllocationList=&r->allocation;
  mr.Flags.CantTrimFurther=1;
- HRESULT hr=d->callbacks.pfnMakeResidentCb(d->runtime,&mr);
- D3DKMT_HANDLE sync=d->paging_sync;const volatile UINT64 *fence=d->paging_fence;
- LeaveCriticalSection(&d->lock);
- if(hr==E_PENDING || (SUCCEEDED(hr) && mr.PagingFenceValue && fence && *fence<mr.PagingFenceValue)) {
-   if(sync && d->callbacks.pfnWaitForSynchronizationObjectFromCpuCb && (!fence || *fence<mr.PagingFenceValue)) {
-     D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMCPU wait{};
-     wait.ObjectCount=1;wait.ObjectHandleArray=&sync;wait.FenceValueArray=&mr.PagingFenceValue;
-     hr=d->callbacks.pfnWaitForSynchronizationObjectFromCpuCb(d->runtime,&wait);
-   } else hr=S_OK;
- }
+ hr=d->callbacks.pfnMakeResidentCb(d->runtime,&mr);
+ hr=paging_result(d,hr,mr.PagingFenceValue);
  if(FAILED(hr)){error(d,hr);return false;}
  r->resident=true;return true;
 }

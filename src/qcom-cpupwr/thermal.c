@@ -1,10 +1,10 @@
 #include "cpupower.h"
+#include "../platform/tsens.h"
 #define TSENS_INT_ENABLE 0x04
 #define TSENS_INT_STATUS 0x08
 #define TSENS_INT_CLEAR  0x0c
 #define TSENS_INT_MASK   0x10
 #define TSENS_THRESHOLD  0x20
-#define TSENS_STATUS     0xa0
 
 static ULONG Read(ULONG domain,ULONG offset) {
     return READ_REGISTER_ULONG((PULONG)(Sm.Thermal[domain]+offset));
@@ -52,20 +52,38 @@ static BOOLEAN ArmThermal(PVOID context) {
     return TRUE;
 }
 
-static VOID SetTrips(ULONG domain,ULONG high,BOOLEAN throttled,ULONG cool) {
+static VOID SetTrips(ULONG domain,LONG peak,BOOLEAN throttled,ULONG cool,const LONG *samples) {
     ULONG sensors=Sensors(domain);
     SM_THERMAL_ARM arm={domain,0};
-    /* Unmask the low trip only for sensors above it, until all have cooled. */
+    ULONG high=peak>=1100?2047:(ULONG)(min(peak+50,1100)&0xfff);
+    LONG low=max(peak-50,-400);
     if(throttled)arm.Unmasked=sensors&~cool;
     arm.Unmasked|=sensors<<16;
     SM_THERMAL_ARM masked={domain,0};
     KeSynchronizeExecution(Sm.Interrupts[domain+1],ArmThermal,&masked);
     for(ULONG i=1;i<=(domain?6u:14u);i++) {
         ULONG offset=TSENS_THRESHOLD+4*i;
-        ULONG value=(Read(domain,offset)&0xff000000u)|(high<<12)|1090;
+        LONG lower=1090;
+        if(samples[i]==peak*100&&peak>low) {
+            lower=throttled&&peak>1090?max(low,1090):low;
+            arm.Unmasked|=1u<<i;
+        }
+        ULONG value=(Read(domain,offset)&0xff000000u)|(high<<12)|(lower&0xfff);
         Write(domain,offset,value);
     }
     KeSynchronizeExecution(Sm.Interrupts[domain+1],ArmThermal,&arm);
+}
+
+static LONG CpuSamples(ULONG domain,LONG *samples,ULONG *cool) {
+    ULONG last=domain?6:14;
+    return TsensScan(Sm.Thermal[domain],last,last,samples,cool);
+}
+
+static VOID QueryCpu(PVOID context,PVOID result,PVOID data) {
+    UNREFERENCED_PARAMETER(context);
+    TSENS_PEAKS *peaks=result;
+    peaks->Cpu[0]=CpuSamples(0,data,NULL);
+    peaks->Cpu[1]=CpuSamples(1,data?(LONG*)data+15:NULL,NULL);
 }
 
 VOID SmThermalInitialize(VOID) {
@@ -75,8 +93,16 @@ VOID SmThermalInitialize(VOID) {
         PHYSICAL_ADDRESS p;p.QuadPart=0x0c228000ULL+d*0x1000;
         Sm.Thermal[d]=MmMapIoSpaceEx(p,PAGE_SIZE,PAGE_READWRITE|PAGE_NOCACHE);
     }
+    TsensEvents(&Sm.ThermalEvents);
+    PCALLBACK_OBJECT channel;
+    if(NT_SUCCESS(TsensChannel(&channel))) {
+        Sm.TsensRegistration=ExRegisterCallback(channel,QueryCpu,NULL);
+        ObDereferenceObject(channel);
+    }
 }
 VOID SmThermalClose(VOID) {
+    if(Sm.TsensRegistration)ExUnregisterCallback(Sm.TsensRegistration);
+    if(Sm.ThermalEvents)ObDereferenceObject(Sm.ThermalEvents);
     for(ULONG d=0;d<2;d++)if(Sm.Thermal[d]) {
         MmUnmapIoSpace(Sm.Thermal[d],PAGE_SIZE);Sm.Thermal[d]=NULL;
     }
@@ -85,16 +111,9 @@ BOOLEAN SmThermalUpdate(VOID) {
     BOOLEAN sampleAgain=FALSE;
     ULONGLONG now=KeQueryInterruptTime();
     for(ULONG d=0;d<2;d++) {
-        LONG temperature=MINLONG;
         ULONG cool=0;
-        if(Sm.Thermal[d])for(ULONG i=1;i<=(d?6u:14u);i++) {
-            ULONG raw=Read(d,TSENS_STATUS+4*i);
-            LONG value=(LONG)(raw<<20)>>20;
-            if(raw!=MAXULONG && (raw&0x200000u) && value>=-400 && value<=2000) {
-                temperature=max(temperature,value);
-                if(value<=1090)cool|=1u<<i;
-            }
-        }
+        LONG samples[15];
+        LONG temperature=CpuSamples(d,samples,&cool);
         if(temperature==MINLONG) {
             InterlockedExchange(&Sm.TemperatureAverage[d],MINLONG);
             sampleAgain=TRUE;
@@ -119,10 +138,11 @@ BOOLEAN SmThermalUpdate(VOID) {
         InterlockedExchange(&Sm.ThermalLimit[d],(LONG)limit);
         BOOLEAN throttled=limit<SM_LEVEL_COUNT-1;
         if(Sm.ThermalInterrupts)
-            SetTrips(d,temperature>=1100?2047:1100,throttled,cool);
+            SetTrips(d,temperature,throttled,cool,samples);
         if(temperature>=1100 || filtered>=1100 ||
            (throttled && (temperature<=1090 || filtered<=1090)))sampleAgain=TRUE;
     }
+    if(Sm.ThermalInterrupts)TsensSignal(Sm.ThermalEvents,CpuChanged);
     return sampleAgain;
 }
 

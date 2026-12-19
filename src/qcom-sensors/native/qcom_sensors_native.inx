@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=Sensor
 ClassGuid={5175D334-C371-4806-B3BA-71FD53C9258D}
 Provider=%Provider%
-DriverVer=12/08/2026,26.12.8.0
+DriverVer=12/20/2026,26.12.20.2
 CatalogFile=qcom_sensors_native.cat
 PnpLockdown=1
 [DestinationDirs]
@@ -17,6 +17,8 @@ qcom_sensors_native.dll=1
 %HallManufacturer%=HallDevices,NT$ARCH$.10.0...22000
 [Devices.NT$ARCH$.10.0...22000]
 %Description%=Install,ACPI\HMRS0002
+%Body%=Install,ACPI\HMRS0004
+%Battery%=Install,ACPI\HMRS0005
 [HallDevices.NT$ARCH$.10.0...22000]
 %HallDescription%=Install,ACPI\HMRS0003
 [Install.NT]
@@ -42,6 +44,8 @@ UmdfLibraryVersion=$UMDFVERSION$
 ServiceBinary=%13%\qcom_sensors_native.dll
 UmdfExtensions=SensorsCx0102
 [Strings]
+Body="OnePlus Body Temperature Sensor"
+Battery="OnePlus Battery Temperature Sensor"
 Provider="AnyLaySys"
 Manufacturer="Qualcomm"
 Description="Qualcomm Native Sensors"

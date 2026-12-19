@@ -212,6 +212,7 @@ void buffer_recycle(Device *d,Storage &s) {
 }
 void storage_recycle(Device *d,Storage &s) {
  if(s.used>d->completed && begin(d)){d->temporary.push_back(std::move(s));s={};return;}
+ if(s.disposable){storage_destroy(d,s);return;}
  if(s.image && !s.external && s.memory && s.size<=33554432 && d->image_cache_bytes+s.size<=100663296 && d->image_cache.size()<64) {
    if(s.map){d->vk.UnmapMemory(d->device,s.memory);s.map=nullptr;}
    d->vk.DestroyImage(d->device,s.image,nullptr);s.image=VK_NULL_HANDLE;s.initialized=false;s.used=0;s.subresources=std::vector<AccessState>{};s.discarded=0;
@@ -770,12 +771,19 @@ bool initialize(Device *d) {
  if(get_handle && d->submit_graphics)d->allocation_handle=get_handle(d->device);
  return flush(d,true);
 }
+void trim_cache(Device *d) {
+ for(auto slot:d->buffer_order)storage_destroy(d,d->buffer_cache[slot]);
+ for(auto &s:d->image_cache)storage_destroy(d,s);
+ d->buffer_order.clear();d->image_cache.clear();
+ d->buffer_free_count=d->buffer_next=0;
+ d->buffer_cache_bytes=d->image_cache_bytes=0;
+}
 void destroy(Device *d) {
  if(d->device) {
    if(!flush(d,true)) {
      uint64_t last=d->native_fence;
      for(auto &b:d->pending)last=std::max(last,b.native_fence);
-     if(last)d->native_completion(d->device,last,UINT64_MAX);
+     if(last)d->native_completion(d->device,last,10000000000ull);
    }
    if(d->pipeline_cache && d->vk.GetPipelineCacheData) {
      size_t sz=0;
@@ -820,8 +828,7 @@ void destroy(Device *d) {
    destroy_batch(*d);
    for(auto &b:d->pending)destroy_batch(b);
    for(auto &f:d->framebuffers)d->vk.DestroyFramebuffer(d->device,f.second.handle,nullptr);d->framebuffers.clear();
-   for(auto slot:d->buffer_order)storage_destroy(d,d->buffer_cache[slot]);
-   for(auto &s:d->image_cache)storage_destroy(d,s);
+   trim_cache(d);
    view_destroy(d,&d->dummy_view);storage_destroy(d,d->dummy_buffer);storage_destroy(d,d->dummy_xfb_buffer);storage_destroy(d,d->dummy_image.storage);
    if(d->dummy_sampler.handle)d->vk.DestroySampler(d->device,d->dummy_sampler.handle,nullptr);
    if(d->pipeline_cache)d->vk.DestroyPipelineCache(d->device,d->pipeline_cache,nullptr);

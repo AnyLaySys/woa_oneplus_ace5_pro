@@ -718,6 +718,7 @@ NTSTATUS A830DisplayPower(A830_ADAPTER *a,ULONG uid,BOOLEAN on) {
     if(uid && uid!=DISPLAY_ADAPTER_HW_ID)return STATUS_SUCCESS;
     if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_DEVICE_STATE;
     LockPanel(a);
+    if(uid && !on && a->AdapterOn)InterlockedIncrement(&a->Hardware.SuspendCount);
     if(uid)a->AdapterOn=on;else a->MonitorOn=on;
     on=a->AdapterOn && a->MonitorOn;
 

@@ -979,6 +979,8 @@ static NTSTATUS Io(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG i
             c->StatusMdl=g->Hardware->StatusBuffer.Mdl;
         }
         *(PULONGLONG)out=(ULONGLONG)c->StatusMap;bytes=sizeof(ULONGLONG);status=STATUS_SUCCESS;
+    } else if(code==GPU_IOCTL_SUSPEND_COUNT && outLength>=sizeof(ULONG)) {
+        *(PULONG)out=ReadAcquire(&g->Hardware->SuspendCount);bytes=sizeof(ULONG);status=STATUS_SUCCESS;
     } else if(code==GPU_IOCTL_QUERY && outLength>=sizeof(GPU_INFO)) {
         const GPU_INFO info={GPU_UAPI_VERSION,0x44050001,g->Hardware->Fault,(Gr(g->Hardware,0x27c00)>>2)&1};
         RtlCopyMemory(out,&info,sizeof(info));bytes=sizeof(info);status=STATUS_SUCCESS;

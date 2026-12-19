@@ -337,7 +337,7 @@ static int BackendRetiredItemReady(const BackendRetiredRes *item) {
   }
   return 1;
 }
-static void BackendReapRetired(BackendDevice *dev, int forceDrain) {
+void BackendReapRetired(BackendDevice *dev, int forceDrain) {
   BackendRetiredRes *readyHead = NULL;
   BackendRetiredRes *readyTail = NULL;
   BackendRetiredRes *cur, *prev, *next;
@@ -694,6 +694,16 @@ int BackendFenceSetEvent(BackendFence *f, uint64_t val, void *win32Event) {
   if (!f || !f->fence) return -1;
   hr = ID3D12Fence_SetEventOnCompletion(f->fence, val, (HANDLE)win32Event);
   return SUCCEEDED(hr) ? 0 : -1;
+}
+int BackendResidency(BackendHeap *heap, BackendResource *resource, int resident) {
+  ID3D12Device *d = (heap ? heap->dev : resource->dev)->d3d;
+  ID3D12Pageable *p = heap ? (ID3D12Pageable *)heap->heap : (ID3D12Pageable *)resource->res;
+  return resident ? ID3D12Device_MakeResident(d, 1, &p) : ID3D12Device_Evict(d, 1, &p);
+}
+int BackendPriority(BackendResource *resource, uint32_t priority) {
+  ID3D12Pageable *p = (ID3D12Pageable *)resource->res;
+  D3D12_RESIDENCY_PRIORITY level = (D3D12_RESIDENCY_PRIORITY)priority;
+  return resource->dev->d3d1 ? ID3D12Device1_SetResidencyPriority(resource->dev->d3d1, 1, &p, &level) : E_NOINTERFACE;
 }
 void BackendDeviceWaitIdle(BackendDevice *dev) {
   uint32_t i;
@@ -1359,11 +1369,11 @@ void BackendCreateDsv(BackendDevice *dev, BackendResource *res, const DsvDesc *d
   h.ptr = (SIZE_T)(uintptr_t)dstCpu;
   ID3D12Device_CreateDepthStencilView(dev->d3d, res ? res->res : NULL, &d, h);
 }
-void BackendCreateSampler(BackendDevice *dev, const SamplerDesc *desc, uint64_t dstCpu) {
-  D3D12_SAMPLER_DESC d;
+void BackendCreateSampler(BackendDevice *dev, const SamplerDesc *desc, uint64_t dstCpu, int extended) {
   D3D12_CPU_DESCRIPTOR_HANDLE h;
   if (!dev || !dev->d3d || !desc || !dstCpu) return;
-  memset(&d, 0, sizeof(d));
+  h.ptr = (SIZE_T)(uintptr_t)dstCpu;
+  D3D12_SAMPLER_DESC d = {0};
   d.Filter = (D3D12_FILTER)desc->filter;
   d.AddressU = (D3D12_TEXTURE_ADDRESS_MODE)desc->addressU;
   d.AddressV = (D3D12_TEXTURE_ADDRESS_MODE)desc->addressV;
@@ -1374,44 +1384,13 @@ void BackendCreateSampler(BackendDevice *dev, const SamplerDesc *desc, uint64_t 
   memcpy(d.BorderColor, desc->borderColor, sizeof(d.BorderColor));
   d.MinLOD = desc->minLOD;
   d.MaxLOD = desc->maxLOD;
-  h.ptr = (SIZE_T)(uintptr_t)dstCpu;
-  ID3D12Device_CreateSampler(dev->d3d, &d, h);
-}
-void BackendCreateSampler2(BackendDevice *dev, const SamplerDesc2 *desc, uint64_t dstCpu) {
-  D3D12_CPU_DESCRIPTOR_HANDLE h;
-  if (!dev || !dev->d3d || !desc || !dstCpu) return;
-  h.ptr = (SIZE_T)(uintptr_t)dstCpu;
-  if (dev->d3d11) {
-    D3D12_SAMPLER_DESC2 d2;
-    memset(&d2, 0, sizeof(d2));
-    d2.Filter = (D3D12_FILTER)desc->filter;
-    d2.AddressU = (D3D12_TEXTURE_ADDRESS_MODE)desc->addressU;
-    d2.AddressV = (D3D12_TEXTURE_ADDRESS_MODE)desc->addressV;
-    d2.AddressW = (D3D12_TEXTURE_ADDRESS_MODE)desc->addressW;
-    d2.MipLODBias = desc->mipLODBias;
-    d2.MaxAnisotropy = desc->maxAnisotropy;
-    d2.ComparisonFunc = (D3D12_COMPARISON_FUNC)desc->comparisonFunc;
-    if (desc->flags & D3D12_SAMPLER_FLAG_UINT_BORDER_COLOR) memcpy(d2.UintBorderColor, desc->uintBorderColor, sizeof(d2.UintBorderColor));
-    else memcpy(d2.FloatBorderColor, desc->floatBorderColor, sizeof(d2.FloatBorderColor));
-    d2.MinLOD = desc->minLOD;
-    d2.MaxLOD = desc->maxLOD;
+  if (extended && dev->d3d11) {
+    D3D12_SAMPLER_DESC2 d2 = {0};
+    _Static_assert(offsetof(D3D12_SAMPLER_DESC2, Flags) == sizeof(d), "Sampler layout");
+    memcpy(&d2, &d, sizeof(d));
     d2.Flags = (D3D12_SAMPLER_FLAGS)desc->flags;
     ID3D12Device11_CreateSampler2(dev->d3d11, &d2, h);
-  } else {
-    D3D12_SAMPLER_DESC d;
-    memset(&d, 0, sizeof(d));
-    d.Filter = (D3D12_FILTER)desc->filter;
-    d.AddressU = (D3D12_TEXTURE_ADDRESS_MODE)desc->addressU;
-    d.AddressV = (D3D12_TEXTURE_ADDRESS_MODE)desc->addressV;
-    d.AddressW = (D3D12_TEXTURE_ADDRESS_MODE)desc->addressW;
-    d.MipLODBias = desc->mipLODBias;
-    d.MaxAnisotropy = desc->maxAnisotropy;
-    d.ComparisonFunc = (D3D12_COMPARISON_FUNC)desc->comparisonFunc;
-    memcpy(d.BorderColor, desc->floatBorderColor, sizeof(d.BorderColor));
-    d.MinLOD = desc->minLOD;
-    d.MaxLOD = desc->maxLOD;
-    ID3D12Device_CreateSampler(dev->d3d, &d, h);
-  }
+  } else ID3D12Device_CreateSampler(dev->d3d, &d, h);
 }
 void BackendCopyDescriptors(BackendDevice *dev, uint32_t numDst, const uint64_t *dstStarts, const uint32_t *dstSizes, uint32_t numSrc,
                             const uint64_t *srcStarts, const uint32_t *srcSizes, uint32_t heapType) {
@@ -1995,6 +1974,10 @@ static void FillTexCopyLoc(D3D12_TEXTURE_COPY_LOCATION *out, const TexCopyLoc *i
     out->PlacedFootprint.Footprint.Depth = in->depth ? in->depth : 1u;
     out->PlacedFootprint.Footprint.RowPitch = in->rowPitch;
   }
+}
+extern HRESULT vkd3d_wddm_blt(ID3D12GraphicsCommandList *, ID3D12Resource *, UINT, const D3D12_RECT *, ID3D12Resource *, UINT, const D3D12_RECT *, UINT);
+int BackendBlt(BackendCmdList *cl, BackendResource *dst, uint32_t ds, const Rect *dr, BackendResource *src, uint32_t ss, const Rect *sr, uint32_t rotation) {
+  return vkd3d_wddm_blt(cl->cl, dst->res, ds, (const D3D12_RECT *)dr, src->res, ss, (const D3D12_RECT *)sr, rotation);
 }
 void BackendCmdCopyTextureRegion(BackendCmdList *cl, const TexCopyLoc *dst, uint32_t dx, uint32_t dy, uint32_t dz, const TexCopyLoc *src,
                                  const Box *srcBox) {

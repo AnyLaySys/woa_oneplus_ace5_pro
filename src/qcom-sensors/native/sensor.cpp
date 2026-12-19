@@ -8,6 +8,9 @@
 #include <propvarutil.h>
 #include <cmath>
 #include "../abi.h"
+#include <cfgmgr32.h>
+#include <poclass.h>
+#include <memory>
 struct SENSOR;
 struct NATIVE_CONFIG {
     ULONG Kind;
@@ -24,6 +27,11 @@ struct SENSOR {
     WDFDEVICE Device;
     WDFWAITLOCK Lock;
     WDFTIMER Timer;
+    PTP_WAIT Change;
+    OVERLAPPED Transfer;
+    THERMAL_WAIT_READ Window;
+    ULONG Temperature;
+    BOOLEAN Pending;
     const NATIVE_CONFIG *Config;
     ULONG Interval, Subscribed;
     BOOLEAN Started, First;
@@ -34,9 +42,9 @@ struct SENSOR {
 struct DEVICE {
     HANDLE Backend;
     WDFWAITLOCK Lock;
-    SENSOROBJECT Sensors[5];
+    SENSOROBJECT Sensors[4];
     volatile LONG Powered;
-    BOOLEAN HallOnly;
+    ULONG First;
 };
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SENSOR, Sensor);
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEVICE, Device);
@@ -47,8 +55,35 @@ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEVICE, Device);
 #include "../proximity.inc"
 #include "../hall.inc"
 #undef SENSOR_NATIVE
+static NTSTATUS FirstSensor(WDFDEVICE device, ULONG *first) {
+    WDF_DEVICE_PROPERTY_DATA property;
+    WDF_DEVICE_PROPERTY_DATA_INIT(&property, &DEVPKEY_Device_MatchingDeviceId);
+    WCHAR id[32] = { 0 };
+    ULONG bytes;
+    DEVPROPTYPE type;
+    NTSTATUS status = WdfDeviceQueryPropertyEx(device, &property, sizeof(id), id, &bytes, &type);
+    if (NT_SUCCESS(status) && type == DEVPROP_TYPE_STRING) {
+        if (!_wcsicmp(id, L"ACPI\\HMRS0003")) *first = 4;
+        if (!_wcsicmp(id, L"ACPI\\HMRS0004")) *first = 5;
+        if (!_wcsicmp(id, L"ACPI\\HMRS0005")) *first = 6;
+    }
+    return status;
+}
+static const PROPERTYKEY TemperatureFields[] = { PKEY_SensorData_Timestamp, PKEY_SensorData_Temperature_Celsius };
+static VOID InitTemperature(SENSOR *s) {
+    InitPropVariantFromFloat(0, &s->Data->List[1].Value);
+}
+static VOID ReportTemperature(SENSOR *s, const QCOM_ROTATION *q) {
+    InitPropVariantFromFloat(q->Micro[0] / 1000.0f, &s->Data->List[1].Value);
+}
+static constexpr NATIVE_CONFIG Temperature(ULONG kind, const WCHAR *name, float resolution) {
+    return { kind, &GUID_SensorType_Temperature, &GUID_SensorCategory_Environmental, name, L"OnePlus",
+        TemperatureFields, nullptr, 2, 1, 0, resolution, -40, 127, FALSE, InitTemperature, ReportTemperature };
+}
+static const auto Skin = Temperature(QcomSensorCount, L"Body Temperature", 0.1f);
+static const auto Battery = Temperature(QcomSensorCount+1, L"Battery Temperature", 0.1f);
 static const NATIVE_CONFIG *const Configs[] = { &MagnetometerConfig, &PedometerConfig, &ActivityConfig,
-    &ProximityConfig, &HallConfig };
+    &ProximityConfig, &HallConfig, &Skin, &Battery };
 static NTSTATUS Collection(SENSOROBJECT parent, ULONG count, PSENSOR_COLLECTION_LIST *list) {
     WDF_OBJECT_ATTRIBUTES a;
     WDF_OBJECT_ATTRIBUTES_INIT(&a);
@@ -69,6 +104,12 @@ static VOID Clear(PSENSOR_COLLECTION_LIST p) {
 static VOID CleanupSensor(WDFOBJECT object) {
     SENSOR *s = Sensor(object);
     if (s->Timer) WdfTimerStop(s->Timer, TRUE);
+    if (s->Change) {
+        SetThreadpoolWait(s->Change, nullptr, nullptr);
+        WaitForThreadpoolWaitCallbacks(s->Change, TRUE);
+        CloseThreadpoolWait(s->Change);
+    }
+    if (s->Transfer.hEvent) CloseHandle(s->Transfer.hEvent);
     Clear(s->Enumeration);
     Clear(s->Properties);
     Clear(s->Data);
@@ -120,9 +161,10 @@ static NTSTATUS GetInterval(SENSOROBJECT object, PULONG interval) {
 }
 static EVT_SENSOR_DRIVER_SET_DATA_INTERVAL SetInterval;
 static NTSTATUS SetInterval(SENSOROBJECT object, ULONG interval) {
-    if (!interval) interval = 100;
-    if (interval < 100 || interval > 60000) return STATUS_INVALID_PARAMETER;
     SENSOR *s = Sensor(object);
+    ULONG minimum = s->Properties->List[1].Value.ulVal;
+    if (!interval) interval = minimum;
+    if (interval < minimum || interval > 60000) return STATUS_INVALID_PARAMETER;
     WdfWaitLockAcquire(s->Lock, NULL);
     s->Interval = interval;
     WdfWaitLockRelease(s->Lock);
@@ -184,13 +226,55 @@ static BOOLEAN Read(SENSOR *s, QCOM_ROTATION *sample) {
     DEVICE *d = Device(s->Device);
     WdfWaitLockAcquire(d->Lock, NULL);
     DWORD bytes = 0;
-    BOOLEAN ok = d->Backend != INVALID_HANDLE_VALUE &&
-                 (d->HallOnly ? ReadHall(d->Backend, sample)
-                              : DeviceIoControl(d->Backend, QCOM_SENSOR_READ, (PVOID)&s->Config->Kind,
-                                    sizeof(s->Config->Kind), sample, sizeof(*sample), &bytes, NULL) &&
-                                    bytes == sizeof(*sample));
+    BOOLEAN ok = FALSE;
+    if (d->First) ok = ReadHall(d->Backend, sample);
+    else ok = DeviceIoControl(d->Backend, QCOM_SENSOR_READ, (PVOID)&s->Config->Kind,
+                              sizeof(s->Config->Kind), sample, sizeof(*sample), &bytes, NULL) && bytes == sizeof(*sample);
     WdfWaitLockRelease(d->Lock);
     return ok;
+}
+static VOID CALLBACK Changed(PTP_CALLBACK_INSTANCE, PVOID context, PTP_WAIT, TP_WAIT_RESULT) {
+    SENSOR *s = static_cast<SENSOR *>(context);
+    WdfWaitLockAcquire(s->Lock, NULL);
+    if (s->Pending && s->Started && Device(s->Device)->Powered)
+        WdfTimerStart(s->Timer, WDF_REL_TIMEOUT_IN_MS(1));
+    WdfWaitLockRelease(s->Lock);
+}
+static VOID CancelSample(SENSOR *s) {
+    if (s->Timer) WdfTimerStop(s->Timer, FALSE);
+    if (!s->Pending) return;
+    SetThreadpoolWait(s->Change, nullptr, nullptr);
+    HANDLE handle = Device(s->Device)->Backend;
+    CancelIoEx(handle, &s->Transfer);
+    DWORD bytes;
+    GetOverlappedResult(handle, &s->Transfer, &bytes, TRUE);
+    s->Pending = FALSE;
+}
+static BOOLEAN ReadTemperature(SENSOR *s, QCOM_ROTATION *q) {
+    HANDLE handle = Device(s->Device)->Backend;
+    DWORD bytes = 0;
+    if (!s->Pending) {
+        s->Window = {s->First ? 0u : INFINITE, s->Temperature, s->Temperature};
+        ResetEvent(s->Transfer.hEvent);
+        if (!DeviceIoControl(handle, IOCTL_THERMAL_READ_TEMPERATURE, &s->Window, sizeof(s->Window),
+                             &s->Temperature, sizeof(s->Temperature), &bytes, &s->Transfer)) {
+            if (GetLastError() != ERROR_IO_PENDING) return FALSE;
+            s->Pending = TRUE;
+            SetThreadpoolWait(s->Change, s->Transfer.hEvent, nullptr);
+            return TRUE;
+        }
+    } else {
+        if (!GetOverlappedResult(handle, &s->Transfer, &bytes, FALSE)) {
+            if (GetLastError() == ERROR_IO_INCOMPLETE) return TRUE;
+            s->Pending = FALSE;
+            return FALSE;
+        }
+        s->Pending = FALSE;
+    }
+    if (bytes != sizeof(s->Temperature)) return FALSE;
+    q->Micro[0] = (LONG)s->Temperature * 100 - 273150;
+    q->Time = GetTickCount64();
+    return TRUE;
 }
 static EVT_WDF_TIMER Poll;
 static VOID Poll(WDFTIMER timer) {
@@ -202,8 +286,9 @@ static VOID Poll(WDFTIMER timer) {
         return;
     }
     QCOM_ROTATION q{};
-    if (!Read(s, &q)) {
+    if (!(s->Change ? ReadTemperature(s, &q) : Read(s, &q))) {
         InitPropVariantFromUInt32(SensorState_Error, &s->Properties->List[0].Value);
+        if (s->Change) WdfTimerStart(timer, WDF_REL_TIMEOUT_IN_MS(s->Interval));
         WdfWaitLockRelease(s->Lock);
         return;
     }
@@ -217,7 +302,7 @@ static VOID Poll(WDFTIMER timer) {
         s->Last = q.Time;
         s->First = FALSE;
     }
-    WdfTimerStart(timer, WDF_REL_TIMEOUT_IN_MS(s->Interval));
+    if (!s->Pending) WdfTimerStart(timer, WDF_REL_TIMEOUT_IN_MS(s->Interval));
     WdfWaitLockRelease(s->Lock);
 }
 static EVT_SENSOR_DRIVER_START_SENSOR Start;
@@ -239,7 +324,7 @@ static NTSTATUS Stop(SENSOROBJECT object) {
     if (s->Lock) WdfWaitLockAcquire(s->Lock, NULL);
     s->Started = FALSE;
     if (s->Properties) InitPropVariantFromUInt32(SensorState_Idle, &s->Properties->List[0].Value);
-    if (s->Timer) WdfTimerStop(s->Timer, FALSE);
+    CancelSample(s);
     if (s->Lock) WdfWaitLockRelease(s->Lock);
     return STATUS_SUCCESS;
 }
@@ -248,7 +333,7 @@ static NTSTATUS Initialize(WDFDEVICE device, SENSOROBJECT object, ULONG index) {
     s->Device = device;
     s->Config = Configs[index];
     const NATIVE_CONFIG *c = s->Config;
-    s->Interval = 100;
+    s->Interval = c->Type == &GUID_SensorType_Temperature ? 1000 : 100;
     s->Subscribed = QCOM_ACTIVITY_SUPPORTED;
     WDF_OBJECT_ATTRIBUTES a;
     WDF_OBJECT_ATTRIBUTES_INIT(&a);
@@ -261,6 +346,11 @@ static NTSTATUS Initialize(WDFDEVICE device, SENSOROBJECT object, ULONG index) {
     a.ExecutionLevel = WdfExecutionLevelPassive;
     status = WdfTimerCreate(&timer, &a, &s->Timer);
     if (!NT_SUCCESS(status)) return status;
+    if (c->Type == &GUID_SensorType_Temperature) {
+        s->Transfer.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        s->Change = CreateThreadpoolWait(Changed, s, nullptr);
+        if (!s->Transfer.hEvent || !s->Change) return STATUS_INSUFFICIENT_RESOURCES;
+    }
     status = Collection(object, c->Count, &s->Data);
     if (!NT_SUCCESS(status)) return status;
     for (ULONG i = 0; i < c->Count; i++) s->Data->List[i].Key = c->Fields[i];
@@ -290,12 +380,12 @@ static NTSTATUS Initialize(WDFDEVICE device, SENSOROBJECT object, ULONG index) {
     InitPropVariantFromUInt32(0, &s->Enumeration->List[3].Value);
     GUID id = { 0x9a123600u + c->Kind, 0x2026, 0x1119, { 0xa1, 0x61, 0x53, 0x45, 0x4e, 0x53, 0x4f, 0x52 } };
     InitPropVariantFromCLSID(id, &s->Enumeration->List[4].Value);
-    InitPropVariantFromBoolean(TRUE, &s->Enumeration->List[5].Value);
+    InitPropVariantFromBoolean(c != &Battery, &s->Enumeration->List[5].Value);
     InitPropVariantFromString(c->Name, &s->Enumeration->List[6].Value);
     InitPropVariantFromCLSID(*c->Category, &s->Enumeration->List[7].Value);
     InitPropVariantFromFloat(0, &s->Enumeration->List[8].Value);
     InitPropVariantFromUInt32(0, &s->Enumeration->List[9].Value);
-    InitPropVariantFromUInt32(100, &s->Enumeration->List[10].Value);
+    InitPropVariantFromUInt32(s->Interval, &s->Enumeration->List[10].Value);
     status = Collection(object, c->Personal ? 9 : 4, &s->Properties);
     if (!NT_SUCCESS(status)) return status;
     const PROPERTYKEY props[] = { PKEY_Sensor_State, PKEY_Sensor_MinimumDataInterval_Ms,
@@ -305,7 +395,7 @@ static NTSTATUS Initialize(WDFDEVICE device, SENSOROBJECT object, ULONG index) {
     for (ULONG i = 0; i < (c->Personal ? 8u : 4u); i++) s->Properties->List[i].Key = props[i];
     if (c->Personal) s->Properties->List[8].Key = *c->Extra;
     InitPropVariantFromUInt32(SensorState_Idle, &s->Properties->List[0].Value);
-    InitPropVariantFromUInt32(100, &s->Properties->List[1].Value);
+    InitPropVariantFromUInt32(s->Interval, &s->Properties->List[1].Value);
     InitPropVariantFromCLSID(*c->Type, &s->Properties->List[3].Value);
     if (c->Personal) {
         InitPropVariantFromFloat(0, &s->Properties->List[4].Value);
@@ -332,13 +422,13 @@ static NTSTATUS Initialize(WDFDEVICE device, SENSOROBJECT object, ULONG index) {
 }
 static NTSTATUS Prepare(WDFDEVICE device, WDFCMRESLIST, WDFCMRESLIST) {
     DEVICE *d = Device(device);
-    for (ULONG i = d->HallOnly ? 4 : 0; i < (d->HallOnly ? 5u : 4u); i++) {
+    for (ULONG i = 0; i < (d->First ? 1u : RTL_NUMBER_OF(d->Sensors)); i++) {
         WDF_OBJECT_ATTRIBUTES a;
         WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&a, SENSOR);
         a.EvtCleanupCallback = CleanupSensor;
         NTSTATUS status = SensorsCxSensorCreate(device, &a, &d->Sensors[i]);
         if (!NT_SUCCESS(status)) return status;
-        status = Initialize(device, d->Sensors[i], i);
+        status = Initialize(device, d->Sensors[i], d->First+i);
         if (!NT_SUCCESS(status)) return status;
     }
     return STATUS_SUCCESS;
@@ -353,10 +443,28 @@ static NTSTATUS Release(WDFDEVICE device, WDFCMRESLIST) {
         }
     return STATUS_SUCCESS;
 }
+static HANDLE OpenBackend(ULONG first) {
+    PCWSTR path = first ? L"\\\\.\\QcomHaptics" : L"\\\\.\\QcomSensorData";
+    std::unique_ptr<WCHAR[]> list;
+    if (first >= 5) {
+        ULONG size;
+        GUID type = GUID_DEVINTERFACE_TEMPERATURE_SENSOR;
+        if (CM_Get_Device_Interface_List_SizeW(&size, &type, nullptr, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS)
+            return INVALID_HANDLE_VALUE;
+        list.reset(new(std::nothrow) WCHAR[size]);
+        if (!list || CM_Get_Device_Interface_ListW(&type, nullptr, list.get(), size, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS)
+            return INVALID_HANDLE_VALUE;
+        for (path = list.get(); *path; path += wcslen(path)+1) {
+            PCWSTR name = wcsrchr(path, L'\\');
+            if (name && !_wcsicmp(name+1, first == 5 ? L"skin" : L"battery")) break;
+        }
+        if (!*path) return INVALID_HANDLE_VALUE;
+    }
+    return CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, first >= 5 ? FILE_FLAG_OVERLAPPED : 0, NULL);
+}
 static NTSTATUS Enter(WDFDEVICE device, WDF_POWER_DEVICE_STATE) {
     DEVICE *d = Device(device);
-    d->Backend = CreateFileW(d->HallOnly ? L"\\\\.\\QcomHaptics" : L"\\\\.\\QcomSensorData", GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    d->Backend = OpenBackend(d->First);
     if (d->Backend == INVALID_HANDLE_VALUE) return STATUS_DEVICE_NOT_CONNECTED;
     InterlockedExchange(&d->Powered, TRUE);
     for (auto object : d->Sensors)
@@ -375,7 +483,8 @@ static NTSTATUS Exit(WDFDEVICE device, WDF_POWER_DEVICE_STATE) {
         if (object) {
             SENSOR *s = Sensor(object);
             WdfWaitLockAcquire(s->Lock, NULL);
-            WdfTimerStop(s->Timer, FALSE);
+            CancelSample(s);
+            s->First = TRUE;
             WdfWaitLockRelease(s->Lock);
         }
     WdfWaitLockAcquire(d->Lock, NULL);
@@ -402,11 +511,11 @@ static NTSTATUS Add(WDFDRIVER, PWDFDEVICE_INIT init) {
     if (!NT_SUCCESS(status)) return status;
     DEVICE *d = Device(device);
     d->Backend = INVALID_HANDLE_VALUE;
-    status = HallDevice(device, &d->HallOnly);
+    status = FirstSensor(device, &d->First);
     if (!NT_SUCCESS(status)) return status;
     WDF_DEVICE_PNP_CAPABILITIES caps;
     WDF_DEVICE_PNP_CAPABILITIES_INIT(&caps);
-    caps.NoDisplayInUI = d->HallOnly ? WdfFalse : WdfTrue;
+    caps.NoDisplayInUI = d->First ? WdfFalse : WdfTrue;
     WdfDeviceSetPnpCapabilities(device, &caps);
     WDF_OBJECT_ATTRIBUTES lock;
     WDF_OBJECT_ATTRIBUTES_INIT(&lock);

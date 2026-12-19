@@ -123,8 +123,17 @@ void APIENTRY CheckMultisampleQualityLevels(D3D10DDI_HDEVICE h,DXGI_FORMAT f,UIN
 void APIENTRY SetTextFilterSize(D3D10DDI_HDEVICE h,UINT w,UINT height){if(w||height)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
 SIZE_T APIENTRY CalcPrivateDeviceSize(D3D10DDI_HADAPTER,const D3D10DDIARG_CALCPRIVATEDEVICESIZE *){return sizeof(Device);}
 static HRESULT APIENTRY _Blt1(DXGI_DDI_ARG_BLT1 *);
-static HRESULT APIENTRY _OfferResources(DXGI_DDI_ARG_OFFERRESOURCES *);
-static HRESULT APIENTRY _ReclaimResources(DXGI_DDI_ARG_RECLAIMRESOURCES *);
+static bool pinned(DXGI_DDI_HRESOURCE h){return h && res(h)->storage.memory;}
+static HRESULT pinned_priority(DXGI_DDI_HRESOURCE h,UINT priority){
+ if(!h)return E_INVALIDARG;
+ res(h)->storage.disposable=priority<DXGI_RESOURCE_PRIORITY_NORMAL;
+ return S_OK;
+}
+static D3DKMT_HANDLE allocation(DXGI_DDI_HRESOURCE h){return h?res(h)->allocation:0;}
+static auto &callbacks(DXGI_DDI_HDEVICE h){return dev(h)->callbacks;}
+static HANDLE runtime(DXGI_DDI_HDEVICE h){return dev(h)->runtime;}
+static D3DKMT_HANDLE paging(DXGI_DDI_HDEVICE h){return SUCCEEDED(paging_queue(dev(h)))?dev(h)->paging_queue:0;}
+#include "../dxgi-memory.h"
 static HRESULT APIENTRY _OverlayCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS *);
 static HRESULT APIENTRY _OverlayFilterRange(void *);
 static HRESULT APIENTRY _CheckOverlay(DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYSUPPORT *);
@@ -338,8 +347,6 @@ static HRESULT APIENTRY _PresentOverlay(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY *p
  LeaveCriticalSection(&d->lock);
  return hr;
 }
-static HRESULT APIENTRY _OfferResources(DXGI_DDI_ARG_OFFERRESOURCES *){return S_OK;}
-static HRESULT APIENTRY _ReclaimResources(DXGI_DDI_ARG_RECLAIMRESOURCES *p){if(p->pDiscarded)for(UINT i=0;i<p->Resources;i++)p->pDiscarded[i]=FALSE;return S_OK;}
 HRESULT APIENTRY _ResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *p){Device *d=dev(p->hDevice);return flush(d,true)?S_OK:d->failure;}
 HRESULT APIENTRY _SetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *p) {
  Device *d=dev(p->hDevice);Resource *r=res(p->hResource);
@@ -350,23 +357,6 @@ HRESULT APIENTRY _SetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *p) {
  HRESULT hr=d->callbacks.pfnSetDisplayModeCb(d->runtime,&mode);
  LeaveCriticalSection(&d->lock);
  return hr;
-}
-HRESULT APIENTRY _SetResourcePriority(DXGI_DDI_ARG_SETRESOURCEPRIORITY *){return S_OK;}
-HRESULT APIENTRY _QueryResourceResidency(DXGI_DDI_ARG_QUERYRESOURCERESIDENCY *p) {
- Device *d=dev(p->hDevice);
- for(SIZE_T i=0;i<p->Resources;i++) {
-   Resource *r=res(p->pResources[i]);
-   if(!r)return E_INVALIDARG;
-   p->pStatus[i]=DXGI_DDI_RESIDENCY_FULLY_RESIDENT;
-   if(r->allocation) {
-     D3DDDI_RESIDENCYSTATUS status=D3DDDI_RESIDENCYSTATUS_NOTRESIDENT;
-     D3DDDICB_QUERYRESIDENCY query{nullptr,1,&r->allocation,&status};
-     HRESULT hr=d->callbacks.pfnQueryResidencyCb(d->runtime,&query);
-     if(FAILED(hr))return hr;
-     p->pStatus[i]=static_cast<DXGI_DDI_RESIDENCY>(status);
-   }
- }
- return S_OK;
 }
 HRESULT APIENTRY _GetGammaCaps(DXGI_DDI_ARG_GET_GAMMA_CONTROL_CAPS *){return DXGI_ERROR_UNSUPPORTED;}
 HRESULT APIENTRY _RotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *p) {
@@ -508,13 +498,26 @@ static void modern_dxgi_functions(DXGI1_6_1_DDI_BASE_FUNCTIONS *f) {
  f->pfnResolveSharedResource=_ResolveSharedResource;
  f->pfnBlt1=_Blt1;
  f->pfnOfferResources1=[](DXGI_DDI_ARG_OFFERRESOURCES1 *p){
-   DXGI_DDI_ARG_OFFERRESOURCES args{p->hDevice,p->pResources,p->Resources,p->Priority};
-   return _OfferResources(&args);
+   Device *d=dev(p->hDevice);
+   auto cb=d->callbacks.pfnOfferAllocations2Cb;
+   if(!cb)return DXGI_ERROR_UNSUPPORTED;
+   return allocations(p->Resources,p->pResources,(BOOL *)nullptr,[&](UINT count,D3DKMT_HANDLE *list){
+     D3DDDICB_OFFERALLOCATIONS2 args{nullptr,list,count,p->Priority,p->Flags};
+     return cb(d->runtime,&args);
+   });
  };
  f->pfnReclaimResources=_ReclaimResources;
  f->pfnReclaimResources1=[](DXGI_DDI_ARG_RECLAIMRESOURCES1 *p){
-   if(p->pResults)for(UINT i=0;i<p->Resources;i++)p->pResults[i]=D3DDDI_RECLAIM_RESULT_OK;
-   return S_OK;
+   Device *d=dev(p->hDevice);
+   auto cb=d->callbacks.pfnReclaimAllocations3Cb;
+   if(!cb)return DXGI_ERROR_UNSUPPORTED;
+   HRESULT hr=paging_queue(d);
+   if(FAILED(hr))return hr;
+   return allocations(p->Resources,p->pResources,p->pResults,[&](UINT count,D3DKMT_HANDLE *list){
+     D3DDDICB_RECLAIMALLOCATIONS3 args{d->paging_queue,count,nullptr,list,p->pResults};
+     HRESULT result=cb(d->runtime,&args);
+     return paging_result(d,result,args.PagingFenceValue);
+   });
  };
  f->pfnGetMultiplaneOverlayCaps=[](DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS *p){
    p->MultiplaneOverlayCaps=p->VidPnSourceId?DXGI_DDI_MULTIPLANE_OVERLAY_CAPS{}:DXGI_DDI_MULTIPLANE_OVERLAY_CAPS{dev(p->hDevice)->planes,1};
@@ -532,18 +535,12 @@ static void modern_dxgi_functions(DXGI1_6_1_DDI_BASE_FUNCTIONS *f) {
  f->pfnPresentMultiplaneOverlay=_PresentOverlay;
  f->pfnPresent1=_PresentModern;
  f->pfnPresentMultiplaneOverlay1=_PresentOverlayModern;
- f->pfnCheckPresentDurationSupport=[](DXGI_DDI_ARG_CHECKPRESENTDURATIONSUPPORT *p){
-   p->ClosestSmallerDuration=p->ClosestLargerDuration=0;
-   return S_OK;
- };
+ f->pfnCheckPresentDurationSupport=CheckPresentDur;
  f->pfnTrimResidencySet=[](DXGI_DDI_ARG_TRIMRESIDENCYSET *p){
    Device *d=dev(p->hDevice);
-   return flush(d,true)?S_OK:d->failure;
- };
- f->pfnCheckMultiplaneOverlayColorSpaceSupport=[](DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYCOLORSPACESUPPORT *p){
-   p->Supported=!p->VidPnSourceId && p->ColorSpace==D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 &&
-     (p->Format==DXGI_FORMAT_B8G8R8A8_UNORM || p->Format==DXGI_FORMAT_R8G8B8A8_UNORM ||
-      p->Format==DXGI_FORMAT_R10G10B10A2_UNORM);
+   if(!flush(d,true))return d->failure;
+   trim_cache(d);
    return S_OK;
  };
+ f->pfnCheckMultiplaneOverlayColorSpaceSupport=CheckMpoColor;
 }

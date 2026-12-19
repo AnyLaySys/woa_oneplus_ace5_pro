@@ -16,6 +16,7 @@ typedef LONG NTSTATUS;
 #define _Return_type_success_(x)
 #endif
 #include <stdint.h>
+#include <type_traits>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,8 +70,8 @@ struct Heap;
 struct Resource;
 struct Adapter {
   D3D12DDI_HRTADAPTER hRTAdapter;
-  D3DDDI_ADAPTERCALLBACKS adapterCallbacks;
-  bool hasAdapterCallbacks;
+  UINT planes;
+  bool scale;
   D3D12DDI_HRTTABLE clTables[4];
 };
 struct Device {
@@ -86,12 +87,18 @@ struct Device {
   UINT interfaceVer;
   D3DKMT_HANDLE pagingQueue;
   D3DKMT_HANDLE pagingSyncObj;
-  HANDLE hWddmContext;
+  struct CommandQueue *direct;
   BackendDevice *vk;
   volatile LONG readbackHeapCount;
   CRITICAL_SECTION lock;
   SRWLOCK mappedTexLock;
   Heap *mappedTextures;
+  Resource *residents;
+};
+struct DeviceLock {
+  Device *d;
+  explicit DeviceLock(Device *dev):d(dev) { EnterCriticalSection(&d->lock); }
+  ~DeviceLock() { LeaveCriticalSection(&d->lock); }
 };
 struct Heap {
   Device *dev;
@@ -114,6 +121,8 @@ struct Resource {
   Heap *heap;
   BackendResource *vkRes;
   Resource *presentShadow;
+  Resource *nextResident;
+  bool recentlyUsed,trimmed,managed;
   D3D12DDI_HRTRESOURCE hRTResource;
   D3DKMT_HANDLE kmtAlloc;
   bool kmtOwned;
@@ -170,6 +179,7 @@ struct Admission {
   HANDLE event;
 };
 struct CommandQueue {
+  CommandQueue *next;
   Device *dev;
   D3D12DDI_HRTCOMMANDQUEUE hRTQueue;
   HANDLE hWddmCtx;
@@ -419,9 +429,19 @@ static void SetCmdListError(CommandList *cl, HRESULT hr) {
   if (cl && cl->dev && cl->dev->hasUmCallbacks && cl->dev->umCallbacks.pfnSetCommandListErrorCb)
     cl->dev->umCallbacks.pfnSetCommandListErrorCb(cl->hRTCommandList, hr);
 }
+static HRESULT paging_result(Device *dev,HRESULT hr,UINT64 value) {
+  if (hr != E_PENDING) return hr;
+  auto cb=dev->ktCallbacks.pfnWaitForSynchronizationObjectFromCpuCb;
+  if (!cb || !dev->pagingSyncObj) return E_FAIL;
+  D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMCPU w{};
+  w.ObjectCount=1;
+  w.ObjectHandleArray=&dev->pagingSyncObj;
+  w.FenceValueArray=&value;
+  return cb(dev->hRTDevice.handle,&w);
+}
 static HRESULT MakeResident(Device *dev, D3DKMT_HANDLE hAlloc) {
   if (!dev || !hAlloc) return E_INVALIDARG;
-  if (!dev->hasKtCallbacks || !dev->ktCallbacks.pfnMakeResidentCb || !dev->pagingQueue) return S_OK;
+  if (!dev->ktCallbacks.pfnMakeResidentCb || !dev->pagingQueue) return DXGI_ERROR_UNSUPPORTED;
   D3DDDI_MAKERESIDENT mr;
   memset(&mr, 0, sizeof(mr));
   mr.hPagingQueue = dev->pagingQueue;
@@ -430,18 +450,7 @@ static HRESULT MakeResident(Device *dev, D3DKMT_HANDLE hAlloc) {
   mr.Flags.CantTrimFurther = 1;
   mr.Flags.MustSucceed = 1;
   HRESULT hr = dev->ktCallbacks.pfnMakeResidentCb(dev->hRTDevice.handle, &mr);
-  if (hr == E_PENDING) {
-    if (!dev->ktCallbacks.pfnWaitForSynchronizationObjectFromCpuCb || !dev->pagingSyncObj) {
-      return E_FAIL;
-    }
-    D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMCPU w;
-    memset(&w, 0, sizeof(w));
-    w.ObjectCount = 1;
-    w.ObjectHandleArray = &dev->pagingSyncObj;
-    w.FenceValueArray = &mr.PagingFenceValue;
-    hr = dev->ktCallbacks.pfnWaitForSynchronizationObjectFromCpuCb(dev->hRTDevice.handle, &w);
-  }
-  return hr;
+  return paging_result(dev,hr,mr.PagingFenceValue);
 }
 static HRESULT ReleaseKmtAlloc(Device *dev, HANDLE hRTRes, D3DKMT_HANDLE hAlloc, bool assocWithRes) {
   if (!dev || (!hAlloc && !assocWithRes)) return S_OK;
@@ -486,7 +495,6 @@ static bool IsShareableTexture(const D3D12DDIARG_CREATEHEAP_0001 *pHeapArgs, con
   if (rd->width == 0ULL || rd->height == 0u) return false;
   if (rd->depthOrArray != 1u || rd->mipLevels != 1u || rd->sampleCount != 1u) return false;
   if ((rd->d3d12Flags & 0x01u) == 0u) return false;
-  if (!(pHeapArgs->Flags & D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE) && !(rd->d3d12Flags & 0x20u)) return false;
   if ((rd->d3d12Flags & 0x04u) != 0u) return false;
   return IsLinearExternalFormat((DXGI_FORMAT)rd->format);
 }
@@ -500,6 +508,12 @@ static BackendResource *Import(Device *dev, UINT alloc, const ResourceDesc *rd, 
   *pitch = addr.Pitch;
   *size = addr.Size;
   return ImportImage(dev->vk, rd, addr.Address, pitch, size, opened);
+}
+static void TrackResident(Device *d, Resource *r) {
+  DeviceLock lock(d);
+  r->recentlyUsed=true;
+  r->nextResident=d->residents;
+  d->residents=r;
 }
 static HRESULT CreateLinearExternalRes(Device *dev, Resource *res, HANDLE hRTRes, const ResourceDesc *rd, bool isPrimary) {
   if (!dev || !dev->vk || !res || !rd) return E_INVALIDARG;
@@ -522,6 +536,7 @@ static HRESULT CreateLinearExternalRes(Device *dev, Resource *res, HANDLE hRTRes
   D3D12DDI_ALLOCATION_INFO_0022 info{};
   info.pPrivateDriverData = &data;
   info.PrivateDriverDataSize = sizeof(data);
+  if (dev->adapter->planes>1 && (isPrimary || (rd->d3d12Flags & 0x20u)) && (data.Format==21 || data.Format==32)) data.Flags|=A830_RESOURCE_OVERLAY;
   if (isPrimary) info.Flags = D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY;
   D3D12DDICB_ALLOCATE_0022 al{&data, sizeof(data), hRTRes, 0, 1, &info};
   HRESULT hr = dev->umCallbacks0022.pfnAllocateCb(dev->hRTDevice, &al);
@@ -537,6 +552,7 @@ static HRESULT CreateLinearExternalRes(Device *dev, Resource *res, HANDLE hRTRes
   res->kmtAssocWithRes = hRTRes != nullptr;
   res->rowPitch = pitch;
   res->totalBytes = size;
+  TrackResident(dev,res);
   return S_OK;
 }
 static bool UntrackMappedTexture(Device *dev, Heap *hp, bool *outShouldFlush) {
@@ -1247,7 +1263,50 @@ static VOID APIENTRY D12ResourceBarrier_0022(D3D12DDI_HCOMMANDLIST hCl, UINT Cou
   if (arr != stackArr) free(arr);
   cl->barrierCount += Count;
 }
-static VOID APIENTRY D12ClBlt(D3D12DDI_HCOMMANDLIST, const D3D12DDIARG_BLT *) {}
+static D3DKMT_HANDLE ResourceAllocation(Resource *r) {
+  if (!r) return 0;
+  if (r->kmtAlloc) return r->kmtAlloc;
+  return r->heap ? r->heap->hWddmAlloc : 0;
+}
+static HRESULT Blt(BackendCmdList *cl, const D3D12DDIARG_BLT &p) {
+  auto *src = (Resource *)p.hSrcResource.pDrvPrivate;
+  auto *dst = (Resource *)p.hDstResource.pDrvPrivate;
+  if (!src || !dst || !src->vkRes || !dst->vkRes || src == dst || src->dev != dst->dev ||
+      p.SrcLeft >= p.SrcRight || p.SrcTop >= p.SrcBottom || p.DstLeft >= p.DstRight || p.DstTop >= p.DstBottom) return E_INVALIDARG;
+  if (p.Rotate > DXGI_DDI_MODE_ROTATION_ROTATE270 || src->type != D3D12DDI_RT_TEXTURE2D ||
+      dst->type != D3D12DDI_RT_TEXTURE2D || dst->sampleCount != 1) return DXGI_ERROR_UNSUPPORTED;
+  auto fits = [](Resource *r, UINT sub, UINT x, UINT y) {
+    if (sub >= UINT(r->mipLevels)*r->depthOrArray) return false;
+    UINT mip = sub % r->mipLevels;
+    return (x == 1 || x <= (r->width >> mip)) && (y == 1 || y <= (r->height >> mip));
+  };
+  if (!fits(src,p.SrcSubresource,p.SrcRight,p.SrcBottom) || !fits(dst,p.DstSubresource,p.DstRight,p.DstBottom)) return E_INVALIDARG;
+  if (p.Rotate > DXGI_DDI_MODE_ROTATION_IDENTITY || src->format != dst->format ||
+      p.SrcRight-p.SrcLeft != p.DstRight-p.DstLeft || p.SrcBottom-p.SrcTop != p.DstBottom-p.DstTop) {
+    if (src->sampleCount != 1 || !IsLinearExternalFormat(src->format) || !IsLinearExternalFormat(dst->format))
+      return DXGI_ERROR_UNSUPPORTED;
+    Rect dr{(int)p.DstLeft,(int)p.DstTop,(int)p.DstRight,(int)p.DstBottom};
+    Rect sr{(int)p.SrcLeft,(int)p.SrcTop,(int)p.SrcRight,(int)p.SrcBottom};
+    HRESULT hr=BackendBlt(cl,dst->vkRes,p.DstSubresource,&dr,src->vkRes,p.SrcSubresource,&sr,p.Rotate ? p.Rotate : 1);
+    if (FAILED(hr)) return hr;
+  } else if (src->sampleCount > 1) {
+    if (p.SrcLeft || p.SrcTop || p.DstLeft || p.DstTop ||
+        p.SrcRight != src->width || p.SrcBottom != src->height || dst->width != src->width || dst->height != src->height)
+      return DXGI_ERROR_UNSUPPORTED;
+    BackendCmdResolveSubresource(cl,dst->vkRes,p.DstSubresource,src->vkRes,p.SrcSubresource,dst->format);
+  } else {
+    TexCopyLoc d{dst->vkRes,1,p.DstSubresource}, s{src->vkRes,1,p.SrcSubresource};
+    Box box{p.SrcLeft,p.SrcTop,0,p.SrcRight,p.SrcBottom,1};
+    BackendCmdCopyTextureRegion(cl,&d,p.DstLeft,p.DstTop,0,&s,&box);
+  }
+  NoteGpuTextureWrite(dst);
+  return S_OK;
+}
+static VOID APIENTRY D12ClBlt(D3D12DDI_HCOMMANDLIST h, const D3D12DDIARG_BLT *p) {
+  auto *cl = (CommandList *)h.pDrvPrivate;
+  HRESULT hr = cl && cl->vkCl && p ? Blt(cl->vkCl,*p) : E_INVALIDARG;
+  if (FAILED(hr)) SetCmdListError(cl,hr);
+}
 static VOID APIENTRY D12ClPresent_0028(D3D12DDI_HCOMMANDLIST hCl, D3D12DDI_HCOMMANDQUEUE hQueue, const D3D12DDIARG_PRESENT_0001 *pPres,
                                        D3D12DDI_PRESENT_0028 *pOut) {
   if (!pOut) return;
@@ -1263,11 +1322,11 @@ static VOID APIENTRY D12ClPresent_0028(D3D12DDI_HCOMMANDLIST hCl, D3D12DDI_HCOMM
   if (pPres->hDstResource.pDrvPrivate) {
     Resource *dst = (Resource *)pPres->hDstResource.pDrvPrivate;
     if (dst) {
-      pOut->hDstAllocation = dst->kmtAlloc ? dst->kmtAlloc : (dst->heap ? dst->heap->hWddmAlloc : 0U);
+      pOut->hDstAllocation = ResourceAllocation(dst);
     }
   }
   Resource *src = (Resource *)pPres->phSurfacesToPresent[0].hSurface.pDrvPrivate;
-  D3DKMT_HANDLE srcAlloc = src ? (src->kmtAlloc ? src->kmtAlloc : (src->heap ? src->heap->hWddmAlloc : 0U)) : 0U;
+  D3DKMT_HANDLE srcAlloc = ResourceAllocation(src);
   bool usedShadow = false;
   if (src && (!srcAlloc)) {
     if (pPres->phSurfacesToPresent[0].SubResourceIndex != 0 || pPres->hDstResource.pDrvPrivate != NULL || src->type != D3D12DDI_RT_TEXTURE2D ||
@@ -1311,6 +1370,13 @@ static VOID APIENTRY D12ClPresent_0028(D3D12DDI_HCOMMANDLIST hCl, D3D12DDI_HCOMM
       src->presentShadow = shadow;
     }
     Resource *shadow = src->presentShadow;
+    DeviceLock lock(dev);
+    if (shadow->trimmed) {
+      HRESULT hr = MakeResident(dev,shadow->kmtAlloc);
+      if (FAILED(hr)) { SetDeviceError(dev,hr); return; }
+      shadow->trimmed = false;
+    }
+    shadow->recentlyUsed = true;
     Barrier bar[2];
     memset(bar, 0, sizeof(bar));
     bar[0].type = 0u;
@@ -2355,6 +2421,31 @@ static VOID APIENTRY D12DestroyPso(D3D12DDI_HDEVICE, D3D12DDI_HPIPELINESTATE hOb
   }
 }
 static SIZE_T APIENTRY D12CalcCmdQueueSize_0023(D3D12DDI_HDEVICE, const D3D12DDIARG_CREATECOMMANDQUEUE_0023 *) { return sizeof(CommandQueue); }
+static void ReleaseFenceBridge(Device *dev, CommandQueue *q) {
+  if (dev && q->doneFence && dev->hasKtCallbacks && dev->ktCallbacks.pfnDestroySynchronizationObjectCb) {
+    D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT ds;
+    memset(&ds, 0, sizeof(ds));
+    ds.hSyncObject = q->doneFence;
+    dev->ktCallbacks.pfnDestroySynchronizationObjectCb(dev->hRTDevice.handle, &ds);
+    q->doneFence = 0;
+  }
+  if (q->wakeEvent) {
+    CloseHandle(q->wakeEvent);
+    q->wakeEvent = NULL;
+  }
+  if (q->doneEvent) {
+    CloseHandle(q->doneEvent);
+    q->doneEvent = NULL;
+  }
+  if (q->execFence) {
+    BackendFenceDestroy(q->execFence);
+    q->execFence = NULL;
+  }
+  if (q->admitFence) {
+    BackendFenceDestroy(q->admitFence);
+    q->admitFence = NULL;
+  }
+}
 static void ReleaseCmdQueue(Device *dev, CommandQueue *q) {
   if (!q) return;
   if (q->workerThread) {
@@ -2386,29 +2477,7 @@ static void ReleaseCmdQueue(Device *dev, CommandQueue *q) {
     dev->umCallbacks.pfnDestroyContextCb(q->hRTQueue, &dc);
     q->hWddmCtx = NULL;
   }
-  if (dev && q->doneFence && dev->hasKtCallbacks && dev->ktCallbacks.pfnDestroySynchronizationObjectCb) {
-    D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT ds;
-    memset(&ds, 0, sizeof(ds));
-    ds.hSyncObject = q->doneFence;
-    dev->ktCallbacks.pfnDestroySynchronizationObjectCb(dev->hRTDevice.handle, &ds);
-    q->doneFence = 0;
-  }
-  if (q->wakeEvent) {
-    CloseHandle(q->wakeEvent);
-    q->wakeEvent = NULL;
-  }
-  if (q->doneEvent) {
-    CloseHandle(q->doneEvent);
-    q->doneEvent = NULL;
-  }
-  if (q->execFence) {
-    BackendFenceDestroy(q->execFence);
-    q->execFence = NULL;
-  }
-  if (q->admitFence) {
-    BackendFenceDestroy(q->admitFence);
-    q->admitFence = NULL;
-  }
+  ReleaseFenceBridge(dev, q);
   if (q->vkQueue) {
     BackendQueueDestroy(q->vkQueue);
     q->vkQueue = NULL;
@@ -2478,43 +2547,15 @@ static HRESULT APIENTRY D12CreateCmdQueue_0023(D3D12DDI_HDEVICE hDev, const D3D1
       if (q->wakeEvent && q->doneEvent) {
         q->workerThread = CreateThread(NULL, 0, QueueWorker, q, 0, NULL);
       }
-      if (q->workerThread) {
-        q->hasFenceBridge = true;
-      } else {
-        if (q->doneFence) {
-          D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT ds;
-          memset(&ds, 0, sizeof(ds));
-          ds.hSyncObject = q->doneFence;
-          dev->ktCallbacks.pfnDestroySynchronizationObjectCb(dev->hRTDevice.handle, &ds);
-          q->doneFence = 0;
-        }
-        if (q->wakeEvent) {
-          CloseHandle(q->wakeEvent);
-          q->wakeEvent = NULL;
-        }
-        if (q->doneEvent) {
-          CloseHandle(q->doneEvent);
-          q->doneEvent = NULL;
-        }
-        if (q->execFence) {
-          BackendFenceDestroy(q->execFence);
-          q->execFence = NULL;
-        }
-        if (q->admitFence) {
-          BackendFenceDestroy(q->admitFence);
-          q->admitFence = NULL;
-        }
-      }
-    } else {
-      if (q->execFence) {
-        BackendFenceDestroy(q->execFence);
-        q->execFence = NULL;
-      }
-      if (q->admitFence) {
-        BackendFenceDestroy(q->admitFence);
-        q->admitFence = NULL;
-      }
     }
+    q->hasFenceBridge = q->workerThread != NULL;
+    if (!q->hasFenceBridge) ReleaseFenceBridge(dev, q);
+  }
+  if (q->clType == CL_TYPE_DIRECT) {
+    EnterCriticalSection(&dev->lock);
+    q->next = dev->direct;
+    dev->direct = q;
+    LeaveCriticalSection(&dev->lock);
   }
   return S_OK;
 }
@@ -2522,6 +2563,13 @@ static VOID APIENTRY D12DestroyCmdQueue_0023(D3D12DDI_HDEVICE hDev, D3D12DDI_HCO
   Device *dev = (Device *)hDev.pDrvPrivate;
   CommandQueue *q = (CommandQueue *)hQueue.pDrvPrivate;
   if (!q) return;
+  if (q->clType == CL_TYPE_DIRECT) {
+    EnterCriticalSection(&dev->lock);
+    CommandQueue **it = &dev->direct;
+    while (*it && *it != q) it = &(*it)->next;
+    if (*it) *it = q->next;
+    LeaveCriticalSection(&dev->lock);
+  }
   ReleaseCmdQueue(dev, q);
 }
 static SIZE_T APIENTRY D12CalcCmdQueueSize_0050(D3D12DDI_HDEVICE, const D3D12DDIARG_CREATECOMMANDQUEUE_0050 *) { return sizeof(CommandQueue); }
@@ -2858,16 +2906,16 @@ static VOID APIENTRY D12CreateDsv(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREAT
   }
   BackendCreateDsv(dev->vk, r ? r->vkRes : NULL, &d, (uint64_t)(uintptr_t)dst.ptr);
 }
-static VOID APIENTRY D12CreateSampler(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREATE_SAMPLER *pArgs, D3D12DDI_CPU_DESCRIPTOR_HANDLE dst) {
+template<bool extended, typename Args>
+static void CreateSampler(D3D12DDI_HDEVICE hDev, const Args *pArgs, D3D12DDI_CPU_DESCRIPTOR_HANDLE dst) {
   Device *dev = (Device *)hDev.pDrvPrivate;
   if (!dev || !dev->vk || !dst.ptr) return;
   if (!pArgs || !pArgs->pSamplerDesc) {
     SetDeviceError(dev, E_INVALIDARG);
     return;
   }
-  const D3D12DDI_SAMPLER_DESC *s = pArgs->pSamplerDesc;
-  SamplerDesc d;
-  memset(&d, 0, sizeof(d));
+  const auto *s = pArgs->pSamplerDesc;
+  SamplerDesc d{};
   d.filter = (uint32_t)s->Filter;
   d.addressU = (uint32_t)s->AddressU;
   d.addressV = (uint32_t)s->AddressV;
@@ -2875,34 +2923,20 @@ static VOID APIENTRY D12CreateSampler(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_C
   d.mipLODBias = s->MipLODBias;
   d.maxAnisotropy = s->MaxAnisotropy;
   d.comparisonFunc = (uint32_t)s->ComparisonFunc;
-  memcpy(d.borderColor, s->BorderColor, sizeof(d.borderColor));
+  if constexpr (extended) {
+    memcpy(d.borderColor, s->UintBorderColor, sizeof(d.borderColor));
+    d.flags = (uint32_t)s->Flags;
+  } else memcpy(d.borderColor, s->BorderColor, sizeof(d.borderColor));
   d.minLOD = s->MinLOD;
   d.maxLOD = s->MaxLOD;
-  BackendCreateSampler(dev->vk, &d, (uint64_t)(uintptr_t)dst.ptr);
+  BackendCreateSampler(dev->vk, &d, (uint64_t)(uintptr_t)dst.ptr, extended);
+}
+static VOID APIENTRY D12CreateSampler(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREATE_SAMPLER *pArgs, D3D12DDI_CPU_DESCRIPTOR_HANDLE dst) {
+  CreateSampler<false>(hDev, pArgs, dst);
 }
 static VOID APIENTRY D12CreateSampler_0096(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREATE_SAMPLER_0096 *pArgs,
                                            D3D12DDI_CPU_DESCRIPTOR_HANDLE dst) {
-  Device *dev = (Device *)hDev.pDrvPrivate;
-  if (!dev || !dev->vk || !dst.ptr) return;
-  if (!pArgs || !pArgs->pSamplerDesc) {
-    SetDeviceError(dev, E_INVALIDARG);
-    return;
-  }
-  const D3D12DDI_SAMPLER_DESC_0096 *s = pArgs->pSamplerDesc;
-  SamplerDesc2 d;
-  memset(&d, 0, sizeof(d));
-  d.filter = (uint32_t)s->Filter;
-  d.addressU = (uint32_t)s->AddressU;
-  d.addressV = (uint32_t)s->AddressV;
-  d.addressW = (uint32_t)s->AddressW;
-  d.mipLODBias = s->MipLODBias;
-  d.maxAnisotropy = s->MaxAnisotropy;
-  d.comparisonFunc = (uint32_t)s->ComparisonFunc;
-  memcpy(d.uintBorderColor, s->UintBorderColor, sizeof(d.uintBorderColor));
-  d.minLOD = s->MinLOD;
-  d.maxLOD = s->MaxLOD;
-  d.flags = (uint32_t)s->Flags;
-  BackendCreateSampler2(dev->vk, &d, (uint64_t)(uintptr_t)dst.ptr);
+  CreateSampler<true>(hDev, pArgs, dst);
 }
 static VOID APIENTRY D12CopyDescriptors(D3D12DDI_HDEVICE hDev, UINT NumDst, const D3D12DDI_CPU_DESCRIPTOR_HANDLE *pDstStarts, const UINT *pDstSizes,
                                         UINT NumSrc, const D3D12DDI_CPU_DESCRIPTOR_HANDLE *pSrcStarts, const UINT *pSrcSizes,
@@ -3033,34 +3067,18 @@ static HRESULT APIENTRY D12CreateHeapAndResource_0030(D3D12DDI_HDEVICE hDev, con
   ClearValue cv;
   if (pResArgs) FillResDesc(&rd, pResArgs);
   FillClearValue(&cv, pClear);
-  if (pHeapArgs && hp && !pResArgs) {
+  if ((pHeapArgs && !hp) || (pResArgs && !res)) return S_OK;
+  if (pHeapArgs) {
     memset(hp, 0, sizeof(*hp));
     hp->dev = dev;
-    hp->byteSize = (pHeapArgs->ByteSize == 0ULL || pHeapArgs->ByteSize == UINT64_MAX) ? 65536ULL : pHeapArgs->ByteSize;
+    hp->byteSize = (pHeapArgs->ByteSize == 0ULL || pHeapArgs->ByteSize == UINT64_MAX) ? (pResArgs ? resBytes : 65536ULL) : pHeapArgs->ByteSize;
     hp->pool = pHeapArgs->MemoryPool;
     hp->cpuProp = pHeapArgs->CPUPageProperty;
     hp->flags = pHeapArgs->Flags;
-    HeapDesc hd;
-    FillHeapDesc(&hd, pHeapArgs, hp->byteSize);
-    hp->vkHeap = BackendHeapCreate(dev->vk, &hd);
-    if (!hp->vkHeap) {
-      memset(hp, 0, sizeof(*hp));
-      return E_OUTOFMEMORY;
-    }
-    if (hp->cpuProp == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK) InterlockedIncrement(&dev->readbackHeapCount);
-    return S_OK;
   }
-  if (pHeapArgs && hp && pResArgs && res) {
-    memset(hp, 0, sizeof(*hp));
-    hp->dev = dev;
-    hp->byteSize = (pHeapArgs->ByteSize == 0ULL || pHeapArgs->ByteSize == UINT64_MAX) ? resBytes : pHeapArgs->ByteSize;
-    hp->pool = pHeapArgs->MemoryPool;
-    hp->cpuProp = pHeapArgs->CPUPageProperty;
-    hp->flags = pHeapArgs->Flags;
-    bool isPrimary = (pHeapArgs->Flags & D3D12DDI_HEAP_FLAG_PRIMARY) != 0;
+  if (pResArgs) {
     memset(res, 0, sizeof(*res));
     res->dev = dev;
-    res->heap = hp;
     res->hRTResource = hRTRes;
     res->type = pResArgs->ResourceType;
     res->origLayout = pResArgs->Layout;
@@ -3073,11 +3091,26 @@ static HRESULT APIENTRY D12CreateHeapAndResource_0030(D3D12DDI_HDEVICE hDev, con
     res->rowPitch = pitch;
     res->totalBytes = resBytes;
     res->state = pResArgs->InitialResourceState;
+  }
+  if (pHeapArgs && !pResArgs) {
+    HeapDesc hd;
+    FillHeapDesc(&hd, pHeapArgs, hp->byteSize);
+    hp->vkHeap = BackendHeapCreate(dev->vk, &hd);
+    if (!hp->vkHeap) {
+      memset(hp, 0, sizeof(*hp));
+      return E_OUTOFMEMORY;
+    }
+    if (hp->cpuProp == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK) InterlockedIncrement(&dev->readbackHeapCount);
+    return S_OK;
+  }
+  if (pHeapArgs) {
+    bool isPrimary = (pHeapArgs->Flags & D3D12DDI_HEAP_FLAG_PRIMARY) != 0;
+    res->heap = hp;
     hp->committedRes = res;
     if (isPrimary || IsShareableTexture(pHeapArgs, &rd)) return CreateLinearExternalRes(dev, res, hRTRes.handle, &rd, isPrimary);
     HeapDesc hd;
     FillHeapDesc(&hd, pHeapArgs, hp->byteSize);
-    if (!isPrimary && pResArgs->ResourceType == D3D12DDI_RT_BUFFER) {
+    if (pResArgs->ResourceType == D3D12DDI_RT_BUFFER) {
       UINT64 heapBytes = pHeapArgs->ByteSize;
       UINT64 heapAlign = pHeapArgs->Alignment;
       if (heapBytes == 0ULL || heapBytes == UINT64_MAX) {
@@ -3125,21 +3158,7 @@ static HRESULT APIENTRY D12CreateHeapAndResource_0030(D3D12DDI_HDEVICE hDev, con
     if (hp->cpuProp == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK) InterlockedIncrement(&dev->readbackHeapCount);
     return S_OK;
   }
-  if (!pHeapArgs && pResArgs && res) {
-    memset(res, 0, sizeof(*res));
-    res->dev = dev;
-    res->hRTResource = hRTRes;
-    res->type = pResArgs->ResourceType;
-    res->origLayout = pResArgs->Layout;
-    res->width = pResArgs->Width;
-    res->height = pResArgs->Height ? pResArgs->Height : 1U;
-    res->depthOrArray = pResArgs->DepthOrArraySize ? pResArgs->DepthOrArraySize : 1U;
-    res->mipLevels = pResArgs->MipLevels ? pResArgs->MipLevels : 1U;
-    res->sampleCount = pResArgs->SampleDesc.Count ? pResArgs->SampleDesc.Count : 1U;
-    res->format = pResArgs->Format;
-    res->rowPitch = pitch;
-    res->totalBytes = resBytes;
-    res->state = pResArgs->InitialResourceState;
+  if (pResArgs) {
     Heap *existingHp = hp;
     Resource *parent = (Resource *)pResArgs->ReuseBufferGPUVA.BaseAddress.UMD.hResource.pDrvPrivate;
     UINT64 heapOff = (parent ? parent->heapOffset : 0ULL) + pResArgs->ReuseBufferGPUVA.BaseAddress.UMD.Offset;
@@ -3264,6 +3283,16 @@ static HRESULT APIENTRY D12CreateHeapAndResource_0088(D3D12DDI_HDEVICE hDev, con
   HRESULT hr = D12CreateHeapAndResource_0030(hDev, pHeapArgs, hHeap, hRTRes, pResArgs ? &legacyRes : NULL, pClear, hProt, hRes);
   return hr;
 }
+static void DestroyResource(Device *d,Resource *r) {
+  if (r->kmtAlloc) {
+    DeviceLock lock(d);
+    Resource **it=&d->residents;
+    while (*it && *it!=r) it=&(*it)->nextResident;
+    if (*it) *it=r->nextResident;
+  }
+  BackendResDestroy(r->vkRes);
+  if (r->kmtOwned) ReleaseKmtAlloc(d,r->hRTResource.handle,r->kmtAlloc,r->kmtAssocWithRes);
+}
 static VOID APIENTRY D12DestroyHeapAndResource(D3D12DDI_HDEVICE hDev, D3D12DDI_HHEAP hHeap, D3D12DDI_HRESOURCE hRes) {
   Device *dev = (Device *)hDev.pDrvPrivate;
   Resource *res = (Resource *)hRes.pDrvPrivate;
@@ -3278,29 +3307,10 @@ static VOID APIENTRY D12DestroyHeapAndResource(D3D12DDI_HDEVICE hDev, D3D12DDI_H
   }
   if (res) {
     if (res->presentShadow) {
-      Resource *sh = res->presentShadow;
-      res->presentShadow = NULL;
-      if (sh->vkRes) {
-        BackendResDestroy(sh->vkRes);
-        sh->vkRes = NULL;
-      }
-      if (sh->kmtOwned && sh->kmtAlloc) {
-        (void)ReleaseKmtAlloc(dev, sh->hRTResource.handle, sh->kmtAlloc, sh->kmtAssocWithRes);
-        sh->kmtAlloc = 0;
-      }
-      free(sh);
+      DestroyResource(dev,res->presentShadow);
+      free(res->presentShadow);
     }
-    if (res->vkRes) {
-      BackendResDestroy(res->vkRes);
-      res->vkRes = NULL;
-    }
-    if (res->kmtOwned && res->kmtAlloc) {
-      D3DKMT_HANDLE ka = res->kmtAlloc;
-      (void)ReleaseKmtAlloc(dev, res->hRTResource.handle, ka, res->kmtAssocWithRes);
-      res->kmtAlloc = 0;
-      res->kmtOwned = false;
-      res->kmtAssocWithRes = false;
-    }
+    DestroyResource(dev,res);
   }
   if (hp) {
     if (dev && hp->cpuProp == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK) InterlockedDecrement(&dev->readbackHeapCount);
@@ -3314,11 +3324,84 @@ static VOID APIENTRY D12DestroyHeapAndResource(D3D12DDI_HDEVICE hDev, D3D12DDI_H
     }
   }
 }
-static HRESULT APIENTRY D12MakeResident(D3D12DDI_HDEVICE, D3D12DDIARG_MAKERESIDENT_0001 *pArgs) {
-  if (pArgs) pArgs->WaitMask = 0;
-  return S_OK;
+static D3DKMT_HANDLE ObjectAllocation(const D3D12DDI_HANDLE_AND_TYPE &o) {
+  if (o.Type == D3D12DDI_HT_0012_RESOURCE) return ResourceAllocation((Resource *)o.Handle);
+  if (o.Type != D3D12DDI_HT_HEAP) return 0;
+  auto *heap=(Heap *)o.Handle;
+  return heap->hWddmAlloc ? heap->hWddmAlloc : ResourceAllocation(heap->committedRes);
 }
-static HRESULT APIENTRY D12Evict(D3D12DDI_HDEVICE, const D3D12DDIARG_EVICT *) { return S_OK; }
+template<class T, class F>
+static HRESULT PageObjects(D3D12DDI_HDEVICE h, T *p, F submit) {
+  auto *dev = (Device *)h.pDrvPrivate;
+  if (!dev || !p || (p->NumObjects && !p->pObjects)) return E_INVALIDARG;
+  if (!p->NumObjects) return S_OK;
+  auto *list = (D3DKMT_HANDLE *)calloc(p->NumObjects,sizeof(D3DKMT_HANDLE));
+  if (!list) return E_OUTOFMEMORY;
+  HRESULT hr = S_OK;
+  UINT count=0;
+  for (UINT i=0;i<p->NumObjects;i++) {
+    auto &o = p->pObjects[i];
+    if (!o.Handle) { hr = E_INVALIDARG; break; }
+    D3DKMT_HANDLE a=ObjectAllocation(o);
+    if (a) { list[count++]=a; continue; }
+    if (o.Type == D3D12DDI_HT_DESCRIPTOR_HEAP || o.Type == D3D12DDI_HT_QUERY_HEAP || o.Type == D3D12DDI_HT_PIPELINE_STATE) continue;
+    Heap *heap=o.Type == D3D12DDI_HT_HEAP ? (Heap *)o.Handle : nullptr;
+    Resource *r=heap ? heap->committedRes : o.Type == D3D12DDI_HT_0012_RESOURCE ? (Resource *)o.Handle : nullptr;
+    if ((!heap || !heap->vkHeap) && (!r || !r->vkRes)) { hr=E_INVALIDARG; break; }
+    if constexpr (std::is_same_v<T,D3D12DDIARG_MAKERESIDENT_0001> || std::is_same_v<T,const D3D12DDIARG_EVICT>) {
+      hr=BackendResidency(heap ? heap->vkHeap : nullptr,r ? r->vkRes : nullptr,std::is_same_v<T,D3D12DDIARG_MAKERESIDENT_0001>);
+      if (FAILED(hr)) break;
+    }
+  }
+  if (SUCCEEDED(hr) && count) {
+    hr=submit(dev,list,count);
+    if constexpr (std::is_same_v<T,D3D12DDIARG_MAKERESIDENT_0001>) {
+      if (SUCCEEDED(hr) || hr==E_PENDING) {
+        DeviceLock lock(dev);
+        for (UINT i=0;i<p->NumObjects;i++) {
+          auto &o=p->pObjects[i];
+          Resource *r=o.Type==D3D12DDI_HT_HEAP ? ((Heap *)o.Handle)->committedRes :
+              o.Type==D3D12DDI_HT_0012_RESOURCE ? (Resource *)o.Handle : nullptr;
+          if (r && r->kmtAlloc) r->managed=true;
+        }
+      }
+    }
+  }
+  if constexpr (std::is_same_v<T,D3D12DDIARG_RECLAIMRESOURCES_0001>) {
+    if ((SUCCEEDED(hr) || hr==E_PENDING) && p->pDiscarded && count<p->NumObjects)
+      for (UINT i=p->NumObjects;i--;) p->pDiscarded[i]=ObjectAllocation(p->pObjects[i]) ? p->pDiscarded[--count] : FALSE;
+  }
+  free(list);
+  return hr;
+}
+template<class T, class F>
+static HRESULT PageIn(D3D12DDI_HDEVICE h, T *p, F submit) {
+  if (!p || p->NumAdapters != 1 || !p->pRTPagingQueue || !p->pPagingFenceValue) return E_INVALIDARG;
+  p->WaitMask = 0;
+  HRESULT hr = PageObjects(h,p,submit);
+  if (hr == E_PENDING) p->WaitMask = 1;
+  return hr;
+}
+static HRESULT APIENTRY D12MakeResident(D3D12DDI_HDEVICE h, D3D12DDIARG_MAKERESIDENT_0001 *p) {
+  return PageIn(h,p,[&](Device *d,D3DKMT_HANDLE *list,UINT count){
+    auto cb = d->umCallbacks.pfnMakeResidentCb;
+    if (!cb) return DXGI_ERROR_UNSUPPORTED;
+    D3DDDI_MAKERESIDENT a{};
+    a.NumAllocations=count;
+    a.AllocationList=list;
+    a.Flags=p->Flags;
+    HRESULT hr=cb(d->hRTDevice,*p->pRTPagingQueue,&a);
+    *p->pPagingFenceValue=a.PagingFenceValue;
+    return hr;
+  });
+}
+static HRESULT APIENTRY D12Evict(D3D12DDI_HDEVICE h, const D3D12DDIARG_EVICT *p) {
+  return PageObjects(h,p,[&](Device *d,D3DKMT_HANDLE *list,UINT count){
+    D3DDDICB_EVICT a{count,list,p->Flags};
+    auto cb=d->umCallbacks.pfnEvictCb;
+    return cb ? cb(d->hRTDevice,&a) : DXGI_ERROR_UNSUPPORTED;
+  });
+}
 static DXGI_FORMAT DxgiFormatFromAlloc(const A830_RESOURCE *priv) {
   switch (priv->Format) {
   case 21:
@@ -3414,6 +3497,7 @@ static HRESULT APIENTRY D12OpenHeapAndResource(D3D12DDI_HDEVICE hDev, const D3D1
   res->rowPitch = outPitch ? outPitch : priv->Pitch;
   res->totalBytes = outSize ? outSize : (UINT64)priv->Size;
   res->state = pOpen->InitialResourceState;
+  TrackResident(dev,res);
   return S_OK;
 }
 static D3D12DDI_HEAP_AND_RESOURCE_SIZES APIENTRY D12CalcOpenHeapResSizes_0043(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_OPENHEAP_0003 *pOpen,
@@ -3584,14 +3668,22 @@ static VOID APIENTRY D12CheckExistingResAllocInfo_0022(D3D12DDI_HDEVICE hDev, D3
   pOut->Layout = (r && r->origLayout != D3D12DDI_TL_UNDEFINED) ? r->origLayout : D3D12DDI_TL_ROW_MAJOR;
   if (r && r->type != D3D12DDI_RT_BUFFER && r->vkRes && BackendResAcquireCpuPtr(r->vkRes) != NULL) pOut->Layout = D3D12DDI_TL_ROW_MAJOR;
 }
-static HRESULT APIENTRY D12OfferResources(D3D12DDI_HDEVICE, const D3D12DDIARG_OFFERRESOURCES *) { return S_OK; }
-static HRESULT APIENTRY D12ReclaimResources(D3D12DDI_HDEVICE, D3D12DDIARG_RECLAIMRESOURCES_0001 *pArgs) {
-  if (pArgs) {
-    for (UINT i = 0; pArgs->pDiscarded && i < pArgs->NumObjects; i++)
-      pArgs->pDiscarded[i] = FALSE;
-    pArgs->WaitMask = 0;
-  }
-  return S_OK;
+static HRESULT APIENTRY D12OfferResources(D3D12DDI_HDEVICE h, const D3D12DDIARG_OFFERRESOURCES *p) {
+  return PageObjects(h,p,[&](Device *d,D3DKMT_HANDLE *list,UINT count){
+    D3D12DDICB_OFFERALLOCATIONS a{count,list,p->Priority};
+    auto cb=d->umCallbacks.pfnOfferAllocationsCb;
+    return cb ? cb(d->hRTDevice,&a) : DXGI_ERROR_UNSUPPORTED;
+  });
+}
+static HRESULT APIENTRY D12ReclaimResources(D3D12DDI_HDEVICE h, D3D12DDIARG_RECLAIMRESOURCES_0001 *p) {
+  return PageIn(h,p,[&](Device *d,D3DKMT_HANDLE *list,UINT count){
+    auto cb=d->umCallbacks.pfnReclaimAllocations2Cb;
+    if (!cb) return DXGI_ERROR_UNSUPPORTED;
+    D3D12DDICB_RECLAIMALLOCATIONS2 a{count,list,p->pDiscarded};
+    HRESULT hr=cb(d->hRTDevice,*p->pRTPagingQueue,&a);
+    *p->pPagingFenceValue=a.PagingFenceValue;
+    return hr;
+  });
 }
 static UINT APIENTRY D12GetImplicitPhysAdapterMask(D3D12DDI_HDEVICE) { return 1U; }
 static UINT APIENTRY D12GetPresentPrivDataSize(D3D12DDI_HDEVICE, const D3D12DDIARG_PRESENT_0001 *) { return 0U; }
@@ -3606,10 +3698,7 @@ static HRESULT APIENTRY D12RetrieveShaderComment(D3D12DDI_HDEVICE, D3D12DDI_HPIP
 }
 static D3DKMT_HANDLE APIENTRY D12CheckResAllocHandle(D3D12DDI_HDEVICE, D3D12DDI_HRESOURCE hRes) {
   Resource *r = (Resource *)hRes.pDrvPrivate;
-  if (!r) return 0U;
-  if (r->kmtAlloc) return r->kmtAlloc;
-  if (r->presentShadow && r->presentShadow->kmtAlloc) return r->presentShadow->kmtAlloc;
-  return r->heap ? r->heap->hWddmAlloc : 0U;
+  return ResourceAllocation(r && r->presentShadow ? r->presentShadow : r);
 }
 static SIZE_T APIENTRY D12CalcPipelineLibSize_0010(D3D12DDI_HDEVICE, const D3D12DDIARG_CREATE_PIPELINE_LIBRARY_0010 *) {
   return sizeof(PipeLibObj);
@@ -3692,56 +3781,174 @@ static HRESULT APIENTRY D12GetSupportedExtFeatureVersions(D3D12DDI_HDEVICE, D3D1
 }
 static HRESULT APIENTRY D12EnableExtFeature(D3D12DDI_HDEVICE, D3D12DDI_FEATURE_0020, UINT32) { return E_INVALIDARG; }
 static HRESULT APIENTRY D12SetExtFeatureCallbacks(D3D12DDI_HDEVICE, D3D12DDI_TABLE_TYPE, const VOID *, SIZE_T) { return S_OK; }
-static HRESULT APIENTRY D12DxgiPresent(DXGI_DDI_ARG_PRESENT *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiGetGammaCaps(DXGI_DDI_ARG_GET_GAMMA_CONTROL_CAPS *p) {
-  if (p && p->pGammaCapabilities) memset(p->pGammaCapabilities, 0, sizeof(*p->pGammaCapabilities));
-  return S_OK;
+static bool pinned(DXGI_DDI_HRESOURCE h) {
+  auto *r=(Resource *)h;
+  return r && r->heap && r->vkRes;
 }
-static HRESULT APIENTRY D12DxgiSetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiSetResPrio(DXGI_DDI_ARG_SETRESOURCEPRIORITY *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiQueryResidency(DXGI_DDI_ARG_QUERYRESOURCERESIDENCY *p) {
-  if (p && p->pStatus)
-    for (UINT i = 0; i < p->Resources; i++)
-      p->pStatus[i] = DXGI_DDI_RESIDENCY_FULLY_RESIDENT;
-  return S_OK;
+static HRESULT pinned_priority(DXGI_DDI_HRESOURCE h,UINT priority) {
+  return pinned(h) ? BackendPriority(((Resource *)h)->vkRes,priority) : E_INVALIDARG;
 }
-static HRESULT APIENTRY D12DxgiRotate(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiBlt(DXGI_DDI_ARG_BLT *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiResolveShared(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiBlt1(DXGI_DDI_ARG_BLT1 *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiOffer(DXGI_DDI_ARG_OFFERRESOURCES *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiReclaim(DXGI_DDI_ARG_RECLAIMRESOURCES *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiGetMpoCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS *p) {
-  if (p) {
-    memset(&p->MultiplaneOverlayCaps, 0, sizeof(p->MultiplaneOverlayCaps));
-    p->MultiplaneOverlayCaps.MaxPlanes = 1;
+static D3DKMT_HANDLE allocation(DXGI_DDI_HRESOURCE h) { return ResourceAllocation((Resource *)h); }
+static auto &callbacks(DXGI_DDI_HDEVICE h) { return ((Device *)h)->ktCallbacks; }
+static HANDLE runtime(DXGI_DDI_HDEVICE h) { return ((Device *)h)->hRTDevice.handle; }
+static D3DKMT_HANDLE paging(DXGI_DDI_HDEVICE h) { return ((Device *)h)->pagingQueue; }
+#include "../dxgi-memory.h"
+static HRESULT APIENTRY D12DxgiPresent(DXGI_DDI_ARG_PRESENT *p) {
+  auto *d=(Device *)p->hDevice;
+  auto cb=d->ktCallbacks.pfnPresentCb;
+  if (!cb || p->SrcSubResourceIndex || p->DstSubResourceIndex) return DXGI_ERROR_UNSUPPORTED;
+  D3DDDICB_PRESENT a{};
+  a.hSrcAllocation=allocation(p->hSurfaceToPresent);
+  a.hDstAllocation=allocation(p->hDstResource);
+  if (!a.hSrcAllocation || (p->hDstResource && !a.hDstAllocation)) return DXGI_ERROR_UNSUPPORTED;
+  DeviceLock lock(d);
+  if (!d->direct || !d->direct->hWddmCtx) return DXGI_ERROR_UNSUPPORTED;
+  a.hContext=d->direct->hWddmCtx;
+  BackendDeviceWaitIdle(d->vk);
+  return cb(d->hRTDevice.handle,&a);
+}
+static HRESULT APIENTRY D12DxgiGetGammaCaps(DXGI_DDI_ARG_GET_GAMMA_CONTROL_CAPS *) { return DXGI_ERROR_UNSUPPORTED; }
+static HRESULT APIENTRY D12DxgiSetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *p) {
+  D3DDDICB_SETDISPLAYMODE a{};
+  a.hPrimaryAllocation=allocation(p->hResource);
+  auto cb=callbacks(p->hDevice).pfnSetDisplayModeCb;
+  if (!cb || !a.hPrimaryAllocation || p->SubResourceIndex) return DXGI_ERROR_UNSUPPORTED;
+  return cb(runtime(p->hDevice),&a);
+}
+static HRESULT APIENTRY D12DxgiRotate(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *p) {
+  if (!p->pResources || p->Resources<2) return E_INVALIDARG;
+  auto *d=(Device *)p->hDevice;
+  auto *first=(Resource *)p->pResources[0];
+  DeviceLock lock(d);
+  for (UINT i=0;i<p->Resources;i++) {
+    auto *r=(Resource *)p->pResources[i];
+    if (!r || r->dev!=d || !r->vkRes) return E_INVALIDARG;
+    if (r->type!=first->type || r->width!=first->width || r->height!=first->height || r->format!=first->format ||
+        r->depthOrArray!=first->depthOrArray || r->mipLevels!=first->mipLevels || r->sampleCount!=first->sampleCount ||
+        r->kmtOwned!=first->kmtOwned || !!r->kmtAlloc!=!!first->kmtAlloc || !!r->heap!=!!first->heap ||
+        (r->heap && (r->heap->committedRes!=r || r->heap->cpuTexMapped || r->heap->vkHeap || r->heap->spanBuf)))
+      return DXGI_ERROR_UNSUPPORTED;
+    for (UINT j=0;j<i;j++) if (p->pResources[j]==p->pResources[i]) return E_INVALIDARG;
   }
+  BackendDeviceWaitIdle(d->vk);
+  Resource saved=*first;
+  for (UINT i=0;i<p->Resources;i++) {
+    auto *r=(Resource *)p->pResources[i];
+    auto *heap=r->heap;
+    auto *next=r->nextResident;
+    *r=i+1<p->Resources?*(Resource *)p->pResources[i+1]:saved;
+    r->heap=heap;
+    r->nextResident=next;
+    if (heap && heap->hWddmAlloc) heap->hWddmAlloc=r->kmtAlloc;
+  }
+  return S_OK;
+}
+static HRESULT APIENTRY D12DxgiBlt1(DXGI_DDI_ARG_BLT1 *p) {
+  auto *d=(Device *)p->hDevice;
+  DeviceLock lock(d);
+  if (!d->direct) return DXGI_ERROR_UNSUPPORTED;
+  D3D12DDIARG_BLT b{{(void *)p->hDstResource},p->DstSubresource,p->DstLeft,p->DstTop,p->DstRight,p->DstBottom,
+                    {(void *)p->hSrcResource},p->SrcSubresource,p->SrcLeft,p->SrcTop,p->SrcRight,p->SrcBottom,p->Flags,p->Rotate};
+  auto *a=BackendAllocatorCreate(d->vk,CL_TYPE_DIRECT);
+  if (!a) return E_OUTOFMEMORY;
+  auto *cl=BackendCmdListCreate(d->vk,CL_TYPE_DIRECT);
+  HRESULT hr=E_FAIL;
+  if (cl && !BackendCmdListReset(cl,a,nullptr)) {
+    hr=Blt(cl,b);
+    if (BackendCmdListClose(cl)) hr=E_FAIL;
+    if (SUCCEEDED(hr)) {
+      BackendQueueExecute(d->direct->vkQueue,1,&cl);
+      BackendDeviceWaitIdle(d->vk);
+    }
+  }
+  BackendCmdListDestroy(cl);
+  BackendAllocatorDestroy(a);
+  return hr;
+}
+static HRESULT APIENTRY D12DxgiBlt(DXGI_DDI_ARG_BLT *p) {
+  auto *src=(Resource *)p->hSrcResource;
+  if (!src || p->SrcSubresource>=UINT(src->mipLevels)*src->depthOrArray || src->width>UINT_MAX) return E_INVALIDARG;
+  UINT mip=p->SrcSubresource%src->mipLevels;
+  UINT width=UINT(src->width>>mip),height=src->height>>mip;
+  DXGI_DDI_ARG_BLT1 b{p->hDevice,p->hDstResource,p->DstSubresource,p->DstLeft,p->DstTop,p->DstRight,p->DstBottom,
+                      p->hSrcResource,p->SrcSubresource,0,0,width?width:1,height?height:1,p->Flags,p->Rotate};
+  return D12DxgiBlt1(&b);
+}
+static HRESULT APIENTRY D12DxgiResolveShared(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *p) {
+  auto *r=(Resource *)p->hResource;
+  if (!r || r->dev!=(Device *)p->hDevice || !r->vkRes) return E_INVALIDARG;
+  if (!ResourceAllocation(r) && !r->presentShadow) return DXGI_ERROR_UNSUPPORTED;
+  BackendDeviceWaitIdle(r->dev->vk);
+  return S_OK;
+}
+static HRESULT APIENTRY D12DxgiGetMpoCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS *p) {
+  auto *a=((Device *)p->hDevice)->adapter;
+  p->MultiplaneOverlayCaps=p->VidPnSourceId || !a->planes ? DXGI_DDI_MULTIPLANE_OVERLAY_CAPS{} :
+    DXGI_DDI_MULTIPLANE_OVERLAY_CAPS{a->planes,1};
   return S_OK;
 }
 static HRESULT APIENTRY D12DxgiGetMpoGroupCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYGROUPCAPS *p) {
-  if (p) {
-    memset(&p->MultiplaneOverlayGroupCaps, 0, sizeof(p->MultiplaneOverlayGroupCaps));
-    p->MultiplaneOverlayGroupCaps.NumPlanes = 1;
-    p->MultiplaneOverlayGroupCaps.MaxStretchFactor = 8.0f;
-    p->MultiplaneOverlayGroupCaps.MaxShrinkFactor = 0.25f;
+  auto *a=((Device *)p->hDevice)->adapter;
+  if (p->VidPnSourceId || p->GroupIndex || !a->planes) return E_INVALIDARG;
+  float factor=a->scale ? float(A830_OVERLAY_MAX_SCALE) : 1.0f;
+  UINT flags=DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_RGB;
+  if (a->scale) flags|=DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_BILINEAR_FILTER;
+  p->MultiplaneOverlayGroupCaps={a->planes,factor,1.0f/factor,flags,0};
+  return S_OK;
+}
+template<class T>
+static HRESULT APIENTRY D12DxgiPresentMpo(T *p) {
+  auto *d=(Device *)p->hDevice;
+  auto cb=d->ktCallbacks.pfnPresentMultiPlaneOverlayCb;
+  UINT planes=d->adapter->planes;
+  if (!cb || !planes || p->VidPnSourceId || p->PresentPlaneCount>planes) return DXGI_ERROR_UNSUPPORTED;
+  if (p->PresentPlaneCount && !p->pPresentPlanes) return E_INVALIDARG;
+  D3DDDICB_PRESENTMULTIPLANEOVERLAY a{};
+  UINT seen=0;
+  for (UINT i=0;i<p->PresentPlaneCount;i++) {
+    auto &plane=p->pPresentPlanes[i];
+    if (plane.LayerIndex>=planes || (seen & (1u<<plane.LayerIndex))) return E_INVALIDARG;
+    seen|=1u<<plane.LayerIndex;
+    if (!plane.Enabled) continue;
+    auto *r=(Resource *)plane.hResource;
+    if (!r || r->dev!=d || plane.SubResourceIndex) return E_INVALIDARG;
+    auto handle=ResourceAllocation(r);
+    if (!handle) return DXGI_ERROR_UNSUPPORTED;
+    a.AllocationInfo[a.AllocationInfoCount++]={handle,0};
+  }
+  DeviceLock lock(d);
+  if (!d->direct || !d->direct->hWddmCtx) return DXGI_ERROR_UNSUPPORTED;
+  a.hContext=d->direct->hWddmCtx;
+  BackendDeviceWaitIdle(d->vk);
+  return cb(d->hRTDevice.handle,&a);
+}
+static HRESULT APIENTRY D12DxgiPresent1(DXGI_DDI_ARG_PRESENT1 *p) {
+  if (!p->SurfacesToPresent || !p->phSurfacesToPresent || (p->SurfacesToPresent>1 && p->hDstResource)) return E_INVALIDARG;
+  auto &s=p->phSurfacesToPresent[p->SurfacesToPresent-1];
+  DXGI_DDI_ARG_PRESENT a{p->hDevice,s.hSurface,s.SubResourceIndex,p->hDstResource,p->DstSubResourceIndex,p->pDXGIContext,p->Flags,p->FlipInterval};
+  p->BackBufferMultiplicity=1;
+  return D12DxgiPresent(&a);
+}
+static HRESULT APIENTRY D12DxgiTrimResidency(DXGI_DDI_ARG_TRIMRESIDENCYSET *p) {
+  auto *d=(Device *)p->hDevice;
+  DeviceLock lock(d);
+  UINT64 remaining=p->NumBytesToTrim;
+  BackendReapRetired(d->vk,0);
+  for (auto *r=d->residents;r;r=r->nextResident) {
+    if (!r->managed && (r->heap || !r->kmtOwned)) continue;
+    bool idle=(!r->recentlyUsed || r->managed) && !r->trimmed;
+    if (p->TrimFlags.RestartPeriodicTrim || p->TrimFlags.PeriodicTrim) r->recentlyUsed=false;
+    if (!idle || (!p->TrimFlags.PeriodicTrim && !(p->TrimFlags.TrimToBudget && remaining))) continue;
+    auto cb=d->ktCallbacks.pfnEvictCb;
+    if (!cb) return DXGI_ERROR_UNSUPPORTED;
+    D3DDDICB_EVICT a{1,&r->kmtAlloc};
+    HRESULT hr=cb(d->hRTDevice.handle,&a);
+    if (FAILED(hr)) return hr;
+    r->trimmed=true;
+    remaining=remaining>r->totalBytes?remaining-r->totalBytes:0;
   }
   return S_OK;
 }
-static HRESULT APIENTRY D12DxgiPresentMpo(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiPresent1(DXGI_DDI_ARG_PRESENT1 *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiCheckPresentDur(DXGI_DDI_ARG_CHECKPRESENTDURATIONSUPPORT *p) {
-  if (p) {
-    p->ClosestSmallerDuration = p->DesiredPresentDuration;
-    p->ClosestLargerDuration = p->DesiredPresentDuration;
-  }
-  return S_OK;
-}
-static HRESULT APIENTRY D12DxgiTrimResidency(DXGI_DDI_ARG_TRIMRESIDENCYSET *) { return S_OK; }
-static HRESULT APIENTRY D12DxgiCheckMpoColor(DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYCOLORSPACESUPPORT *p) {
-  if (p) p->Supported = TRUE;
-  return S_OK;
-}
-static HRESULT APIENTRY D12DxgiPresentMpo1(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY1 *) { return S_OK; }
 static SIZE_T APIENTRY D12CalcPrivateDeviceSize(D3D12DDI_HADAPTER, const D3D12DDIARG_CALCPRIVATEDEVICESIZE *) { return sizeof(Device); }
 static HRESULT APIENTRY D12CreateDevice(D3D12DDI_HADAPTER hAdapter, const D3D12DDIARG_CREATEDEVICE_0003 *pArgs) {
   if (!hAdapter.pDrvPrivate || !pArgs || !pArgs->hDrvDevice.pDrvPrivate) return E_INVALIDARG;
@@ -4309,8 +4516,8 @@ static HRESULT APIENTRY D12FillDdiTable(D3D12DDI_HADAPTER hAdapter, D3D12DDI_TAB
       b->pfnPresent = D12DxgiPresent;
       b->pfnGetGammaCaps = D12DxgiGetGammaCaps;
       b->pfnSetDisplayMode = D12DxgiSetDisplayMode;
-      b->pfnSetResourcePriority = D12DxgiSetResPrio;
-      b->pfnQueryResourceResidency = D12DxgiQueryResidency;
+      b->pfnSetResourcePriority = _SetResourcePriority;
+      b->pfnQueryResourceResidency = _QueryResourceResidency;
       b->pfnRotateResourceIdentities = D12DxgiRotate;
       b->pfnBlt = D12DxgiBlt;
     }
@@ -4320,8 +4527,8 @@ static HRESULT APIENTRY D12FillDdiTable(D3D12DDI_HADAPTER hAdapter, D3D12DDI_TAB
     if (TableSize >= sizeof(DXGI1_2_DDI_BASE_FUNCTIONS)) {
       DXGI1_2_DDI_BASE_FUNCTIONS *b2 = (DXGI1_2_DDI_BASE_FUNCTIONS *)pTable;
       b2->pfnBlt1 = D12DxgiBlt1;
-      b2->pfnOfferResources = D12DxgiOffer;
-      b2->pfnReclaimResources = D12DxgiReclaim;
+      b2->pfnOfferResources = _OfferResources;
+      b2->pfnReclaimResources = _ReclaimResources;
       b2->pfnGetMultiplaneOverlayCaps = D12DxgiGetMpoCaps;
       b2->pfnPresentMultiplaneOverlay = D12DxgiPresentMpo;
     }
@@ -4329,13 +4536,13 @@ static HRESULT APIENTRY D12FillDdiTable(D3D12DDI_HADAPTER hAdapter, D3D12DDI_TAB
       DXGI1_3_DDI_BASE_FUNCTIONS *b3 = (DXGI1_3_DDI_BASE_FUNCTIONS *)pTable;
       b3->pfnGetMultiplaneOverlayGroupCaps = D12DxgiGetMpoGroupCaps;
       b3->pfnPresent1 = D12DxgiPresent1;
-      b3->pfnCheckPresentDurationSupport = D12DxgiCheckPresentDur;
+      b3->pfnCheckPresentDurationSupport = CheckPresentDur;
     }
     if (TableSize >= sizeof(DXGI1_4_DDI_BASE_FUNCTIONS)) {
       DXGI1_4_DDI_BASE_FUNCTIONS *b4 = (DXGI1_4_DDI_BASE_FUNCTIONS *)pTable;
       b4->pfnTrimResidencySet = D12DxgiTrimResidency;
-      b4->pfnCheckMultiplaneOverlayColorSpaceSupport = D12DxgiCheckMpoColor;
-      b4->pfnPresentMultiplaneOverlay1 = D12DxgiPresentMpo1;
+      b4->pfnCheckMultiplaneOverlayColorSpaceSupport = CheckMpoColor;
+      b4->pfnPresentMultiplaneOverlay1 = D12DxgiPresentMpo;
     }
     return S_OK;
   }
@@ -4366,9 +4573,12 @@ extern "C" __declspec(dllexport) HRESULT APIENTRY OpenAdapter12(D3D12DDIARG_OPEN
   Adapter *a = (Adapter *)calloc(1, sizeof(Adapter));
   if (!a) return E_OUTOFMEMORY;
   a->hRTAdapter = pOpen->hRTAdapter;
-  if (pOpen->pAdapterCallbacks) {
-    a->adapterCallbacks = *pOpen->pAdapterCallbacks;
-    a->hasAdapterCallbacks = true;
+  A830_ADAPTER_INFO info{};
+  D3DDDICB_QUERYADAPTERINFO query{&info,sizeof(info)};
+  auto cb=pOpen->pAdapterCallbacks ? pOpen->pAdapterCallbacks->pfnQueryAdapterInfoCb : nullptr;
+  if (cb && SUCCEEDED(cb(a->hRTAdapter.handle,&query)) && info.Version==A830_ABI_VERSION) {
+    a->planes=(info.Flags&A830_ADAPTER_DUAL_PLANE)?2:1;
+    a->scale=!!(info.Flags&A830_ADAPTER_RGB_SCALE);
   }
   pOpen->hAdapter.pDrvPrivate = a;
   pOpen->pAdapterFuncs->pfnCalcPrivateDeviceSize = D12CalcPrivateDeviceSize;

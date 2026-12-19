@@ -1,5 +1,6 @@
 #include "gpu.h"
 #include "regs.h"
+#include "../platform/tsens.h"
 
 ULONG GpuRead(PUCHAR base,ULONG offset) {
     return READ_REGISTER_ULONG((PULONG)(base+offset));
@@ -19,7 +20,27 @@ NTSTATUS GpuPoll(PUCHAR base,ULONG offset,ULONG mask,ULONG value,ULONG timeout) 
     } while(GpuNow()<end);
     return STATUS_IO_TIMEOUT;
 }
+static VOID GpuSamples(PVOID context,PVOID result,PVOID data) {
+    GPU *g=context;
+    ((TSENS_PEAKS*)result)->Gpu=TsensScan(g->Thermal,15,8,data?(LONG*)data+22:NULL,NULL);
+}
+
+static VOID GpuThermalEvent(PVOID context,PVOID event,PVOID data) {
+    UNREFERENCED_PARAMETER(data);
+    GPU *g=context;
+    ULONG kind=(ULONG)(ULONG_PTR)event;
+    if(kind!=GpuChanged&&kind!=GpuOffline)return;
+    InterlockedExchange(&g->ThermalIrq,kind==GpuChanged);
+    InterlockedExchange(&g->ThermalDirty,1);
+    GpuWakeGovernor(g);
+}
+
 VOID GpuUnbind(GPU *g) {
+    if(g->ThermalRegistration){ExUnregisterCallback(g->ThermalRegistration);g->ThermalRegistration=NULL;}
+    if(g->ThermalEvents){ObDereferenceObject(g->ThermalEvents);g->ThermalEvents=NULL;}
+    g->ThermalIrq=0;
+    if(g->TsensRegistration){ExUnregisterCallback(g->TsensRegistration);g->TsensRegistration=NULL;}
+    if(g->Tsens){ObDereferenceObject(g->Tsens);g->Tsens=NULL;}
     GpuFree(&g->StatusBuffer);
     for(ULONG i=0;i<RTL_NUMBER_OF(g->Vm);i++){GpuFree(&g->Vm[i].Tables);g->Vm[i].Used=0;}
     if(g->Registers)MmUnmapIoSpace(g->Registers,GPU_WINDOW);
@@ -27,10 +48,9 @@ VOID GpuUnbind(GPU *g) {
     if(g->Rsc)MmUnmapIoSpace(g->Rsc,0x10000);
     if(g->Db)MmUnmapIoSpace(g->Db,0x20000);
     if(g->Thermal)MmUnmapIoSpace(g->Thermal,4096);
-    if(g->CpuThermal)MmUnmapIoSpace(g->CpuThermal,0x2000);
     if(g->LlcBcast)MmUnmapIoSpace(g->LlcBcast,0x10000);
     if(g->LlcBcastAnd)MmUnmapIoSpace(g->LlcBcastAnd,0x10000);
-    g->Registers=g->Gcc=g->Rsc=g->Db=g->Thermal=g->CpuThermal=g->LlcBcast=g->LlcBcastAnd=NULL;
+    g->Registers=g->Gcc=g->Rsc=g->Db=g->Thermal=g->LlcBcast=g->LlcBcastAnd=NULL;
 }
 NTSTATUS GpuBind(GPU *g,PHYSICAL_ADDRESS registers,ULONG length) {
     if(!g->Synchronize || g->Registers || g->Gcc || g->Rsc || g->Db || g->Thermal)return STATUS_INVALID_DEVICE_STATE;
@@ -40,13 +60,18 @@ NTSTATUS GpuBind(GPU *g,PHYSICAL_ADDRESS registers,ULONG length) {
     p.QuadPart=0x100000;g->Gcc=MmMapIoSpaceEx(p,0x72000,PAGE_READWRITE|PAGE_NOCACHE);
     p.QuadPart=0x16520000;g->Rsc=MmMapIoSpaceEx(p,0x10000,PAGE_READWRITE|PAGE_NOCACHE);
     p.QuadPart=0x81C60000;g->Db=MmMapIoSpaceEx(p,0x20000,PAGE_READONLY|PAGE_NOCACHE);
-    p.QuadPart=0x0C228000;g->CpuThermal=MmMapIoSpaceEx(p,0x2000,PAGE_READONLY|PAGE_NOCACHE);
     p.QuadPart=0x0C22A000;g->Thermal=MmMapIoSpaceEx(p,4096,PAGE_READONLY|PAGE_NOCACHE);
     if(!g->Registers || !g->Gcc || !g->Rsc || !g->Db || !g->Thermal){GpuUnbind(g);return STATUS_INSUFFICIENT_RESOURCES;}
     p.QuadPart=0x26800000;g->LlcBcast=MmMapIoSpaceEx(p,0x10000,PAGE_READWRITE|PAGE_NOCACHE);
     p.QuadPart=0x26C00000;g->LlcBcastAnd=MmMapIoSpaceEx(p,0x10000,PAGE_READONLY|PAGE_NOCACHE);
     NTSTATUS status=GpuAllocateCached(&g->StatusBuffer,PAGE_SIZE);
     if(!NT_SUCCESS(status)){GpuUnbind(g);return status;}
+    if(NT_SUCCESS(TsensChannel(&g->Tsens)))
+        g->TsensRegistration=ExRegisterCallback(g->Tsens,GpuSamples,g);
+    if(NT_SUCCESS(TsensEvents(&g->ThermalEvents))) {
+        g->ThermalRegistration=ExRegisterCallback(g->ThermalEvents,GpuThermalEvent,g);
+        TsensSignal(g->ThermalEvents,GpuReady);
+    }
     g->Stage=1;return STATUS_SUCCESS;
 }
 BOOLEAN GpuInterrupt(GPU *g,ULONG index) {
