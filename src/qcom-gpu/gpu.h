@@ -20,7 +20,7 @@ typedef struct { ULONGLONG Address; ULONG Words; } GPU_IB;
 typedef VOID (*GPU_SYNCHRONIZE)(PVOID context);
 enum { GPU_WAKE_HFI=1 };
 typedef struct {
-    PUCHAR Registers,Gcc,Rsc,Db,Thermal,LlcBcast,LlcBcastAnd;
+    PUCHAR Registers,Gcc,Rsc,Db,Thermal,CpuThermal,LlcBcast,LlcBcastAnd;
     GPU_VM Vm[2];
     GPU_BO Cache,Dummy,Debug,Log,Hfi,Sqe,Aqe,Ring,Memory,Prr,StatusBuffer;
     KEVENT HfiReply;
@@ -123,6 +123,7 @@ NTSTATUS GpuGmuStart(GPU *gpu);
 VOID GpuGmuStop(GPU *gpu);
 ULONGLONG GpuGovern(GPU *gpu);
 LONG GpuTemperature(GPU *gpu);
+BOOLEAN HbmThermalReady(GPU *gpu);
 static __forceinline ULONG Gr(GPU *g,ULONG word) { return GpuRead(g->Registers,word*4); }
 static __forceinline VOID Gw(GPU *g,ULONG word,ULONG value) { GpuWrite(g->Registers,word*4,value); }
 static __forceinline VOID Gw64(GPU *g,ULONG word,ULONGLONG value) { Gw(g,word,(ULONG)value);Gw(g,word+1,(ULONG)(value>>32)); }

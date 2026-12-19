@@ -27,9 +27,10 @@ VOID GpuUnbind(GPU *g) {
     if(g->Rsc)MmUnmapIoSpace(g->Rsc,0x10000);
     if(g->Db)MmUnmapIoSpace(g->Db,0x20000);
     if(g->Thermal)MmUnmapIoSpace(g->Thermal,4096);
+    if(g->CpuThermal)MmUnmapIoSpace(g->CpuThermal,0x2000);
     if(g->LlcBcast)MmUnmapIoSpace(g->LlcBcast,0x10000);
     if(g->LlcBcastAnd)MmUnmapIoSpace(g->LlcBcastAnd,0x10000);
-    g->Registers=g->Gcc=g->Rsc=g->Db=g->Thermal=g->LlcBcast=g->LlcBcastAnd=NULL;
+    g->Registers=g->Gcc=g->Rsc=g->Db=g->Thermal=g->CpuThermal=g->LlcBcast=g->LlcBcastAnd=NULL;
 }
 NTSTATUS GpuBind(GPU *g,PHYSICAL_ADDRESS registers,ULONG length) {
     if(!g->Synchronize || g->Registers || g->Gcc || g->Rsc || g->Db || g->Thermal)return STATUS_INVALID_DEVICE_STATE;
@@ -39,6 +40,7 @@ NTSTATUS GpuBind(GPU *g,PHYSICAL_ADDRESS registers,ULONG length) {
     p.QuadPart=0x100000;g->Gcc=MmMapIoSpaceEx(p,0x72000,PAGE_READWRITE|PAGE_NOCACHE);
     p.QuadPart=0x16520000;g->Rsc=MmMapIoSpaceEx(p,0x10000,PAGE_READWRITE|PAGE_NOCACHE);
     p.QuadPart=0x81C60000;g->Db=MmMapIoSpaceEx(p,0x20000,PAGE_READONLY|PAGE_NOCACHE);
+    p.QuadPart=0x0C228000;g->CpuThermal=MmMapIoSpaceEx(p,0x2000,PAGE_READONLY|PAGE_NOCACHE);
     p.QuadPart=0x0C22A000;g->Thermal=MmMapIoSpaceEx(p,4096,PAGE_READONLY|PAGE_NOCACHE);
     if(!g->Registers || !g->Gcc || !g->Rsc || !g->Db || !g->Thermal){GpuUnbind(g);return STATUS_INSUFFICIENT_RESOURCES;}
     p.QuadPart=0x26800000;g->LlcBcast=MmMapIoSpaceEx(p,0x10000,PAGE_READWRITE|PAGE_NOCACHE);

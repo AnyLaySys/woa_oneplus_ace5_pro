@@ -559,6 +559,7 @@ VkResult tu_knl_windows_load(tu_instance *instance) {
    device->ubwc_config.highest_bank_bit=16;device->ubwc_config.bank_swizzle_levels=6;device->ubwc_config.macrotile_mode=FDL_MACROTILE_8_CHANNEL;
    ULONG sparse=0;
    device->has_sparse=device->has_sparse_prr=a830_ioctl(handle,GPU_IOCTL_SPARSE_CAPS,nullptr,0,&sparse,sizeof(sparse)) && sparse==1;
+   device->has_raytracing=info.RayTracing;
    device->has_cached_coherent_memory=true;
    device->submitqueue_priority_count=1;
    device->heap.size=device->va_size;device->heap.flags=VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;

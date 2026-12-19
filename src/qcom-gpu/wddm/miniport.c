@@ -42,9 +42,9 @@ static NTSTATUS AodEnergyChanged(LPCGUID guid,PVOID value,ULONG bytes,PVOID cont
     }
     return STATUS_SUCCESS;
 }
-static VOID AodBatteryChanged(PVOID context,PVOID value,PVOID reserved) {
-    UNREFERENCED_PARAMETER(reserved);
+static VOID AodBatteryChanged(PVOID context,PVOID value,PVOID sample) {
     A830_ADAPTER *a=context;
+    InterlockedExchange64(&a->BatterySample,(LONG64)sample);
     LONG state=(LONG)(ULONG_PTR)value;
     if(InterlockedExchange(&a->AodBatteryState,state)!=state &&
        ReadAcquire8((volatile CHAR *)&a->AodActive))A830WakeDisplay(a);

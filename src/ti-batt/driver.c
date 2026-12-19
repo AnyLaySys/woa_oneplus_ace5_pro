@@ -48,7 +48,8 @@ BatPublishDisplay(PBAT_DEVICE Dev)
         State=QCB_DISPLAY_VALID|min(Snapshot.Soc,100u);
         if (Snapshot.Online && Snapshot.CurrentMa>0) State|=QCB_DISPLAY_CHARGING;
     }
-    if (Dev->DisplayChannel) ExNotifyCallback(Dev->DisplayChannel,(PVOID)(ULONG_PTR)State,NULL);
+    ULONGLONG sample=State?(Snapshot.SampleTimeMs<<16)|Snapshot.TempDeciK:0;
+    if (Dev->DisplayChannel) ExNotifyCallback(Dev->DisplayChannel,(PVOID)(ULONG_PTR)State,(PVOID)sample);
     ExReleaseFastMutex(&Dev->DisplayLock);
 }
 

@@ -159,7 +159,7 @@ for %%F in ("%ROOT%\fw\adsp\adsp.*" "%ROOT%\fw\adsp\adsp_dtb.*") do copy /y "%%~
 exit /b 0
 
 :prepare_gpu
-set "GPU_DLLS=a830_umd.dll a830_umd_arm64.dll a830_umd_x64.dll a830_encoder.dll a830_encoder_arm64.dll a830_encoder_x64.dll a830_decoder.dll a830_decoder_arm64.dll a830_decoder_x64.dll a830_gl.dll a830_gl_arm64.dll a830_gl_x64.dll vulkan_freedreno.dll vulkan_freedreno_x64.dll"
+set "GPU_DLLS=a830_umd.dll a830_umd_arm64.dll a830_umd_x64.dll a830_d12_arm64.dll a830_d12_x64.dll a830_encoder.dll a830_encoder_arm64.dll a830_encoder_x64.dll a830_decoder.dll a830_decoder_arm64.dll a830_decoder_x64.dll a830_gl.dll a830_gl_arm64.dll a830_gl_x64.dll vulkan_freedreno.dll vulkan_freedreno_x64.dll"
 set "GPU_DATA=freedreno_icd.json freedreno_icd_x64.json msvcp140.dll vcruntime140.dll"
 set "GPU_FIRMWARE=gen80000_zap.mbn vpu35_4v.mbn"
 call :build_gpu_renderer || exit /b 1
@@ -170,7 +170,7 @@ exit /b %errorlevel%
 
 :package_gpu
 call :copy_files "%BIN%" "%DST%" "%GPU_DLLS% %GPU_DATA% %GPU_FIRMWARE%" || exit /b 1
-call :sign_files "%DST%" "%GPU_DLLS% d3d12.dll qcom_d3d12_arm64.dll qcom_d3d12_x64.dll qcom_d3d12core_arm64.dll qcom_d3d12core_x64.dll qcom_dxgi_arm64.dll qcom_dxgi_x64.dll"
+call :sign_files "%DST%" "%GPU_DLLS%"
 exit /b %errorlevel%
 
 :prepare_npu
@@ -1055,7 +1055,7 @@ def build_forwarder(directory, target, definitions, native=None):
         source = native if arch == 'arm64' else None
         options = ['/O2', '/std:c++17', '/W4', '/WX'] if source else []
         run(*[arg.replace('aarch64-pc-windows-msvc', triple + '-pc-windows-msvc') for arg in compiler],
-            '/c', '/Zl', '/GS-', *options, '/Fo' + str(obj), local / (source or 'd3d12_forward.c'))
+            '/c', '/Zl', '/GS-', *options, '/Fo' + str(obj), local / (source or 'arm64x.c'))
         objects.append(obj)
         if not source:
             library = directory / (arch + '.lib')
@@ -1156,14 +1156,15 @@ write(cross_x64, cross.read_text().replace("'/clang:-mcpu=oryon-1', '/clang:-flt
 options_x64 = [option.replace('a830_gl_arm64', 'a830_gl_x64') for option in options] + ['-Db_vscrt=mt']
 build_x64 = output / ('x64-' + mesa_version)
 build_mesa(build_x64, cross_x64, options_x64, 'src/freedreno/vulkan/vulkan_freedreno.dll', 'src/gallium/targets/wgl/a830_gl_x64.dll')
-build_umd('x64', [arg.replace('aarch64', 'x86_64') for arg in compiler],
-             [arg.replace('/arm64', '/x64') for arg in link])
+compiler_x64 = [arg.replace('aarch64', 'x86_64') for arg in compiler]
+link_x64 = [arg.replace('/arm64', '/x64') for arg in link]
+build_umd('x64', compiler_x64, link_x64)
 for codec in ['encoder', 'decoder']:
-    build_codec(codec, 'x64', [arg.replace('aarch64', 'x86_64') for arg in compiler],
-                [arg.replace('/arm64', '/x64') for arg in link])
+    build_codec(codec, 'x64', compiler_x64, link_x64)
 build_forwarder(output / 'umd-forwarder', package / 'a830_umd.dll', {
-    arch: 'EXPORTS\n' + ''.join(name + '=a830_umd_' + arch + '.' + name + '\n'
-        for name in ['OpenAdapter10', 'OpenAdapter10_2']) for arch in ['arm64', 'x64']})
+    arch: 'EXPORTS\n' + ''.join(name + '=a830_' + module + '_' + arch + '.' + name + '\n'
+        for name, module in [('OpenAdapter10', 'umd'), ('OpenAdapter10_2', 'umd'), ('OpenAdapter12', 'd12')])
+    for arch in ['arm64', 'x64']})
 build_forwarder(output / 'encoder-forwarder', package / 'a830_encoder.dll', {
     arch: 'EXPORTS\n' + ''.join(name + ('=a830_encoder_x64.' + name if arch == 'x64' else '') + '\n'
         for name in ['DllGetClassObject', 'DllCanUnloadNow']) for arch in ['arm64', 'x64']}, 'encoder-forward.cpp')
@@ -1178,28 +1179,28 @@ build_forwarder(output / 'gl-forwarder', package / 'a830_gl.dll', {
     for arch in ['arm64', 'x64']})
 copy(build_x64 / 'src/freedreno/vulkan/vulkan_freedreno.dll', package / 'vulkan_freedreno_x64.dll')
 write(package / 'freedreno_icd_x64.json', (package / 'freedreno_icd.json').read_text().replace('vulkan_freedreno.dll', 'vulkan_freedreno_x64.dll'))
-def patched_source(name, repository, tag, revision, patch):
-    directory = output / name
-    if not directory.exists():
-        run('git', 'clone', '--depth', '1', '--branch', tag, '--recurse-submodules', '--shallow-submodules', repository, directory)
-    if subprocess.check_output(['git', '-C', str(directory), 'rev-parse', 'HEAD'], text=True).strip() != revision:
-        raise ValueError('Unexpected ' + name + ' revision')
+def patched_source(directory, repository, revision, patch, modules):
+    if not (directory / '.git').exists():
+        run('git', 'init', directory)
+        run('git', '-C', directory, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git')
+    if subprocess.run(['git', '-C', directory, 'rev-parse', '--verify', 'HEAD'], capture_output=True).stdout.strip() != revision.encode():
+        run('git', '-C', directory, 'fetch', '--depth', '1', 'origin', revision)
+        run('git', '-C', directory, 'checkout', '--detach', revision)
+    run('git', '-C', directory, 'submodule', 'update', '--init', '--recursive', '--depth', '1', *modules)
     patch = local / patch
-    if subprocess.run(['git', '-C', str(directory), 'apply', '--reverse', '--check', str(patch)], capture_output=True).returncode:
-        run('git', '-C', directory, 'apply', '--check', patch)
+    if subprocess.run(['git', '-C', directory, 'apply', '--reverse', '--check', patch], capture_output=True).returncode:
         run('git', '-C', directory, 'apply', patch)
-    return directory
 
 
-d3d12_source = patched_source('vkd3d-proton-3.2', 'https://github.com/HansKristian-Work/vkd3d-proton.git',
-    'v3.2', '16ff748bd71a8662ac993fdf66f79370357608c4', 'vkd3d.patch')
-copy(local / 'd3d12_dxgi.h', d3d12_source / 'libs/d3d12/d3d12_dxgi.h')
-dxgi_source = patched_source('dxvk-3.2.1', 'https://github.com/doitsujin/dxvk.git',
-    'v3.2.1', '83247ae03db742faee609d31619a86dcdbfe0a3e', 'dxgi.patch')
-copy(local / 'qcom_vulkan.h', d3d12_source / 'libs/d3d12core/qcom_vulkan.h')
-copy(local / 'qcom_vulkan.h', dxgi_source / 'src/vulkan/qcom_vulkan.h')
-for name in ['a830_composition.h', 'dxgi_composition.h']:
-    copy(local / name, dxgi_source / 'src/dxgi' / name)
+cache = Path.home() / '.cache/woa' / hashlib.sha256(str(root).encode()).hexdigest()[:12]
+d3d12_source = cache / 'vkd3d-proton'
+dxil = d3d12_source / 'subprojects/dxil-spirv'
+patched_source(d3d12_source, 'Droid-VM/vkd3d-proton', '0dd4743a5125992b39d367cd5e8ff0625f936e69',
+               'vkd3d.patch', ['khronos/SPIRV-Headers', 'khronos/Vulkan-Headers'])
+patched_source(dxil, 'HansKristian-Work/dxil-spirv', 'c5e5522a121c5908a1c4fd472d68fa70c8fde9f4', 'dxil.patch', [])
+ddi = local / 'd3d12'
+for name in ['backend.c', 'backend.h', 'memory.c']:
+    copy(ddi / name, d3d12_source / 'libs/vkd3d' / (name if name.endswith('.h') else 'wddm_' + name))
 d3d12_cross = output / 'd3d12.ini'
 write(d3d12_cross, """[binaries]
 widl = ['x86_64-w64-mingw32-widl', '-I/usr/share/mingw-w64/include']
@@ -1209,57 +1210,21 @@ cpp_args = ['/EHsc', '/DVKD3D_NO_DEBUG_MESSAGES']
 """)
 destination = root / 'out/drv/qcom-gpu'
 destination.mkdir(parents=True, exist_ok=True)
-for arch, config in [('arm64', cross), ('x64', cross_x64)]:
-    directory = output / (d3d12_source.name + '-' + arch)
+for arch, config, cc, libs in [('arm64', cross, compiler, link), ('x64', cross_x64, compiler_x64, link_x64)]:
+    directory = cache / arch
     setup = ['--reconfigure'] if (directory / 'build.ninja').exists() else []
     run('meson', 'setup', *setup, directory, d3d12_source, '--cross-file', config, '--cross-file', d3d12_cross,
-        '--buildtype', 'release', '-Db_ndebug=true', '-Db_vscrt=mt', '-Denable_trace=false')
+        '--buildtype', 'release', '-Db_ndebug=true', '-Db_vscrt=mt', '-Denable_trace=false', '-Denable_umd=true')
     run('ninja', '-C', directory, '-j', min(os.cpu_count() or 1, 8))
-    for name in ['d3d12', 'd3d12core']:
-        copy(directory / 'libs' / name / (name + '.dll'), destination / ('qcom_' + name + '_' + arch + '.dll'))
-    dxgi_cross = output / ('dxgi-' + arch + '.ini')
-    write(dxgi_cross, config.read_text().replace('windres =', 'rc ='))
-    directory = output / (dxgi_source.name + '-' + arch)
-    setup = ['--reconfigure'] if (directory / 'build.ninja').exists() else []
-    dxvk_cpp = ['/EHsc', '/DDXVK_NO_LOG', '/clang:-Wno-pragma-pack'] + (['/clang:-mcpu=oryon-1', '/clang:-flto=thin'] if arch == 'arm64' else [])
-    run('meson', 'setup', *setup, directory, dxgi_source, '--cross-file', dxgi_cross,
-        '-Dcpp_args=' + repr(dxvk_cpp),
-        '--buildtype', 'release', '-Db_ndebug=true', '-Db_vscrt=mt', '-Denable_d3d8=false', '-Denable_d3d9=false',
-        '-Denable_d3d10=false', '-Denable_d3d11=false')
-    run('ninja', '-C', directory, '-j', min(os.cpu_count() or 1, 8), 'src/dxgi/dxgi.dll')
-    copy(directory / 'src/dxgi/dxgi.dll', destination / ('qcom_dxgi_' + arch + '.dll'))
-forwarder = output / 'd3d12-forwarder'
-forwarder.mkdir(parents=True, exist_ok=True)
-exports = {
-    'arm64': [None, 'SetAppCompatStringPointer', 'D3D12CreateDevice', 'D3D12GetDebugInterface',
-        'D3D12CoreCreateLayeredDevice', 'D3D12CoreGetLayeredDeviceSize', 'D3D12CoreRegisterLayers',
-        'D3D12CreateRootSignatureDeserializer', 'D3D12CreateVersionedRootSignatureDeserializer',
-        'D3D12DeviceRemovedExtendedData', 'D3D12EnableExperimentalFeatures', 'D3D12GetInterface',
-        'D3D12PIXEventsReplaceBlock', 'D3D12PIXGetThreadInfo', 'D3D12PIXNotifyWakeFromFenceSignal',
-        'D3D12PIXReportCounter', 'D3D12SerializeRootSignature', 'D3D12SerializeVersionedRootSignature', 'GetBehaviorValue'],
-    'x64': [None, 'D3D12CoreCreateLayeredDevice', 'D3D12CreateDevice', 'D3D12GetDebugInterface',
-        'D3D12CoreGetLayeredDeviceSize', 'D3D12CoreRegisterLayers', 'D3D12CreateRootSignatureDeserializer',
-        'D3D12CreateVersionedRootSignatureDeserializer', 'D3D12EnableExperimentalFeatures', 'D3D12GetInterface',
-        'D3D12PIXEventsReplaceBlock', 'D3D12PIXGetThreadInfo', 'D3D12PIXNotifyWakeFromFenceSignal',
-        'D3D12PIXReportCounter', 'D3D12SerializeRootSignature', 'D3D12SerializeVersionedRootSignature',
-        'GetBehaviorValue', 'SetAppCompatStringPointer', 'D3D12DeviceRemovedExtendedData']}
-translated = set(exports['x64'][2:4] + exports['x64'][6:10] + exports['x64'][14:16])
-definitions = {}
-for arch in ['arm64', 'x64']:
-    entries = []
-    for ordinal, name in enumerate(exports[arch], 99):
-        module = 'qcom_d3d12_' + arch if name in translated else 'qcom_d3d12_system'
-        entries.append('    ' + (name or 'Ordinal99') + '=' + module + '.' + (name or '#99') +
-            ' @' + str(ordinal) + ('' if name else ' NONAME'))
-    definitions[arch] = 'EXPORTS\n' + '\n'.join(entries) + '\n'
-build_forwarder(forwarder, destination / 'd3d12.dll', definitions)
+    obj = directory / 'driver.obj'
+    run(*cc, '/c', '/O2', '/MT', '/std:c++17', '/Fo' + str(obj), ddi / 'driver.cpp')
+    run('lld-link', '/dll', '/opt:ref,icf', '/out:' + str(package / ('a830_d12_' + arch + '.dll')),
+        '/implib:' + str(directory / 'driver.lib'), obj, *libs, *directory.rglob('*.a'),
+        'kernel32.lib', 'gdi32.lib', 'version.lib', 'pathcch.lib', 'advapi32.lib', 'psapi.lib', 'ntdll.lib', 'dxguid.lib', 'ole32.lib', 'uuid.lib')
 for name in ['LICENSE.Mesa', 'COPYING.vkd3d']:
     copy(package / name, destination / name)
-for name, path in [('vkd3d', d3d12_source / 'LICENSE'), ('dxvk', dxgi_source / 'LICENSE'),
-    ('dxil-spirv', d3d12_source / 'subprojects/dxil-spirv/LICENSE.MIT'),
-    ('dxbc-spirv', d3d12_source / 'subprojects/dxil-spirv/subprojects/dxbc-spirv/LICENSE'),
-    ('SPIRV-Cross', d3d12_source / 'subprojects/dxil-spirv/third_party/SPIRV-Cross/LICENSE'),
-    ('libdisplay-info', dxgi_source / 'subprojects/libdisplay-info/LICENSE')]:
+for name, path in [('vkd3d', d3d12_source / 'LICENSE'), ('dxil-spirv', dxil / 'LICENSE.MIT'),
+    ('dxbc-spirv', dxil / 'subprojects/dxbc-spirv/LICENSE'), ('SPIRV-Cross', dxil / 'third_party/SPIRV-Cross/LICENSE')]:
     copy(path, destination / ('LICENSE.' + name))
 print('GPU_RENDERER=' + str(package))
 #</GPU-BUILD>
@@ -1316,16 +1281,6 @@ if ($BluetoothAddress) {
 } else {
     $payloads += [pscustomobject]@{ Preserve = $true; Relative = $btAddressPath }
 }
-$runtimeRoot = Join-Path $projectRoot 'out\drv\qcom-gpu'
-$d3d12 = Join-Path $windowsRoot 'System32\d3d12.dll'
-$original = Join-Path $windowsRoot 'System32\qcom_d3d12_system.dll'
-if (-not (Test-Path -LiteralPath $original)) {
-    if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($d3d12)).Contains('qcom_d3d12_system')) { throw 'The original Windows D3D12 runtime is missing' }
-    $payloads += [pscustomobject]@{ Source = $d3d12; Relative = 'System32\qcom_d3d12_system.dll' }
-}
-foreach ($name in @('qcom_d3d12_arm64.dll','qcom_d3d12core_arm64.dll','qcom_dxgi_arm64.dll','qcom_d3d12_x64.dll','qcom_d3d12core_x64.dll','qcom_dxgi_x64.dll','d3d12.dll')) {
-    $payloads += [pscustomobject]@{ Source = (Join-Path $runtimeRoot $name); Relative = ('System32\' + $name) }
-}
 $plan = @()
 foreach ($file in $payloads) {
     $source = $null
@@ -1362,10 +1317,6 @@ foreach ($file in $plan) {
     if ($PSCmdlet.ShouldProcess($file.Target, 'Copy device runtime files')) {
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file.Target)) | Out-Null
         if ($file.Bytes) { [IO.File]::WriteAllBytes($file.Target, $file.Bytes) }
-        elseif ($file.Target -eq $d3d12 -and (Test-Path -LiteralPath $file.Target)) {
-            & robocopy.exe ([IO.Path]::GetDirectoryName($file.Source)) ([IO.Path]::GetDirectoryName($file.Target)) ([IO.Path]::GetFileName($file.Target)) /B /COPY:D /IS /R:0 /W:0 | Out-Null
-            if ($LASTEXITCODE -ge 8) { throw 'Cannot copy the D3D12 entry' }
-        }
         else { [IO.File]::Copy($file.Source, $file.Target, $Force.IsPresent) }
         $copied++
     }

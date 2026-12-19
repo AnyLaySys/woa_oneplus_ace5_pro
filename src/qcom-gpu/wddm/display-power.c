@@ -541,10 +541,31 @@ static NTSTATUS AodEnter(A830_ADAPTER *a) {
     return status;
 }
 
-ULONGLONG A830AodUpdate(A830_ADAPTER *a) {
-    if(!ReadAcquire8((volatile CHAR *)&a->AodActive))return 0;
+static VOID QueueFade(A830_ADAPTER *a);
+static BOOLEAN HbmSafe(A830_ADAPTER *a,ULONGLONG now) {
+    ULONGLONG sample=(ULONGLONG)ReadAcquire64(&a->BatterySample);
+    return now/10000-(sample>>16)<=QCB_POWER_MAX_AGE_MS && (USHORT)sample>=2332 &&
+        (USHORT)sample*10<=27315+4500 && HbmThermalReady(&a->Hardware);
+}
+static ULONGLONG HbmUpdate(A830_ADAPTER *a) {
+    ULONGLONG now=KeQueryInterruptTime();
+    BOOLEAN active=a->Brightness==100 && a->HdrEnabled && !a->AodActive && a->PanelOn &&
+        a->MonitorOn && a->AdapterOn && !a->Stopping && !a->DisplayBlanked && !a->DisplayOverrides;
+    if(active && now<a->HbmCheck)return a->HbmCheck;
+    ULONG battery=ReadAcquire(&a->AodBatteryState);
+    active=active && (!a->HbmUntil || now<a->HbmUntil) && !a->AodEnergySaver &&
+        (battery&QCB_DISPLAY_VALID) && (battery&QCB_DISPLAY_LEVEL)>20 && HbmSafe(a,now);
+    if(active && !a->HbmUntil)a->HbmUntil=now+90000000ULL;
+    if(!active && a->HbmCheck)a->HbmUntil=now;
+    a->HbmCheck=active?min(a->HbmUntil,now+5000000ULL):0;
+    QueueFade(a);
+    return a->HbmCheck;
+}
+ULONGLONG A830PanelUpdate(A830_ADAPTER *a) {
+    if(!a->AodActive && !a->HbmCheck && a->PanelBrightness<=0xDBB &&
+       (a->Brightness!=100 || !a->HdrEnabled || a->HbmUntil))return 0;
     LockPanel(a);
-    ULONGLONG due=0;
+    ULONGLONG due=HbmUpdate(a);
     if(a->AodActive && !a->Stopping) {
         ULONGLONG now=KeQueryInterruptTime();
         ULONG battery=(ULONG)ReadAcquire(&a->AodBatteryState);
@@ -589,7 +610,8 @@ static NTSTATUS Levels(PVOID context,ULONG bytes,PUCHAR count,PUCHAR levels) {
 static NTSTATUS Get(PVOID context,PUCHAR brightness) {*brightness=((A830_ADAPTER *)context)->Brightness;return STATUS_SUCCESS;}
 static USHORT Target(A830_ADAPTER *a) {
     if(a->AodActive)return (USHORT)(1+(a->AodSettings.Brightness-1)*(0xdbbu-1)/99);
-    return ReadAcquire(&a->DisplayBlanked) || ReadAcquire(&a->DisplayOverrides)?0:A830BacklightLevel(a->Brightness);
+    if(ReadAcquire(&a->DisplayBlanked) || ReadAcquire(&a->DisplayOverrides))return 0;
+    return a->HbmCheck && a->Brightness==100 && a->HdrEnabled?4094:A830BacklightLevel(a->Brightness);
 }
 static NTSTATUS Adjust(A830_ADAPTER *a,BOOLEAN off) {
     LONGLONG position=0,origin=0;ULONGLONG tick=0;ULONG elapsed=0,failures=0;USHORT previous=MAXUSHORT;
@@ -663,6 +685,8 @@ VOID A830BrightnessUpdate(A830_ADAPTER *a) {
 static NTSTATUS Set(PVOID context,UCHAR brightness) {
     A830_ADAPTER *a=context;if(brightness>100)return STATUS_INVALID_PARAMETER;
     LockPanel(a);
+    if(brightness==100 && a->Brightness!=100 && KeQueryInterruptTime()>=a->HbmUntil+900000000ULL)
+        a->HbmUntil=0;
     a->Brightness=brightness;QueueFade(a);
     UnlockPanel(a);return STATUS_SUCCESS;
 }

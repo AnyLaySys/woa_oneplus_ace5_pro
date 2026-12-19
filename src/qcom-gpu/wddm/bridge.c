@@ -980,7 +980,7 @@ static NTSTATUS Io(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG code,ULONG i
         }
         *(PULONGLONG)out=(ULONGLONG)c->StatusMap;bytes=sizeof(ULONGLONG);status=STATUS_SUCCESS;
     } else if(code==GPU_IOCTL_QUERY && outLength>=sizeof(GPU_INFO)) {
-        const GPU_INFO info={GPU_UAPI_VERSION,0x44050001,g->Hardware->Fault};
+        const GPU_INFO info={GPU_UAPI_VERSION,0x44050001,g->Hardware->Fault,(Gr(g->Hardware,0x27c00)>>2)&1};
         RtlCopyMemory(out,&info,sizeof(info));bytes=sizeof(info);status=STATUS_SUCCESS;
     } else if(code==GPU_IOCTL_CLIENT_LEASE && !inLength && outLength>=sizeof(ULONGLONG)) {
         *(PULONGLONG)out=c->Lease;bytes=sizeof(ULONGLONG);status=STATUS_SUCCESS;

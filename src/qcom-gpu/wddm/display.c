@@ -8,7 +8,7 @@ NTSTATUS A830DisplayStart(A830_ADAPTER *a) {
     status=A830DisplayLayout(d,&a->FramebufferSize);if(!NT_SUCCESS(status))return status;
 
     a->SourceWidth=d->Width;a->SourceHeight=d->Height;a->SourceFormat=d->ColorFormat;
-    InterlockedExchange(&a->HdrEnabled,0);InterlockedExchange(&a->RefreshRate,120);
+    InterlockedExchange(&a->HdrEnabled,0);a->ModeHz=a->RefreshRate=120;a->HalfRate=0;
     InterlockedExchange(&a->DisplayBlanked,0);
     a->PanelOn=a->AdapterOn=a->MonitorOn=TRUE;return STATUS_SUCCESS;
 }
@@ -17,7 +17,7 @@ VOID A830DisplayStop(A830_ADAPTER *a) {
     a->FramebufferSize=0;
 }
 static NTSTATUS Interface(A830_ADAPTER *a,D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE **v) {
-    return a->Dxgk.DxgkCbQueryVidPnInterface(h,DXGK_VIDPN_INTERFACE_VERSION_V1,v);
+    return a->Dxgk.DxgkCbQueryVidPnInterface(h,DXGK_VIDPN_INTERFACE_VERSION_V2,v);
 }
 static ULONG SignalRate(A830_ADAPTER *a,const D3DKMDT_VIDEO_SIGNAL_INFO *s) {
     if(s->ActiveSize.cx!=a->DisplayInfo.Width || s->ActiveSize.cy!=a->DisplayInfo.Height || !s->VSyncFreq.Denominator)return 0;
@@ -70,10 +70,11 @@ static NTSTATUS SourceModes(A830_ADAPTER *a,D3DKMDT_HVIDPN h,const DXGK_VIDPN_IN
     }
     NTSTATUS status=v->pfnCreateNewSourceModeSet(h,0,&set,&i);if(!NT_SUCCESS(status))return status;
     ULONG formats[]={D3DDDIFMT_A8R8G8B8,D3DDDIFMT_A2B10G10R10,D3DDDIFMT_A2R10G10B10};
+    ULONG count=A830DpuEnabled(a)?RTL_NUMBER_OF(formats):1u;
     ULONG steps=a->DisplayTopology.ScaleAvailable?SourceSteps:0;
     for(ULONG step=0;NT_SUCCESS(status) && step<=steps;step++){
         ULONG w=SourcePixels(a->DisplayInfo.Width,MinWidth,step);
-        for(ULONG n=0;NT_SUCCESS(status) && n<(!step && A830DpuEnabled(a)?RTL_NUMBER_OF(formats):1u);n++) {
+        for(ULONG n=0;NT_SUCCESS(status) && n<count;n++) {
             D3DKMDT_VIDPN_SOURCE_MODE *m=NULL;status=i->pfnCreateNewModeInfo(set,&m);if(!NT_SUCCESS(status))break;
             m->Type=D3DKMDT_RMT_GRAPHICS;m->Format.Graphics.PrimSurfSize.cx=w;
             m->Format.Graphics.PrimSurfSize.cy=SourcePixels(a->DisplayInfo.Height,MinHeight,step);m->Format.Graphics.VisibleRegionSize=m->Format.Graphics.PrimSurfSize;
@@ -99,9 +100,12 @@ static NTSTATUS TargetModes(A830_ADAPTER *a,D3DKMDT_HVIDPN h,const DXGK_VIDPN_IN
         if(!NT_SUCCESS(pinnedStatus))return pinnedStatus;
     }
     NTSTATUS status=v->pfnCreateNewTargetModeSet(h,0,&set,&i);if(!NT_SUCCESS(status))return status;
-    for(ULONG n=0;NT_SUCCESS(status) && n<(A830DpuCanRefresh(a)?RTL_NUMBER_OF(A830RefreshRates):1u);n++) {
+    ULONG count=A830DpuCanRefresh(a)?RTL_NUMBER_OF(A830RefreshRates):1u;
+    for(ULONG n=0;NT_SUCCESS(status) && n<count;n++) {
         D3DKMDT_VIDPN_TARGET_MODE *m=NULL;status=i->pfnCreateNewModeInfo(set,&m);if(!NT_SUCCESS(status))break;
         m->VideoSignalInfo=A830SignalAtRate(a,A830RefreshRates[n]);m->Preference=n?D3DKMDT_MP_NOTPREFERRED:D3DKMDT_MP_PREFERRED;
+        m->MinimumVSyncFreq=!n && count>1?A830SignalAtRate(a,60).VSyncFreq:
+            (D3DDDI_RATIONAL){D3DKMDT_FREQUENCY_NOTSPECIFIED,D3DKMDT_FREQUENCY_NOTSPECIFIED};
         m->WireFormatAndPreference.Rgb=D3DKMDT_BITS_PER_COMPONENT_08|(A830DpuEnabled(a)?D3DKMDT_BITS_PER_COMPONENT_10:0);
         status=i->pfnAddMode(set,m);if(!NT_SUCCESS(status))i->pfnReleaseModeInfo(set,m);
     }
@@ -204,7 +208,8 @@ static NTSTATUS APIENTRY Timings(HANDLE adapter,DXGKARG_SETTIMINGSFROMVIDPN *p) 
     DXGKARG_COMMITVIDPN commit={0};commit.hFunctionalVidPn=p->hFunctionalVidPn;
     NTSTATUS status=Commit(a,&commit);if(!NT_SUCCESS(status))return status;
     if(p->PathCount){status=A830DisplayPower(a,0,path->Input.Active!=0);if(!NT_SUCCESS(status))return status;}
-    InterlockedExchange(&a->HdrEnabled,hdr);p->pResultsFlags->Value=0;
+    if(InterlockedExchange(&a->HdrEnabled,hdr)!=hdr)A830WakeDisplay(a);
+    p->pResultsFlags->Value=0;
     if(p->PathCount) {
         path->OutputFlags=0;
         RtlZeroMemory(&path->TargetState,sizeof(path->TargetState));path->TargetState.ConnectionChangeId=1;
@@ -224,8 +229,7 @@ static NTSTATUS SetAddress(HANDLE adapter,const DXGKARG_SETVIDPNSOURCEADDRESS *p
     BOOLEAN dpu=A830DpuEnabled(a);
     ULONG format=allocation?allocation->Resource.Format:a->SourceFormat;
     BOOLEAN firmwareCompatible=format==D3DDDIFMT_A8R8G8B8 || format==D3DDDIFMT_X8R8G8B8;
-    if(!A830ScanoutFormat(format) || (!dpu && !firmwareCompatible) ||
-       (a->SourceWidth!=a->DisplayInfo.Width && !firmwareCompatible && format!=D3DDDIFMT_A8B8G8R8))return STATUS_NOT_SUPPORTED;
+    if(!A830ScanoutFormat(format) || (!dpu && !firmwareCompatible))return STATUS_NOT_SUPPORTED;
     if(allocation && (allocation->Resource.Pitch<a->SourceWidth*4 || allocation->Resource.Width!=a->SourceWidth ||
         allocation->Resource.Height!=a->SourceHeight || allocation->Resource.Size<(SIZE_T)allocation->Resource.Pitch*a->SourceHeight)) {
         return STATUS_INVALID_PARAMETER;
@@ -397,8 +401,7 @@ static NTSTATUS SetPlanes(A830_ADAPTER *a,DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTI
     }
     return status;
 }
-static NTSTATUS APIENTRY OverlayAddress3(HANDLE adapter,DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 *p) {
-    A830_ADAPTER *a=adapter;
+static NTSTATUS FlipPlanes(A830_ADAPTER *a,DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 *p) {
     p->OutputFlags.Value=0;
     if(p->VidPnSourceId || p->PlaneCount>max(1u,a->DisplayTopology.OverlayCapacity) || !PostCompSupported(a,p->pPostComposition) ||
         (p->PlaneCount && (!p->ppPlanes || !p->ppPlanes[0])))return STATUS_INVALID_PARAMETER;
@@ -416,9 +419,17 @@ static NTSTATUS APIENTRY OverlayAddress3(HANDLE adapter,DXGKARG_SETVIDPNSOURCEAD
     DXGKARG_SETVIDPNSOURCEADDRESS address={0};address.PrimarySegment=primary->SegmentId;
     address.PrimaryAddress=primary->SegmentAddress;address.hAllocation=primary->hAllocation;
     address.Flags.FlipImmediate=plane->InputFlags.FlipImmediate;address.Flags.FlipOnNextVSync=plane->InputFlags.FlipOnNextVSync;
-    NTSTATUS status=SetAddress(adapter,&address,plane->PresentId);
+    NTSTATUS status=SetAddress(a,&address,plane->PresentId);
     if(NT_SUCCESS(status))InterlockedExchange(&a->VsyncNotificationType,
         DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2);
+    return status;
+}
+static NTSTATUS APIENTRY OverlayAddress3(HANDLE adapter,DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 *p) {
+    A830_ADAPTER *a=adapter;
+    NTSTATUS status=FlipPlanes(a,p);
+    LONG half=p->Duration>=10000000u/60;
+    if(NT_SUCCESS(status) && InterlockedExchange(&a->HalfRate,half)!=half)
+        A830WakeDisplay(a);
     return status;
 }
 static NTSTATUS APIENTRY OverlayCaps(HANDLE adapter,DXGKARG_GETMULTIPLANEOVERLAYCAPS *p) {

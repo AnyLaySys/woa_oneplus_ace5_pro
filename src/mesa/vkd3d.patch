@@ -5,12 +5,12 @@ index d6035b9..618782e 100644
 @@ -332,13 +332,13 @@ static inline uint64_t vkd3d_get_current_time_ns(void)
  #endif
  }
- 
+
 -#ifdef _MSC_VER
 +#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
  #pragma intrinsic(__rdtsc)
  #endif
- 
+
  static inline uint64_t vkd3d_get_current_time_ticks(void)
  {
 -#ifdef _MSC_VER
@@ -25,7 +25,7 @@ index 90e7a36..27ef51d 100644
 @@ -111,15 +111,20 @@ const char *debugstr_w(const WCHAR *wstr);
  #define FIXME VKD3D_DBG_LOG(FIXME)
  #endif
- 
+
 +#ifdef VKD3D_NO_DEBUG_MESSAGES
 +#define ERR(...) do { } while (0)
 +#define INFO(...) do { } while (0)
@@ -35,11 +35,11 @@ index 90e7a36..27ef51d 100644
  #define INFO  VKD3D_DBG_LOG(INFO)
 +#define FIXME_ONCE VKD3D_DBG_LOG_ONCE(FIXME, TRACE)
 +#endif
- 
+
  #ifndef TRACE_ON
  #define TRACE_ON() (vkd3d_dbg_get_level(VKD3D_DBG_CHANNEL) == VKD3D_DBG_LEVEL_TRACE)
  #endif
- 
+
 -#define FIXME_ONCE VKD3D_DBG_LOG_ONCE(FIXME, TRACE)
 -
  static inline const char *debugstr_guid(const GUID *guid)
@@ -52,7 +52,7 @@ index f802078..857b932 100644
 @@ -34,6 +34,13 @@ static inline void *vkd3d_malloc(size_t size)
      return ptr;
  }
- 
+
 +static inline void *vkd3d_malloc_array(size_t count, size_t size)
 +{
 +    if (size && count > ~(size_t)0 / size)
@@ -63,148 +63,54 @@ index f802078..857b932 100644
  static inline void *vkd3d_realloc(void *ptr, size_t size)
  {
      if (!(ptr = realloc(ptr, size)))
-diff --git a/libs/d3d12/main.c b/libs/d3d12/main.c
-index 6bc2455..6613829 100644
---- a/libs/d3d12/main.c
-+++ b/libs/d3d12/main.c
-@@ -49,6 +49,10 @@
- 
- #include <inttypes.h>
- 
-+#ifdef _WIN32
-+#include "d3d12_dxgi.h"
-+#endif
-+
- static pthread_once_t library_once = PTHREAD_ONCE_INIT;
- 
- static vkd3d_module_t d3d12core_module = NULL;
-@@ -74,7 +78,12 @@ static bool load_d3d12core_module(const char *module_name)
-         /* We link directly to d3d12core, however we still need to dlopen + dlsym
-          * as both shared libraries export D3D12GetInterface, so we need to do this
-          * to avoid confusing the linker. */
--        if ((d3d12core_module = vkd3d_dlopen(module_name)))
-+#ifdef _WIN32
-+        d3d12core_module = load_d3d12_sibling(module_name);
-+#else
-+        d3d12core_module = vkd3d_dlopen(module_name);
-+#endif
-+        if (d3d12core_module)
-             d3d12core_D3D12GetInterface = (PFN_D3D12_GET_INTERFACE)vkd3d_dlsym(d3d12core_module, "D3D12GetInterface");
- 
-         if (!d3d12core_D3D12GetInterface)
-@@ -113,19 +122,15 @@ static void load_d3d12core_once(void)
- {
-     bool ret;
- 
--    ret = load_d3d12core_module(SONAME_D3D12CORE);
- #ifdef _WIN32
--    if (!ret)
--    {
--        /* Fallback to loading directly from the system32 dir, to handle
--         * the case where a game ships a D3D12Core.dll next to
--         * their executable. */
--        char buf[VKD3D_PATH_MAX];
--        GetSystemDirectoryA(buf, sizeof(buf));
--        vkd3d_strlcat(buf, sizeof(buf), "\\" SONAME_D3D12CORE);
--
--        ret = load_d3d12core_module(buf);
--    }
-+    install_dxgi();
-+#endif
-+#ifdef _M_ARM64
-+    ret = load_d3d12core_module("qcom_d3d12core_arm64.dll");
-+#elif defined(_WIN32)
-+    ret = load_d3d12core_module("qcom_d3d12core_x64.dll");
-+#else
-+    ret = load_d3d12core_module(SONAME_D3D12CORE);
+diff --git a/include/vkd3d.h b/include/vkd3d.h
+index 4e32487..ee1c8d4 100644
+--- a/include/vkd3d.h
++++ b/include/vkd3d.h
+@@ -136,6 +136,7 @@ void vkd3d_clear_root_arguments(ID3D12GraphicsCommandList *command_list);
+ HRESULT vkd3d_acquire_resource_cpu_pointer(ID3D12Resource *resource, void **data);
+ HRESULT vkd3d_get_resource_subresource_layout(ID3D12Resource *resource, unsigned int subresource,
+         UINT64 *offset, UINT64 *row_pitch, UINT64 *depth_pitch);
++HRESULT vkd3d_flush_resource_cpu_writes(ID3D12Resource *resource);
  #endif
- 
-     if (!ret)
-@@ -146,6 +151,13 @@ HRESULT WINAPI DLLEXPORT D3D12CreateDevice(IUnknown *adapter, D3D_FEATURE_LEVEL
-     TRACE("adapter %p, minimum_feature_level %#x, iid %s, device %p.\n",
-             adapter, minimum_feature_level, debugstr_guid(iid), device);
- 
-+#ifdef _WIN32
-+    if (d3d12_software_adapter(adapter))
-+    {
-+        pthread_once(&d3d12_system_once, load_d3d12_system);
-+        return d3d12_system_create ? d3d12_system_create(adapter, minimum_feature_level, iid, device) : E_NOINTERFACE;
-+    }
-+#endif
-     if (!load_d3d12core())
-         return E_NOINTERFACE;
-     return IVKD3DCoreInterface_CreateDevice(core, adapter, minimum_feature_level, iid, device);
-diff --git a/libs/d3d12core/main.c b/libs/d3d12core/main.c
-index fa299e3..4250915 100644
---- a/libs/d3d12core/main.c
-+++ b/libs/d3d12core/main.c
-@@ -316,6 +316,10 @@ static void passthrough_unix_environment(const char *env_name)
- }
- #endif
- 
-+#ifdef _WIN32
-+#include "qcom_vulkan.h"
-+#endif
-+
- static void load_modules_once(void)
- {
- #ifdef _WIN32
-@@ -332,31 +336,9 @@ static void load_modules_once(void)
-     if (!vulkan_module)
-     {
- #ifdef _WIN32
--        /* If possible, load winevulkan directly in order to bypass
--         * issues with third-party overlays hooking the Vulkan loader */
--        static const char *vulkan_dllnames[] =
--        {
--            "winevulkan.dll",
--            "vulkan-1.dll",
--        };
--
--        unsigned int i;
--
--        for (i = 0; i < ARRAY_SIZE(vulkan_dllnames); i++)
--        {
--            vulkan_module = LoadLibraryA(vulkan_dllnames[i]);
--
--            if (vulkan_module)
--            {
--                vulkan_vkGetInstanceProcAddr = (void*)GetProcAddress(vulkan_module, "vkGetInstanceProcAddr");
--
--                if (vulkan_vkGetInstanceProcAddr)
--                    break;
--
--                FreeLibrary(vulkan_module);
--                vulkan_module = NULL;
--            }
--        }
-+        vulkan_module = qcom_load_vulkan();
-+        if (vulkan_module)
-+            vulkan_vkGetInstanceProcAddr = (void *)GetProcAddress(vulkan_module, "vk_icdGetInstanceProcAddr");
+ ULONG vkd3d_resource_incref(ID3D12Resource *resource);
+
+diff --git a/libs/meson.build b/libs/meson.build
+index f114606..b35b5e0 100644
+--- a/libs/meson.build
++++ b/libs/meson.build
+@@ -1,5 +1,3 @@
+ subdir('vkd3d-common')
+ subdir('vkd3d-shader')
+ subdir('vkd3d')
+-subdir('d3d12core')
+-subdir('d3d12')
+diff --git a/libs/vkd3d-shader/dxil.c b/libs/vkd3d-shader/dxil.c
+index 7cd8dee..47e91a1 100644
+--- a/libs/vkd3d-shader/dxil.c
++++ b/libs/vkd3d-shader/dxil.c
+@@ -423,9 +423,10 @@ static dxil_spv_bool dxil_output_remap(void *userdata, const dxil_spv_d3d_stream
+
+         /* TODO: Stream index matching? */
+ #ifdef VKD3D_BUILD_UMD
+-        /* The DDI exposes registers, not the original DXIL semantic names.
+-         * d3d12_pipeline.c encodes register/component as the semantic index. */
+-        if (e->semantic_name && e->semantic_index == 4 * d3d_output->start_row + d3d_output->start_col)
++        if (e->semantic_name && (!strcmp(e->semantic_name, "__WDDM_REG__")
++                ? e->semantic_index == 4 * d3d_output->start_row + d3d_output->start_col
++                : (!ascii_strcasecmp(e->semantic_name, d3d_output->semantic)
++                    && e->semantic_index == d3d_output->semantic_index)))
  #else
-         vulkan_module = dlopen(SONAME_LIBVULKAN, RTLD_LAZY);
-         vulkan_vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)dlsym(vulkan_module, "vkGetInstanceProcAddr");
-diff --git a/libs/d3d12core/meson.build b/libs/d3d12core/meson.build
-index 5665df3..36b9885 100644
---- a/libs/d3d12core/meson.build
-+++ b/libs/d3d12core/meson.build
-@@ -5,7 +5,7 @@ d3d12core_src = [
- 
- if vkd3d_platform == 'windows'
-   d3d12core_name_prefix = ''
--  d3d12core_dependencies = [ vkd3d_dep, lib_gdi32, lib_dxgi ]
-+  d3d12core_dependencies = [ vkd3d_dep, lib_gdi32, lib_dxgi, vkd3d_compiler.find_library('advapi32') ]
-   windows = import('windows')
-   d3d12core_res = windows.compile_resources('version.rc')
- else
+         if (e->semantic_name && !ascii_strcasecmp(e->semantic_name, d3d_output->semantic)
+                 && e->semantic_index == d3d_output->semantic_index)
 diff --git a/libs/vkd3d-shader/vkd3d_shader_main.c b/libs/vkd3d-shader/vkd3d_shader_main.c
-index 449c385..56a41ab 100644
+index a4c19d1..14c5152 100644
 --- a/libs/vkd3d-shader/vkd3d_shader_main.c
 +++ b/libs/vkd3d-shader/vkd3d_shader_main.c
 @@ -29,6 +29,7 @@
- 
+
  #include "spirv/unified1/spirv.h"
- 
+
 +#ifndef _WIN32
  static void vkd3d_shader_dump_blob(const char *path, vkd3d_shader_hash_t hash, const void *data, size_t size, const char *ext)
  {
@@ -212,7 +118,7 @@ index 449c385..56a41ab 100644
 @@ -176,6 +177,8 @@ void vkd3d_shader_dump_spirv_shader_export(vkd3d_shader_hash_t hash, const struc
      vkd3d_shader_dump_blob(path, hash, shader->code, shader->size, tag);
  }
- 
+
 +#endif
 +
  static int vkd3d_shader_validate_compile_args(const struct vkd3d_shader_compile_arguments *compile_args)
@@ -225,7 +131,7 @@ index dcd283f..7a0ee7e 100644
 @@ -101,4 +101,12 @@ int vkd3d_shader_compile_dxil(const struct vkd3d_shader_code *dxbc,
          const struct vkd3d_shader_compile_arguments *compiler_args,
          bool is_dxil);
- 
+
 +#ifdef _WIN32
 +#define vkd3d_shader_replace(...) false
 +#define vkd3d_shader_replace_export(...) false
@@ -236,10 +142,54 @@ index dcd283f..7a0ee7e 100644
 +
  #endif  /* __VKD3D_SHADER_PRIVATE_H */
 diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
-index c97af6a..6883d4e 100644
+index df52c85..23b3416 100644
 --- a/libs/vkd3d/command.c
 +++ b/libs/vkd3d/command.c
-@@ -24162,19 +24162,27 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+@@ -2144,7 +2144,6 @@ static void d3d12_command_list_check_render_pass_validation(
+     }
+ }
+
+-bool vkd3d_debug_control_is_test_suite(void);
+
+ static HRESULT d3d12_command_list_begin_command_buffer(struct d3d12_command_list *list)
+ {
+@@ -2166,8 +2165,6 @@ static HRESULT d3d12_command_list_begin_command_buffer(struct d3d12_command_list
+     }
+
+     /* In test suite, it's better to rely on user markers when we're debugging. */
+-    if (!vkd3d_debug_control_is_test_suite())
+-        d3d12_command_list_debug_mark_begin_region(list, "CommandList");
+
+     list->is_recording = true;
+     list->is_valid = true;
+@@ -5973,8 +5970,6 @@ static void d3d12_command_list_end_rendering(struct d3d12_command_list *list)
+     VkResult vr;
+
+     VK_CALL(vkCmdEndRendering(list->cmd.vk_command_buffer));
+-    if (!vkd3d_debug_control_is_test_suite())
+-        d3d12_command_list_debug_mark_end_region(list);
+
+     suspend_resume = list->device->workarounds.tiler_suspend_resume;
+
+@@ -6795,8 +6790,6 @@ static HRESULT STDMETHODCALLTYPE d3d12_command_list_Close(d3d12_command_list_ifa
+     vkd3d_timestamp_profiler_end_command_buffer(list->device->timestamp_profiler, list);
+ #endif
+
+-    if (!vkd3d_debug_control_is_test_suite())
+-        d3d12_command_list_debug_mark_end_region(list); /* CommandList region */
+
+     /* Ensure that any non-temporal writes from CopyDescriptors are ordered properly. */
+     if (d3d12_device_use_embedded_mutable_descriptors(list->device))
+@@ -8881,8 +8874,6 @@ static bool d3d12_command_list_begin_render_pass(struct d3d12_command_list *list
+         d3d12_command_list_emit_render_pass_transition(list, VKD3D_RENDER_PASS_TRANSITION_MODE_BEGIN);
+     }
+
+-    if (!vkd3d_debug_control_is_test_suite())
+-        d3d12_command_list_debug_mark_begin_region(list, "RenderPass");
+
+     /* Conditional rendering must be fully inside or fully outside a render pass. */
+     d3d12_command_list_update_conditional_rendering_state(list, true);
+@@ -24436,19 +24427,27 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
      if (!(buffers = vkd3d_calloc(num_command_buffers, sizeof(*buffers))))
      {
          ERR("Failed to allocate command buffer array.\n");
@@ -247,7 +197,7 @@ index c97af6a..6883d4e 100644
 +                "Failed to allocate command buffer array.\n");
          return;
      }
- 
+
 -    if (!(allocators = vkd3d_calloc(command_list_count, sizeof(*allocators))))
 +    if (!(allocators = vkd3d_malloc_array(command_list_count, sizeof(*allocators))))
      {
@@ -257,7 +207,7 @@ index c97af6a..6883d4e 100644
 +                "Failed to allocate command allocator array.\n");
          return;
      }
- 
+
 -    if (!(cmd_cost = vkd3d_calloc(num_command_buffers, sizeof(*cmd_cost))))
 +    if (!(cmd_cost = vkd3d_malloc_array(num_command_buffers, sizeof(*cmd_cost))))
      {
@@ -268,17 +218,17 @@ index c97af6a..6883d4e 100644
 +                "Failed to allocate command buffer cost array.\n");
          return;
      }
- 
-@@ -24263,6 +24271,8 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+
+@@ -24537,6 +24536,8 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
              return;
          }
- 
+
 +        if (cmd_list->init_transitions_count > ~(size_t)0 - num_transitions)
 +            goto fail_transitions;
          num_transitions += cmd_list->init_transitions_count;
- 
+
          allocators[i] = cmd_list->submit_allocator;
-@@ -24425,7 +24435,9 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+@@ -24707,7 +24708,9 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
      }
      else if (num_transitions != 0)
      {
@@ -289,7 +239,7 @@ index c97af6a..6883d4e 100644
          sub.execute.transition_count = num_transitions;
          transitions = sub.execute.transitions;
          for (i = 0; i < command_list_count; ++i)
-@@ -24460,6 +24472,19 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+@@ -24742,6 +24745,19 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
  #endif
      sub.execute.timeline_cookie = timeline_cookie;
      d3d12_command_queue_add_submission(command_queue, &sub);
@@ -307,9 +257,9 @@ index c97af6a..6883d4e 100644
 +    d3d12_device_mark_as_removed(command_queue->device, E_OUTOFMEMORY,
 +            "Failed to allocate initial transition array.\n");
  }
- 
+
  VKD3D_METHODENTRY(void) d3d12_command_queue_SetMarker(ID3D12CommandQueue *iface,
-@@ -26467,9 +26492,26 @@ void d3d12_command_queue_add_submission_locked(struct d3d12_command_queue *queue
+@@ -26754,9 +26770,26 @@ void d3d12_command_queue_add_submission_locked(struct d3d12_command_queue *queue
                                                 const struct d3d12_command_queue_submission *sub)
  {
      vkd3d_atomic_uint32_increment(&queue->inflight_submissions, vkd3d_memory_order_relaxed);
@@ -338,19 +288,19 @@ index c97af6a..6883d4e 100644
 +    queue->submissions[(queue->submissions_head + queue->submissions_count++) & (queue->submissions_size - 1)] = *sub;
      pthread_cond_signal(&queue->queue_cond);
  }
- 
-@@ -26562,8 +26604,8 @@ static void *d3d12_command_queue_submission_worker_main(void *userdata)
+
+@@ -26849,8 +26882,8 @@ static void *d3d12_command_queue_submission_worker_main(void *userdata)
              pthread_cond_wait(&queue->queue_cond, &queue->queue_lock);
- 
+
          queue->submissions_count--;
 -        submission = queue->submissions[0];
 -        memmove(queue->submissions, queue->submissions + 1, queue->submissions_count * sizeof(submission));
 +        submission = queue->submissions[queue->submissions_head];
 +        queue->submissions_head = (queue->submissions_head + 1) & (queue->submissions_size - 1);
          pthread_mutex_unlock(&queue->queue_lock);
- 
+
          if (submission.type != VKD3D_SUBMISSION_BIND_SPARSE)
-@@ -26728,6 +26770,7 @@ static HRESULT d3d12_command_queue_init(struct d3d12_command_queue *queue,
+@@ -27015,6 +27048,7 @@ static HRESULT d3d12_command_queue_init(struct d3d12_command_queue *queue,
      queue->out_of_band_queue_type = VK_OUT_OF_BAND_QUEUE_TYPE_MAX_ENUM_NV;
      queue->submissions = NULL;
      queue->submissions_count = 0;
@@ -358,13 +308,66 @@ index c97af6a..6883d4e 100644
      queue->submissions_size = 0;
      queue->drain_count = 0;
      queue->queue_drain_count = 0;
+diff --git a/libs/vkd3d/d3dkmt.c b/libs/vkd3d/d3dkmt.c
+index 8fabb24..882243e 100644
+--- a/libs/vkd3d/d3dkmt.c
++++ b/libs/vkd3d/d3dkmt.c
+@@ -20,7 +20,7 @@
+ #include "vkd3d_private.h"
+ #include "vkd3d_d3dkmt.h"
+
+-#ifdef _WIN32
++#if defined(_WIN32) && !defined(VKD3D_WDDM_UMD)
+
+ void d3d12_device_open_kmt(struct d3d12_device *device)
+ {
+@@ -446,4 +446,10 @@ void d3d12_resource_close_export_kmt(struct d3d12_resource *resource, struct d3d
+ {
+ }
+
++HRESULT d3d12_device_open_resource_descriptor(struct d3d12_device *device, HANDLE handle, D3D12_RESOURCE_DESC1 *desc)
++{
++    (void)device; (void)handle; (void)desc;
++    return E_NOTIMPL;
++}
++
+ #endif /* _WIN32 */
 diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
-index 53da50d..f91bc23 100644
+index c451892..aaea086 100644
 --- a/libs/vkd3d/device.c
 +++ b/libs/vkd3d/device.c
-@@ -3293,6 +3293,14 @@ static HRESULT vkd3d_create_vk_device(struct d3d12_device *device,
+@@ -474,10 +474,6 @@ static HRESULT vkd3d_init_vk_global_procs(struct vkd3d_instance *instance,
+     return vkd3d_load_vk_global_procs(&instance->vk_global_procs, vkGetInstanceProcAddr);
+ }
+
+-bool vkd3d_debug_control_mute_message_id(const char *vuid);
+-bool vkd3d_debug_control_is_test_suite(void);
+-bool vkd3d_debug_control_explode_on_vvl_error(void);
+-
+ static uint32_t vkd3d_vvl_debug_sentinel_error_count;
+
+ static VkBool32 VKAPI_PTR vkd3d_debug_messenger_callback(
+@@ -499,8 +495,6 @@ static VkBool32 VKAPI_PTR vkd3d_debug_messenger_callback(
+                 return VK_TRUE;
+             }
+
+-            if (vkd3d_debug_control_mute_message_id(callback_data->pMessageIdName))
+-                return VK_FALSE;
+         }
+
+         ERR("%s: %s\n", callback_data->pMessageIdName, callback_data->pMessage);
+@@ -515,8 +509,6 @@ static VkBool32 VKAPI_PTR vkd3d_debug_messenger_callback(
+                     callback_data->pObjects[i].pObjectName);
+         }
+
+-        if (vkd3d_debug_control_explode_on_vvl_error())
+-            abort();
+     }
+     else if (message_severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
+         WARN("%s\n", callback_data->pMessage);
+@@ -3192,6 +3184,14 @@ static HRESULT vkd3d_create_vk_device(struct d3d12_device *device,
              user_extension_supported);
- 
+
      vkd3d_physical_device_info_init(&device->device_info, device);
 +
 +#ifdef _WIN32
@@ -375,12 +378,22 @@ index 53da50d..f91bc23 100644
 +    }
 +#endif
      vkd3d_physical_device_info_apply_workarounds(&device->device_info, device);
- 
+
      if (FAILED(hr = vkd3d_init_device_caps(device, create_info, &device->device_info)))
-@@ -11078,6 +11086,12 @@ HRESULT d3d12_device_create(struct vkd3d_instance *instance,
+@@ -9559,8 +9559,7 @@ bool d3d12_device_supports_workgraphs(const struct d3d12_device *device)
+ {
+     /* Thread nodes currently need wave32 to function correctly since the API limits for thread nodes
+      * match wave32 expectations (8 nodes per thread * 32 threads = 256 max nodes). */
+-    return (VKD3D_CONFIG_FLAG_IS_SET(ENABLE_EXPERIMENTAL_FEATURES) ||
+-            vkd3d_debug_control_is_test_suite()) &&
++    return VKD3D_CONFIG_FLAG_IS_SET(ENABLE_EXPERIMENTAL_FEATURES) &&
+             d3d12_device_use_descriptor_heap(device) &&
+             device->device_info.shader_maximal_reconvergence_features.shaderMaximalReconvergence &&
+             device->device_info.vulkan_1_2_features.vulkanMemoryModel &&
+@@ -10856,6 +10855,12 @@ HRESULT d3d12_device_create(struct vkd3d_instance *instance,
                  return DXGI_ERROR_ALREADY_EXISTS;
              }
- 
+
 +            if (!d3d12_device_supports_feature_level(object, create_info->minimum_feature_level))
 +            {
 +                pthread_mutex_unlock(&d3d12_device_map_mutex);
@@ -390,59 +403,288 @@ index 53da50d..f91bc23 100644
              d3d12_device_add_ref(*device = object);
              pthread_mutex_unlock(&d3d12_device_map_mutex);
              return S_OK;
+diff --git a/libs/vkd3d/device_workarounds.c b/libs/vkd3d/device_workarounds.c
+index 65dee62..2befcce 100644
+--- a/libs/vkd3d/device_workarounds.c
++++ b/libs/vkd3d/device_workarounds.c
+@@ -21,7 +21,6 @@
+ #include "vkd3d_private.h"
+ #include "vkd3d_platform.h"
+
+-bool vkd3d_debug_control_is_test_suite(void);
+
+ enum vkd3d_application_feature_override
+ {
+@@ -1101,8 +1100,7 @@ void vkd3d_physical_device_info_apply_workarounds(struct vkd3d_physical_device_i
+             device->device_info.present_timing_features.presentAtRelativeTime = VK_FALSE;
+         }
+
+-        if (!vkd3d_debug_control_is_test_suite() &&
+-            info->vulkan_1_2_properties.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY)
++        if (info->vulkan_1_2_properties.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY)
+         {
+             /* Float controls2 is broken where we need it to work. Keep using bad QuantizeToFP16 path
+              * until driver works. */
+@@ -1131,8 +1129,7 @@ bool vkd3d_driver_id_wraps_ssbo_32bit_before_robustness(VkDriverId driver_id)
+
+     /* By default, just assume it's fine as-is. We can evaluate later if we should take (slightly) slower path by default.
+      * Only one game is known to be affected by this. */
+-    if (!(vkd3d_application_feature_override & VKD3D_APPLICATION_FEATURE_ASSUMES_STRICT_BYTE_ADDRESS_WRAP) &&
+-        !vkd3d_debug_control_is_test_suite())
++    if (!(vkd3d_application_feature_override & VKD3D_APPLICATION_FEATURE_ASSUMES_STRICT_BYTE_ADDRESS_WRAP))
+         return true;
+
+     switch (driver_id)
+@@ -1186,7 +1183,6 @@ bool vkd3d_application_requires_min16_denorms(void)
+     return (vkd3d_application_feature_override & VKD3D_APPLICATION_FEATURE_REQUIRES_MIN16_DENORMS) != 0;
+ }
+
+-VKD3D_DEBUG_CONTROL_BEHAVIOR_FLAGS vkd3d_debug_control_get_behavior_flags(void);
+
+ void d3d12_device_init_workarounds(struct d3d12_device *device)
+ {
+@@ -1231,16 +1227,6 @@ void d3d12_device_init_workarounds(struct d3d12_device *device)
+             break;
+     }
+
+-    /* For testing purposes, allow us to exercise all code paths on all GPUs. */
+-    if (vkd3d_debug_control_get_behavior_flags() & VKD3D_DEBUG_CONTROL_BEHAVIOR_ENABLE_TILER_SYNC)
+-        device->workarounds.tiler_renderpass_barriers = true;
+-    else if (vkd3d_debug_control_get_behavior_flags() & VKD3D_DEBUG_CONTROL_BEHAVIOR_DISABLE_TILER_SYNC)
+-        device->workarounds.tiler_renderpass_barriers = false;
+-    if (vkd3d_debug_control_get_behavior_flags() & VKD3D_DEBUG_CONTROL_BEHAVIOR_ENABLE_SUSPEND_RESUME)
+-        device->workarounds.tiler_suspend_resume = true;
+-    if (vkd3d_debug_control_get_behavior_flags() & VKD3D_DEBUG_CONTROL_BEHAVIOR_DISABLE_SUSPEND_RESUME)
+-        device->workarounds.tiler_suspend_resume = false;
+-
+     /* Having to split render passes when there is a mismatch in load-store ops is unfortunate.
+      * Be spec correct by default, and go a bit out of spec if we know the drivers are sensible. */
+     switch (device->device_info.vulkan_1_2_properties.driverID)
+@@ -1312,7 +1298,6 @@ void d3d12_device_init_workarounds(struct d3d12_device *device)
+          * Use large 1D texture support as a sentinel for RDNA4.
+          * RDNA3 reports 16k. */
+         if (device->device_info.properties2.properties.limits.maxImageDimension1D >= 32768 &&
+-            !vkd3d_debug_control_is_test_suite() &&
+             device->device_info.properties2.properties.driverVersion < VK_MAKE_VERSION(26, 1, 0))
+         {
+             INFO("Nooping SV_ShadingRate on RDNA4 due to unknown HW quirk causing hangs.\n");
 diff --git a/libs/vkd3d/meson.build b/libs/vkd3d/meson.build
-index 2ed3fc3..cf28149 100644
+index 5a5cf32..ed332ee 100644
 --- a/libs/vkd3d/meson.build
 +++ b/libs/vkd3d/meson.build
-@@ -89,11 +89,14 @@ vkd3d_src = [
+@@ -93,9 +93,10 @@ vkd3d_src = [
    'acceleration_structure.c',
    'opacity_micromap.c',
    'swapchain.c',
 -  'queue_timeline.c',
    'address_binding_tracker.c',
-   'workgraphs.c'
+-  'workgraphs.c'
++  'workgraphs.c',
++  'wddm_memory.c',
++  'wddm_backend.c'
  ]
- 
-+if vkd3d_platform != 'windows'
-+  vkd3d_src += files('queue_timeline.c')
-+endif
-+
+
  if enable_renderdoc
-   vkd3d_src += ['renderdoc.c']
- endif
-diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
-index 14e8f01..b3ba054 100644
---- a/libs/vkd3d/swapchain.c
-+++ b/libs/vkd3d/swapchain.c
-@@ -1747,6 +1747,12 @@ static bool dxgi_vk_swap_chain_select_format(struct dxgi_vk_swap_chain *chain, V
-     VkFormat vk_format = vkd3d_get_format(chain->queue->device, chain->request.dxgi_format, false)->vk_format;
-     VkColorSpaceKHR vk_color_space = convert_color_space(chain->request.dxgi_color_space_type);
- 
-+#ifdef _WIN32
-+    if (chain->queue->device->device_info.vulkan_1_2_properties.driverID == VK_DRIVER_ID_MESA_TURNIP &&
-+            vk_format == VK_FORMAT_R8G8B8A8_UNORM)
-+        vk_format = VK_FORMAT_B8G8R8A8_UNORM;
-+#endif
-+
-     if (dxgi_vk_swap_chain_find_surface_format(chain, vk_format, vk_color_space, format))
-         return true;
- 
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+index 2996c13..837f9e6 100644
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -2390,7 +2390,6 @@ static bool d3d12_resource_is_gpu_clear_pending(struct d3d12_resource *resource)
+     }
+ }
+
+-bool vkd3d_debug_control_has_out_of_spec_test_behavior(VKD3D_DEBUG_CONTROL_OUT_OF_SPEC_BEHAVIOR behavior);
+
+ static ULONG STDMETHODCALLTYPE d3d12_resource_Release(d3d12_resource_iface *iface)
+ {
+@@ -2407,8 +2406,7 @@ static ULONG STDMETHODCALLTYPE d3d12_resource_Release(d3d12_resource_iface *ifac
+     {
+         d3d_destruction_notifier_notify(&resource->destruction_notifier);
+         retain = (resource->flags & VKD3D_RESOURCE_RETAINED_GPU_REFERENCE) ||
+-                 VKD3D_CONFIG_FLAG_IS_SET(DEFER_RESOURCE_DESTRUCTION) ||
+-                 vkd3d_debug_control_has_out_of_spec_test_behavior(VKD3D_DEBUG_CONTROL_OUT_OF_SPEC_BEHAVIOR_RESOURCE_USE_AFTER_FREE);
++                 VKD3D_CONFIG_FLAG_IS_SET(DEFER_RESOURCE_DESTRUCTION);
+
+         /* If we can trivially prove the resource has never been used on GPU,
+          * ignore this. This is mostly relevant for clear queue.
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index b37f66c..ae02707 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -2874,7 +2874,8 @@ static struct vkd3d_shader_transform_feedback_info *vkd3d_shader_transform_feedb
+     xfb_info->elements = new_entries;
+
+     for (i = 0; i < so_desc->NumEntries; i++, num_duped++)
+-        if (!(new_entries[i].semantic_name = vkd3d_strdup(new_entries[i].semantic_name)))
++        if (new_entries[i].semantic_name &&
++                !(new_entries[i].semantic_name = vkd3d_strdup(new_entries[i].semantic_name)))
+             goto fail;
+
+     xfb_info->buffer_stride_count = so_desc->NumStrides;
+@@ -4747,15 +4748,13 @@ void vkd3d_fragment_output_pipeline_free(struct hash_map_entry *entry, void *use
+     VK_CALL(vkDestroyPipeline(device->vk_device, pipeline->vk_pipeline, NULL));
+ }
+
+-bool vkd3d_debug_control_has_out_of_spec_test_behavior(VKD3D_DEBUG_CONTROL_OUT_OF_SPEC_BEHAVIOR behavior);
+
+ static bool d3d12_graphics_pipeline_needs_dynamic_rasterization_samples(const struct d3d12_graphics_pipeline_state *graphics)
+ {
+     /* Ignore the case where the pipeline is compiled for a single sample since Vulkan drivers are robust against that. */
+     if (graphics->rs_desc.rasterizerDiscardEnable ||
+             (graphics->ms_desc.rasterizationSamples == VK_SAMPLE_COUNT_1_BIT &&
+-            !VKD3D_CONFIG_FLAG_IS_SET(FORCE_DYNAMIC_MSAA) &&
+-            !vkd3d_debug_control_has_out_of_spec_test_behavior(VKD3D_DEBUG_CONTROL_OUT_OF_SPEC_BEHAVIOR_SAMPLE_COUNT_MISMATCH)))
++            !VKD3D_CONFIG_FLAG_IS_SET(FORCE_DYNAMIC_MSAA)))
+         return false;
+
+     return graphics->rtv_active_mask || graphics->dsv_format ||
+@@ -5207,6 +5206,48 @@ static bool vkd3d_validate_shader_io_signatures(VkShaderStageFlagBits output_sta
+
+         out_element = vkd3d_shader_find_signature_element(out_sig, in_element->semantic_name,
+                 in_element->semantic_index, in_element->stream_index);
++        {
++            bool is_wddm_reg = (in_element->semantic_name && !strcmp(in_element->semantic_name, "__WDDM_REG__"));
++            if (!is_wddm_reg)
++            {
++                unsigned int m;
++                for (m = 0; m < out_sig->element_count; ++m)
++                {
++                    if (out_sig->elements[m].semantic_name && !strcmp(out_sig->elements[m].semantic_name, "__WDDM_REG__"))
++                    {
++                        is_wddm_reg = true;
++                        break;
++                    }
++                }
++            }
++            if (is_wddm_reg && (!out_element || ((in_element->mask & ~out_element->mask & 0xf) != 0)))
++            {
++                unsigned int k;
++                unsigned int covered_mask = 0u;
++                const struct vkd3d_shader_signature_element *best = NULL;
++                for (k = 0; k < out_sig->element_count; ++k)
++                {
++                    const struct vkd3d_shader_signature_element *oe = &out_sig->elements[k];
++                    if (oe->register_index == in_element->register_index &&
++                            oe->stream_index == in_element->stream_index)
++                    {
++                        if ((in_element->mask & ~oe->mask & 0xf) == 0)
++                        {
++                            best = oe;
++                            break;
++                        }
++                        if (oe->component_type == in_element->component_type &&
++                                oe->min_precision == in_element->min_precision)
++                            covered_mask |= (oe->mask & 0xf);
++                    }
++                }
++                if (best)
++                    out_element = best;
++                else if (input_stage != VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT &&
++                        ((in_element->mask & ~covered_mask & 0xf) == 0) && covered_mask != 0u)
++                    continue;
++            }
++        }
+
+         if (!out_element)
+         {
+@@ -5257,9 +5298,24 @@ static bool vkd3d_validate_shader_io_signatures(VkShaderStageFlagBits output_sta
+             if (!vkd3d_shader_find_signature_element(in_sig, out_element->semantic_name,
+                     out_element->semantic_index, out_element->stream_index))
+             {
+-                WARN("Hull shader output %s%u not consumed by domain shader.\n",
+-                        out_element->semantic_name, out_element->semantic_index);
+-                return false;
++                bool hs_found = false;
++                unsigned int k;
++                for (k = 0; k < in_sig->element_count; ++k)
++                {
++                    if (in_sig->elements[k].register_index == out_element->register_index &&
++                            in_sig->elements[k].stream_index == out_element->stream_index &&
++                            ((out_element->mask & ~in_sig->elements[k].mask & 0xf) == 0))
++                    {
++                        hs_found = true;
++                        break;
++                    }
++                }
++                if (!hs_found)
++                {
++                    WARN("Hull shader output %s%u not consumed by domain shader.\n",
++                            out_element->semantic_name, out_element->semantic_index);
++                    return false;
++                }
+             }
+         }
+     }
+@@ -5321,8 +5377,11 @@ static bool vkd3d_validate_vertex_input_signature(const struct vkd3d_shader_sign
+
+         for (j = 0; j < input_layout->NumElements; j++)
+         {
+-            if (!ascii_strcasecmp(e->semantic_name, input_layout->pInputElementDescs[j].SemanticName) &&
+-                    e->semantic_index == input_layout->pInputElementDescs[j].SemanticIndex)
++            if ((input_layout->pInputElementDescs[j].SemanticName &&
++                    !strcmp(input_layout->pInputElementDescs[j].SemanticName, "__WDDM_REG__") &&
++                    e->register_index == input_layout->pInputElementDescs[j].SemanticIndex) ||
++                (!ascii_strcasecmp(e->semantic_name, input_layout->pInputElementDescs[j].SemanticName) &&
++                    e->semantic_index == input_layout->pInputElementDescs[j].SemanticIndex))
+             {
+                 found = true;
+                 break;
+@@ -5950,7 +6009,22 @@ static HRESULT d3d12_pipeline_state_init_graphics_create_info(struct d3d12_pipel
+             goto fail;
+         }
+
+-        if (!(signature_element = vkd3d_shader_find_signature_element(&vs_input_signature,
++        if (e->SemanticName && !strcmp(e->SemanticName, "__WDDM_REG__"))
++        {
++            unsigned int k;
++            signature_element = NULL;
++            for (k = 0; k < vs_input_signature.element_count; ++k)
++            {
++                if (vs_input_signature.elements[k].register_index == e->SemanticIndex)
++                {
++                    signature_element = &vs_input_signature.elements[k];
++                    break;
++                }
++            }
++            if (!signature_element)
++                continue;
++        }
++        else if (!(signature_element = vkd3d_shader_find_signature_element(&vs_input_signature,
+                 e->SemanticName, e->SemanticIndex, 0)))
+             continue;
+
 diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
-index 058cad1..46c7449 100644
+index 4da42eb..09cbc2d 100644
 --- a/libs/vkd3d/vkd3d_private.h
 +++ b/libs/vkd3d/vkd3d_private.h
-@@ -3937,6 +3937,7 @@ struct d3d12_command_queue
- 
+@@ -797,9 +797,15 @@ enum vkd3d_allocation_flag
+     VKD3D_ALLOCATION_FLAG_REQUIRE_ALIGNED_GPU_ADDRESS = (1u << 8),
+ };
+
++#ifdef VKD3D_WDDM_UMD
++#define VKD3D_MEMORY_CHUNK_SIZE (VKD3D_VA_BLOCK_SIZE * 4)
++#define VKD3D_MEMORY_IMAGE_HEAP_SUBALLOCATE_THRESHOLD (8 * 1024 * 1024)
++#define VKD3D_MEMORY_LARGE_CHUNK_SIZE (VKD3D_MEMORY_IMAGE_HEAP_SUBALLOCATE_THRESHOLD * 2)
++#else
+ #define VKD3D_MEMORY_CHUNK_SIZE (VKD3D_VA_BLOCK_SIZE * 8)
+ #define VKD3D_MEMORY_IMAGE_HEAP_SUBALLOCATE_THRESHOLD (8 * 1024 * 1024)
+ #define VKD3D_MEMORY_LARGE_CHUNK_SIZE (VKD3D_MEMORY_IMAGE_HEAP_SUBALLOCATE_THRESHOLD * 4)
++#endif
+
+ struct vkd3d_memory_chunk;
+
+@@ -3881,6 +3887,7 @@ struct d3d12_command_queue
+
      struct d3d12_command_queue_submission *submissions;
      size_t submissions_count;
 +    size_t submissions_head;
      size_t submissions_size;
      uint64_t drain_count;
      uint64_t queue_drain_count;
-@@ -5758,6 +5759,39 @@ void vkd3d_queue_timeline_trace_end_execute_overhead(struct vkd3d_queue_timeline
+@@ -5725,6 +5732,39 @@ void vkd3d_queue_timeline_trace_end_execute_overhead(struct vkd3d_queue_timeline
  void vkd3d_queue_timeline_trace_complete_pso_compile(struct vkd3d_queue_timeline_trace *trace,
          struct vkd3d_queue_timeline_trace_cookie cookie, uint64_t pso_hash, const char *completion_kind);
- 
+
 +#ifdef _WIN32
 +#define vkd3d_queue_timeline_trace_init(...) S_OK
 +#define vkd3d_queue_timeline_trace_cleanup(...) ((void)0)
@@ -479,3 +721,52 @@ index 058cad1..46c7449 100644
  struct vkd3d_address_binding_report_buffer_info
  {
      const char *tag;
+diff --git a/meson.build b/meson.build
+index 3693a99..9b7b4bc 100644
+--- a/meson.build
++++ b/meson.build
+@@ -32,7 +32,7 @@ add_project_arguments('-D_GNU_SOURCE',   language : 'c')
+ add_project_arguments('-DPACKAGE_VERSION="' + meson.project_version() + '"',   language : 'c')
+
+ if vkd3d_platform == 'windows'
+-  add_project_arguments('-D_WIN32_WINNT=0x600', language : 'c')
++  add_project_arguments('-D_WIN32_WINNT=0x0A00', '-DVKD3D_WDDM_UMD=1', language : 'c')
+ endif
+
+ if enable_profiling
+@@ -98,7 +98,6 @@ if vkd3d_platform == 'linux' or vkd3d_platform == 'android'
+   lib_dl           = vkd3d_compiler.find_library('dl')
+   vkd3d_extra_libs = [ lib_dl, threads_dep ]
+ elif vkd3d_platform == 'windows'
+-  lib_dxgi         = vkd3d_compiler.find_library('dxgi')
+   lib_gdi32        = vkd3d_compiler.find_library('gdi32')
+   lib_version      = vkd3d_compiler.find_library('version')
+   lib_pathcch      = vkd3d_compiler.find_library('pathcch')
+@@ -109,10 +108,9 @@ else
+   error('Unknown platform')
+ endif
+
+-add_project_arguments(vkd3d_compiler.get_supported_arguments([
++vkd3d_arch_c_args = (cpu_family == 'x86' or cpu_family == 'x86_64') ? ['-msse', '-msse2'] : []
++add_project_arguments(vkd3d_compiler.get_supported_arguments(vkd3d_arch_c_args + [
+     '-fvisibility=hidden',
+-    '-msse',
+-    '-msse2',
+     # For some reason, the use of VLAs isn't in all+extra+pedantic
+     # We don't want to use these accidentally from consts...
+     '-Wvla',
+@@ -189,13 +187,7 @@ dxil_spirv_dep = dxil_spirv.get_variable('dxil_spirv_dep')
+ subdir('include')
+ subdir('libs')
+
+-if vkd3d_platform == 'windows'
+-  # MinGW LD on x86 emits incorrect implib with ordinal suffixes.
+-  # As a workaround, just link to the system D3D12.
+-  lib_d3d12 = vkd3d_compiler.find_library('d3d12')
+-else
+-  lib_d3d12 = d3d12_dep
+-endif
++lib_d3d12 = vkd3d_dep
+
+ if vkd3d_platform == 'linux' or vkd3d_platform == 'android'
+   pkg = import('pkgconfig')

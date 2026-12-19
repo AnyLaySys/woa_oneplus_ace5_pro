@@ -159,7 +159,8 @@ static const DPU_PIPE_DESCRIPTION PipeDescriptions[]={
     {0x28000,1u<<24,1u<<2},{0x2a000,1u<<25,1u<<3},
     {0x2c000,1u<<13,1u<<4},{0x2e000,1u<<14,1u<<5}
 };
-typedef struct { ULONG Base,OriginalAddress,OriginalStride,Row,Column,OffsetPitch,Offset,OriginalFormat,OriginalUnpack,OriginalSrcXy,OriginalOpMode,OriginalUbwcCtrl,OriginalFetchConfig,OriginalColor[11],Format;BOOLEAN Hdr; } DPU_PIPE;
+typedef struct {ULONG Saved[11];BOOLEAN Hdr;} DPU_COLOR;
+typedef struct { ULONG Base,OriginalAddress,OriginalStride,Row,Column,OffsetPitch,Offset,OriginalFormat,OriginalUnpack,OriginalSrcXy,OriginalOpMode,OriginalUbwcCtrl,OriginalFetchConfig,Format;DPU_COLOR Color; } DPU_PIPE;
 typedef struct { ULONG Base,Mask; } DPU_CTL;
 #define DPU_VIG2_BASE 0x8000u
 #define DPU_VIG2_ACTIVE (1u<<18)
@@ -193,6 +194,7 @@ typedef struct {
     A830_OVERLAY PendingScaled,TransactionScaled,ActiveScaled;
     ULONG OverlayMask,OverlayFlush;
     BOOLEAN ScaledPrimaryProgrammed;
+    DPU_COLOR VigColor;
     ULONG VigOriginal[RTL_NUMBER_OF(OverlayRegisters)];
     ULONG ScalerOriginal[RTL_NUMBER_OF(ScalerRegisters)];
     BOOLEAN OverlayChanged;
@@ -362,7 +364,7 @@ static VOID RunDisplayCallback(A830_ADAPTER *a,PKSYNCHRONIZE_ROUTINE callback,PV
 }
 static ULONGLONG LtpoWork(A830_ADAPTER *a);
 ULONGLONG A830DpuWork(A830_ADAPTER *a) {
-    ULONGLONG due=A830AodUpdate(a),ltpo=LtpoWork(a);
+    ULONGLONG due=A830PanelUpdate(a),ltpo=LtpoWork(a);
     if(ltpo && (!due || ltpo<due))due=ltpo;
     ULONGLONG guide=GuideWork(a);
     if(guide && (!due || guide<due))due=guide;
@@ -479,6 +481,17 @@ static BOOLEAN FindOverlayHalves(A830_DPU *d,ULONG active,ULONG mixers) {
     return origin==d->Adapter->DisplayInfo.Width && origin<=2048;
 }
 
+static VOID SaveColor(A830_DPU *d,ULONG base,DPU_COLOR *color) {
+    for(ULONG i=0;i<RTL_NUMBER_OF(color->Saved);i++)color->Saved[i]=Read(d,base+0x700+i*4);
+}
+static VOID SetColor(A830_DPU *d,ULONG base,DPU_COLOR *color,BOOLEAN hdr) {
+    static const ULONG pq[]={0x300456u,0xb4843d60u,0x0000abdcu,0x3c4dac2eu,0x0000a15fu,0xa50419c8u,
+        0x00003c11u,0x3c000000u,0x3c000000u,0x3c000000u,0x3c000000u};
+    if(color->Hdr==hdr)return;
+    const ULONG *values=hdr?pq:color->Saved;
+    for(ULONG i=1;i<RTL_NUMBER_OF(pq);i++)Write(d,base+0x700+i*4,values[i]);
+    Write(d,base+0x700,values[0]);color->Hdr=hdr;
+}
 static VOID DetectOverlayScaler(A830_DPU *d) {
     ULONG ctl=d->Ctls[0].Base;
     if((Read(d,ctl+0xfc)|Read(d,ctl+0x12c))&DPU_VIG2_ACTIVE)return;
@@ -488,6 +501,7 @@ static VOID DetectOverlayScaler(A830_DPU *d) {
         d->VigOriginal[i]=Read(d,DPU_VIG2_BASE+OverlayRegisters[i]);
     for(ULONG i=0;i<RTL_NUMBER_OF(ScalerRegisters);i++)
         d->ScalerOriginal[i]=Read(d,DPU_VIG2_BASE+ScalerRegisters[i]);
+    SaveColor(d,DPU_VIG2_BASE,&d->VigColor);
     d->Adapter->DisplayTopology.ScaleAvailable=1;
 }
 #define DPU_DMA0_SOURCE 0xc000u
@@ -522,6 +536,13 @@ static VOID ProgramScaler(A830_DPU *d,const A830_OVERLAY *layer,ULONG sourceSize
     Write(d,scaler+DPU_QSEED_MODE,ScalerMode(layer));
 }
 
+static VOID SetFormat(A830_DPU *d,ULONG base,ULONG format,BOOLEAN blend,const DPU_PIPE *pipe) {
+    ULONG source=0x236ffu|(blend?DPU_SRC_ALPHA:0u),unpack=0x03020001u;
+    if(format==D3DDDIFMT_A2R10G10B10 || format==D3DDDIFMT_A2B10G10R10)source|=0x4000u;
+    if(format==D3DDDIFMT_A8B8G8R8 || format==D3DDDIFMT_A2B10G10R10)unpack=0x03010002u;
+    if(pipe && format==(ULONG)d->Adapter->DisplayInfo.ColorFormat){source=pipe->OriginalFormat;unpack=pipe->OriginalUnpack;}
+    Write(d,base+0x30,source);Write(d,base+0x34,unpack);
+}
 static VOID ProgramPlane(A830_DPU *d,ULONG base,const A830_OVERLAY *layer,BOOLEAN scaled) {
     ULONG sourceSize=(layer->SourceHeight<<16)|layer->SourceWidth;
     ULONG destinationSize=(layer->Height<<16)|layer->Width;
@@ -531,8 +552,7 @@ static VOID ProgramPlane(A830_DPU *d,ULONG base,const A830_OVERLAY *layer,BOOLEA
     Write(d,base+0x10,(layer->Y<<16)|layer->X);
     Write(d,base+0x14,(ULONG)layer->Physical);
     Write(d,base+0x24,layer->Pitch);
-    Write(d,base+0x30,0x236ffu|(layer->Blend?DPU_SRC_ALPHA:0u));
-    Write(d,base+0x34,layer->Format==D3DDDIFMT_A8B8G8R8?0x03010002:0x03020001);
+    SetFormat(d,base,layer->Format,layer->Blend,NULL);
     Write(d,base+0x38,0x80000000);
     Write(d,base+0x48,0x87);
     for(ULONG j=0;j<3;j++){
@@ -568,6 +588,7 @@ static VOID ProgramOverlay(A830_DPU *d,const A830_OVERLAY *layer,const A830_OVER
             Write(d,DPU_VIG2_BASE+ScalerRegisters[i],d->ScalerOriginal[i]);
     }
     if(topMask)ProgramPlane(d,scaledTop?DPU_VIG2_BASE:dma->Pipe,layer,scaledTop);
+    SetColor(d,DPU_VIG2_BASE,&d->VigColor,scaledPrimary && d->TransactionHdr);
     if(scaledPrimary)ProgramPlane(d,DPU_VIG2_BASE,primary,TRUE);
 
     for(ULONG i=0;i<2;i++){
@@ -646,11 +667,17 @@ NTSTATUS A830DpuResume(A830_ADAPTER *a) {
     }
     return status;
 }
+static NTSTATUS SetRefresh(A830_ADAPTER *a,ULONG hz);
+static ULONG RequestedRate(const A830_ADAPTER *a) {
+    ULONG hz=ReadAcquire(&a->ModeHz);
+    return hz==120 && ReadAcquire(&a->HalfRate)?60:hz;
+}
 static ULONGLONG LtpoWork(A830_ADAPTER *a) {
     A830_DPU *fast=a->Dpu;
     if(!fast || !fast->Enabled || fast->Stopping || a->Stopping)return 0;
     if(!ReadAcquire(&fast->LtpoIdle) && !HasDisplayWork(fast,FALSE) &&
        ReadAcquire64(&fast->Queued)==fast->IdleSequence && fast->IdleDue &&
+       A830RefreshRate(a)==RequestedRate(a) &&
        a->PanelOn && a->MonitorOn && a->AdapterOn && a->PanelBrightness && !a->BrightnessQueued) {
         if(fast->IdleDue==MAXULONGLONG)return 0;
         ULONGLONG now=KeQueryInterruptTime();
@@ -675,6 +702,9 @@ static ULONGLONG LtpoWork(A830_ADAPTER *a) {
         if(!NT_SUCCESS(status))A830SetFailure(a,status);
         goto done;
     }
+    ULONG target=RequestedRate(a);
+    if(hz!=target && !a->AodActive && !a->DisplayBlanked && !d->LtpoIdle &&
+       NT_SUCCESS(SetRefresh(a,target)))hz=target;
     if(d->IdleStep==A830_LTPO_LAST_STEP || d->IdleDue==MAXULONGLONG)goto done;
 
     ULONGLONG now=KeQueryInterruptTime();
@@ -720,8 +750,16 @@ NTSTATUS A830DpuSetRefresh(PVOID context,ULONG hz) {
     if(hz!=60 && hz!=72 && hz!=90 && hz!=120)return STATUS_INVALID_PARAMETER;
     if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_DEVICE_STATE;
     LockPanel(a);
+    NTSTATUS status=SetRefresh(a,hz);
+    if(NT_SUCCESS(status)){
+        InterlockedExchange(&a->ModeHz,hz);
+        InterlockedExchange(&a->HalfRate,0);
+    }
+    UnlockPanel(a);return status;
+}
+static NTSTATUS SetRefresh(A830_ADAPTER *a,ULONG hz) {
     NTSTATUS status=A830DpuResume(a);
-    if(!NT_SUCCESS(status)){UnlockPanel(a);return status;}
+    if(!NT_SUCCESS(status))return status;
     A830_DPU *d=NULL;KIRQL old;
     ULONGLONG end=GpuNow()+2000000;LARGE_INTEGER delay;delay.QuadPart=-10000;
     do {
@@ -757,7 +795,7 @@ NTSTATUS A830DpuSetRefresh(PVOID context,ULONG hz) {
         } else InterlockedExchange(&d->Changing,0);
         A830WakeDisplay(a);
     }
-    UnlockPanel(a);return status;
+    return status;
 }
 BOOLEAN A830DpuCanRefresh(PVOID context) {
     A830_ADAPTER *a=context;KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);A830_DPU *d=a->Dpu;
@@ -853,13 +891,14 @@ static BOOLEAN AdvanceTransaction(PVOID context) {
         }
         d->TransactionScaled=d->PendingScaled;
         const SIZE_T planeBytes=FIELD_OFFSET(A830_OVERLAY,Blend)+sizeof(d->TransactionOverlay.Blend);
+        d->TransactionHdr=!d->TransactionAod && d->PendingHdr;
         d->OverlayChanged=d->AodProgrammed!=d->TransactionAod ||
+            (d->TransactionScaled.Physical && d->VigColor.Hdr!=d->TransactionHdr) ||
             (!d->TransactionAod && (RtlCompareMemory(&d->TransactionOverlay,&d->ActiveOverlay,planeBytes)!=planeBytes ||
             RtlCompareMemory(&d->TransactionScaled,&d->ActiveScaled,planeBytes)!=planeBytes));
         A830_ADAPTER *a=d->Adapter;
         d->TransactionPitch=d->TransactionAod?a->DisplayInfo.Pitch:d->PendingPitch;
         d->TransactionFormat=d->TransactionAod?a->DisplayInfo.ColorFormat:d->PendingFormat;
-        d->TransactionHdr=!d->TransactionAod && d->PendingHdr;
         InterlockedExchange64(&d->TransactionPhysical,ReadAcquire64(&d->PendingPhysical));
         InterlockedIncrement64(&d->OwnershipSequence);
         d->TransactionGated=TRUE;
@@ -903,19 +942,9 @@ static BOOLEAN AdvanceTransaction(PVOID context) {
             Write(d,p->Base+0x14,(ULONG)physical+p->Row*d->TransactionPitch+p->Column);
             Write(d,p->Base+0x24,(p->OriginalStride&0xffff0000u)|d->TransactionPitch);
             if(p->Format!=d->TransactionFormat) {
-                ULONG format=d->TransactionFormat,source=0x236ffu,unpack=0x03020001u;
-                if(format==D3DDDIFMT_A2R10G10B10 || format==D3DDDIFMT_A2B10G10R10)source|=0x4000u;
-                if(format==D3DDDIFMT_A8B8G8R8 || format==D3DDDIFMT_A2B10G10R10)unpack=0x03010002u;
-                if(format==(ULONG)d->Adapter->DisplayInfo.ColorFormat){source=p->OriginalFormat;unpack=p->OriginalUnpack;}
-                Write(d,p->Base+0x30,source);Write(d,p->Base+0x34,unpack);p->Format=format;
+                SetFormat(d,p->Base,d->TransactionFormat,FALSE,p);p->Format=d->TransactionFormat;
             }
-            if(p->Hdr!=d->TransactionHdr) {
-                static const ULONG matrix[]={0xb4843d60u,0x0000abdcu,0x3c4dac2eu,0x0000a15fu,0xa50419c8u,
-                    0x00003c11u,0x3c000000u,0x3c000000u,0x3c000000u,0x3c000000u};
-                for(ULONG j=0;j<RTL_NUMBER_OF(matrix);j++)Write(d,p->Base+0x704+j*4,
-                    d->TransactionHdr?matrix[j]:p->OriginalColor[j+1]);
-                Write(d,p->Base+0x700,d->TransactionHdr?0x300456u:p->OriginalColor[0]);p->Hdr=d->TransactionHdr;
-            }
+            SetColor(d,p->Base,&p->Color,d->TransactionHdr);
         }
 
         if(d->OverlayChanged && d->Adapter->DisplayTopology.OverlayCapacity==2) {
@@ -1125,7 +1154,7 @@ static NTSTATUS Start(A830_ADAPTER *a) {
         pipe->OriginalSrcXy=Read(d,base+0x08);pipe->OriginalOpMode=Read(d,base+0x38);
         pipe->OriginalUbwcCtrl=Read(d,base+0x44);pipe->OriginalFetchConfig=Read(d,base+0x48);
         pipe->Format=a->DisplayInfo.ColorFormat;
-        for(ULONG j=0;j<RTL_NUMBER_OF(pipe->OriginalColor);j++)pipe->OriginalColor[j]=Read(d,base+0x700+j*4);
+        SaveColor(d,base,&pipe->Color);
         pipe->Offset=(ULONG)((ULONGLONG)address-firmware);
         pipe->OffsetPitch=a->DisplayInfo.Pitch;pipe->Row=pipe->Offset/pipe->OffsetPitch;pipe->Column=pipe->Offset%pipe->OffsetPitch;
         active|=PipeDescriptions[i].Active;flush|=PipeDescriptions[i].Flush;
@@ -1340,8 +1369,7 @@ VOID A830DpuRestoreRegisters(PVOID context) {
         Write(d,d->Pipes[i].Base+0x38,d->Pipes[i].OriginalOpMode);
         Write(d,d->Pipes[i].Base+0x44,d->Pipes[i].OriginalUbwcCtrl);
         Write(d,d->Pipes[i].Base+0x48,d->Pipes[i].OriginalFetchConfig);
-        for(ULONG j=1;j<RTL_NUMBER_OF(d->Pipes[i].OriginalColor);j++)Write(d,d->Pipes[i].Base+0x700+j*4,d->Pipes[i].OriginalColor[j]);
-        Write(d,d->Pipes[i].Base+0x700,d->Pipes[i].OriginalColor[0]);
+        SetColor(d,d->Pipes[i].Base,&d->Pipes[i].Color,FALSE);
     }
     if(d->OverlayMask || d->ScaledPrimaryProgrammed){
         A830_OVERLAY disabled={0};ProgramOverlay(d,&disabled,&disabled);

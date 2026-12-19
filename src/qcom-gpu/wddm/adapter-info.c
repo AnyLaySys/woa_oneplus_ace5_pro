@@ -13,7 +13,7 @@ D3DKMDT_VIDEO_SIGNAL_INFO A830SignalAtRate(const A830_ADAPTER *a,ULONG hz) {
 
     return s;
 }
-D3DKMDT_VIDEO_SIGNAL_INFO A830Signal(const A830_ADAPTER *a) {return A830SignalAtRate(a,A830RefreshRate(a));}
+D3DKMDT_VIDEO_SIGNAL_INFO A830Signal(const A830_ADAPTER *a) {return A830SignalAtRate(a,ReadAcquire(&a->ModeHz));}
 
 BOOLEAN A830RotationSupported(D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rotation) {
     if(rotation==D3DKMDT_VPPR_IDENTITY)return TRUE;
@@ -109,7 +109,7 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
     if(q->Type==DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION) {
         if(q->OutputDataSize<sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION))return STATUS_BUFFER_TOO_SMALL;
         DXGK_DISPLAY_DRIVERCAPS_EXTENSION *c=q->pOutputData;RtlZeroMemory(c,sizeof(*c));
-        c->VirtualModeSupport=1;
+        c->VirtualModeSupport=1;c->VirtualRefreshRateSupport=A830DpuCanRefresh(a);
         c->HdrARGB10ScanoutSupport=A830DpuEnabled(a);return STATUS_SUCCESS;
     }
     if(q->Type==DXGKQAITYPE_INTEGRATED_DISPLAY_DESCRIPTOR2 || q->Type==DXGKQAITYPE_QUERYCOLORIMETRYOVERRIDES) {

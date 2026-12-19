@@ -20,9 +20,9 @@ NTSTATUS A830FingerPulse(A830_ADAPTER *a,const JFP_LIGHT_EVENTS *events) {
     if(!SetFingerFill(a,TRUE,events->Done))goto clear;
     LockPanel(a);
     if(!A830FingerVisible(a) || a->BrightnessQueued || !a->PanelBrightness ||
-       KeReadStateEvent(events->Done))goto done;
+       KeReadStateEvent(events->Done) || !HbmSafe(a,KeQueryInterruptTime()))goto done;
     USHORT saved=a->PanelBrightness;
-    USHORT peak=A830BacklightLevel(100);
+    const USHORT peak=0x0EE0;
     status=saved==peak?STATUS_SUCCESS:Send(0x51,peak);
     if(status==STATUS_SUCCESS){
         a->PanelBrightness=peak;

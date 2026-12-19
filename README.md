@@ -36,7 +36,7 @@ dism /Image:W:\ /Add-Driver /Driver:".\out\drv" /Recurse /ForceUnsigned
 pnputil /add-driver ".\out\drv\*.inf" /subdirs /install
 ```
 
-离线安装固件与 GPU 运行库前，准备 `out/drv/qcom-gpu` 并填入本机原厂蓝牙地址。已有有效地址可省略 `-BluetoothAddress`，将 `-Force` 换成 `-WhatIf` 可预览。
+离线安装固件前填入本机原厂蓝牙地址。已有有效地址可省略 `-BluetoothAddress`，将 `-Force` 换成 `-WhatIf` 可预览。
 
 ```powershell
 .\build.cmd install-fw -WindowsDirectory "W:\Windows" -BluetoothAddress "XX:XX:XX:XX:XX:XX" -Force
@@ -61,3 +61,5 @@ pnputil /add-driver ".\out\drv\*.inf" /subdirs /install
 | stable-diffusion.cpp | `sdcpp` | `out/qcom-npu/sdcpp/package` |
 
 [项目许可](LICENSE)
+
+D3D12 UMD 基于 [SharkyWoA/Adreno740-D3D12-VKD3D](https://github.com/SharkyWoA/Adreno740-D3D12-VKD3D/tree/0dcfca59448ad7857b46ae01ac5390ee9d8bb759)（AGPL-3.0-or-later），于 2026-12-20 适配 Adreno 830，配合 [Droid-VM/vkd3d-proton](https://github.com/Droid-VM/vkd3d-proton) 和 Turnip 使用。旧版系统若已替换 `System32\D3D12.dll`，升级时需恢复匹配系统版本的微软原版文件。

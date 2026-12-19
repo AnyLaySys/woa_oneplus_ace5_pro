@@ -7,7 +7,7 @@ typedef ULONGLONG GPU_U64;
 typedef uint32_t GPU_U32;
 typedef uint64_t GPU_U64;
 #endif
-#define GPU_UAPI_VERSION 8
+#define GPU_UAPI_VERSION 9
 #define GPU_MAX_BUFFERS 4096
 #define GPU_MAX_BUFFER_SIZE 0x7ffff000u
 #define GPU_CLIENT_VA_BASE 0x80000000ULL
@@ -88,7 +88,7 @@ typedef struct { GPU_U64 Address,Size; } GPU_PIN;
 #define GPU_IOCTL_ALLOC_CACHED CTL_CODE(FILE_DEVICE_UNKNOWN,0x809,METHOD_BUFFERED,FILE_READ_DATA|FILE_WRITE_DATA)
 #define GPU_IOCTL_SHARED_RETAIN CTL_CODE(FILE_DEVICE_UNKNOWN,0x80F,METHOD_BUFFERED,FILE_READ_DATA|FILE_WRITE_DATA)
 #define GPU_IOCTL_SHARED_RELEASE CTL_CODE(FILE_DEVICE_UNKNOWN,0x810,METHOD_BUFFERED,FILE_WRITE_DATA)
-typedef struct { GPU_U32 Version,Chip,Status; } GPU_INFO;
+typedef struct { GPU_U32 Version,Chip,Status,RayTracing; } GPU_INFO;
 typedef struct { GPU_U32 Handle,Size; GPU_U64 Address,Map; } GPU_ALLOCATION;
 typedef struct { GPU_U32 Handle,Offset,Words,Reserved; } GPU_SUBMIT;
 typedef struct { GPU_U64 Address,Size; } GPU_SHARED_IMPORT;

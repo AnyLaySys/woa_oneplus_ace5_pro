@@ -9,7 +9,7 @@ static inline DXGK_COLORIMETRY A830Colorimetry(VOID) {
     DXGK_COLORIMETRY c={0};
     c.RedPoint.cx=696;c.RedPoint.cy=328;c.GreenPoint.cx=271;c.GreenPoint.cy=707;
     c.BluePoint.cx=154;c.BluePoint.cy=61;c.WhitePoint.cx=320;c.WhitePoint.cy=337;
-    c.MinLuminance=4000;c.MaxLuminance=c.MaxFullFrameLuminance=2000000;
+    c.MinLuminance=4000;c.MaxLuminance=8000000;c.MaxFullFrameLuminance=2000000;
     c.FormatBitDepths.Rgb=D3DKMDT_BITS_PER_COMPONENT_08|D3DKMDT_BITS_PER_COMPONENT_10;
     c.StandardColorimetryFlags.BT2020RGB=c.StandardColorimetryFlags.ST2084=1;return c;
 }

@@ -67,6 +67,8 @@ typedef struct {
     BOOLEAN PanelOn,AdapterOn,MonitorOn;
     UCHAR Brightness;
     volatile USHORT PanelBrightness;
+    ULONGLONG HbmUntil,HbmCheck;
+    volatile LONG64 BatterySample;
     volatile LONG DisplayBlanked,DisplayOverrides;
     BOOLEAN BrightnessQueued;
     PIO_WORKITEM BrightnessWork;
@@ -87,7 +89,7 @@ typedef struct {
     BOOLEAN BridgeAttached;
     volatile LONG VsyncEnabled;
     volatile LONG VsyncMask,VsyncNotificationType;
-    volatile LONG RefreshRate;
+    volatile LONG RefreshRate,ModeHz,HalfRate;
     ULONG ScanoutPitch;
     ULONGLONG ScanoutAddress;
     ULONGLONG ScanoutPresentId;
@@ -239,7 +241,7 @@ static inline BOOLEAN A830FingerVisible(A830_ADAPTER *a){
 NTSTATUS A830Guide(A830_ADAPTER *a,ULONG ms);
 NTSTATUS A830FingerPulse(A830_ADAPTER *a,const JFP_LIGHT_EVENTS *events);
 NTSTATUS A830AodButton(A830_ADAPTER *adapter,BOOLEAN wakeOnly);
-ULONGLONG A830AodUpdate(A830_ADAPTER *adapter);
+ULONGLONG A830PanelUpdate(A830_ADAPTER *adapter);
 VOID A830BrightnessUpdate(A830_ADAPTER *adapter);
 NTSTATUS A830PanelRefresh(ULONG hz);
 #define A830_LTPO_LAST_STEP 5u
