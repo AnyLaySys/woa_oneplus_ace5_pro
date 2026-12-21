@@ -37,6 +37,9 @@ typedef struct _SIA_BT_CP {
 
 typedef struct _SIA_LINK {
     SIA_BT_CP BtCp;
+    PCALLBACK_OBJECT Port;
+    PVOID Query;
+    volatile LONG Role;
     SIA_USB Usb;
     QCOM_SEE See;
     QCH_LINK Charge;

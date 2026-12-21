@@ -1,14 +1,12 @@
 #if defined(SENSORSCX_DRIVER)
 static const GUID HallType = { 0x9a123699, 0x2026, 0x1120,
     { 0xa1, 0x61, 0x41, 0x4b, 0x30, 0x39, 0x39, 0x70 } };
-static const PROPERTYKEY HallFields[] = { PKEY_SensorData_Timestamp, PKEY_SensorData_CustomValue0,
-    PKEY_SensorData_CustomValue1, PKEY_SensorData_CustomValue2, PKEY_SensorData_CustomValue3 };
 static VOID InitHall(SENSOR *s) {
     for (ULONG i = 1; i < 4; i++) InitPropVariantFromInt32(0, &s->Data->List[i].Value);
     InitPropVariantFromUInt32(0, &s->Data->List[4].Value);
     InitPropVariantFromCLSID(HallType, &s->Enumeration->List[11].Value);
     for (ULONG i = 0; i < 3; i++) {
-        s->Thresholds->List[i].Key = HallFields[i + 1];
+        s->Thresholds->List[i].Key = CustomFields[i + 1];
         InitPropVariantFromInt32(1, &s->Thresholds->List[i].Value);
     }
 }
@@ -33,7 +31,7 @@ static BOOLEAN ReadHall(HANDLE backend, QCOM_ROTATION *sample) {
     return TRUE;
 }
 static const SENSORSCX_CONFIG HallConfig = { QcomHall, &GUID_SensorType_Custom, &GUID_SensorCategory_Other,
-    L"AKM AK09970 Hall Sensor", L"AKM", HallFields, &DEVPKEY_Sensor_VendorDefinedSubType, 5, 3, 3, 1, -32768,
+    L"AKM AK09970 Hall Sensor", L"AKM", CustomFields, &DEVPKEY_Sensor_VendorDefinedSubType, 5, 3, 3, 1, -32768,
     32767, FALSE, InitHall, ReportHall };
 #elif defined(SENSOR_SERVICE)
 static DWORD WINAPI HallWorker(PVOID) {

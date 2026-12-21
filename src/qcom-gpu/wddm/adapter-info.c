@@ -19,24 +19,30 @@ BOOLEAN A830RotationSupported(D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rotation) {
     if(rotation==D3DKMDT_VPPR_IDENTITY)return TRUE;
     return rotation>=D3DKMDT_VPPR_ROTATE90 && rotation<=D3DKMDT_VPPR_ROTATE270;
 }
-VOID A830Edid(const A830_ADAPTER *a,UCHAR e[128]) {
-    RtlZeroMemory(e,128);for(ULONG i=1;i<7;i++)e[i]=0xff;
-    e[8]=9;e[9]=0xe5;e[10]=0x3e;e[11]=3;e[16]=47;e[17]=36;e[18]=1;e[19]=4;
+ULONG A830Edid(const A830_ADAPTER *a,UCHAR e[256]) {
+    BOOLEAN variable=A830DpuCanRefresh((PVOID)a);
+    ULONG size=variable?256:128;
+    RtlZeroMemory(e,size);for(ULONG i=1;i<7;i++)e[i]=0xff;
+    e[8]=9;e[9]=0xe5;e[10]=0x3e;e[11]=3;e[16]=0xff;e[17]=34;e[18]=1;e[19]=4;
     e[20]=A830DpuEnabled((PVOID)a)?0xb5:0xa5;e[21]=7;e[22]=16;e[23]=120;e[24]=2;
     DXGK_COLORIMETRY c=A830Colorimetry();ULONG points[]={c.RedPoint.cx,c.RedPoint.cy,c.GreenPoint.cx,c.GreenPoint.cy,
         c.BluePoint.cx,c.BluePoint.cy,c.WhitePoint.cx,c.WhitePoint.cy};
     for(ULONG i=0;i<8;i++){e[25+i/4]|=(UCHAR)((points[i]&3u)<<(6-(i%4)*2));e[27+i]=(UCHAR)(points[i]>>2);}
     for(ULONG i=38;i<54;i++)e[i]=1;
-    for(ULONG i=0;i<RTL_NUMBER_OF(A830RefreshRates);i++) {
-        UCHAR *d=e+54+i*18;
-        if(i && !A830DpuCanRefresh((PVOID)a)){d[3]=0x10;continue;}
+    e[111]=0xfc;RtlCopyMemory(e+113,"BOE AA590\n   ",13);
+    if(variable){e[126]=1;e[128]=2;e[129]=3;e[130]=4;}
+    else e[75]=e[93]=0x10;
+    for(ULONG i=0;i<(variable?RTL_NUMBER_OF(A830RefreshRates):1u);i++) {
+        UCHAR *d=e+(i<3?54+i*18:132);
         D3DKMDT_VIDEO_SIGNAL_INFO signal=A830SignalAtRate(a,A830RefreshRates[i]);
         ULONG w=signal.ActiveSize.cx,h=signal.ActiveSize.cy,clock=(ULONG)(signal.PixelRate/10000);
         d[0]=(UCHAR)clock;d[1]=(UCHAR)(clock>>8);
         d[2]=(UCHAR)w;d[3]=80;d[4]=(UCHAR)((w>>8)<<4);d[5]=(UCHAR)h;d[6]=20;d[7]=(UCHAR)((h>>8)<<4);
         d[8]=8;d[9]=16;d[10]=0x22;d[12]=71;d[13]=157;d[17]=0x18;
     }
-    ULONG sum=0;for(ULONG i=0;i<127;i++)sum+=e[i];e[127]=(UCHAR)(0u-sum);
+    for(ULONG block=0;block<size;block+=128)
+        for(ULONG i=0;i<127;i++)e[block+127]-=e[block+i];
+    return size;
 }
 BOOLEAN A830PathSupport(BOOLEAN scale,D3DKMDT_VIDPN_PRESENT_PATH *path,const DXGKARG_ENUMVIDPNCOFUNCMODALITY *args) {
     BOOLEAN changed=FALSE;

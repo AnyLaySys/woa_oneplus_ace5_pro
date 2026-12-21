@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=HIDClass
 ClassGuid={745A17A0-74D3-11D0-B6FE-00A0C90F57DA}
 Provider=%ProviderString%
-DriverVer=12/20/2026,26.12.20.4
+DriverVer=12/20/2026,26.12.20.10
 CatalogFile=qcom_sensors.cat
 PnpLockdown=1
 
@@ -72,7 +72,7 @@ qcom_sensors.exe
 [Strings]
 ProviderString     = "AnyLaySys"
 ManufacturerString = "Qualcomm"
-DeviceDesc         = "Qualcomm HID Sensors"
+DeviceDesc         = "Qualcomm SM8750 HID Sensors"
 ServiceDesc        = "Qualcomm Sensor Driver"
 SensorServiceDesc  = "Qualcomm Sensor Service"
 DiskDesc           = "AnyLaySys Sensor Driver"

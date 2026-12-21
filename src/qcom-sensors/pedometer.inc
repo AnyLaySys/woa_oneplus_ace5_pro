@@ -36,7 +36,7 @@ static VOID ReportPedometer(SENSOR *s, const QCOM_ROTATION *q) {
     InitPropVariantFromInt64(0, &s->Data->List[4].Value);
 }
 static const SENSORSCX_CONFIG PedometerConfig = { QcomPedometer, &GUID_SensorType_Pedometer,
-    &GUID_SensorCategory_PersonalActivity, L"Qualcomm Pedometer", L"Qualcomm", StepFields,
+    &GUID_SensorCategory_PersonalActivity, L"Qualcomm SM8750 Pedometer", L"Qualcomm", StepFields,
     &PKEY_SensorData_SupportedStepTypes, 5, 4, 1, 1, 0, (float)0xffffffffu, TRUE, InitPedometer,
     ReportPedometer };
 #endif

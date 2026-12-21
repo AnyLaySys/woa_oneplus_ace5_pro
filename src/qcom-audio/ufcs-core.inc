@@ -2,76 +2,79 @@
 static VOID QchReceive(PSIA_LINK L,const UCHAR *Data,ULONG Length)
 {
     QCH_LINK *C=&L->Charge;
+    SIA_USB *U=&L->Usb;
+    if(Length<12||QchLe32(Data)!=32778)return;
+    ULONG Type=QchLe32(Data+4),Op=QchLe32(Data+8);
+    if(Op==4&&(Type==1||Type==2))U->Notify=2;
+    if(Type==2&&Op==7&&Length>=16){
+        ULONG N=QchLe32(Data+12);
+        if(N==0x50&&U->Otg.Phase==OtgWatch)U->Otg.Due=0;
+        if(N==0x51&&(U->Otg.Phase==OtgEnable||U->Otg.Phase==OtgSource))OtgStop(&U->Otg,OtgRoleLost);
+        if(N==0x71)C->NotifyFlags|=1;
+        if(N==0x70)C->NotifyFlags|=2;
+        if(N==0x73)C->NotifyFlags|=16;
+        if(N==0x75)C->NotifyFlags|=32;
+        return;
+    }
     if(C->Bridge!=2)return;
-            if(Length>=12 && QchLe32(Data)==32778) {
-                ULONG Type=QchLe32(Data+4),Op=QchLe32(Data+8);
-                if((Type==1 || Type==2) && Op==4 && C->Running && C->Phase==4) C->NotifyAcked=TRUE;
-                if(Type==2 && Op==7 && Length>=16) {
-                    ULONG N=QchLe32(Data+12);
-                    if(N==0x71)C->NotifyFlags|=1;
-                    if(N==0x70)C->NotifyFlags|=2;
-                    if(N==0x73)C->NotifyFlags|=16;
-                    if(N==0x75)C->NotifyFlags|=32;
-                }
-                if(Type==1 && Op==0x10005) {
-                    if(Length>=152 && QchLe32(Data+148)==3) {
-                        ULONG Size=QchLe32(Data+144),Result=Data[16];
-                        BOOLEAN Valid=Length==152 && Size>=1 && Size<=128 && Result<=1;
-                        if(C->Waiting && C->ExpectedOp==0x10005 && C->ExpectedProp==3){
-                            C->Waiting=FALSE;C->ReplyReady=TRUE;C->ReplyResult=Valid?0:1;
-                            C->AuthReplyValid=Valid;C->AuthResult=Valid?Result:0;
-                        }
-                        return;
-                    }
-                    QCH_UFCS_CAPS Caps;
-                    C->CapResponse=QchUfcsCaps(Data,Length,&Caps)?1:2;
-                    if(C->CapResponse==1) {C->Caps=Caps;}
-                    if(C->Waiting && C->ExpectedOp==0x10005 && C->ExpectedProp==0) {
-                        C->Waiting=FALSE;C->ReplyReady=TRUE;C->ReplyResult=C->CapResponse==1?0:1;
+    if(Type==1 && Op==0x10005) {
+        if(Length>=152 && QchLe32(Data+148)==3) {
+            ULONG Size=QchLe32(Data+144),Result=Data[16];
+            BOOLEAN Valid=Length==152 && Size>=1 && Size<=128 && Result<=1;
+            if(C->Waiting && C->ExpectedOp==0x10005 && C->ExpectedProp==3){
+                C->Waiting=FALSE;C->ReplyReady=TRUE;C->ReplyResult=Valid?0:1;
+                C->AuthReplyValid=Valid;C->AuthResult=Valid?Result:0;
+            }
+            return;
+        }
+        QCH_UFCS_CAPS Caps;
+        C->CapResponse=QchUfcsCaps(Data,Length,&Caps)?1:2;
+        if(C->CapResponse==1) {C->Caps=Caps;}
+        if(C->Waiting && C->ExpectedOp==0x10005 && C->ExpectedProp==0) {
+            C->Waiting=FALSE;C->ReplyReady=TRUE;C->ReplyResult=C->CapResponse==1?0:1;
+        }
+    }
+    if(Length>=24 && Type==1) {
+        ULONG Prop=*(ULONG UNALIGNED*)(Data+12),Value=*(ULONG UNALIGNED*)(Data+16),Result=*(ULONG UNALIGNED*)(Data+20);
+        if(Op==0x32 && Result==0) {
+            ULONGLONG Now=KeQueryInterruptTime()/10000;
+            if(Prop==0) {
+                C->UsbOnline=Value==1;C->OnlineAt=Value<=1?Now:0;
+            }
+            if(Prop==1) {C->UsbVoltage=Value;C->VoltageAt=Now;}
+            if(Prop==5){C->UsbLimitUa=Value;C->InputAt=Now;}
+            if(Prop==16)C->VoocEnable=Value;
+            if(Prop==39)C->LoadMos=Value;
+            if(Prop==24){C->SourceEnabled=Value;C->SourceAt=Value<=1?Now:0;}
+            if(Prop==22){C->SourceRole=Value;C->RoleAt=Value<=1?Now:0;}
+            if(Prop==9){C->Moisture=Value;C->MoistureAt=Now;}
+            if(Prop==10){C->UsbTemperature=Value;C->UsbTemperatureValid=(LONG)Value>=0 && Value<=10000;C->UsbTemperatureAt=Now;}
+            if(Prop==7){C->AdapterType=Value==9?2:Value;C->AdapterAt=Now;}
+        }
+        if(Op==0x30 && Result==0) {if(Prop==8){C->LoadFvUv=Value;C->LoadFvAt=KeQueryInterruptTime()/10000;}if(Prop==10){C->LoadFccUa=Value;C->LoadFccAt=KeQueryInterruptTime()/10000;}if(Prop==11){C->LoadFccMaxUa=Value;C->LoadFccMaxAt=KeQueryInterruptTime()/10000;}if(Prop==56)C->PeerRunning=Value;}
+        if(C->Waiting && Op==C->ExpectedOp && Prop==C->ExpectedProp && Op!=0x10005) {
+            if(C->Running && C->UfcsStarted){
+                ULONG Bit=Op==0x32&&Prop==58?1u:Op==0x32&&Prop==59?2u:Op==0x30&&Prop==56?4u:Op==0x32&&Prop==57?8u:0u;
+                if(Bit){
+                    if(!Result){
+                        C->SessionValid|=Bit;
+                        if(Bit==2)C->SessionDevHi=Value;
+                        if(Bit==4)C->SessionRunning=Value;
+                        if(Bit==8)C->SessionStatus=Value;
                     }
                 }
             }
-            if(Length>=24 && *(ULONG UNALIGNED*)Data==32778 && *(ULONG UNALIGNED*)(Data+4)==1) {
-                ULONG Op=*(ULONG UNALIGNED*)(Data+8),Prop=*(ULONG UNALIGNED*)(Data+12),Value=*(ULONG UNALIGNED*)(Data+16),Result=*(ULONG UNALIGNED*)(Data+20);
-                if(Op==0x32 && Result==0) {
-                    ULONGLONG Now=KeQueryInterruptTime()/10000;
-                    if(Prop==0) {
-                        C->UsbOnline=Value==1;C->OnlineAt=Value<=1?Now:0;
-                    }
-                    if(Prop==1) {C->UsbVoltage=Value;C->VoltageAt=Now;}
-                    if(Prop==5){C->UsbLimitUa=Value;C->InputAt=Now;}
-                    if(Prop==16)C->VoocEnable=Value;
-                    if(Prop==39)C->LoadMos=Value;
-                    if(Prop==24){C->SourceEnabled=Value;C->SourceAt=Value<=1?Now:0;}
-                    if(Prop==22){C->SourceRole=Value;C->RoleAt=Value<=1?Now:0;}
-                    if(Prop==9){C->Moisture=Value;C->MoistureAt=Now;}
-                    if(Prop==10){C->UsbTemperature=Value;C->UsbTemperatureValid=(LONG)Value>=0 && Value<=10000;C->UsbTemperatureAt=Now;}
-                    if(Prop==7){C->AdapterType=Value==9?2:Value;C->AdapterAt=Now;}
-                }
-                if(Op==0x30 && Result==0) {if(Prop==8){C->LoadFvUv=Value;C->LoadFvAt=KeQueryInterruptTime()/10000;}if(Prop==10){C->LoadFccUa=Value;C->LoadFccAt=KeQueryInterruptTime()/10000;}if(Prop==11){C->LoadFccMaxUa=Value;C->LoadFccMaxAt=KeQueryInterruptTime()/10000;}if(Prop==56)C->PeerRunning=Value;}
-                if(C->Waiting && Op==C->ExpectedOp && Prop==C->ExpectedProp && Op!=0x10005) {
-                    if(C->Running && C->UfcsStarted){
-                        ULONG Bit=Op==0x32&&Prop==58?1u:Op==0x32&&Prop==59?2u:Op==0x30&&Prop==56?4u:Op==0x32&&Prop==57?8u:0u;
-                        if(Bit){
-                            if(!Result){
-                                C->SessionValid|=Bit;
-                                if(Bit==2)C->SessionDevHi=Value;
-                                if(Bit==4)C->SessionRunning=Value;
-                                if(Bit==8)C->SessionStatus=Value;
-                            }
-                        }
-                    }
-                    C->Waiting=FALSE;C->ReplyReady=TRUE;C->ReplyOp=Op;C->ReplyProp=Prop;C->ReplyValue=Value;C->ReplyResult=Result;
-                    if(C->Phase==90 && C->OffMask && !Result)C->OffRetries=0;
-                    if(Op==0x31 && C->ExpectedValue==0 && Result==0) {
-                        if(Prop==24) C->OffMask&=~1u;
-                        if(Prop==34) C->OffMask&=~2u;
-                    }
-                    if(Op==0x33 && Result==0 && Prop==39 && C->ExpectedValue==0)C->OffMask&=~8u;
-                    if(Op==0x33 && Result==0 && Prop==61 && C->ExpectedValue==1) C->OffMask&=~4u;
-                    if(Op==0x33 && Result==0 && Prop==5 && C->ExpectedValue==MAXULONG)C->OffMask&=~16u;
-                }
+            C->Waiting=FALSE;C->ReplyReady=TRUE;C->ReplyOp=Op;C->ReplyProp=Prop;C->ReplyValue=Value;C->ReplyResult=Result;
+            if(C->Phase==90 && C->OffMask && !Result)C->OffRetries=0;
+            if(Op==0x31 && C->ExpectedValue==0 && Result==0) {
+                if(Prop==24) C->OffMask&=~1u;
+                if(Prop==34) C->OffMask&=~2u;
             }
+            if(Op==0x33 && Result==0 && Prop==39 && C->ExpectedValue==0)C->OffMask&=~8u;
+            if(Op==0x33 && Result==0 && Prop==61 && C->ExpectedValue==1) C->OffMask&=~4u;
+            if(Op==0x33 && Result==0 && Prop==5 && C->ExpectedValue==MAXULONG)C->OffMask&=~16u;
+        }
+    }
 }
 static BOOLEAN QchRequest(PSIA_LINK L,ULONG Op,ULONG Prop,ULONG Value)
 {
@@ -164,7 +167,7 @@ static VOID QchPoll(PSIA_LINK L)
         if(Action==ChargeBypass)C->LoadStopReason=C->Policy.Hold==2?1:C->Policy.Hold==3?ALS_CHARGE_STOP_TEMPERATURE:2;
         C->LoadFccUa=C->LoadFccMaxUa=0;C->LoadStartAt=C->LoadAt=C->LoadNextAt=C->LoadFvAt=C->LoadFccAt=C->LoadFccMaxAt=0;
         C->CpPrepared=C->CpActive=C->CpTouched=C->CpOffVerified=0;
-        C->NotifyFlags=0;C->NotifyAcked=FALSE;C->UfcsStarted=FALSE;C->ReplyReady=FALSE;C->Fault=0;C->CapResponse=0;RtlZeroMemory(&C->Caps,sizeof(C->Caps));
+        C->NotifyFlags=0;C->UfcsStarted=FALSE;C->ReplyReady=FALSE;C->Fault=0;C->CapResponse=0;RtlZeroMemory(&C->Caps,sizeof(C->Caps));
     }
     if(C->OffMask){
         if(C->Waiting && Now-C->Last<300)return;
@@ -212,18 +215,11 @@ static VOID QchPoll(PSIA_LINK L)
         }
         if(C->Phase==30){
             if(!C->AuthReplyValid){C->Fault=24;QchOff(L);return;}
-            C->Phase=3;
-        }
-        if(C->Phase==3){
-            ULONG M[]={GLINK_CMD_TX_DATA|(SIA_USB_LCID<<16),0,28,0,32778,2,4,0,0,0,0};
-            ULONG Slot;for(Slot=0;Slot<U->Count && !(U->Free[Slot]&&U->Size[Slot]>=28);Slot++);
-            if(Slot==U->Count)return;
-            M[1]=U->Iid[Slot];
-            if(SiaGlinkSend(L,(UCHAR*)M,sizeof(M))){U->Free[Slot]=FALSE;C->Phase=4;C->Last=Now;C->ReplyReady=FALSE;}
-            return;
+            if(U->Notify!=2){U->Notify=0;C->Last=Now;}
+            C->Phase=4;
         }
         if(C->Phase==4){
-            if(!C->NotifyAcked){if(Now-C->Last>900){C->Fault=5;QchOff(L);}return;}
+            if(U->Notify!=2){if(Now-C->Last>900){C->Fault=5;QchOff(L);}return;}
             C->NotifyFlags&=~16u;
             if(QchRequest(L,0x33,54,1)){C->UfcsStarted=TRUE;C->NotifyFlags=0;C->Phase=5;}
             return;

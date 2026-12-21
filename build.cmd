@@ -3,8 +3,8 @@ setlocal EnableExtensions DisableDelayedExpansion
 for %%I in ("%~dp0.") do set "ROOT=%%~fI"
 set "WOA_ROOT=%ROOT%"
 set "WOA_BUILD_ENTRY=%~f0"
-set "DRIVERS=qcom-gh qcom-smmu qcom-cpupwr qcom-thermal qcom-ddrpwr qcom-audio ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
-set "APP_TARGETS=ir-remote battery-app telephony-app scr-off-app emulation-app"
+set "DRIVERS=qcom-gh qcom-smmu qcom-cpupwr qcom-thermal qcom-ddrpwr qcom-audio qcom-ucm qcom-urs ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
+set "APP_TARGETS=ir-remote battery-app usb-device usb-host telephony-app scr-off-app emulation-app"
 set "VS=C:\Program Files\Microsoft Visual Studio\18\Insiders"
 set "MSB=%VS%\MSBuild\Current\Bin\MSBuild.exe"
 set "KIT_VERSION=10.0.26100.0"
@@ -19,6 +19,8 @@ if /i "%~1"=="install-fw" goto install_fw
 if not "%~2"=="" goto invalid
 if /i "%~1"=="all" goto build_all
 if /i "%~1"=="app" goto build_app
+if /i "%~1"=="usb-device" goto build_usb_device
+if /i "%~1"=="usb-host" goto build_usb_host
 if /i "%~1"=="battery-app" goto build_battery_app
 if /i "%~1"=="telephony-app" goto build_telephony_app
 if /i "%~1"=="scr-off-app" goto build_scr_off_app
@@ -123,8 +125,18 @@ if "%NAME%"=="qcom-gpu" (
 if "%NAME%"=="qcom-audio" (
   call :package_audio || exit /b 1
 )
+if "%NAME%"=="qcom-ucm" (
+  call :copy_files "%SRC%" "%DST%" "qcom_ufx.inf usbfn.reg install-mtp.ps1" || exit /b 1
+  "%MSB%" "%SRC%\mtp\qcom_mtp.vcxproj" /t:Rebuild /p:Configuration=Release /p:Platform=ARM64 /p:OutDir="%BIN%/" /p:IntDir="%WORK%\mtp-obj/" /p:SignMode=Off /p:SkipPackageVerification=true /v:minimal || exit /b 1
+  call :copy_files "%BIN%" "%DST%" "qcom_mtp.sys" || exit /b 1
+  call :sign_files "%DST%" "qcom_mtp.sys" || exit /b 1
+  if exist "%DST%\Mtp.exe" del "%DST%\Mtp.exe" || exit /b 1
+  set "CATALOGS=%CATALOGS% qcom_ufx.cat"
+)
 if "%NAME%"=="qcom-sensors" (
-  call :package_extra "qcom_sensors_cx" "dll" "qcom_sensors.exe" || exit /b 1
+  call :copy_files "%ROOT%\src\platform" "%DST%" "hummer.inf hummer_components.inf" || exit /b 1
+  set "CATALOGS=%CATALOGS% hummer.cat hummer_components.cat"
+  call :package_extra "qcom_sensors_cx" "dll" "qcom_sensors.exe qcom_sensor_hub.sys" || exit /b 1
 )
 if "%NAME%"=="qcom-cam" (
   call :package_extra "qcom_cam_video" "sys" "qcom_cam_gpu.exe" || exit /b 1
@@ -206,6 +218,21 @@ for %%F in ("%ROOT%\fw\cdsp\cdsp.*" "%ROOT%\fw\cdsp\cdsp_dtb.*") do copy /y "%%~
 set "CATALOGS=%CATALOGS% qcom_npu_mcdm.cat"
 exit /b 0
 
+:build_usb_device
+call :publish_app "qcom-ucm" "USB\dev" "\dev"
+exit /b %errorlevel%
+
+:build_usb_host
+set "HOST=%ROOT%\src\qcom-ucm\app\host"
+set "DEST=%ROOT%\out\app\USB\host"
+set "CARGO_TARGET_DIR=%ROOT%\out\usb-host\windows"
+cargo build --manifest-path "%HOST%\Cargo.toml" --release --locked || exit /b 1
+if not exist "%DEST%\windows-x64" mkdir "%DEST%\windows-x64" || exit /b 1
+copy /y "%CARGO_TARGET_DIR%\release\usb.exe" "%DEST%\windows-x64\USB.exe" >nul || exit /b 1
+wsl.exe --cd "%HOST%" --exec sh build-linux.sh || exit /b 1
+echo APP=%DEST%
+exit /b 0
+
 :build_battery_app
 call :publish_app "ti-batt" "battery"
 exit /b %errorlevel%
@@ -224,7 +251,7 @@ exit /b %errorlevel%
 
 :publish_app
 set "APP_OUTPUT=%ROOT%\out\app\%~2"
-dotnet publish "%ROOT%\src\%~1\app\app.csproj" -c Release -r win-arm64 -p:Platform=ARM64 --self-contained true -o "%APP_OUTPUT%" --nologo
+dotnet publish "%ROOT%\src\%~1\app%~3\app.csproj" -c Release -r win-arm64 -p:Platform=ARM64 --self-contained true -o "%APP_OUTPUT%" --nologo
 if errorlevel 1 exit /b 1
 echo APP=%APP_OUTPUT%
 exit /b 0

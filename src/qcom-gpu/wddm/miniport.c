@@ -242,9 +242,9 @@ static NTSTATUS APIENTRY MonitorLink(HANDLE adapter,DXGKARG_UPDATEMONITORLINKINF
 }
 static NTSTATUS Descriptor(PVOID context,ULONG child,PDXGK_DEVICE_DESCRIPTOR descriptor) {
     if(child || !descriptor || !descriptor->DescriptorBuffer)return STATUS_INVALID_PARAMETER;
-    if(descriptor->DescriptorOffset>=128)return STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
-    UCHAR edid[128];A830Edid(context,edid);
-    ULONG bytes=min(descriptor->DescriptorLength,128-descriptor->DescriptorOffset);
+    UCHAR edid[256];ULONG size=A830Edid(context,edid);
+    if(descriptor->DescriptorOffset>=size)return STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
+    ULONG bytes=min(descriptor->DescriptorLength,size-descriptor->DescriptorOffset);
     RtlCopyMemory(descriptor->DescriptorBuffer,edid+descriptor->DescriptorOffset,bytes);return STATUS_SUCCESS;
 }
 static NTSTATUS Power(PVOID context,ULONG uid,DEVICE_POWER_STATE state,POWER_ACTION action) {

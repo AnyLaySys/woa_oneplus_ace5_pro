@@ -200,7 +200,7 @@ ULONG A830RefreshRate(const A830_ADAPTER *adapter);
 extern const ULONG A830RefreshRates[4];
 D3DKMDT_VIDEO_SIGNAL_INFO A830SignalAtRate(const A830_ADAPTER *adapter,ULONG hz);
 D3DKMDT_VIDEO_SIGNAL_INFO A830Signal(const A830_ADAPTER *adapter);
-VOID A830Edid(const A830_ADAPTER *adapter,UCHAR edid[128]);
+ULONG A830Edid(const A830_ADAPTER *adapter,UCHAR edid[256]);
 NTSTATUS A830AdapterStop(PVOID context);
 VOID A830DisplayStop(A830_ADAPTER *adapter);
 VOID A830DisplayDdi(DRIVER_INITIALIZATION_DATA *data);

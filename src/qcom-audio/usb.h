@@ -2,7 +2,7 @@
 /* SET22: 0=DRP,1=sink,2=source. GET22: 0=not source,1=attached source. */
 static const unsigned OtgProperties[]={0,1,9,17,18,24};
 static const unsigned OtgStatusProperties[]={22,0,1,9,24};
-static const unsigned OtgEnableProperties[]={64,22,0,1,9,22,24,24};
+static const unsigned OtgEnableProperties[]={64,0,1,9,22,24,24};
 typedef struct {
  unsigned Phase,Step,Fault,Touched,Pending,Stop,Retries,Block,Sink;
  unsigned Saved[2],Live[4];
@@ -50,16 +50,15 @@ static __inline void OtgReply(OTG_STATE*s,unsigned value,unsigned result,unsigne
   OtgLive(s,OtgStatusProperties[s->Step],value);
   if(!s->Step){if(value>1){OtgStop(s,OtgUnsafeState);return;}if(!value){s->Block=0;s->Fault=0;}}
   if(++s->Step==4){s->Step=0;s->Due=now+900;
-   // Keep charger attachments sink-only; restore DRP only after input disappears.
    unsigned sink=OtgSink(s,now);
    if(sink!=s->Sink){s->Sink=sink;s->Phase=OtgConfigure;s->Step=4;s->Until=now+3000;s->Due=now;return;}
    if(s->Live[0]==1&&!s->Sink&&!s->Block&&!s->Live[1]&&s->Live[2]<1000000&&!s->Live[3]){s->Phase=OtgEnable;s->Fault=0;s->Until=now+3000;s->Due=now;}}
  }else if(s->Phase==OtgEnable){
-  if(s->Step!=0&&s->Step!=1&&s->Step!=6)OtgLive(s,OtgEnableProperties[s->Step],value);
-  if(s->Step==5&&value!=1){if(value)OtgStop(s,OtgUnsafeState);else{s->Step=2;s->Due=now+90;}return;}
-  if((s->Step==2&&value)||(s->Step==3&&value>=1000000)){OtgStop(s,OtgInputPresent);return;}
-  if((s->Step==4&&value)||(s->Step==7&&value!=1)){OtgStop(s,OtgUnsafeState);return;}
-  if(++s->Step==8){s->Phase=OtgSource;s->Step=0;s->SourceAt=now;s->RoleGoneAt=0;s->Until=now+900;}
+  if(s->Step&&s->Step!=5)OtgLive(s,OtgEnableProperties[s->Step],value);
+  if(s->Step==4&&value!=1){OtgStop(s,value?OtgUnsafeState:OtgRoleLost);return;}
+  if((s->Step==1&&value)||(s->Step==2&&value>=1000000)){OtgStop(s,OtgInputPresent);return;}
+  if((s->Step==3&&value)||(s->Step==6&&value!=1)){OtgStop(s,OtgUnsafeState);return;}
+  if(++s->Step==7){s->Phase=OtgSource;s->Step=0;s->SourceAt=now;s->RoleGoneAt=0;s->Until=now+900;}
  }else if(s->Phase==OtgSource){
   OtgLive(s,OtgStatusProperties[s->Step],value);s->Until=now+900;
   if(s->Step==0){if(value>1)OtgStop(s,OtgUnsafeState);else if(value==1)s->RoleGoneAt=0;else{if(!s->RoleGoneAt)s->RoleGoneAt=now;if(now-s->RoleGoneAt>=300)OtgStop(s,OtgRoleLost);}}
@@ -98,7 +97,7 @@ static __inline int OtgNext(OTG_STATE*s,unsigned long long now,OTG_REQUEST*r){
  if(s->Phase==OtgRead)r->Property=OtgProperties[s->Step];
  else if(s->Phase==OtgConfigure){static const unsigned p[]={24,24,17,18,22},v[]={0,0,1,1,0};r->Property=p[s->Step];r->Value=s->Step==4?s->Sink:v[s->Step];r->Write=s->Step!=1;}
  else if(s->Phase==OtgWatch||s->Phase==OtgSource)r->Property=OtgStatusProperties[s->Step];
- else if(s->Phase==OtgEnable){r->Property=OtgEnableProperties[s->Step];r->Value=!s->Step?500:s->Step==1?2:1;r->Write=!s->Step||s->Step==1||s->Step==6;if(!r->Write)r->Value=0;}
+ else if(s->Phase==OtgEnable){r->Property=OtgEnableProperties[s->Step];r->Write=!s->Step||s->Step==5;r->Value=s->Step?r->Write:500;}
  else if(s->Phase==OtgDisable){static const unsigned p[]={24,22,24};r->Property=p[s->Step];r->Write=s->Step<2;if(s->Step==1)r->Value=s->Sink=OtgSink(s,now);}
  else if(s->Phase==OtgRestore){static const unsigned p[]={24,22,17,18,24,22,17,18};r->Property=p[s->Step];r->Write=s->Step<4;r->Value=!r->Write||!s->Step?0:s->Step==1?1:s->Saved[s->Step==2?0:1];}
  else return 0;
@@ -111,7 +110,7 @@ static __inline void OtgSent(OTG_STATE*s,const OTG_REQUEST*r,unsigned long long 
 typedef struct {
  unsigned Rcid,Count,Property,Write;
  unsigned Iid[SIA_USB_INTENTS],Size[SIA_USB_INTENTS];
- unsigned char Free[SIA_USB_INTENTS],Opening,Acked,Granted;
+ unsigned char Free[SIA_USB_INTENTS],Opening,Acked,Granted,Notify;
  unsigned long long OnlineAt;
  OTG_STATE Otg;
 } SIA_USB;

@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=12/08/2026,26.12.8.0
+DriverVer=12/20/2026,26.12.20.1
 CatalogFile=qcom_ir.cat
 PnpLockdown=1
 [DestinationDirs]
@@ -36,4 +36,4 @@ KmdfLibraryVersion=$KMDFVERSION$
 [Strings]
 Provider="AnyLaySys"
 Manufacturer="Qualcomm"
-Description="Qualcomm Infrared Transmitter"
+Description="Qualcomm SM8750 Infrared Transmitter"

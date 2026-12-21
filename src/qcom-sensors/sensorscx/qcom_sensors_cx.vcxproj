@@ -9,12 +9,12 @@
   <TargetName>qcom_sensors_cx</TargetName>
   <Inf2CatUseLocalTime>true</Inf2CatUseLocalTime>
   <SensorsVersionDate Condition="'$(SensorsVersionDate)' == ''">2026-12-20</SensorsVersionDate>
-  <SensorsRevision Condition="'$(SensorsRevision)' == ''">6</SensorsRevision>
+  <SensorsRevision Condition="'$(SensorsRevision)' == ''">10</SensorsRevision>
   <SensorsDriverDate>$([System.DateTime]::Parse('$(SensorsVersionDate)').ToString('MM/dd/yyyy'))</SensorsDriverDate>
   <SensorsDriverVersion>$([System.DateTime]::Parse('$(SensorsVersionDate)').ToString('yy.M.d')).$(SensorsRevision)</SensorsDriverVersion>
   <SensorsDriverVersionComma>$([System.String]::Copy('$(SensorsDriverVersion)').Replace('.', ','))</SensorsDriverVersionComma>
  </PropertyGroup>
  <ItemDefinitionGroup><ClCompile><WarningLevel>Level4</WarningLevel><DisableSpecificWarnings>4471;%(DisableSpecificWarnings)</DisableSpecificWarnings><TreatWarningAsError>true</TreatWarningAsError><Optimization>MinSpace</Optimization><DebugInformationFormat>None</DebugInformationFormat><PreprocessorDefinitions>UNICODE;_UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions><AdditionalIncludeDirectories>$(SDK_INC_PATH);$(WDK_UM_INC_PATH)\sensors\1.1;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><ExceptionHandling>Sync</ExceptionHandling><LanguageStandard>stdcpp20</LanguageStandard></ClCompile><Link><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile><AdditionalDependencies>mincore.lib;cfgmgr32.lib;propsys.lib;$(WDK_UM_LIB_PATH)\sensors\1.1\sensorscxstub.lib;sensorsutils.lib;%(AdditionalDependencies)</AdditionalDependencies><ModuleDefinitionFile>qcom_sensors_cx.def</ModuleDefinitionFile></Link><Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>$(SensorsDriverDate)</DateStamp><TimeStamp>$(SensorsDriverVersion)</TimeStamp></Inf><ResourceCompile><PreprocessorDefinitions>ALS_DRIVER_VERSION=$(SensorsDriverVersionComma);ALS_DRIVER_VERSION_TEXT=$(SensorsDriverVersion);%(PreprocessorDefinitions)</PreprocessorDefinitions></ResourceCompile></ItemDefinitionGroup>
- <ItemGroup><ClCompile Include="sensor.cpp" /><ResourceCompile Include="qcom_sensors_cx.rc" /><Inf Include="qcom_sensors_cx.inx" /><FilesToPackage Include="$(TargetPath)" /><None Include="qcom_sensors_cx.def" /></ItemGroup>
+ <ItemGroup><ClCompile Include="sensor.cpp" /><ResourceCompile Include="qcom_sensors_cx.rc" /><Inf Include="qcom_sensors_cx.inx" /><FilesToPackage Include="$(TargetPath);$(OutDir)qcom_sensor_hub.sys" /><None Include="qcom_sensors_cx.def" /></ItemGroup>
  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

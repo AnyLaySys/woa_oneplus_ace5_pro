@@ -1,3 +1,14 @@
+static VOID QueryRole(PVOID context,PVOID query,PVOID role)
+{
+    UNREFERENCED_PARAMETER(role);
+    if(query)InterlockedExchange((volatile LONG*)query,((PSIA_LINK)context)->Role);
+}
+static VOID SetRole(PSIA_LINK L,LONG role)
+{
+    if(L->Role==role)return;
+    InterlockedExchange(&L->Role,role);
+    ExNotifyCallback(L->Port,NULL,LongToPtr(role));
+}
 static VOID SiaUsbOpen(PSIA_LINK L)
 {
     const CHAR Name[]="PMIC_RTR_ADSP_APPS";
@@ -62,12 +73,9 @@ static BOOLEAN SiaUsbHandle(PSIA_LINK L,USHORT Cmd,USHORT P1,ULONG P2,ULONG Tail
     }
     if(Cmd==GLINK_CMD_TX_DATA||Cmd==GLINK_CMD_TX_DATA_CONT){
         if(Cmd==GLINK_CMD_TX_DATA&&!Frame[1]&&Frame[0]<=512){
-            UCHAR Payload[512];SiaFifoRead(L,Tail+16,Payload,Frame[0]);QchReceive(L,Payload,Frame[0]);
-        }
-        if(Cmd==GLINK_CMD_TX_DATA&&Frame[0]>=24&&!Frame[1]){
-            SiaFifoRead(L,Tail+16,Data,24);
-            const ULONG UNALIGNED *D=(const ULONG UNALIGNED*)Data;
-            if(D[0]==32778&&D[1]==1&&D[2]==(U->Write?0x33u:0x32u)&&D[3]==U->Property&&U->Otg.Pending){
+            ULONG D[128];SiaFifoRead(L,Tail+16,(UCHAR*)D,Frame[0]);
+            QchReceive(L,(UCHAR*)D,Frame[0]);
+            if(Frame[0]>=24&&D[0]==32778&&D[1]==1&&D[2]==(U->Write?0x33u:0x32u)&&D[3]==U->Property&&U->Otg.Pending){
                 ULONGLONG Now=KeQueryInterruptTime()/10000;
                 if(!U->Write&&!U->Property)U->OnlineAt=!D[5]&&D[4]<=1?Now:0;
                 OtgReply(&U->Otg,D[4],D[5],Now);
@@ -79,6 +87,7 @@ static BOOLEAN SiaUsbHandle(PSIA_LINK L,USHORT Cmd,USHORT P1,ULONG P2,ULONG Tail
     if(Cmd==GLINK_CMD_CLOSE){
         if(L->Charge.Bridge==2){L->Charge.Fault=13;QchOff(L);}
         SiaGlinkCmd(L,GLINK_CMD_CLOSE_ACK,P1,0);
+        SetRole(L,UsbDetached);
         SiaUsbResetPeer(U);
         return TRUE;
     }
@@ -89,7 +98,19 @@ static VOID SiaUsbPoll(PSIA_LINK L)
     SIA_USB *U=&L->Usb;ULONGLONG Now=KeQueryInterruptTime()/10000;
     SiaUsbOpen(L);SiaUsbActivate(L);
     if(!U->Acked||!U->Rcid||!U->Count)return;
-    if(QchSharedPoll(L,Now))return;
+    if(!U->Notify){
+        for(ULONG i=0;i<U->Count;i++)if(U->Free[i]&&U->Size[i]>=28){
+            ULONG m[]={GLINK_CMD_TX_DATA|(SIA_USB_LCID<<16),U->Iid[i],28,0,32778,2,4,0,0,0,0};
+            if(SiaGlinkSend(L,(UCHAR*)m,sizeof(m))){U->Free[i]=FALSE;U->Notify=1;}
+            break;
+        }
+    }
+    BOOLEAN busy=QchSharedPoll(L,Now);
+    QCH_LINK *c=&L->Charge;
+    SetRole(L,U->Otg.Phase==OtgSource&&!U->Otg.Stop&&U->Otg.Live[2]>=4400000?UsbHost:
+        c->Bridge==2&&c->UsbOnline&&!c->Moisture&&!c->SourceEnabled&&
+        (c->AdapterType==1||c->AdapterType==3)&&Now-c->OnlineAt<=3000?UsbFunction:UsbDetached);
+    if(busy)return;
     if(U->Otg.Stop==3)OtgShutdown(&U->Otg,Now);
     if(!L->Charge.Bridge && !L->Charge.Closing){
         if(U->Otg.Phase==OtgFailed && U->Otg.Stop==2 && Now-U->Otg.Last>=3000)OtgShutdown(&U->Otg,Now);

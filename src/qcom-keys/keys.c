@@ -309,7 +309,7 @@ static VOID Control(WDFQUEUE queue,WDFREQUEST request,size_t output,size_t input
     case IOCTL_HID_GET_STRING: {
         WDF_REQUEST_PARAMETERS p;WDF_REQUEST_PARAMETERS_INIT(&p);WdfRequestGetParameters(request,&p);
         ULONG id=PtrToUlong(p.Parameters.DeviceIoControl.Type3InputBuffer)&0xffff;
-        static const WCHAR vendor[]=L"Qualcomm",product[]=L"Qualcomm Buttons";
+        static const WCHAR vendor[]=L"Qualcomm",product[]=L"Qualcomm PMK8550/PM8550 Buttons";
         status=id==HID_STRING_ID_IMANUFACTURER?Copy(request,vendor,sizeof(vendor)):
             id==HID_STRING_ID_IPRODUCT?Copy(request,product,sizeof(product)):STATUS_NOT_SUPPORTED;
         break;

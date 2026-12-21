@@ -12,9 +12,9 @@ typedef struct {
     ULONG Sample, Request;
     VOID (*Event)(ULONG, ULONG, SEE_PB);
 } SEE_TYPE;
-static SEE_SAMPLE Samples[QcomHall], Activity;
+static SEE_SAMPLE Samples[QcomSensorCount], Activity;
 static KSPIN_LOCK SeeLock;
-static volatile LONG64 Demands[QcomHall];
+static volatile LONG64 Demands[QcomSensorCount];
 static VOID SeePublish(SEE_SAMPLE *s, const LONG *values, ULONG accuracy, NTSTATUS status) {
     KIRQL level;
     KeAcquireSpinLock(&SeeLock, &level);
@@ -134,6 +134,7 @@ static VOID SeeOrientation(ULONG kind, ULONG id, SEE_PB payload) {
 }
 #define SENSOR_SEE
 #include "light.inc"
+#include "rear.inc"
 #include "accelerometer.inc"
 #include "simple_orientation.inc"
 #include "gyroscope.inc"
@@ -150,7 +151,7 @@ static VOID SeeOrientation(ULONG kind, ULONG id, SEE_PB payload) {
 static const SEE_TYPE *const SensorTypes[] = { &LightSource, &SimpleOrientationSource, &GyroscopeSource,
     &OrientationSource, &GravitySource, &MagnetometerSource, &RelativeOrientationSource,
     &GeomagneticOrientationSource, &ProximitySource, &PedometerSource, &MotionActivitySource,
-    &ActivitySource };
+    &RearColorSource, &ActivitySource };
 #define SEE_AR (RTL_NUMBER_OF(SensorTypes) - 1)
 static SEE_SENSOR Sensors[RTL_NUMBER_OF(SensorTypes)];
 static VOID SeeReset(NTSTATUS status) {
@@ -175,7 +176,7 @@ static QCOM_ROTATION SeeRead(SEE_SAMPLE *s) {
     return sample;
 }
 NTSTATUS QcomSensorQuery(ULONG sensor, QCOM_ROTATION *value) {
-    if (sensor >= QcomHall) return STATUS_INVALID_PARAMETER;
+    if (sensor >= QcomSensorCount || (sensor >= QcomHall && sensor < QcomRearColor)) return STATUS_INVALID_PARAMETER;
     InterlockedExchange64(&Demands[sensor], (LONG64)KeQueryInterruptTime());
     *value = SeeRead(&Samples[sensor]);
     if (sensor == QcomActivity) {
@@ -360,7 +361,7 @@ static VOID SeeReceive(PSIA_LINK l, const UCHAR *packet, ULONG size) {
 }
 static BOOLEAN SeeActive(ULONG i, ULONGLONG now) {
     ULONGLONG demand = (ULONGLONG)InterlockedCompareExchange64(&Demands[i], 0, 0);
-    return demand && now - demand < 50000000;
+    return demand && now < demand + 50000000;
 }
 static VOID SeePoll(PSIA_LINK l) {
     QCOM_SEE *s = &l->See;
@@ -382,6 +383,7 @@ static VOID SeePoll(PSIA_LINK l) {
         for (ULONG i = 0; i < RTL_NUMBER_OF(Sensors); i++) {
             SEE_SENSOR *sensor = &Sensors[i];
             if (!sensor->Stage) {
+                if (SensorTypes[i] == &RearColorSource && !SeeActive(QcomRearColor, KeQueryInterruptTime())) continue;
                 static const ULONGLONG uid[] = { 0xababababababababULL, 0xababababababababULL };
                 UCHAR body[32];
                 UCHAR n = (UCHAR)strlen(SensorTypes[i]->Name);

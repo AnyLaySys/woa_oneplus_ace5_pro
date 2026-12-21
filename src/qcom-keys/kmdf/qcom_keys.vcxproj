@@ -20,7 +20,7 @@
   <PropertyGroup>
     <TargetName>qcom_keys</TargetName>
     <KeysVersionDate Condition="'$(KeysVersionDate)' == ''">2026-12-20</KeysVersionDate>
-    <KeysRevision Condition="'$(KeysRevision)' == ''">0</KeysRevision>
+    <KeysRevision Condition="'$(KeysRevision)' == ''">1</KeysRevision>
     <KeysDriverDate>$([System.DateTime]::Parse('$(KeysVersionDate)').ToString('MM/dd/yyyy'))</KeysDriverDate>
     <KeysDriverVersion>$([System.DateTime]::Parse('$(KeysVersionDate)').ToString('yy.M.d')).$(KeysRevision)</KeysDriverVersion>
     <KeysDriverVersionComma>$([System.String]::Copy('$(KeysDriverVersion)').Replace('.', ','))</KeysDriverVersionComma>

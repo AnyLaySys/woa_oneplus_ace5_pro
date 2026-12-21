@@ -24,6 +24,6 @@ static VOID ReportMagnetometer(SENSOR *s, const QCOM_ROTATION *q) {
     InitPropVariantFromUInt32(q->Accuracy, &s->Data->List[4].Value);
 }
 static const SENSORSCX_CONFIG MagnetometerConfig = { QcomMagnetometer, &GUID_SensorType_Magnetometer3D,
-    &GUID_SensorCategory_Orientation, L"Qualcomm Magnetometer", L"Qualcomm", MagFields, NULL, 5, 4, 3,
+    &GUID_SensorCategory_Orientation, L"AKM AK09919 Magnetometer", L"AKM", MagFields, NULL, 5, 4, 3,
     0.0001f, -10000, 10000, FALSE, InitMagnetometer, ReportMagnetometer };
 #endif

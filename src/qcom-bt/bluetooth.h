@@ -14,10 +14,12 @@ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(QBT_REQUEST, QbtRequest)
 typedef struct _QBT {
  WDFINTERRUPT Interrupt;
  WDFDPC Dpc;
+ WDFTIMER Boot;
+ BOOLEAN ChildReady;
  WDFTIMER Timer;
  WDFSPINLOCK WorkLock;
  WDFQUEUE Writes, Reads[2];
- PUCHAR U, G, Pins, Core, Cfg, Obs, Ch;
+ PUCHAR U, G, Wlan, Pins, Core, Cfg, Ch;
  ULONG AddedVotes, OldRoot[4], OldDfs, OldPins[4], OldUart[30];
  BOOLEAN Voted, RegistersSaved, ResetReleased;
  ULONGLONG BootDeadline;
@@ -47,7 +49,7 @@ VOID QbtStop(QBT*);
 VOID QbtDelay(ULONG);
 NTSTATUS QbtSend(QBT*, const UCHAR*, ULONG);
 ULONG QbtTake(QBT*,UCHAR*,ULONG);
-NTSTATUS QbtBootByte(QBT*, UCHAR*);
+NTSTATUS QbtBootByte(QBT*, UCHAR*, ULONGLONG);
 NTSTATUS QbtFastClock(QBT*);
 NTSTATUS QbtHardwareStart(QBT*);
 VOID QbtIrqOff(QBT*);

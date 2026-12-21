@@ -1,9 +1,9 @@
 [Version]
 Signature="$WINDOWS NT$"
-Class=System
-ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Class=Thermal
+ClassGuid={ca301ce1-74fc-45ea-a557-461ef48b9e37}
 Provider=%Provider%
-DriverVer=12/20/2026,26.12.20.5
+DriverVer=12/20/2026,26.12.20.7
 CatalogFile=qcom_thermal.cat
 PnpLockdown=1
 
@@ -14,16 +14,17 @@ DefaultDestDir=13
 [SourceDisksFiles]
 qcom_thermal.sys=1
 [Manufacturer]
-%Provider%=Devices,NT$ARCH$
-[Devices.NT$ARCH$]
+Qualcomm=Devices,NT$ARCH$.10.0...22000
+[Devices.NT$ARCH$.10.0...22000]
 %Description%=Install,ACPI\HMRH8750
 [Install.NT]
 CopyFiles=Driver
 [Driver]
 qcom_thermal.sys
 [Install.NT.HW]
-AddReg=Security
-[Security]
+AddReg=Hardware
+[Hardware]
+HKR,,ThermalDeviceCapabilities,0x00010001,0
 HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GR;;;BA)(A;;GR;;;UD)"
 [Install.NT.Services]
 AddService=qcom_thermal,2,Service

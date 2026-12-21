@@ -8,7 +8,7 @@ ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
 
 Provider=%Provider%
 
-DriverVer=12/20/2026,26.12.20.4
+DriverVer=12/20/2026,26.12.20.14
 
 CatalogFile=sia9177.cat
 DriverPackageDisplayName=%DeviceName%
@@ -211,7 +211,6 @@ HKR,Drivers\wave\wdmaud.drv,Description,,%DeviceName%
 [Sia.NT.Services]
 
 AddService=sia9177,0x00000002,Sia.Service
-DelService=ALSCharge,0x00000200
 
 
 

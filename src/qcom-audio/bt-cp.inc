@@ -50,7 +50,7 @@ static BOOLEAN BtCpHandle(PSIA_LINK link, USHORT cmd, USHORT channel, ULONG arg,
         SiaFifoRead(link,tail+16,data,sizeof(data));
         if (*(ULONG UNALIGNED*)data == BT_CP_DMA_RESPONSE && *(ULONG UNALIGNED*)(data+4) == 2 && data[8] == cp->Stream)
             cp->Result = data[9] ? STATUS_DEVICE_CONFIGURATION_ERROR : STATUS_SUCCESS;
-    }
+    } else return FALSE;
     return TRUE;
 }
 

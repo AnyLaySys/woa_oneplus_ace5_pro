@@ -1,0 +1,44 @@
+<UserControl x:Class="USB.App.Gamepad"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Padding="10,4,10,8" RowDefinitions="Auto,*,Auto" RowSpacing="6">
+        <Grid.Resources>
+            <CornerRadius x:Key="KeyRadius">22</CornerRadius>
+            <Style TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="CornerRadius" Value="{StaticResource KeyRadius}" />
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="VerticalAlignment" Value="Stretch" />
+                <Setter Property="Padding" Value="0" />
+            </Style>
+            <Style TargetType="Border">
+                <Setter Property="CornerRadius" Value="{StaticResource KeyRadius}" />
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+            </Style>
+        </Grid.Resources>
+        <Grid ColumnDefinitions="*,1.1*,*" RowDefinitions="60,60" ColumnSpacing="8" RowSpacing="6">
+            <Border x:Name="LT" />
+            <Border x:Name="LB" Grid.Row="1" />
+            <Grid Grid.Column="1" Grid.RowSpan="2" ColumnDefinitions="*,*,*" ColumnSpacing="6" RowDefinitions="*,*" RowSpacing="6">
+                <Button x:Name="Home"><FontIcon Glyph="&#xE72B;" FontSize="20" /></Button>
+                <Border x:Name="Guide" Grid.Column="1" />
+                <Button x:Name="ResetButton" Grid.Column="2"><FontIcon Glyph="&#xE72C;" FontSize="20" /></Button>
+                <Border x:Name="View" Grid.Row="1" />
+                <Border x:Name="Menu" Grid.Row="1" Grid.Column="2" />
+            </Grid>
+            <Border x:Name="RT" Grid.Column="2" />
+            <Border x:Name="RB" Grid.Row="1" Grid.Column="2" />
+        </Grid>
+        <Canvas x:Name="Deck" Grid.Row="1" SizeChanged="Resize">
+            <Grid x:Name="Left" />
+            <Grid x:Name="Right" />
+            <Grid x:Name="Directions" />
+            <Grid x:Name="Face" />
+        </Canvas>
+        <Grid Grid.Row="2" ColumnDefinitions="*,*" ColumnSpacing="12" Height="64">
+            <Border x:Name="L3" />
+            <Border x:Name="R3" Grid.Column="1" />
+        </Grid>
+    </Grid>
+</UserControl>

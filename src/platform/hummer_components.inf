@@ -1,0 +1,35 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=SoftwareComponent
+ClassGuid={5c4c3332-344d-483c-8739-259e934c9cc8}
+Provider=%Provider%
+DriverVer=12/20/2026,26.12.20.4
+CatalogFile=hummer_components.cat
+PnpLockdown=1
+[Manufacturer]
+"Southchip"=Southchip,NTarm64.10.0...22000
+"Qualcomm"=Qualcomm,NTarm64.10.0...22000
+"SI-IN"=SI-IN,NTarm64.10.0...22000
+[Southchip.NTarm64.10.0...22000]
+"Southchip SC8517 Charge Pump"=Component,SWC\Hummer_SC8517
+[Qualcomm.NTarm64.10.0...22000]
+"Qualcomm WCD9395 Audio Codec"=Component,SWC\Hummer_WCD9395
+"Qualcomm PMIH010X Haptic Controller"=Component,SWC\Hummer_Haptics
+"Qualcomm PMK8550 Die Temperature Sensor"=Component,SWC\Hummer_PMK8550
+"Qualcomm PM8550 Die Temperature Sensor"=Component,SWC\Hummer_PM8550
+"Qualcomm PM8550VE-D Die Temperature Sensor"=Component,SWC\Hummer_PM8550VED
+"Qualcomm PM8550VE-F Die Temperature Sensor"=Component,SWC\Hummer_PM8550VEF
+"Qualcomm PM8550VE-G Die Temperature Sensor"=Component,SWC\Hummer_PM8550VEG
+"Qualcomm PMIH010X Die Temperature Sensor"=Component,SWC\Hummer_PMIH010X
+"Qualcomm PM8550VE-I Die Temperature Sensor"=Component,SWC\Hummer_PM8550VEI
+"Qualcomm PM8550VS-J Die Temperature Sensor"=Component,SWC\Hummer_PM8550VSJ
+"Qualcomm PMIH010X Charger Temperature Sensor"=Component,SWC\Hummer_Charger
+"Qualcomm PMIH010X Lite Temperature Sensor"=Component,SWC\Hummer_Lite
+[SI-IN.NTarm64.10.0...22000]
+"SI-IN SIA9177 Left Speaker Amplifier"=Component,SWC\Hummer_SIA9177L
+"SI-IN SIA9177 Right Speaker Amplifier"=Component,SWC\Hummer_SIA9177R
+[Component.NT]
+[Component.NT.Services]
+AddService=,2
+[Strings]
+Provider="AnyLaySys"

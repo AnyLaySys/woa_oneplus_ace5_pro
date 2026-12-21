@@ -45,15 +45,7 @@ typedef struct {
 #define HID_SENSOR(id, kind, featureSize, reportSize, initial, minimum, sensitivity, low, high, ...)         \
     __VA_ARGS__,
 static const UCHAR Descriptor[] = {
-#include "light.inc"
-#include "simple_orientation.inc"
-#include "gyroscope.inc"
-#include "accelerometer.inc"
-#include "orientation.inc"
-#include "linear_acceleration.inc"
-#include "gravity.inc"
-#include "relative_orientation.inc"
-#include "geomagnetic_orientation.inc"
+#include "hid_reports.inc"
 };
 #undef HID_SENSOR
 static const HID_DESCRIPTOR Hid = { 9, 0x21, 0x0111, 0, 1, { 0x22, sizeof(Descriptor) } };
@@ -66,15 +58,7 @@ typedef struct {
 #define HID_SENSOR(id, kind, featureSize, reportSize, initial, minimum, sensitivity, low, high, ...)         \
     { { id, 1, 1, 2, 4, 1, initial, minimum, sensitivity, low, high }, featureSize, reportSize, kind },
 static const HID_CONFIG Configs[] = {
-#include "light.inc"
-#include "simple_orientation.inc"
-#include "gyroscope.inc"
-#include "accelerometer.inc"
-#include "orientation.inc"
-#include "linear_acceleration.inc"
-#include "gravity.inc"
-#include "relative_orientation.inc"
-#include "geomagnetic_orientation.inc"
+#include "hid_reports.inc"
 };
 #undef HID_SENSOR
 typedef struct {
@@ -274,7 +258,7 @@ static VOID Control(WDFQUEUE queue, WDFREQUEST request, size_t output, size_t in
         WDF_REQUEST_PARAMETERS_INIT(&p);
         WdfRequestGetParameters(request, &p);
         ULONG id = PtrToUlong(p.Parameters.DeviceIoControl.Type3InputBuffer) & 0xffff;
-        static const WCHAR vendor[] = L"Qualcomm", product[] = L"Qualcomm Sensors", serial[] = L"QCOMALS";
+        static const WCHAR vendor[] = L"Qualcomm", product[] = L"Qualcomm SM8750 HID Sensors", serial[] = L"QCOMALS";
         status = id == HID_STRING_ID_IMANUFACTURER   ? Copy(request, vendor, sizeof(vendor))
                  : id == HID_STRING_ID_IPRODUCT      ? Copy(request, product, sizeof(product))
                  : id == HID_STRING_ID_ISERIALNUMBER ? Copy(request, serial, sizeof(serial))

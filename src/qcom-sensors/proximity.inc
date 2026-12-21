@@ -23,6 +23,6 @@ static VOID ReportProximity(SENSOR *s, const QCOM_ROTATION *q) {
     InitPropVariantFromBoolean(q->Micro[0] != 0, &s->Data->List[1].Value);
 }
 static const SENSORSCX_CONFIG ProximityConfig = { QcomProximity, &GUID_SensorType_Proximity,
-    &GUID_SensorCategory_PersonalActivity, L"Qualcomm Proximity", L"Qualcomm", ProxFields,
+    &GUID_SensorCategory_PersonalActivity, L"ams OSRAM TCS3720 Proximity Sensor", L"ams OSRAM", ProxFields,
     &DEVPKEY_Sensor_ProximityType, 2, 0, 0, 0, 0, 0, FALSE, InitProximity, ReportProximity };
 #endif

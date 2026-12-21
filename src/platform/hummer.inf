@@ -1,0 +1,194 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=Extension
+ClassGuid={e2f84ce7-8efa-411c-aa69-97454ca4cb57}
+Provider=%Provider%
+DriverVer=12/20/2026,26.12.20.7
+CatalogFile=hummer.cat
+PnpLockdown=1
+ExtensionId={e1eadaf8-215e-4782-9aea-474ecacdf7b8}
+[Manufacturer]
+%Provider%=Devices,NTarm64.10.0...22000
+[Devices.NTarm64.10.0...22000]
+"OnePlus Audio Components"=Audio,ACPI\HMRS9177
+"OnePlus Buttons Components"=Buttons,ACPI\HMRK0001
+"OnePlus Thermal Components"=Thermal,ACPI\HMRH8750
+%SensorHub%=SensorHub,ACPI\HMRS0002
+%Light%=Light,HID\HMRS0001&Col01
+%Simple%=Simple,HID\HMRS0001&Col02
+%Gyro%=Gyro,HID\HMRS0001&Col03
+%Accel%=Accel,HID\HMRS0001&Col04
+%Orientation%=Orientation,HID\HMRS0001&Col05
+%Gravity%=Gravity,HID\HMRS0001&Col06
+%Linear%=Linear,HID\HMRS0001&Col07
+%Relative%=Relative,HID\HMRS0001&Col08
+%Geomagnetic%=Geomagnetic,HID\HMRS0001&Col09
+%Panel%=Panel,MONITOR\BOE033E
+%Radio%=Radio,AnyLaySys\WCN7861_BLUETOOTH
+%Ufs%=Ufs,ACPI\QCOM24A5
+%Touch%=Touch,HID\SYNA3910&Col01
+%TouchControl%=TouchControl,HID\SYNA3910&Col02
+%TouchKeyboard%=TouchKeyboard,HID\SYNA3910&Col03
+%TouchWake%=TouchWake,HID\SYNA3910&Col04
+%Keys%=Keys,HID\HMRK0001
+[Audio.NT]
+[Audio.NT.Components]
+AddComponent=SC8517,,SC8517
+AddComponent=WCD9395,,WCD9395
+AddComponent=SIA9177L,,SIA9177L
+AddComponent=SIA9177R,,SIA9177R
+[SC8517]
+ComponentIDs=Hummer_SC8517
+[WCD9395]
+ComponentIDs=Hummer_WCD9395
+[SIA9177L]
+ComponentIDs=Hummer_SIA9177L
+[SIA9177R]
+ComponentIDs=Hummer_SIA9177R
+[Buttons.NT]
+[Buttons.NT.Components]
+AddComponent=Haptics,,Haptics
+[Haptics]
+ComponentIDs=Hummer_Haptics
+[Thermal.NT]
+[Thermal.NT.Components]
+AddComponent=PMK8550,,PMK8550
+AddComponent=PM8550,,PM8550
+AddComponent=PM8550VED,,PM8550VED
+AddComponent=PM8550VEF,,PM8550VEF
+AddComponent=PM8550VEG,,PM8550VEG
+AddComponent=PMIH010X,,PMIH010X
+AddComponent=PM8550VEI,,PM8550VEI
+AddComponent=PM8550VSJ,,PM8550VSJ
+AddComponent=Charger,,Charger
+AddComponent=Lite,,Lite
+[PMK8550]
+ComponentIDs=Hummer_PMK8550
+[PM8550]
+ComponentIDs=Hummer_PM8550
+[PM8550VED]
+ComponentIDs=Hummer_PM8550VED
+[PM8550VEF]
+ComponentIDs=Hummer_PM8550VEF
+[PM8550VEG]
+ComponentIDs=Hummer_PM8550VEG
+[PMIH010X]
+ComponentIDs=Hummer_PMIH010X
+[PM8550VEI]
+ComponentIDs=Hummer_PM8550VEI
+[PM8550VSJ]
+ComponentIDs=Hummer_PM8550VSJ
+[Charger]
+ComponentIDs=Hummer_Charger
+[Lite]
+ComponentIDs=Hummer_Lite
+[Light.NT]
+[Light.NT.HW]
+AddReg=Light.Name
+[Light.Name]
+HKR,,FriendlyName,0,%Light%
+[Simple.NT]
+[Simple.NT.HW]
+AddReg=Simple.Name
+[Simple.Name]
+HKR,,FriendlyName,0,%Simple%
+[Gyro.NT]
+[Gyro.NT.HW]
+AddReg=Gyro.Name
+[Gyro.Name]
+HKR,,FriendlyName,0,%Gyro%
+[Accel.NT]
+[Accel.NT.HW]
+AddReg=Accel.Name
+[Accel.Name]
+HKR,,FriendlyName,0,%Accel%
+[Orientation.NT]
+[Orientation.NT.HW]
+AddReg=Orientation.Name
+[Orientation.Name]
+HKR,,FriendlyName,0,%Orientation%
+[Gravity.NT]
+[Gravity.NT.HW]
+AddReg=Gravity.Name
+[Gravity.Name]
+HKR,,FriendlyName,0,%Gravity%
+[Linear.NT]
+[Linear.NT.HW]
+AddReg=Linear.Name
+[Linear.Name]
+HKR,,FriendlyName,0,%Linear%
+[Relative.NT]
+[Relative.NT.HW]
+AddReg=Relative.Name
+[Relative.Name]
+HKR,,FriendlyName,0,%Relative%
+[Geomagnetic.NT]
+[Geomagnetic.NT.HW]
+AddReg=Geomagnetic.Name
+[Geomagnetic.Name]
+HKR,,FriendlyName,0,%Geomagnetic%
+[Panel.NT]
+[Panel.NT.HW]
+AddReg=Panel.Name
+[Panel.Name]
+HKR,,FriendlyName,0,%Panel%
+[Radio.NT]
+[Radio.NT.HW]
+AddReg=Radio.Name
+[Radio.Name]
+HKR,,FriendlyName,0,%Radio%
+[Ufs.NT]
+[Ufs.NT.HW]
+AddReg=Ufs.Name
+[Ufs.Name]
+HKR,,FriendlyName,0,%Ufs%
+[Touch.NT]
+[Touch.NT.HW]
+AddReg=Touch.Name
+[Touch.Name]
+HKR,,FriendlyName,0,%Touch%
+[TouchControl.NT]
+[TouchControl.NT.HW]
+AddReg=TouchControl.Name
+[TouchControl.Name]
+HKR,,FriendlyName,0,%TouchControl%
+[TouchKeyboard.NT]
+[TouchKeyboard.NT.HW]
+AddReg=TouchKeyboard.Name
+[TouchKeyboard.Name]
+HKR,,FriendlyName,0,%TouchKeyboard%
+[TouchWake.NT]
+[TouchWake.NT.HW]
+AddReg=TouchWake.Name
+[TouchWake.Name]
+HKR,,FriendlyName,0,%TouchWake%
+[Keys.NT]
+[Keys.NT.HW]
+AddReg=Keys.Name
+[Keys.Name]
+HKR,,FriendlyName,0,%Keys%
+[SensorHub.NT]
+[SensorHub.NT.HW]
+AddReg=SensorHub.Name
+[SensorHub.Name]
+HKR,,FriendlyName,0,%SensorHub%
+[Strings]
+Provider="AnyLaySys"
+SensorHub="Qualcomm SM8750 SensorsCx Sensors"
+Light="ams OSRAM TCS3720 HID Ambient Light Sensor"
+Simple="Qualcomm SM8750 HID Simple Device Orientation Sensor"
+Gyro="Bosch BMI260 HID 3D Gyrometer"
+Accel="Bosch BMI260 HID 3D Accelerometer"
+Orientation="Qualcomm SM8750 HID Device Orientation Sensor"
+Gravity="Qualcomm SM8750 HID Gravity Vector Sensor"
+Linear="Qualcomm SM8750 HID Linear Accelerometer"
+Relative="Qualcomm SM8750 HID Relative Orientation Sensor"
+Geomagnetic="Qualcomm SM8750 HID Geomagnetic Orientation Sensor"
+Panel="BOE AA590 OLED Display"
+Radio="Qualcomm WCN7861 Bluetooth Radio"
+Ufs="Qualcomm SM8750 UFS Host Controller"
+Touch="Synaptics S3910 HID Touch Screen"
+TouchControl="Synaptics S3910 HID Portable Device Control"
+TouchKeyboard="Synaptics S3910 HID Keyboard"
+TouchWake="Synaptics S3910 HID System Wake Control"
+Keys="Qualcomm PMK8550/PM8550 HID Buttons"

@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=HIDClass
 ClassGuid={745A17A0-74D3-11D0-B6FE-00A0C90F57DA}
 Provider=%ProviderString%
-DriverVer=12/14/2026,26.12.14.0
+DriverVer=12/20/2026,26.12.20.1
 CatalogFile=qcom_keys.cat
 PnpLockdown=1
 
@@ -61,6 +61,6 @@ qcom_keys.sys
 [Strings]
 ProviderString     = "AnyLaySys"
 ManufacturerString = "Qualcomm"
-DeviceDesc         = "Qualcomm Buttons"
+DeviceDesc         = "Qualcomm PMK8550/PM8550 Buttons"
 ServiceDesc        = "Qualcomm Button Driver"
 DiskDesc           = "AnyLaySys Button Driver"

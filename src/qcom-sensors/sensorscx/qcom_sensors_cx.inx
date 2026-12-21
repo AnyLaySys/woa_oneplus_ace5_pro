@@ -3,24 +3,50 @@ Signature="$WINDOWS NT$"
 Class=Sensor
 ClassGuid={5175D334-C371-4806-B3BA-71FD53C9258D}
 Provider=%Provider%
-DriverVer=12/20/2026,26.12.20.4
+DriverVer=12/20/2026,26.12.20.10
 CatalogFile=qcom_sensors_cx.cat
 PnpLockdown=1
 [DestinationDirs]
-DriverCopy=13
+DefaultDestDir=13
 [SourceDisksNames]
 1=%Description%,,,
 [SourceDisksFiles]
 qcom_sensors_cx.dll=1
+qcom_sensor_hub.sys=1
 [Manufacturer]
 %Manufacturer%=Devices,NT$ARCH$.10.0...22000
-%HallManufacturer%=HallDevices,NT$ARCH$.10.0...22000
+"ams OSRAM"=Proximity,NT$ARCH$.10.0...22000
+Sensortek=Rear,NT$ARCH$.10.0...22000
+AKM=AKM,NT$ARCH$.10.0...22000
+%BatteryManufacturer%=BatteryDevices,NT$ARCH$.10.0...22000
 [Devices.NT$ARCH$.10.0...22000]
-%Description%=Install,ACPI\HMRS0002
-%Body%=Install,ACPI\HMRS0004
+%Description%=Hub,ACPI\HMRS0002
+"Qualcomm SM8750 Pedometer"=Install,QCOM\PEDOMETER
+"Qualcomm SM8750 Activity Detection"=Install,QCOM\ACTIVITY
+%Skin%=Install,ACPI\HMRS0004
+[BatteryDevices.NT$ARCH$.10.0...22000]
 %Battery%=Install,ACPI\HMRS0005
-[HallDevices.NT$ARCH$.10.0...22000]
+[Rear.NT$ARCH$.10.0...22000]
+"Sensortek STK37600 Rear Color Sensor"=Install,QCOM\STK37600
+[Proximity.NT$ARCH$.10.0...22000]
+"ams OSRAM TCS3720 Proximity Sensor"=Install,QCOM\TCS3720
+[AKM.NT$ARCH$.10.0...22000]
+"AKM AK09919 Magnetometer"=Install,QCOM\AK09919
 %HallDescription%=Install,ACPI\HMRS0003
+[Hub.NT]
+CopyFiles=@qcom_sensor_hub.sys
+[Hub.NT.Services]
+AddService=qcom_sensor_hub,2,HubService
+[HubService]
+DisplayName=%Description%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\qcom_sensor_hub.sys
+[Hub.NT.Wdf]
+KmdfService=qcom_sensor_hub,Framework
+[Framework]
+KmdfLibraryVersion=1.33
 [Install.NT]
 Include=WUDFRD.inf
 Needs=WUDFRD.NT
@@ -44,10 +70,10 @@ UmdfLibraryVersion=$UMDFVERSION$
 ServiceBinary=%13%\qcom_sensors_cx.dll
 UmdfExtensions=SensorsCx0102
 [Strings]
-Body="OnePlus Body Temperature Sensor"
-Battery="OnePlus Battery Temperature Sensor"
+Skin="Qualcomm PM8550 Skin Temperature Sensor"
+Battery="Texas Instruments BQ28Z610 Battery Temperature Sensor"
 Provider="AnyLaySys"
 Manufacturer="Qualcomm"
-Description="Qualcomm SensorsCx Sensors"
-HallManufacturer="AKM"
+Description="Qualcomm SM8750 SensorsCx Sensors"
+BatteryManufacturer="Texas Instruments"
 HallDescription="AKM AK09970 Hall Sensor"

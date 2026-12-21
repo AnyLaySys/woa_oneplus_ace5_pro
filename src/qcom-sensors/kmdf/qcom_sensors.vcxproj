@@ -20,7 +20,7 @@
   <PropertyGroup>
     <TargetName>qcom_sensors</TargetName>
     <SensorsVersionDate Condition="'$(SensorsVersionDate)' == ''">2026-12-20</SensorsVersionDate>
-    <SensorsRevision Condition="'$(SensorsRevision)' == ''">6</SensorsRevision>
+    <SensorsRevision Condition="'$(SensorsRevision)' == ''">10</SensorsRevision>
     <SensorsDriverDate>$([System.DateTime]::Parse('$(SensorsVersionDate)').ToString('MM/dd/yyyy'))</SensorsDriverDate>
     <SensorsDriverVersion>$([System.DateTime]::Parse('$(SensorsVersionDate)').ToString('yy.M.d')).$(SensorsRevision)</SensorsDriverVersion>
     <SensorsDriverVersionComma>$([System.String]::Copy('$(SensorsDriverVersion)').Replace('.', ','))</SensorsDriverVersionComma>
@@ -34,12 +34,16 @@
     <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>$(SensorsDriverDate)</DateStamp><TimeStamp>$(SensorsDriverVersion)</TimeStamp></Inf>
     <ResourceCompile><PreprocessorDefinitions>ALS_DRIVER_VERSION=$(SensorsDriverVersionComma);ALS_DRIVER_VERSION_TEXT=$(SensorsDriverVersion);%(PreprocessorDefinitions)</PreprocessorDefinitions></ResourceCompile>
   </ItemDefinitionGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(TargetName)' == 'qcom_sensor_hub'">
+    <ClCompile Include="..\hub.c" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetName)' == 'qcom_sensors'">
     <ClCompile Include="..\hid.c" />
     <ResourceCompile Include="qcom_sensors.rc" /><Inf Include="qcom_sensors.inx" /><FilesToPackage Include="$(TargetPath)" />
     <FilesToPackage Include="$(OutDir)qcom_sensors.exe" />
   </ItemGroup>
-  <Target Name="BuildSensorService" BeforeTargets="PrepareForBuild">
+  <Target Name="BuildSensorService" BeforeTargets="PrepareForBuild" Condition="'$(TargetName)' == 'qcom_sensors'">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Build" Properties="TargetName=qcom_sensor_hub;IntDir=$(IntDir)hub\" />
     <MSBuild Projects="$(MSBuildThisFileDirectory)..\service.vcxproj" Targets="Build" Properties="Configuration=$(Configuration);Platform=$(Platform);OutDir=$(OutDir);IntDir=$(IntDir)service\;SensorsDriverVersion=$(SensorsDriverVersion);SensorsDriverVersionComma=$(SensorsDriverVersionComma)" />
     <MSBuild Projects="$(MSBuildThisFileDirectory)..\sensorscx\qcom_sensors_cx.vcxproj" Targets="Build" Properties="Configuration=$(Configuration);Platform=$(Platform);OutDir=$(OutDir);IntDir=$(IntDir)sensorscx\;SensorsVersionDate=$(SensorsVersionDate);SensorsRevision=$(SensorsRevision);SkipPackageVerification=true;SignMode=Off" />
   </Target>

@@ -158,8 +158,8 @@ static NTSTATUS QbtPrepare(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST transl
  UNREFERENCED_PARAMETER(raw);QBT*c=QbtDevice(device);NTSTATUS status=QbtMap(c,translated);if(!NT_SUCCESS(status))QbtUnmap(c);return status;
 }
 static NTSTATUS QbtRelease(WDFDEVICE device,WDFCMRESLIST resources){UNREFERENCED_PARAMETER(resources);QbtUnmap(QbtDevice(device));return STATUS_SUCCESS;}
-static NTSTATUS QbtD0Entry(WDFDEVICE device,WDF_POWER_DEVICE_STATE previous){
- UNREFERENCED_PARAMETER(previous);QBT*c=QbtDevice(device);c->Fault=0;c->RingRead=c->RingWrite=0;c->FrameHave=0;c->Paused=FALSE;c->AckPending=FALSE;c->TxDone=FALSE;
+static NTSTATUS StartRadio(QBT*c){
+ c->Fault=0;c->RingRead=c->RingWrite=0;c->FrameHave=0;c->Paused=FALSE;c->AckPending=FALSE;c->TxDone=FALSE;
  c->Ibs.State=0;
  WdfIoQueueStart(c->Writes);WdfIoQueueStart(c->Reads[0]);WdfIoQueueStart(c->Reads[1]);
  NTSTATUS status=QbtStart(c);
@@ -172,8 +172,20 @@ static NTSTATUS QbtD0Entry(WDFDEVICE device,WDF_POWER_DEVICE_STATE previous){
  if(NT_SUCCESS(status))WdfDpcEnqueue(c->Dpc);else QbtStop(c);
  return status;
 }
+static VOID BootRadio(WDFTIMER timer){
+ WDFDEVICE device=(WDFDEVICE)WdfTimerGetParentObject(timer);
+ QBT*c=QbtDevice(device);
+ if(NT_SUCCESS(StartRadio(c))&&NT_SUCCESS(Child(device)))c->ChildReady=TRUE;
+ else WdfDeviceSetFailed(device,WdfDeviceFailedNoRestart);
+}
+static NTSTATUS QbtD0Entry(WDFDEVICE device,WDF_POWER_DEVICE_STATE previous){
+ UNREFERENCED_PARAMETER(previous);QBT*c=QbtDevice(device);
+ if(c->ChildReady)return StartRadio(c);
+ WdfTimerStart(c->Boot,min(-1LL,(LONGLONG)KeQueryInterruptTime()-300000000LL));
+ return STATUS_SUCCESS;
+}
 static NTSTATUS QbtD0Exit(WDFDEVICE device,WDF_POWER_DEVICE_STATE target){
- UNREFERENCED_PARAMETER(target);QBT*c=QbtDevice(device);WdfSpinLockAcquire(c->WorkLock);WdfInterruptAcquireLock(c->Interrupt);InterlockedExchange(&c->Online,0);if(c->RegistersSaved)QbtIrqOff(c);WdfInterruptReleaseLock(c->Interrupt);WdfSpinLockRelease(c->WorkLock);WdfTimerStop(c->Timer,TRUE);WdfDpcCancel(c->Dpc,TRUE);
+ UNREFERENCED_PARAMETER(target);QBT*c=QbtDevice(device);WdfTimerStop(c->Boot,TRUE);WdfSpinLockAcquire(c->WorkLock);WdfInterruptAcquireLock(c->Interrupt);InterlockedExchange(&c->Online,0);if(c->RegistersSaved)QbtIrqOff(c);WdfInterruptReleaseLock(c->Interrupt);WdfSpinLockRelease(c->WorkLock);WdfTimerStop(c->Timer,TRUE);WdfDpcCancel(c->Dpc,TRUE);
  if(c->TxRequest){CompleteWrite(c->TxRequest,STATUS_DEVICE_POWERED_OFF);c->TxRequest=NULL;}c->TxBytes=NULL;if(c->PendingWrite){CompleteWrite(c->PendingWrite,STATUS_DEVICE_POWERED_OFF);c->PendingWrite=NULL;}
  WdfIoQueuePurgeSynchronously(c->Writes);WdfIoQueuePurgeSynchronously(c->Reads[0]);WdfIoQueuePurgeSynchronously(c->Reads[1]);FreePackets(c);QbtStop(c);return STATUS_SUCCESS;
 }
@@ -189,7 +201,7 @@ static NTSTATUS QbtAdd(WDFDRIVER driver,PWDFDEVICE_INIT init){
  WDF_TIMER_CONFIG timer;WDF_TIMER_CONFIG_INIT(&timer,QbtWatchdog);timer.AutomaticSerialization=FALSE;status=WdfTimerCreate(&timer,&attrs,&c->Timer);if(!NT_SUCCESS(status))return status;
  KeInitializeEvent(&c->BootEvent,SynchronizationEvent,FALSE);
  WDF_INTERRUPT_CONFIG interrupt;WDF_INTERRUPT_CONFIG_INIT(&interrupt,QbtIsr,NULL);status=WdfInterruptCreate(device,&interrupt,WDF_NO_OBJECT_ATTRIBUTES,&c->Interrupt);if(!NT_SUCCESS(status))return status;
- return Child(device);
+ WDF_TIMER_CONFIG_INIT(&timer,BootRadio);timer.AutomaticSerialization=FALSE;attrs.ExecutionLevel=WdfExecutionLevelPassive;return WdfTimerCreate(&timer,&attrs,&c->Boot);
 }
 DRIVER_INITIALIZE DriverEntry;
 NTSTATUS DriverEntry(PDRIVER_OBJECT object,PUNICODE_STRING registry){WDF_DRIVER_CONFIG config;WDF_DRIVER_CONFIG_INIT(&config,QbtAdd);return WdfDriverCreate(object,registry,WDF_NO_OBJECT_ATTRIBUTES,&config,WDF_NO_HANDLE);}

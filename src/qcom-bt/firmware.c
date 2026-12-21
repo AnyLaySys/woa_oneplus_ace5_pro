@@ -28,13 +28,14 @@ static NTSTATUS PatchNvm(BLOB*b,const UCHAR*address){
 }
 static NTSTATUS Frame(BOOT*b){
  for(ULONG tries=0;tries<256;tries++){
-  UCHAR*p=b->Hw->Frame;NTSTATUS s=QbtBootByte(b->Hw,p);if(!NT_SUCCESS(s))return s;
+  ULONGLONG deadline=KeQueryInterruptTime()+20000000;
+  UCHAR*p=b->Hw->Frame;NTSTATUS s=QbtBootByte(b->Hw,p,deadline);if(!NT_SUCCESS(s))return s;
   if(p[0]==0xfc||p[0]==0xfe)continue;
   if(p[0]==0xfd){UCHAR ack=0xfc;s=QbtSend(b->Hw,&ack,1);if(!NT_SUCCESS(s))return s;continue;}
   ULONG h=p[0]==0x34?4:p[0]==4?3:p[0]==2?5:0;if(!h)return STATUS_DEVICE_PROTOCOL_ERROR;
-  for(ULONG i=1;i<h;i++){s=QbtBootByte(b->Hw,p+i);if(!NT_SUCCESS(s))return s;}
+  for(ULONG i=1;i<h;i++){s=QbtBootByte(b->Hw,p+i,deadline);if(!NT_SUCCESS(s))return s;}
   ULONG n=p[0]==2?(ULONG)p[3]+((ULONG)p[4]<<8):p[h-1];if(n>512u-h)return STATUS_BUFFER_OVERFLOW;
-  for(ULONG i=0;i<n;i++){s=QbtBootByte(b->Hw,p+h+i);if(!NT_SUCCESS(s))return s;}
+  for(ULONG i=0;i<n;i++){s=QbtBootByte(b->Hw,p+h+i,deadline);if(!NT_SUCCESS(s))return s;}
   if(p[0]==2)continue;
   b->Length=h+n;
   if(b->Length==8&&RtlCompareMemory(p,"\x34\x00\xff\x04\xf0\x03\x00\x03",8)==8)b->TmelReady=TRUE;
@@ -52,9 +53,18 @@ static NTSTATUS PeriCommand(BOOT*b,UCHAR command,UCHAR subsystem,UCHAR length,UC
  return Command(b,wire,5+length,reply,11+(length>1));
 }
 static NTSTATUS Wake(BOOT*b){
- UCHAR wake=0xfd;NTSTATUS s=QbtSend(b->Hw,&wake,1);if(!NT_SUCCESS(s))return s;
- for(ULONG i=0;i<32;i++){UCHAR v;s=QbtBootByte(b->Hw,&v);if(!NT_SUCCESS(s))return s;if(v==0xfc)return STATUS_SUCCESS;if(v==0xfd){v=0xfc;s=QbtSend(b->Hw,&v,1);if(!NT_SUCCESS(s))return s;}}
- return STATUS_DEVICE_PROTOCOL_ERROR;
+ QBT_IBS ibs={1};
+ for(;;){
+  UCHAR v=QbtIbsAction(&ibs,KeQueryInterruptTime(),1);
+  if(v==0xff||KeQueryInterruptTime()>=b->Hw->BootDeadline)return STATUS_IO_TIMEOUT;
+  NTSTATUS s;
+  if(v){s=QbtSend(b->Hw,&v,1);if(!NT_SUCCESS(s))return s;}
+  s=QbtBootByte(b->Hw,&v,min(ibs.Deadline,ibs.ChangedAt+QBT_IBS_RETRY_TICKS));
+  if(s==STATUS_IO_TIMEOUT)continue;
+  if(!NT_SUCCESS(s))return s;
+  if(v==0xfc)return STATUS_SUCCESS;
+  if(v==0xfd){v=0xfc;s=QbtSend(b->Hw,&v,1);if(!NT_SUCCESS(s))return s;}
+ }
 }
 static NTSTATUS PeriDownload(BOOT*b,const BLOB*f,UCHAR ss,BOOLEAN ackEach){
  UCHAR wire[251]={0x31,0,0xf0,0xff,0,6,ss,0};
@@ -109,7 +119,6 @@ NTSTATUS QbtStart(QBT*c){
  if(boot.Length!=11||c->Frame[8]!=2||c->Frame[9]||c->Frame[10]){status=STATUS_DEVICE_CONFIGURATION_ERROR;goto done;}
  TRY(BtDownload(&boot,f+4,TRUE));UCHAR logging[]={0x14,0};TRY(Hci(&boot,0xfc17,logging,sizeof(logging),0));TRY(Hci(&boot,0x0c03,NULL,0,0));
  done:
- if(NT_SUCCESS(status))QbtWrite(c->U,0x2ac,0);
  for(ULONG i=0;i<RTL_NUMBER_OF(f);i++)if(f[i].Data)ExFreePoolWithTag(f[i].Data,QBT_TAG);
  return status;
 #undef TRY

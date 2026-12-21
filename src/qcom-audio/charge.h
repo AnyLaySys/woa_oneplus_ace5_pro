@@ -55,7 +55,7 @@ typedef struct _QCH_LINK {
     ULONGLONG LoadStartAt,LoadAt,LoadNextAt,LoadFvAt,LoadFccAt,LoadFccMaxAt;
     ULONG SessionValid,SessionDevHi,SessionRunning,SessionStatus;
     ULONG NotifyFlags,CapResponse,Fault,OffRetries,Soc;
-    BOOLEAN NotifyAcked,UfcsStarted;
+    BOOLEAN UfcsStarted;
     ULONG PortOnline,PortVoltage,PortRole,PortMoisture,PeerRunning;
     ULONGLONG PortAt;
     ULONG Connection,Supported,Tested,Selection,Probe,Resume,ProbeRemaining,FullMah;

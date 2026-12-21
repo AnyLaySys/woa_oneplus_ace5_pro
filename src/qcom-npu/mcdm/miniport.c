@@ -385,7 +385,7 @@ static NTSTATUS APIENTRY Preempt(HANDLE adapter, const DXGKARG_PREEMPTCOMMAND *p
 static NTSTATUS APIENTRY Metadata(HANDLE adapter, UINT ordinal, DXGKARG_GETNODEMETADATA *p) {
     UNREFERENCED_PARAMETER(adapter); if (ordinal) return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(p, sizeof(*p)); p->EngineType = DXGK_ENGINE_TYPE_OTHER; p->GpuMmuSupported = 1;
-    return RtlStringCchCopyW(p->FriendlyName, RTL_NUMBER_OF(p->FriendlyName), L"Hexagon V79 NPU");
+    return RtlStringCchCopyW(p->FriendlyName, RTL_NUMBER_OF(p->FriendlyName), L"Qualcomm Hexagon V79 NPU");
 }
 static NTSTATUS APIENTRY Clock(HANDLE adapter, UINT32 node, UINT32 engine, DXGKARG_CALIBRATEGPUCLOCK *p) {
     UNREFERENCED_PARAMETER(adapter); if (node || engine) return STATUS_INVALID_PARAMETER;

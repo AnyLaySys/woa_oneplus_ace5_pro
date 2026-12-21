@@ -17,6 +17,9 @@ typedef enum {
     QcomPedometer,
     QcomActivity,
     QcomHall,
+    QcomSkin,
+    QcomBattery,
+    QcomRearColor,
     QcomSensorCount
 } QCOM_SENSOR;
 typedef struct {

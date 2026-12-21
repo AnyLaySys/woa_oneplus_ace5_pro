@@ -1,0 +1,23 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=USBFunctionController
+ClassGuid={BBBE8734-08FA-4966-B6A6-4E5AD010CDD7}
+Provider=%Provider%
+DriverVer=12/20/2026,26.12.20.1
+CatalogFile=qcom_ufx.cat
+PnpLockdown=1
+[Manufacturer]
+"Qualcomm"=Devices,NTarm64.10.0...22000
+[Devices.NTarm64.10.0...22000]
+"Qualcomm SM8750 USB Function Controller"=Function,URS\HMRU8750&FUNCTION
+[Function.NT]
+Include=ufxsynopsys.inf
+Needs=ufxsynopsys.Install.NT
+[Function.NT.Services]
+Include=ufxsynopsys.inf
+Needs=ufxsynopsys.Install.NT.Services
+[Function.NT.HW]
+Include=ufxsynopsys.inf
+Needs=ufxsynopsys.Install.NT.HW
+[Strings]
+Provider="AnyLaySys"

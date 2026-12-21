@@ -1,0 +1,113 @@
+<Window x:Class="USB.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:USB.App"
+    Title="USB">
+    <Grid x:Name="Root" Background="Transparent" RowDefinitions="44,*">
+        <Grid.Resources>
+            <Style x:Key="Card" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="16" />
+                <Setter Property="Padding" Value="18,16" />
+            </Style>
+            <Style x:Key="Caption" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+        </Grid.Resources>
+        <Grid x:Name="AppTitleBar" Padding="14,0,140,0" Background="Transparent">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Image Source="Assets/AppIcon.png" Width="22" Height="22" />
+                <TextBlock Text="USB" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </StackPanel>
+        </Grid>
+        <ScrollViewer x:Name="Home" Grid.Row="1" HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled">
+            <Grid x:Name="Dashboard" Margin="16,0,16,16" RowDefinitions="Auto,Auto" ColumnDefinitions="*,0">
+                <StackPanel Spacing="12">
+                    <Border Style="{StaticResource Card}">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14">
+                            <Image Source="Assets/AppIcon.png" Width="64" Height="64" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                                <TextBlock Text="OnePlus Ace 5 Pro" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock x:Name="Connection" Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                            <FontIcon Glyph="&#xE765;" />
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="Heading" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                <TextBlock x:Name="State" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Button x:Name="Keys" Grid.Column="2" Visibility="Collapsed">
+                                <FontIcon Glyph="&#xE72A;" />
+                            </Button>
+                            <ToggleSwitch x:Name="ControlSwitch" Grid.Column="3" MinWidth="0" OnContent="" OffContent="" />
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                            <FontIcon Glyph="&#xE7FC;" />
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="GameTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                <TextBlock x:Name="GameState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Button x:Name="OpenPad" Grid.Column="2" Visibility="Collapsed">
+                                <FontIcon Glyph="&#xE72A;" />
+                            </Button>
+                            <ToggleSwitch x:Name="GameSwitch" Grid.Column="3" MinWidth="0" OnContent="" OffContent="" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+                <StackPanel x:Name="Settings" Grid.Row="1" Spacing="12">
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel Spacing="12">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                                <FontIcon Glyph="&#xEDA2;" />
+                                <TextBlock x:Name="DiskTitle" Grid.Column="1" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <ToggleSwitch Grid.Column="2" x:Name="DiskSwitch" MinWidth="0" OnContent="" OffContent="" Toggled="ToggleDisk" />
+                            </Grid>
+                            <StackPanel x:Name="MediaOptions" Spacing="8">
+                                <ComboBox x:Name="Mode" HorizontalAlignment="Stretch" />
+                                <Grid x:Name="PathRow" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBox x:Name="SourcePath" />
+                                    <Button Grid.Column="1" x:Name="Browse" Click="Pick"><FontIcon Glyph="&#xE8B7;" /></Button>
+                                </Grid>
+                                <TextBlock x:Name="Volumes" Style="{StaticResource Caption}" />
+                                <NumberBox x:Name="Capacity" Minimum="1" Maximum="1024" Value="1" SpinButtonPlacementMode="Compact" />
+                            </StackPanel>
+                            <TextBlock x:Name="DiskStatus" Style="{StaticResource Caption}" />
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="MtpCard" Style="{StaticResource Card}">
+                        <StackPanel Spacing="14">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                                <FontIcon Glyph="&#xE8B7;" />
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                                    <TextBlock x:Name="Files" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                    <TextBlock Text="MTP" Style="{StaticResource Caption}" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="2" x:Name="Enabled" MinWidth="0" OnContent="" OffContent="" Toggled="Toggle" />
+                            </Grid>
+                            <TextBlock x:Name="Status" Style="{StaticResource Caption}" />
+                            <InfoBar x:Name="Warning" IsOpen="True" IsClosable="False" Severity="Warning" />
+                        </StackPanel>
+                    </Border>
+                    <Button Click="OpenSettings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="18,16" CornerRadius="16">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                            <FontIcon Glyph="&#xE713;" />
+                            <TextBlock Grid.Column="1" x:Name="SystemSettings" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <FontIcon Grid.Column="2" Glyph="&#xE8A7;" FontSize="15" />
+                        </Grid>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+        <local:Gamepad x:Name="Controller" Grid.Row="1" Visibility="Collapsed" />
+        <local:InputPad x:Name="Input" Grid.Row="1" Visibility="Collapsed" />
+    </Grid>
+</Window>

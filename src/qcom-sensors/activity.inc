@@ -72,6 +72,6 @@ static VOID ReportActivity(SENSOR *s, const QCOM_ROTATION *q) {
     InitPropVariantFromUInt16(0, &s->Data->List[2].Value);
 }
 static const SENSORSCX_CONFIG ActivityConfig = { QcomActivity, &GUID_SensorType_ActivityDetection,
-    &GUID_SensorCategory_PersonalActivity, L"Qualcomm Activity Detection", L"Qualcomm", ActFields,
+    &GUID_SensorCategory_PersonalActivity, L"Qualcomm SM8750 Activity Detection", L"Qualcomm", ActFields,
     &PKEY_SensorData_SupportedActivityStates, 3, 2, 3, 1, 0, 100, TRUE, InitActivity, ReportActivity };
 #endif

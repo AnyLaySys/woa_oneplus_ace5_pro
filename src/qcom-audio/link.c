@@ -359,6 +359,7 @@ SiaQueuePush (
 #include "bt-cp.inc"
 #include "ufcs-core.inc"
 #include "charge-usb.inc"
+#include "../qcom-ucm/glink.h"
 #include "usb.inc"
 #include "..\qcom-sensors\see.inc"
 #include "..\qcom-sensors\rpc.inc"
@@ -630,6 +631,10 @@ SiaLinkStart (
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     Dev->Link = Link;Link->Charge.Device=Dev;Link->Charge.VoocReady=Dev->VoocInterrupt!=NULL;RpcStart(Dev);
+    NTSTATUS channel=UsbChannel(&Link->Port);
+    if(!NT_SUCCESS(channel))return channel;
+    Link->Query=ExRegisterCallback(Link->Port,QueryRole,Link);
+    if(!Link->Query)return STATUS_INSUFFICIENT_RESOURCES;
     Physical.QuadPart = SMEM_PHYS;
     Link->Smem = (PUCHAR)MmMapIoSpaceEx (Physical, SMEM_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     Physical.QuadPart = TCSR_MUTEX_PHYS;
@@ -754,6 +759,8 @@ SiaLinkStop (
     if (Link->Smem != NULL) {
         MmUnmapIoSpace (Link->Smem, SMEM_SIZE);
     }
+    if(Link->Query){ExUnregisterCallback(Link->Query);SetRole(Link,UsbDetached);}
+    if(Link->Port)ObDereferenceObject(Link->Port);
     ExFreePoolWithTag (Link, 'kniS');
     Dev->Link = NULL;
 }
