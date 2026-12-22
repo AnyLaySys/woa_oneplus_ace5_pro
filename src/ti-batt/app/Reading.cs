@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 
 namespace Battery.App;
@@ -13,7 +12,7 @@ public sealed class Reading(string label, string unit, string format, double min
     public string Label { get; } = label;
     public string Value => value;
     public string? Details => details ?? note;
-    public PointCollection Points { get; private set; } = [];
+    private double middle, span;
     internal IReadOnlyList<(long Time, DateTimeOffset Clock, double Value)> Samples => samples;
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -29,7 +28,7 @@ public sealed class Reading(string label, string unit, string format, double min
         {
             if (samples.Count == 0) return;
             samples.Clear();
-            SetChart([], null);
+            SetChart(null);
             return;
         }
         if (samples.Count != 0 && now - samples[^1].Time < 1000) return;
@@ -38,30 +37,25 @@ public sealed class Reading(string label, string unit, string format, double min
         samples.Add((now, clock, sample.Value));
         double low = samples.Min(point => point.Value);
         double high = samples.Max(point => point.Value);
-        double span = Math.Max(high - low, minimumSpan);
-        double middle = (low + high) / 2;
-        long start = samples[0].Time;
-        PointCollection points = [];
-        if (start == now)
-        {
-            points.Add(new Point(110, 15));
-            points.Add(new Point(118, 15));
-        }
-        else
-        {
-            foreach (var (time, _, amount) in samples)
-                points.Add(new Point(2 + 116.0 * (time - start) / (now - start), 15 - 24 * (amount - middle) / span));
-        }
+        span = Math.Max(high - low, minimumSpan);
+        middle = (low + high) / 2;
         string range = $"最低 {Format(low)} · 最高 {Format(high)}";
-        SetChart(points, note is null ? range : $"{note}\n{range}");
+        SetChart(note is null ? range : $"{note}\n{range}");
+    }
+
+    internal Point Position(int index, double width, double height)
+    {
+        if (samples.Count == 1) return new Point((index == 0 ? 110 : 118) * width / 120, height / 2);
+        var sample = samples[index];
+        double fraction = (double)(sample.Time - samples[0].Time) / (samples[^1].Time - samples[0].Time);
+        return new Point((2 + 116 * fraction) * width / 120, (0.5 - 0.8 * (sample.Value - middle) / span) * height);
     }
 
     internal string Format(double amount) => $"{amount.ToString(format)} {unit}";
 
-    private void SetChart(PointCollection points, string? description)
+    private void SetChart(string? description)
     {
-        Points = points;
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Points)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Samples)));
         if (details == description) return;
         details = description;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Details)));

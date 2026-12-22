@@ -76,9 +76,10 @@ static NTSTATUS Add(PDEVICE_OBJECT device,PVOID *context) {
         a->AodBatteryRegistration=ExRegisterCallback(a->AodBatteryChannel,AodBatteryChanged,a);
     a->Brightness=47;a->PanelBrightness=A830BacklightLevel(a->Brightness);*context=a;return STATUS_SUCCESS;
 }
-static VOID StopWorker(A830_ADAPTER *a) {
-    InterlockedIncrement(&a->Generation);A830SetFailure(a,STATUS_DEVICE_NOT_READY);
+static NTSTATUS StopWorker(A830_ADAPTER *a,BOOLEAN reset) {
     InterlockedExchange(&a->Stopping,1);
+    NTSTATUS status=reset?STATUS_SUCCESS:A830BridgeCloseVideo();
+    InterlockedIncrement(&a->Generation);A830SetFailure(a,STATUS_DEVICE_NOT_READY);
     A830BrightnessStop(a);
     KIRQL old;KeAcquireSpinLock(&a->ContextLock,&old);
     for(PLIST_ENTRY e=a->Contexts.Flink;e!=&a->Contexts;e=e->Flink) {
@@ -88,10 +89,10 @@ static VOID StopWorker(A830_ADAPTER *a) {
     }
     KeReleaseSpinLock(&a->ContextLock,old);KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);
     if(a->Thread){ZwWaitForSingleObject(a->Thread,FALSE,NULL);ZwClose(a->Thread);a->Thread=NULL;}
-    {
-       if(a->BridgeAttached)A830BridgeStopHardware(a);
-        else if(a->Hardware.Online)GpuStop(&a->Hardware);
-    }
+    if(!reset)GpuDetachThermal(&a->Hardware);
+    if(!NT_SUCCESS(status))return status;
+    if(a->BridgeAttached)A830BridgeStopHardware(a);
+    else if(a->Hardware.Online)GpuStop(&a->Hardware);
     KeAcquireSpinLock(&a->QueueLock,&old);
     A830DrainCompletionNotifications(a,TRUE);
     KeReleaseSpinLock(&a->QueueLock,old);
@@ -101,6 +102,7 @@ static VOID StopWorker(A830_ADAPTER *a) {
         A830FinishJob(CONTAINING_RECORD(entry,A830_JOB,Entry),TRUE);
         A830RecycleJob(a,CONTAINING_RECORD(entry,A830_JOB,Entry));
     }
+    return STATUS_SUCCESS;
 }
 static NTSTATUS StartWorker(A830_ADAPTER *a) {
     OBJECT_ATTRIBUTES attributes;InitializeObjectAttributes(&attributes,NULL,OBJ_KERNEL_HANDLE,NULL,NULL);
@@ -109,13 +111,11 @@ static NTSTATUS StartWorker(A830_ADAPTER *a) {
 }
 NTSTATUS A830AdapterStop(PVOID context) {
     A830_ADAPTER *a=context;
-    InterlockedExchange(&a->Stopping,1);
-    NTSTATUS video=A830BridgeCloseVideo();if(!NT_SUCCESS(video))return video;
-    StopWorker(a);
-    NTSTATUS display=A830DisplayRelease(a);
-    if(NT_SUCCESS(display))display=A830DpuStop(a);
-    if(!NT_SUCCESS(display))return display;
-    NTSTATUS copied=QcomGpuScanoutStop(a);if(!NT_SUCCESS(copied))return copied;
+    NTSTATUS status=StopWorker(a,FALSE);
+    if(NT_SUCCESS(status))status=A830DisplayRelease(a);
+    if(NT_SUCCESS(status))status=A830DpuStop(a);
+    if(NT_SUCCESS(status))status=QcomGpuScanoutStop(a);
+    if(!NT_SUCCESS(status))return status;
     A830BridgeDetach(a);
     GpuStop(&a->Hardware);A830MemoryStop(a);
     NTSTATUS rails=GpuMultimediaPower(&a->Hardware,GPU_MULTIMEDIA_DISPLAY,FALSE);
@@ -164,6 +164,8 @@ static NTSTATUS Start(PVOID context,PDXGK_START_INFO start,PDXGKRNL_INTERFACE dx
 }
 static NTSTATUS Remove(PVOID context){
     A830_ADAPTER *a=context;
+    if(a->Thread)StopWorker(a,FALSE);
+    else if(a->Hardware.Tsens || a->Hardware.ThermalEvents)GpuDetachThermal(&a->Hardware);
     if(a->AodBatteryRegistration)ExUnregisterCallback(a->AodBatteryRegistration);
     if(a->AodBatteryChannel)ObDereferenceObject(a->AodBatteryChannel);
     if(a->AodEnergyRegistration)PoUnregisterPowerSettingCallback(a->AodEnergyRegistration);
@@ -471,7 +473,7 @@ static NTSTATUS APIENTRY Metadata(HANDLE adapter,UINT node,DXGKARG_GETNODEMETADA
     return RtlStringCchCopyW(p->FriendlyName,RTL_NUMBER_OF(p->FriendlyName),L"Qualcomm Adreno 830");
 }
 static NTSTATUS ResetToFence(A830_ADAPTER *a,ULONG aborted[A830_NODE_COUNT]) {
-    ULONG boundary[A830_NODE_COUNT];A830FreezeFences(a,boundary);StopWorker(a);
+    ULONG boundary[A830_NODE_COUNT];A830FreezeFences(a,boundary);StopWorker(a,TRUE);
     NTSTATUS status;
     if(a->BridgeAttached)status=A830BridgeReset();
     else {GpuStop(&a->Hardware);status=GpuStart(&a->Hardware);}

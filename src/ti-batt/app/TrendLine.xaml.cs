@@ -27,73 +27,74 @@ public sealed partial class TrendLine : UserControl
         set => SetValue(SeriesProperty, value);
     }
 
+    private readonly PathFigure figure = new() { IsFilled = false };
+    private readonly List<BezierSegment> segments = [];
+    private XamlRoot? host;
     private long? selectedTime;
     private uint? activePointer;
 
     public TrendLine()
     {
         InitializeComponent();
+        Curve.Data = new PathGeometry { Figures = { figure } };
         Plot.SizeChanged += (_, _) => Draw();
         Loaded += (_, _) =>
         {
+            host = XamlRoot;
+            host.Changed += HostChanged;
             if (Series is not null) Series.PropertyChanged += Update;
             Draw();
         };
         Unloaded += (_, _) =>
         {
+            host!.Changed -= HostChanged;
+            host = null;
             if (Series is not null) Series.PropertyChanged -= Update;
             Plot.ReleasePointerCaptures();
             ClearSelection();
         };
     }
 
+    private void HostChanged(XamlRoot sender, XamlRootChangedEventArgs args) => Draw();
+
     private void Update(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName == nameof(Reading.Points)) Draw();
+        if (args.PropertyName == nameof(Reading.Samples)) Draw();
     }
 
     private void Draw()
     {
-        if (Curve is null) return;
+        if (host?.IsHostVisible != true) return;
         var samples = Series?.Samples;
         StartTime.Text = samples is { Count: > 1 } ? samples[0].Clock.ToString("HH:mm:ss") : "";
         EndTime.Text = samples is { Count: > 0 } ? samples[^1].Clock.ToString("HH:mm:ss") : "";
-        if (Series?.Points is not { Count: > 0 } points || Plot.ActualWidth <= 0 || Plot.ActualHeight <= 0)
+        if (samples is not { Count: > 0 } || Plot.ActualWidth <= 0 || Plot.ActualHeight <= 0)
         {
-            Curve.Data = null;
+            figure.Segments.Clear();
             ClearSelection();
             return;
         }
 
-        double scaleX = Plot.ActualWidth / 120;
-        double scaleY = Plot.ActualHeight / 30;
-        var previous = new Point(points[0].X * scaleX, points[0].Y * scaleY);
-        var figure = new PathFigure { StartPoint = previous, IsFilled = false };
-        for (int i = 1; i < points.Count; i++)
+        var path = figure.Segments;
+        int count = Math.Max(2, samples.Count);
+        while (path.Count >= count) path.RemoveAt(path.Count - 1);
+        var previous = figure.StartPoint = Position(0);
+        for (int i = 1; i < count; i++)
         {
-            var point = points[i];
-            var next = new Point(point.X * scaleX, point.Y * scaleY);
+            if (segments.Count < i) segments.Add(new BezierSegment());
+            var segment = segments[i - 1];
+            if (path.Count < i) path.Add(segment);
+            var next = Position(i);
             double mid = (previous.X + next.X) / 2;
-            figure.Segments.Add(new BezierSegment
-            {
-                Point1 = new Point(mid, previous.Y),
-                Point2 = new Point(mid, next.Y),
-                Point3 = next
-            });
+            segment.Point1 = new Point(mid, previous.Y);
+            segment.Point2 = new Point(mid, next.Y);
+            segment.Point3 = next;
             previous = next;
         }
-        var geometry = new PathGeometry();
-        geometry.Figures.Add(figure);
-        Curve.Data = geometry;
         ShowSelection();
     }
 
-    private Point Position(int index)
-    {
-        var points = Series!.Points;
-        var point = points[Series.Samples.Count == 1 ? points.Count - 1 : index];
-        return new Point(point.X * Plot.ActualWidth / 120, point.Y * Plot.ActualHeight / 30);
-    }
+    private Point Position(int index) => Series!.Position(index, Plot.ActualWidth, Plot.ActualHeight);
 
     private void BeginInspect(object sender, PointerRoutedEventArgs args)
     {
@@ -135,7 +136,7 @@ public sealed partial class TrendLine : UserControl
         {
             var sample = Series.Samples[i];
             if (sample.Time != time) continue;
-            var point = Position(i);
+            var point = Position(Series.Samples.Count == 1 ? 1 : i);
             Cursor.X1 = Cursor.X2 = point.X;
             Cursor.Y2 = Plot.ActualHeight;
             Canvas.SetLeft(Marker, point.X - Marker.Width / 2);

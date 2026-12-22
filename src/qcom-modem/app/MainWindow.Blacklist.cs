@@ -129,7 +129,7 @@ public sealed partial class MainWindow
     private void OnRemoveBlockedPeerClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string peer }) return;
-        _ctrl.Db.SetPeersBlocked([peer], false);
+        _ctrl.Db.SetPeersBlocked(new[] { peer }, false);
         RenderBlacklist();
     }
 }

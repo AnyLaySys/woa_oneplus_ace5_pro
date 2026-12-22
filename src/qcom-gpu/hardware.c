@@ -35,12 +35,17 @@ static VOID GpuThermalEvent(PVOID context,PVOID event,PVOID data) {
     GpuWakeGovernor(g);
 }
 
-VOID GpuUnbind(GPU *g) {
-    if(g->ThermalRegistration){ExUnregisterCallback(g->ThermalRegistration);g->ThermalRegistration=NULL;}
-    if(g->ThermalEvents){ObDereferenceObject(g->ThermalEvents);g->ThermalEvents=NULL;}
+static VOID ReleaseCallback(PCALLBACK_OBJECT *channel,PVOID *registration) {
+    PVOID handle=InterlockedExchangePointer(registration,NULL);
+    if(handle)ExUnregisterCallback(handle);
+    if(*channel){ObDereferenceObject(*channel);*channel=NULL;}
+}
+VOID GpuDetachThermal(GPU *g) {
+    ReleaseCallback(&g->ThermalEvents,&g->ThermalRegistration);
+    ReleaseCallback(&g->Tsens,&g->TsensRegistration);
     g->ThermalIrq=0;
-    if(g->TsensRegistration){ExUnregisterCallback(g->TsensRegistration);g->TsensRegistration=NULL;}
-    if(g->Tsens){ObDereferenceObject(g->Tsens);g->Tsens=NULL;}
+}
+VOID GpuUnbind(GPU *g) {
     GpuFree(&g->StatusBuffer);
     for(ULONG i=0;i<RTL_NUMBER_OF(g->Vm);i++){GpuFree(&g->Vm[i].Tables);g->Vm[i].Used=0;}
     if(g->Registers)MmUnmapIoSpace(g->Registers,GPU_WINDOW);

@@ -1,3 +1,4 @@
+using WinRT;
 using System.ComponentModel;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -138,7 +139,7 @@ public sealed partial class BatteryGauge : UserControl
         }
 
         string? icon = !valid ? "UnavailableIcon" : charging ? "ChargingIcon" : saver ? "SaverIcon" : low ? "LowIcon" : null;
-        if (icon is not null) StateIcon.Data = ((PathIconSource)Resources[icon]).Data;
+        if (icon is not null) StateIcon.Data = Resources[icon].As<PathIconSource>().Data;
         Fade(StateIcon, icon is not null ? 1 : 0, animate);
         Fade(Terminal, icon is null ? 1 : 0, animate);
         string status = !valid ? "电池信息不可用" : charging ? "正在充电" : saver ? "节能模式" :

@@ -64,6 +64,7 @@ static __forceinline VOID GpuSetFault(GPU *g,ULONG fault) {
     if(g->StatusBuffer.Cpu)InterlockedExchange((volatile LONG *)&((GPU_STATUS *)g->StatusBuffer.Cpu)->Fault,(LONG)fault);
 }
 NTSTATUS GpuBind(GPU *gpu,PHYSICAL_ADDRESS registers,ULONG length);
+VOID GpuDetachThermal(GPU *gpu);
 VOID GpuUnbind(GPU *gpu);
 BOOLEAN GpuInterrupt(GPU *gpu,ULONG index);
 VOID GpuDpc(GPU *gpu);

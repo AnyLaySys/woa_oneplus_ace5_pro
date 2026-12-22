@@ -187,9 +187,9 @@ public sealed partial class MainWindow
     {
         var peers = entries.SelectMany(entry => entry switch
         {
-            CallLogEntry call when PhoneDatabase.IsPhoneNumber(call.Number) => [call.Number],
+            CallLogEntry call when PhoneDatabase.IsPhoneNumber(call.Number) => new[] { call.Number },
             ContactEntry contact => contact.PhoneNumbers.Where(PhoneDatabase.IsPhoneNumber),
-            ConversationSummary conversation when conversation.PeerNumber != "未知号码" => [conversation.PeerNumber],
+            ConversationSummary conversation when conversation.PeerNumber != "未知号码" => new[] { conversation.PeerNumber },
             _ => Enumerable.Empty<string>(),
         }).Where(peer => !string.IsNullOrWhiteSpace(peer)).DistinctBy(PhoneDatabase.NormalizePeer).ToArray();
         bool block = !unblock && (peers.Length == 0 || !peers.All(_ctrl.Db.IsPeerBlocked));

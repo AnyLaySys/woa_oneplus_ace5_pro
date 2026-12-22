@@ -117,7 +117,7 @@ internal sealed class MessageItem(SmsMessageRecord message, string query, bool a
         if (Message.IsOutgoing || Message.DeliveryStatus == "receiving") return;
         var codes = SmsPickupCode.Find(Message.Body);
         if (codes.Count > 0) { _codes = codes; _codeLabel = "取件码"; return; }
-        if (SmsVerificationCode.Find(Message.Body) is { } verification) { _codes = [verification]; _codeLabel = "验证码"; return; }
+        if (SmsVerificationCode.Find(Message.Body) is { } verification) { _codes = new[] { verification }; _codeLabel = "验证码"; return; }
         _carrierCard = SmsCarrierCard.Parse(Message.PeerNumber, Message.Body);
     }
 }
