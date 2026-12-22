@@ -37,6 +37,16 @@
                         </Grid>
                     </Border>
                     <Border Style="{StaticResource Card}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <FontIcon Glyph="&#xE839;" />
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="NetTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                <TextBlock x:Name="NetState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="NetSwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
                         <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
                             <FontIcon Glyph="&#xE765;" />
                             <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
@@ -62,8 +72,73 @@
                             <ToggleSwitch x:Name="GameSwitch" Grid.Column="3" MinWidth="0" OnContent="" OffContent="" />
                         </Grid>
                     </Border>
+                    <Border Style="{StaticResource Card}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <FontIcon Glyph="&#xE714;" />
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="CameraTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                <ComboBox x:Name="Lens" HorizontalAlignment="Stretch" />
+                                <TextBlock x:Name="CameraState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="CameraSwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <FontIcon Glyph="&#xE720;" />
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="MicTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                <TextBlock x:Name="MicState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="MicSwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <FontIcon Glyph="&#xE767;" />
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="SpeakerTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                <TextBlock x:Name="SpeakerState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="SpeakerSwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <FontIcon Glyph="&#xE7F8;" />
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="DisplayTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                <TextBlock x:Name="DisplayState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="DisplaySwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <FontIcon Glyph="&#xE756;" />
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="SerialTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                <TextBlock x:Name="SerialState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="SerialSwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                        </Grid>
+                    </Border>
                 </StackPanel>
                 <StackPanel x:Name="Settings" Grid.Row="1" Spacing="12">
+                    <Border x:Name="MtpCard" Style="{StaticResource Card}">
+                        <StackPanel Spacing="14">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                                <FontIcon Glyph="&#xE8B7;" />
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                                    <TextBlock x:Name="Files" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                    <TextBlock Text="MTP" Style="{StaticResource Caption}" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="2" x:Name="Enabled" MinWidth="0" OnContent="" OffContent="" Toggled="Toggle" />
+                            </Grid>
+                            <TextBlock x:Name="Status" Style="{StaticResource Caption}" />
+                            <InfoBar x:Name="Warning" IsOpen="True" IsClosable="False" Severity="Warning" />
+                        </StackPanel>
+                    </Border>
                     <Border Style="{StaticResource Card}">
                         <StackPanel Spacing="12">
                             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
@@ -83,20 +158,6 @@
                             <TextBlock x:Name="DiskStatus" Style="{StaticResource Caption}" />
                         </StackPanel>
                     </Border>
-                    <Border x:Name="MtpCard" Style="{StaticResource Card}">
-                        <StackPanel Spacing="14">
-                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                                <FontIcon Glyph="&#xE8B7;" />
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
-                                    <TextBlock x:Name="Files" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                    <TextBlock Text="MTP" Style="{StaticResource Caption}" />
-                                </StackPanel>
-                                <ToggleSwitch Grid.Column="2" x:Name="Enabled" MinWidth="0" OnContent="" OffContent="" Toggled="Toggle" />
-                            </Grid>
-                            <TextBlock x:Name="Status" Style="{StaticResource Caption}" />
-                            <InfoBar x:Name="Warning" IsOpen="True" IsClosable="False" Severity="Warning" />
-                        </StackPanel>
-                    </Border>
                     <Button Click="OpenSettings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="18,16" CornerRadius="16">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
                             <FontIcon Glyph="&#xE713;" />
@@ -109,5 +170,12 @@
         </ScrollViewer>
         <local:Gamepad x:Name="Controller" Grid.Row="1" Visibility="Collapsed" />
         <local:InputPad x:Name="Input" Grid.Row="1" Visibility="Collapsed" />
+        <Grid x:Name="Screen" Grid.RowSpan="2" Visibility="Collapsed" Background="Black" DoubleTapped="CloseDisplay">
+            <Image x:Name="Picture" Stretch="Fill" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                <Image.RenderTransform>
+                    <RotateTransform x:Name="Rotation" />
+                </Image.RenderTransform>
+            </Image>
+        </Grid>
     </Grid>
 </Window>

@@ -16,7 +16,7 @@ public sealed partial class Gamepad : UserControl
     private event Action? Resetting;
     private readonly SolidColorBrush accent = new(Windows.UI.Color.FromArgb(255, 15, 123, 206));
     internal event Action? Back;
-    internal UsbLink? Port;
+    internal UsbDriver? Port;
 
     public Gamepad()
     {
@@ -199,7 +199,7 @@ public sealed partial class Gamepad : UserControl
                     axis(2 * p.X / key.ActualWidth - 1, 2 * p.Y / key.ActualHeight - 1);
                 }
             }
-            Port?.Send((byte[])report.Clone());
+            Port?.Send(report);
         }
     }
 

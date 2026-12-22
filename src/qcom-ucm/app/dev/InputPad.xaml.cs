@@ -15,7 +15,7 @@ public sealed partial class InputPad : UserControl
     private readonly Dictionary<uint, Point> fingers = [];
     private readonly List<(RepeatButton Key, string Normal, string Shifted)> symbols = [];
     private readonly ToggleButton caps = new();
-    internal UsbLink? Port;
+    internal UsbDriver? Port;
     private Gesture gesture;
     private Point last;
     private double distance;

@@ -126,7 +126,7 @@ if "%NAME%"=="qcom-audio" (
   call :package_audio || exit /b 1
 )
 if "%NAME%"=="qcom-ucm" (
-  call :copy_files "%SRC%" "%DST%" "qcom_ufx.inf usbfn.reg install-mtp.ps1" || exit /b 1
+  call :copy_files "%SRC%" "%DST%" "qcom_ufx.inf" || exit /b 1
   "%MSB%" "%SRC%\mtp\qcom_mtp.vcxproj" /t:Rebuild /p:Configuration=Release /p:Platform=ARM64 /p:OutDir="%BIN%/" /p:IntDir="%WORK%\mtp-obj/" /p:SignMode=Off /p:SkipPackageVerification=true /v:minimal || exit /b 1
   call :copy_files "%BIN%" "%DST%" "qcom_mtp.sys" || exit /b 1
   call :sign_files "%DST%" "qcom_mtp.sys" || exit /b 1
@@ -219,17 +219,32 @@ set "CATALOGS=%CATALOGS% qcom_npu_mcdm.cat"
 exit /b 0
 
 :build_usb_device
-call :publish_app "qcom-ucm" "USB\dev" "\dev"
+call :publish_app "qcom-ucm" "usb\dev" "\dev" || exit /b 1
+set "USB_WORK=%ROOT%\out\usb-device"
+set "TAP=%USB_WORK%\tap.zip"
+if not exist "%TAP%" curl.exe -fL --retry 2 -o "%TAP%" https://github.com/OpenVPN/tap-windows6/releases/download/9.27.0/dist.win10.zip || exit /b 1
+certutil -hashfile "%TAP%" SHA256 | findstr /i 36e2609b7ceefedcb978ce5c48caf9e0e5af83423717c4e2e3c1d7ebca8f62a5 >nul || exit /b 1
+tar.exe -xf "%TAP%" -C "%APP_OUTPUT%" --strip-components 2 dist.win10/arm64/OemVista.inf dist.win10/arm64/tap0901.sys dist.win10/arm64/tap0901.cat || exit /b 1
+call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x64_arm64 >nul || exit /b 1
+cl /nologo /LD /MT /O1 /W4 /WX /Fo"%USB_WORK%/" "%ROOT%\src\qcom-ucm\app\dev\Audio.cpp" "%ROOT%\src\qcom-ucm\app\dev\Network.cpp" /link /out:"%APP_OUTPUT%\UsbDevice.dll" /implib:"%USB_WORK%\UsbDevice.lib" winmm.lib setupapi.lib newdev.lib uuid.lib iphlpapi.lib advapi32.lib ole32.lib oleaut32.lib || exit /b 1
+call :sign_file "%APP_OUTPUT%\UsbDevice.dll"
 exit /b %errorlevel%
 
 :build_usb_host
 set "HOST=%ROOT%\src\qcom-ucm\app\host"
-set "DEST=%ROOT%\out\app\USB\host"
+set "DEST=%ROOT%\out\app\usb\host"
 set "CARGO_TARGET_DIR=%ROOT%\out\usb-host\windows"
 cargo build --manifest-path "%HOST%\Cargo.toml" --release --locked || exit /b 1
 if not exist "%DEST%\windows-x64" mkdir "%DEST%\windows-x64" || exit /b 1
 copy /y "%CARGO_TARGET_DIR%\release\usb.exe" "%DEST%\windows-x64\USB.exe" >nul || exit /b 1
-wsl.exe --cd "%HOST%" --exec sh build-linux.sh || exit /b 1
+if not exist "%DEST%\linux-x64" mkdir "%DEST%\linux-x64" || exit /b 1
+call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x64 >nul || exit /b 1
+cl /nologo /std:c++17 /EHsc /MT /O1 /LD /W4 /WX /Fo"%CARGO_TARGET_DIR%\Camera.obj" "%HOST%\src\camera.cpp" /link /out:"%DEST%\windows-x64\UsbCamera.dll" /def:"%HOST%\src\camera.def" /implib:"%CARGO_TARGET_DIR%\UsbCamera.lib" mfplat.lib mfsensorgroup.lib mfuuid.lib ole32.lib advapi32.lib || exit /b 1
+call :sign_file "%DEST%\windows-x64\UsbCamera.dll" || exit /b 1
+wsl.exe --cd "%HOST%" -- cargo build --locked --release --target-dir $HOME/.cache/woa-usb-host || exit /b 1
+wsl.exe --cd "%DEST%\linux-x64" -- cp $HOME/.cache/woa-usb-host/release/usb . || exit /b 1
+xcopy /y /i "%HOST%\audio" "%DEST%\linux-x64\audio" >nul || exit /b 1
+copy /y "%HOST%\..\AppIcon.png" "%DEST%\linux-x64\USB.png" >nul || exit /b 1
 echo APP=%DEST%
 exit /b 0
 

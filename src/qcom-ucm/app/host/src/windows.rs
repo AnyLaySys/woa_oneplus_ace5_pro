@@ -159,3 +159,46 @@ impl Gamepad {
         Ok(())
     }
 }
+
+#[link(name = "UsbCamera", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn OpenCamera(out: *mut *mut std::ffi::c_void) -> i32;
+    fn CameraRequest(camera: *mut std::ffi::c_void) -> i32;
+    fn SendFrame(camera: *mut std::ffi::c_void, data: *const u8, len: u32) -> i32;
+    fn CloseCamera(camera: *mut std::ffi::c_void) -> i32;
+}
+
+pub struct Camera(*mut std::ffi::c_void);
+
+fn check(hr: i32) -> Result<()> {
+    if hr < 0 {
+        return Err(Error::other(format!("Windows Camera 0x{hr:08X}")));
+    }
+    Ok(())
+}
+
+impl Camera {
+    pub fn new() -> Result<Self> {
+        let mut camera = std::ptr::null_mut();
+        check(unsafe { OpenCamera(&mut camera) })?;
+        Ok(Self(camera))
+    }
+
+    pub fn requested(&self) -> Result<bool> {
+        let hr = unsafe { CameraRequest(self.0) };
+        check(hr)?;
+        Ok(hr == 0)
+    }
+
+    pub fn write(&mut self, frame: &[u8]) -> Result<()> {
+        check(unsafe { SendFrame(self.0, frame.as_ptr(), frame.len() as u32) })
+    }
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        unsafe {
+            CloseCamera(self.0);
+        }
+    }
+}

@@ -15,12 +15,18 @@ pub fn authorize(info: &nusb::DeviceInfo) -> crate::Result<()> {
     {
         return Ok(());
     }
-    if !Command::new("/usr/bin/pkexec")
-        .args(["/bin/sh", "-ec", include_str!("../access.sh")])
-        .status()?
-        .success()
-    {
-        return Err("USB / uinput authorization failed".into());
+    grant("input")
+}
+
+fn helper(mode: &str) -> Result<Command> {
+    let mut cmd = Command::new("/usr/bin/pkexec");
+    cmd.arg(std::env::current_exe()?).args(["--grant", mode]);
+    Ok(cmd)
+}
+
+pub fn grant(mode: &str) -> crate::Result<()> {
+    if !helper(mode)?.status()?.success() {
+        return Err("USB authorization failed".into());
     }
     Ok(())
 }
@@ -191,5 +197,153 @@ impl Gamepad {
         }
         self.0.emit(&events)?;
         Ok(())
+    }
+}
+
+pub fn capture() -> crate::Result<()> {
+    unsafe extern "C" {
+        fn capture(connector: *const libc::c_char) -> libc::c_int;
+    }
+    for card in std::fs::read_dir("/sys/devices/faux/usb-display/drm")?.flatten() {
+        for entry in std::fs::read_dir(card.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if let Some((_, name)) = entry.file_name().to_string_lossy().split_once('-')
+                && name.starts_with("Virtual-")
+            {
+                let connector = std::ffi::CString::new(name)?;
+                std::process::exit(unsafe { capture(connector.as_ptr()) });
+            }
+        }
+    }
+    Err("Missing virtual display".into())
+}
+
+pub fn display(
+    iface: nusb::Interface,
+    ui: &slint::Weak<crate::Host>,
+    enabled: &std::sync::atomic::AtomicBool,
+    zh: bool,
+) -> crate::Result<()> {
+    use nusb::transfer::{Bulk, Out};
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let mut usb = iface
+        .endpoint::<Bulk, Out>(1)?
+        .writer(65536)
+        .with_write_timeout(Duration::from_secs(2));
+    usb.write_all(&[0])?;
+    usb.flush()?;
+    use crate::access::STATUS;
+    let mut guard = None;
+    if std::fs::write(STATUS, "1").is_err() {
+        let mut setup = helper("display")?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        if setup.stdout.take().unwrap().read(&mut [0])? == 0 {
+            if !setup.wait()?.success() {
+                return Err("Display authorization failed".into());
+            }
+            std::fs::write(STATUS, "1")?;
+        } else {
+            guard = Some(setup);
+        }
+    }
+    let result = (|| {
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg("--capture")
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let result = (|| {
+            let pipe = child.stdout.as_mut().unwrap();
+            let mut frame = Vec::new();
+            let mut header = [0; 4];
+            let mut online = false;
+            while enabled.load(Ordering::Acquire) {
+                if pipe.read_exact(&mut header).is_err() {
+                    return Err(if zh {
+                        "无法创建扩展显示"
+                    } else {
+                        "Display unavailable"
+                    }
+                    .into());
+                }
+                let n = u32::from_le_bytes(header) as usize;
+                frame.resize(n, 0);
+                pipe.read_exact(&mut frame)?;
+                if n % 512 == 0 {
+                    frame.push(0);
+                }
+                usb.write_all(&frame)?;
+                usb.flush()?;
+                if !online {
+                    ui.upgrade_in_event_loop(move |w| {
+                        w.set_online(true);
+                        w.set_status("1600 × 900".into());
+                    })?;
+                    online = true;
+                }
+            }
+            Ok(())
+        })();
+        let _ = child.kill();
+        let _ = child.wait();
+        result
+    })();
+    if let Some(mut setup) = guard {
+        setup.wait()?;
+    } else {
+        std::fs::write(STATUS, "2")?;
+    }
+    result
+}
+
+pub struct Camera(std::process::Child);
+
+impl Camera {
+    pub fn new() -> crate::Result<Self> {
+        if !std::path::Path::new("/dev/video42").exists() {
+            grant("camera")?;
+        }
+        if std::fs::read_to_string("/sys/class/video4linux/video42/name")?.trim() != "USB Camera" {
+            return Err("Video device in use".into());
+        }
+        Ok(Self(
+            Command::new("gst-launch-1.0")
+                .args([
+                    "-q",
+                    "fdsrc",
+                    "!",
+                    "rawvideoparse",
+                    "format=nv12",
+                    "width=640",
+                    "height=480",
+                    "framerate=30/1",
+                    "!",
+                    "v4l2sink",
+                    "device=/dev/video42",
+                    "sync=false",
+                ])
+                .stdin(std::process::Stdio::piped())
+                .spawn()?,
+        ))
+    }
+
+    pub fn write(&mut self, frame: &[u8]) -> Result<()> {
+        use std::io::Write;
+        self.0.stdin.as_mut().unwrap().write_all(frame)
+    }
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }

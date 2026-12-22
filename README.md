@@ -31,19 +31,15 @@
 dism /Image:W:\ /Add-Driver /Driver:".\out\drv" /Recurse /ForceUnsigned
 ```
 
-在手机上用管理员终端更新。先断开 USB 连接，运行 USB 安装脚本，再更新其余驱动。脚本将旧版 AceMtp 登录任务和 Mtp.exe 替换为自动启动的 ARM64 内核驱动 qcom_mtp.sys。返回 3010 时先重启。
+USB 控制器驱动包同时安装 USB 功能驱动和接口配置。在线更新前断开 USB 数据线，在手机管理员终端运行以下命令，更新后重启。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\out\drv\qcom-ucm\install-mtp.ps1
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
-Get-ChildItem .\out\drv -Directory -Exclude qcom-ucm,qcom-urs | ForEach-Object {
-    pnputil /add-driver "$($_.FullName)\*.inf" /subdirs /install
-}
+pnputil /add-driver .\out\drv\*.inf /subdirs /install
 ```
 
 **USB 文件访问权限**　内核 MTP 以 SYSTEM 身份访问带盘符的本地磁盘。无需登录或解锁，接入的 USB 主机可读取、写入、改名、移动和删除 SYSTEM 有权操作的文件。只连接可信主机。驱动跳过重解析点，卷的只读状态、文件 ACL 和共享锁仍然生效。
 
-使用 `build.cmd qcom-ucm` 构建并签名。已有 USB 驱动和接口配置时，断开数据线后给上述安装脚本添加 `-MtpOnly` 即可仅更新 MTP。离线注入 INF 不会单独注册此驱动，首次启动后仍需执行安装脚本。使用 `sc.exe query qcom_mtp` 检查状态。如需停用，断开数据线后执行 `sc.exe config qcom_mtp start= disabled` 和 `sc.exe stop qcom_mtp`。控制器未完成底层 I/O 时，停止驱动仍可能等待。
+使用 `build.cmd qcom-ucm` 构建并签名，使用 `sc.exe query qcom_mtp` 检查服务状态。首次开启网络共享时，USB 应用会安装专用 TAP 网卡并配置 Windows Internet 连接共享。
 
 首次启动后，在手机的管理员 PowerShell 中运行 `.\src\qcom-thermal\Set-ThermalZoneNames.ps1`，按设备实例为六个 ACPI 温区设置名称。
 

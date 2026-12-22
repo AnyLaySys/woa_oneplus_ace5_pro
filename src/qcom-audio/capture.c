@@ -110,7 +110,7 @@ static PUCHAR MicMap(ULONGLONG Address, ULONG Size)
 }
 static NTSTATUS MicSdw(PSIA_DEVICE Dev, PSIA_MIC Mic, BOOLEAN Read, ULONG Reg, ULONG *Value, BOOLEAN Broadcast)
 {
-    BOOLEAN Switch=Broadcast&&(Reg==0x60||Reg==0x70);
+    BOOLEAN Switch=Broadcast&&Reg==0x70;
     ULONG Id=Switch?15:(Mic->Command=Mic->Command%14+1);
     for(ULONG I=0;((SiaRead32(Mic->Bus,0x5050)>>8)&31)>=8;I++){
         if(I==100)return STATUS_IO_TIMEOUT;MicWait(Dev,Mic,1);
@@ -123,7 +123,7 @@ static NTSTATUS MicSdw(PSIA_DEVICE Dev, PSIA_MIC Mic, BOOLEAN Read, ULONG Reg, U
     if(Read||Broadcast)MicWait(Dev,Mic,1);
     if(!Read&&!Switch)return STATUS_SUCCESS;
     for(ULONG I=0;I<100;I++){
-        if(Switch){if((SiaRead32(Mic->Bus,0x104c)&1u)==(Reg==0x70?1u:0u))return STATUS_SUCCESS;}
+        if(Switch){if(SiaRead32(Mic->Bus,0x104c)&1u)return STATUS_SUCCESS;}
         else if((SiaRead32(Mic->Bus,0x5050)>>16)&31){
             ULONG Data=SiaRead32(Mic->Bus,0x5040);
             if(((Data>>8)&15)==Id){*Value=Data&255;return STATUS_SUCCESS;}
@@ -218,14 +218,13 @@ NTSTATUS SiaMicStart(PSIA_DEVICE Dev, PSIA_MIC *Context, VOID (*Service)(PSIA_DE
     MicWait(Dev,Mic,10);
     Status=MicWrite(Dev,Mic,0x3001,0x80);if(!NT_SUCCESS(Status))goto failed;
     Status=MicTable(Dev,Mic,MicBias,RTL_NUMBER_OF(MicBias));if(!NT_SUCCESS(Status))goto failed;
-    // PDM transport: ADC1/2 use slave port 1, ADC4 port 2; master lanes 1/2.
-    for(ULONG Bank=0;Bank<2;Bank++)for(ULONG Port=0;Port<2;Port++){
-        ULONG Host=0x1324+Port*0x100+Bank*0x40, Slave=0x120+Port*0x100+Bank*0x10;
-        SiaWrite32(Mic->Bus,Host,((Port?2u:3u)<<24)|3);
-        SiaWrite32(Mic->Bus,Host+4,Port+1);
+    for(ULONG Lane=1;Lane<=2;Lane++){
+        ULONG Offset=Lane*0x100, Host=0x1264+Offset, Slave=0x30+Offset, Mask=Lane==1?3u:2u;
+        SiaWrite32(Mic->Bus,Host,(Mask<<24)|3);
+        SiaWrite32(Mic->Bus,Host+4,Lane);
         Status=MicWrite(Dev,Mic,Slave+2,3);if(!NT_SUCCESS(Status))goto failed;
-        Status=MicWrite(Dev,Mic,Slave+8,Port+1);if(!NT_SUCCESS(Status))goto failed;
-        Status=MicWrite(Dev,Mic,Slave,Port?2:3);if(!NT_SUCCESS(Status))goto failed;
+        Status=MicWrite(Dev,Mic,Slave+8,Lane);if(!NT_SUCCESS(Status))goto failed;
+        Status=MicWrite(Dev,Mic,Slave,Mask);if(!NT_SUCCESS(Status))goto failed;
     }
     ULONG Divider=1;
     Status=MicSdw(Dev,Mic,FALSE,0xf0,&Divider,TRUE);if(!NT_SUCCESS(Status))goto failed;

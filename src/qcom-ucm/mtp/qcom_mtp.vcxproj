@@ -24,8 +24,8 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile><PreprocessorDefinitions>POOL_NX_OPTIN=1;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><Optimization>MinSpace</Optimization><DebugInformationFormat>None</DebugInformationFormat></ClCompile>
-    <Link><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile></Link>
+    <Link><AdditionalDependencies>wdmsec.lib;%(AdditionalDependencies)</AdditionalDependencies><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile></Link>
   </ItemDefinitionGroup>
-  <ItemGroup><ClCompile Include="driver.c" /><ClCompile Include="protocol.c" /><FilesToPackage Include="$(TargetPath)" /></ItemGroup>
+  <ItemGroup><ClCompile Include="driver.c" /><ClCompile Include="protocol.c" /><ClCompile Include="storage.c" /><ClCompile Include="config.c" /><FilesToPackage Include="$(TargetPath)" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

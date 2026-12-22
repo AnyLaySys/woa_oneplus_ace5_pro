@@ -1,4 +1,22 @@
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        let mut build = cc::Build::new();
+        let mut libs = Vec::new();
+        for lib in ["gio-2.0", "gstreamer-app-1.0"] {
+            let library = pkg_config::Config::new()
+                .cargo_metadata(false)
+                .probe(lib)
+                .unwrap();
+            build.includes(library.include_paths);
+            libs.extend(library.libs);
+        }
+        build.file("src/display.c").compile("display");
+        for lib in libs {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+        println!("cargo:rerun-if-changed=src/display.c");
+    }
     #[cfg(windows)]
     winresource::WindowsResource::new()
         .set_icon("../AppIcon.ico")
