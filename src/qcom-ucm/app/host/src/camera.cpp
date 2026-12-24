@@ -238,7 +238,7 @@ struct Publisher {
     HANDLE pipe=INVALID_HANDLE_VALUE;
     bool connected=false;
 
-    HRESULT start(){
+    HRESULT start(PCWSTR name){
         PSECURITY_DESCRIPTOR sd;
         if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GRGW;;;LS)(A;;GRGW;;;SY)(A;;GA;;;OW)",SDDL_REVISION_1,&sd,nullptr))return HRESULT_FROM_WIN32(GetLastError());
         SECURITY_ATTRIBUTES sa={sizeof(sa),sd,FALSE};
@@ -248,7 +248,7 @@ struct Publisher {
         LocalFree(sd);
         if(pipe==INVALID_HANDLE_VALUE)return HRESULT_FROM_WIN32(error);
         TRY(MFCreateVirtualCamera(MFVirtualCameraType_SoftwareCameraSource,MFVirtualCameraLifetime_Session,
-            MFVirtualCameraAccess_CurrentUser,L"OnePlus Ace 5 Pro",id,nullptr,0,&camera));
+            MFVirtualCameraAccess_CurrentUser,name,id,nullptr,0,&camera));
         return camera->Start(nullptr);
     }
     ~Publisher(){
@@ -257,12 +257,12 @@ struct Publisher {
     }
 };
 
-API OpenCamera(Publisher **out){
+API OpenCamera(PCWSTR name,Publisher **out){
     TRY(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
     HRESULT hr=MFStartup(MF_VERSION);
     if(SUCCEEDED(hr)){
         auto p=new(std::nothrow) Publisher;
-        hr=p?p->start():E_OUTOFMEMORY;
+        hr=p?p->start(name):E_OUTOFMEMORY;
         if(SUCCEEDED(hr)){*out=p;return S_OK;}
         delete p;
         MFShutdown();

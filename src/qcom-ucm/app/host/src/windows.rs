@@ -36,7 +36,7 @@ fn key_event(vk: u16, up: bool) -> INPUT {
 }
 
 impl Input {
-    pub fn new() -> Result<Self> {
+    pub fn new(_: &str) -> Result<Self> {
         Ok(Self(0, 0))
     }
 
@@ -134,7 +134,7 @@ use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
 pub struct Gamepad(Xbox360Wired<Client>);
 
 impl Gamepad {
-    pub fn new() -> crate::Result<Self> {
+    pub fn new(_: &str) -> crate::Result<Self> {
         let mut pad = Xbox360Wired::new(Client::connect()?, TargetId::XBOX360_WIRED);
         pad.plugin()?;
         pad.wait_ready()?;
@@ -162,7 +162,7 @@ impl Gamepad {
 
 #[link(name = "UsbCamera", kind = "raw-dylib")]
 unsafe extern "system" {
-    fn OpenCamera(out: *mut *mut std::ffi::c_void) -> i32;
+    fn OpenCamera(name: *const u16, out: *mut *mut std::ffi::c_void) -> i32;
     fn CameraRequest(camera: *mut std::ffi::c_void) -> i32;
     fn SendFrame(camera: *mut std::ffi::c_void, data: *const u8, len: u32) -> i32;
     fn CloseCamera(camera: *mut std::ffi::c_void) -> i32;
@@ -178,9 +178,10 @@ fn check(hr: i32) -> Result<()> {
 }
 
 impl Camera {
-    pub fn new() -> Result<Self> {
+    pub fn new(name: &str) -> Result<Self> {
+        let name: Vec<_> = name.encode_utf16().chain([0]).collect();
         let mut camera = std::ptr::null_mut();
-        check(unsafe { OpenCamera(&mut camera) })?;
+        check(unsafe { OpenCamera(name.as_ptr(), &mut camera) })?;
         Ok(Self(camera))
     }
 

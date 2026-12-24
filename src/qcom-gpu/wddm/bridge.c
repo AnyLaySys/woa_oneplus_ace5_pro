@@ -319,6 +319,15 @@ static VOID FreeDetachedClientWorker(PVOID context) {
     FreeDetachedClientBatch(context);
     ExReleaseRundownProtection(&Bridge.FreeRundown);
 }
+static VOID ReleaseBufferSlot(A830_BRIDGE *g,A830_CLIENT *c,ULONG i,GPU_BO *bo) {
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&c->BufferLock);
+    if(bo)RtlZeroMemory(bo,sizeof(*bo));
+    RtlClearBit(&c->BufferSlots,i);
+    if(GpuIsDeferred(&c->Deferred,i,FALSE)){GpuClearDeferred(&c->Deferred,i,FALSE);InterlockedDecrement(&g->DeferredPending);}
+    ExReleasePushLockExclusive(&c->BufferLock);
+    KeLeaveCriticalRegion();
+}
 static VOID ReleaseClientBuffers(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN deferredOnly) {
     RTL_BITMAP selected;
     RtlInitializeBitMap(&selected,deferredOnly?c->Deferred.Buffers:c->BufferBits,GPU_MAX_BUFFERS);
@@ -333,7 +342,7 @@ static VOID ReleaseClientBuffers(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN deferredO
         }
         if(!count)break;
         if(g->Hardware && g->Hardware->Online)GpuUnmapBatch(g->Hardware,0,buffers,count);
-        A830_DETACHED_CLIENT_BATCH *batch=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*batch),GPU_TAG);
+        A830_DETACHED_CLIENT_BATCH *batch=deferredOnly?ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*batch),GPU_TAG):NULL;
         if(batch) {
             batch->Owner=c->Owner;ObReferenceObject(batch->Owner);batch->Count=0;batch->Client=NULL;
             for(ULONG n=0;n<count;n++) {
@@ -345,25 +354,15 @@ static VOID ReleaseClientBuffers(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN deferredO
                     batch->Count++;
                 }
                 c->Maps[i]=NULL;
-                KeEnterCriticalRegion();
-                ExAcquirePushLockExclusive(&c->BufferLock);
-                RtlZeroMemory(bo,sizeof(*bo));
-                RtlClearBit(&c->BufferSlots,i);
-                if(GpuIsDeferred(&c->Deferred,i,FALSE)){GpuClearDeferred(&c->Deferred,i,FALSE);InterlockedDecrement(&g->DeferredPending);}
-                ExReleasePushLockExclusive(&c->BufferLock);
-                KeLeaveCriticalRegion();
+                ReleaseBufferSlot(g,c,i,bo);
             }
             if(!batch->Count) {
                 ObDereferenceObject(batch->Owner);ExFreePoolWithTag(batch,GPU_TAG);
-            } else if(deferredOnly && ExAcquireRundownProtection(&g->FreeRundown)) {
+            } else if(ExAcquireRundownProtection(&g->FreeRundown)) {
                 InterlockedIncrement(&c->PendingRefs);
                 batch->Client=c;
                 ExInitializeWorkItem(&batch->Work,FreeDetachedClientWorker,batch);
                 ExQueueWorkItem(&batch->Work,DelayedWorkQueue);
-            } else if(!deferredOnly) {
-                KeReleaseMutex(&g->Lock,FALSE);
-                FreeDetachedClientBatch(batch);
-                KeWaitForSingleObject(&g->Lock,Executive,KernelMode,FALSE,NULL);
             } else {
                 FreeDetachedClientBatch(batch);
             }
@@ -377,12 +376,7 @@ static VOID ReleaseClientBuffers(A830_BRIDGE *g,A830_CLIENT *c,BOOLEAN deferredO
                 MmUnmapLockedPages(c->Maps[i],bo->Mdl);c->Maps[i]=NULL;
             }
             FreeAddress(g,addresses[n],bo->Size);GpuFree(bo);
-            KeEnterCriticalRegion();
-            ExAcquirePushLockExclusive(&c->BufferLock);
-            RtlClearBit(&c->BufferSlots,i);
-            if(GpuIsDeferred(&c->Deferred,i,FALSE)){GpuClearDeferred(&c->Deferred,i,FALSE);InterlockedDecrement(&g->DeferredPending);}
-            ExReleasePushLockExclusive(&c->BufferLock);
-            KeLeaveCriticalRegion();
+            ReleaseBufferSlot(g,c,i,NULL);
         }
         if(attached)KeUnstackDetachProcess(&state);
     }

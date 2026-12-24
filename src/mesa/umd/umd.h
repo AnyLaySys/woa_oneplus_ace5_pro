@@ -567,6 +567,7 @@ Storage *upload_space(Device *,VkDeviceSize,VkDeviceSize &);
 bool clear_attachment(Device *,View *,const VkClearAttachment &);
 bool image_create(Device *, Resource *, uint64_t = 0, unsigned = 0);
 bool image_layout(Device *,Resource *,UINT *,UINT *);
+bool ubwc_image(Device *,Resource *,const A830_RESOURCE &);
 void image_upload(Device *,Resource *,UINT,const D3D10_DDI_BOX *,const void *,UINT,UINT,const uint16_t *);
 bool view_create(Device *, View *, bool = false, bool = false);
 void view_destroy(Device *, View *);

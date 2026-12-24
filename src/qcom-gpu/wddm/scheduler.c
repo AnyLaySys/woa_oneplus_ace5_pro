@@ -29,6 +29,12 @@ VOID A830CancelRendered(A830_ADAPTER *a,const A830_DMA *token) {
     if(token->Operation!=5 || !token->Context)return;
     A830_JOB job={0};if(TakeRendered(a,token,&job.Present.Dma))A830FinishJob(&job,FALSE);
 }
+static VOID FinishCancelled(PLIST_ENTRY cancelled) {
+    while(!IsListEmpty(cancelled)) {
+        A830_RENDERED *record=CONTAINING_RECORD(RemoveHeadList(cancelled),A830_RENDERED,Entry);
+        A830_JOB job={0};job.Present.Dma=record->Dma;ExFreeToNPagedLookasideList(&job.Present.Dma.Context->RenderPool,record);A830FinishJob(&job,FALSE);
+    }
+}
 VOID A830CancelRenderedClient(A830_ADAPTER *a,PEPROCESS process,ULONGLONG lease) {
     if(!a || !process)return;
     LIST_ENTRY cancelled;InitializeListHead(&cancelled);
@@ -51,10 +57,7 @@ VOID A830CancelRenderedClient(A830_ADAPTER *a,PEPROCESS process,ULONGLONG lease)
         KeReleaseSpinLockFromDpcLevel(&c->TokenLock);
     }
     KeReleaseSpinLock(&a->ContextLock,old);
-    while(!IsListEmpty(&cancelled)) {
-        A830_RENDERED *record=CONTAINING_RECORD(RemoveHeadList(&cancelled),A830_RENDERED,Entry);
-        A830_JOB job={0};job.Present.Dma=record->Dma;ExFreeToNPagedLookasideList(&job.Present.Dma.Context->RenderPool,record);A830FinishJob(&job,FALSE);
-    }
+    FinishCancelled(&cancelled);
 }
 NTSTATUS A830ContextStart(A830_CONTEXT *c,A830_CONTEXT_DATA *data) {
     NTSTATUS status=GpuAllocateCached(&c->CompletionBuffer,PAGE_SIZE);if(!NT_SUCCESS(status))return status;
@@ -93,10 +96,7 @@ VOID A830ContextStop(A830_CONTEXT *c) {
         PLIST_ENTRY entry=RemoveHeadList(&c->Rendered);UnindexRendered(c->Adapter,CONTAINING_RECORD(entry,A830_RENDERED,Entry));InsertTailList(&cancelled,entry);
     }
     KeReleaseSpinLockFromDpcLevel(&c->TokenLock);KeReleaseSpinLock(&c->Adapter->ContextLock,old);
-    while(!IsListEmpty(&cancelled)) {
-        A830_RENDERED *record=CONTAINING_RECORD(RemoveHeadList(&cancelled),A830_RENDERED,Entry);
-        A830_JOB job={0};job.Present.Dma=record->Dma;ExFreeToNPagedLookasideList(&job.Present.Dma.Context->RenderPool,record);A830FinishJob(&job,FALSE);
-    }
+    FinishCancelled(&cancelled);
     ExWaitForRundownProtectionRelease(&c->Jobs);
     if(c->CompletionBuffer.Mdl)ExDeleteNPagedLookasideList(&c->RenderPool);
     if(c->CompletionMap || c->WaiterMap) {

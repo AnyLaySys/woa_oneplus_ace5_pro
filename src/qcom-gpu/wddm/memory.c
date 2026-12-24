@@ -80,7 +80,8 @@ NTSTATUS APIENTRY A830CreateAllocation(HANDLE adapter,DXGKARG_CREATEALLOCATION *
         if(hasMode && !(r.Flags&A830_RESOURCE_PRIMARY))break;
         BOOLEAN shared=(r.Flags&1) || ((r.Flags&A830_RESOURCE_OWNED) && !(r.Flags&A830_RESOURCE_PRIMARY));
         ULONGLONG limit=shared?min(((A830_ADAPTER *)adapter)->Memory.Shared.Bytes,(ULONGLONG)GPU_BUFFER_LIMIT):A830_SEGMENT_BYTES;
-        if(r.Version!=A830_ABI_VERSION || !r.Size || r.Size>limit || (r.Flags&~15u) || r.Rotation>D3DDDI_ROTATION_270)break;
+        if(r.Version!=A830_ABI_VERSION || !r.Size || r.Size>limit || (r.Flags&~31u) || r.Rotation>D3DDDI_ROTATION_270)break;
+        if((r.Flags&A830_RESOURCE_UBWC) && !A830UbwcLayout(&r))break;
         if(r.Flags&A830_RESOURCE_OWNED) {
             ULONG bytes=A830PixelBytes(r.Format);
             if(!bytes || !r.Width || !r.Height || r.Width>MAXULONG/bytes ||
@@ -139,11 +140,11 @@ NTSTATUS APIENTRY A830Escape(HANDLE adapter,const DXGKARG_ESCAPE *p) {
     }
     if(!p->hDevice || !p->pPrivateDriverData || p->PrivateDriverDataSize!=sizeof(A830_ALLOCATION_ADDRESS))return STATUS_INVALID_PARAMETER;
     A830_ALLOCATION_ADDRESS *address=p->pPrivateDriverData;
-    if(address->Version!=A830_ABI_VERSION || !address->Allocation || address->Reserved)return STATUS_INVALID_PARAMETER;
+    if(address->Version!=A830_ABI_VERSION || !address->Allocation)return STATUS_INVALID_PARAMETER;
     DXGKARGCB_GETHANDLEDATA get={0};get.Type=DXGK_HANDLE_ALLOCATION;get.hObject=address->Allocation;
     DXGKARG_RELEASE_HANDLE release=NULL;
     A830_ALLOCATION *allocation=a->Dxgk.DxgkCbAcquireHandleData(&get,&release);
-    if(!allocation || !allocation->Buffer.Mdl){if(release){DXGKARGCB_RELEASEHANDLEDATA drop={release,DXGK_HANDLE_ALLOCATION};a->Dxgk.DxgkCbReleaseHandleData(drop);}return STATUS_INVALID_HANDLE;}
+    if(!allocation || !allocation->Buffer.Mdl || (allocation->Resource.Flags&A830_RESOURCE_UBWC)!=address->LayoutFlags){if(release){DXGKARGCB_RELEASEHANDLEDATA drop={release,DXGK_HANDLE_ALLOCATION};a->Dxgk.DxgkCbReleaseHandleData(drop);}return STATUS_INVALID_HANDLE;}
     address->Address=allocation->Buffer.Address;address->Size=allocation->Buffer.Size;
     address->Pitch=allocation->Resource.Pitch;address->Format=allocation->Resource.Format;
     if(release){DXGKARGCB_RELEASEHANDLEDATA drop={release,DXGK_HANDLE_ALLOCATION};a->Dxgk.DxgkCbReleaseHandleData(drop);}

@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=Display
 ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/22/2026,26.12.22.0
+DriverVer=12/22/2026,26.12.22.43
 CatalogFile=qcom_gpu.cat
 PnpLockdown=1
 [DestinationDirs]
@@ -84,7 +84,7 @@ HKLM,"SOFTWARE\Classes\CLSID\%EncoderClsid%\InprocServer32","ThreadingModel",0,"
 HKLM,"%EncoderMft%",,0,%EncoderName%
 HKLM,"%EncoderMft%","MFTFlags",0x00010001,4
 HKLM,"%EncoderMft%","InputTypes",1,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,4e,56,31,32,00,00,10,00,80,00,00,aa,00,38,9b,71
-HKLM,"%EncoderMft%","OutputTypes",1,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,48,32,36,34,00,00,10,00,80,00,00,aa,00,38,9b,71
+HKLM,"%EncoderMft%","OutputTypes",1,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,48,32,36,34,00,00,10,00,80,00,00,aa,00,38,9b,71,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,48,45,56,43,00,00,10,00,80,00,00,aa,00,38,9b,71
 HKLM,"%EncoderMft%","Attributes",1,41,46,4d,49,05,00,00,00,c8,4f,6b,20,f9,fc,51,4c,af,e3,97,64,36,9e,33,a0,13,00,00,00,00,00,00,00,\
   01,00,00,00,00,00,00,00,cc,b0,ec,3a,5b,03,cc,4b,81,85,2b,8d,55,1e,f3,af,1f,00,00,00,00,00,00,00,\
   1a,00,00,00,a8,00,00,00,11,6a,47,53,13,3f,fb,49,ac,42,ee,27,33,c9,67,41,13,00,00,00,00,00,00,00,\
@@ -144,7 +144,7 @@ Provider="AnyLaySys"
 Manufacturer="Qualcomm"
 Device="Qualcomm Adreno 830"
 Disk="AnyLaySys GPU Driver"
-EncoderName="Qualcomm Iris H.264 Encoder"
+EncoderName="Qualcomm Iris H.264/HEVC Encoder"
 EncoderClsid="{A9D65645-996B-4AF7-8E31-6E1DCD74A529}"
 EncoderMft="SOFTWARE\Classes\MediaFoundation\Transforms\a9d65645-996b-4af7-8e31-6e1dcd74a529"
 DecoderName="Qualcomm Iris Video Decoder"

@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=USB
 ClassGuid={36FC9E60-C465-11CF-8056-444553540000}
 Provider=%Provider%
-DriverVer=12/20/2026,26.12.20.7
+DriverVer=12/24/2026,26.12.24.1
 CatalogFile=qcom_urs.cat
 PnpLockdown=1
 [DestinationDirs]

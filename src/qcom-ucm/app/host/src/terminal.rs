@@ -1,4 +1,9 @@
-use crate::{Host, Result};
+#[cfg(windows)]
+use std::net::{TcpListener as Listener, TcpStream as Stream};
+#[cfg(target_os = "linux")]
+use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
+
+use crate::{Result, Session};
 use serialport::SerialPortType;
 use std::{
     ffi::OsStr,
@@ -76,9 +81,9 @@ fn relay<S: Read + Write>(
     Ok(())
 }
 
-pub fn connect(ui: &slint::Weak<Host>, enabled: &AtomicBool, zh: bool) -> Result<()> {
+pub fn connect(ui: &Session, enabled: &AtomicBool, zh: bool) -> Result<()> {
     let mut ports = serialport::available_ports()?.into_iter().filter(|p| {
-        matches!(&p.port_type, SerialPortType::UsbPort(u) if u.vid == 0x22d9 && u.pid == 0x8752)
+        matches!(&p.port_type, SerialPortType::UsbPort(u) if u.vid == 0x22d9 && (0x8770..=0x877b).contains(&u.pid) && u.pid & 1 != 0)
     });
     let name = ports
         .next()
@@ -116,10 +121,7 @@ pub fn connect(ui: &slint::Weak<Host>, enabled: &AtomicBool, zh: bool) -> Result
             return Err(e);
         }
     };
-    ui.upgrade_in_event_loop(move |w| {
-        w.set_online(true);
-        w.set_status(name.into());
-    })?;
+    crate::status(ui, true, name)?;
     let res = relay(&mut port, &mut stream, enabled);
     drop(stream);
     let _ = port.write_data_terminal_ready(false);
@@ -140,47 +142,53 @@ fn spawn_terminal(
     name: &str,
     enabled: &AtomicBool,
     zh: bool,
-) -> Result<(std::net::TcpStream, Child)> {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+) -> Result<(Stream, Child)> {
+    let listener = Listener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?.to_string();
     let token = make_token();
     let child = Command::new(std::env::current_exe()?)
         .args(["--terminal", &addr, name])
-        .env("WOA_USB_TOKEN", &token)
+        .env("USB_TERMINAL_TOKEN", &token)
         .spawn()?;
+    let socket = accept(listener, enabled, zh, &token)?;
+    socket.set_nodelay(true)?;
+    Ok((socket, child))
+}
+
+fn accept(
+    listener: Listener,
+    enabled: &AtomicBool,
+    zh: bool,
+    #[cfg(windows)] token: &str,
+) -> Result<Stream> {
     let start = Instant::now();
-    let socket = loop {
+    loop {
         match listener.accept() {
-            Ok((mut s, _)) => {
+            #[cfg(windows)]
+            Ok((s, _)) if {
                 s.set_read_timeout(Some(Duration::from_secs(2)))?;
                 let mut got = [0u8; 32];
-                if s.read_exact(&mut got).is_ok() && got == token.as_bytes() {
-                    break s;
-                }
+                (&s).read_exact(&mut got).is_err() || got != token.as_bytes()
+            } => (),
+            Ok((s, _)) => {
+                s.set_read_timeout(Some(Duration::from_millis(3)))?;
+                s.set_write_timeout(Some(Duration::from_secs(3)))?;
+                return Ok(s);
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => (),
             Err(e) => return Err(e.into()),
         }
         if !enabled.load(Ordering::Acquire) || start.elapsed() > Duration::from_secs(10) {
-            return Err(if zh {
-                "终端超时"
-            } else {
-                "Terminal timeout"
-            }
-            .into());
+            break;
         }
         thread::sleep(Duration::from_millis(20));
-    };
-    socket.set_nodelay(true)?;
-    socket.set_read_timeout(Some(Duration::from_millis(3)))?;
-    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
-    Ok((socket, child))
+    }
+    Err(if zh { "终端连接超时" } else { "Terminal timeout" }.into())
 }
 
 #[cfg(windows)]
 pub fn run(endpoint: &OsStr, title: &OsStr) -> Result<()> {
-    use std::net::TcpStream;
     use std::sync::{Arc, Mutex};
     use windows_sys::Win32::{
         Foundation::INVALID_HANDLE_VALUE,
@@ -189,7 +197,7 @@ pub fn run(endpoint: &OsStr, title: &OsStr) -> Result<()> {
     };
 
     let addr = endpoint.to_str().ok_or("Invalid endpoint")?;
-    let token = std::env::var("WOA_USB_TOKEN")?;
+    let token = std::env::var("USB_TERMINAL_TOKEN")?;
 
     unsafe {
         if AllocConsole() == 0 {
@@ -221,7 +229,7 @@ pub fn run(endpoint: &OsStr, title: &OsStr) -> Result<()> {
         );
     }
 
-    let mut stream = TcpStream::connect(addr)?;
+    let mut stream = Stream::connect(addr)?;
     stream.set_nodelay(true)?;
     stream.write_all(token.as_bytes())?;
 
@@ -344,20 +352,19 @@ fn spawn_terminal(
     name: &str,
     enabled: &AtomicBool,
     zh: bool,
-) -> Result<(std::os::unix::net::UnixStream, Child)> {
+) -> Result<(Stream, Child)> {
     use std::hash::{BuildHasher, RandomState};
     use std::os::unix::fs::DirBuilderExt;
-    use std::os::unix::net::UnixListener;
 
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let id = RandomState::new().hash_one(std::process::id());
-    let dir = base.join(format!("woa-usb-{}-{id:016x}", std::process::id()));
+    let dir = base.join(format!("usb-terminal-{}-{id:016x}", std::process::id()));
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let _cleanup = Cleanup(dir.clone());
     let sock = dir.join("term");
-    let listener = UnixListener::bind(&sock)?;
+    let listener = Listener::bind(&sock)?;
     listener.set_nonblocking(true)?;
     let exe = std::env::current_exe()?;
     let mut cmd = if std::path::Path::new("/usr/bin/xdg-terminal-exec").exists() {
@@ -375,25 +382,7 @@ fn spawn_terminal(
         .arg(&sock)
         .arg(name)
         .spawn()?;
-    let start = Instant::now();
-    let stream = loop {
-        match listener.accept() {
-            Ok((s, _)) => break s,
-            Err(e) if e.kind() == ErrorKind::WouldBlock => (),
-            Err(e) => return Err(e.into()),
-        }
-        if !enabled.load(Ordering::Acquire) || start.elapsed() > Duration::from_secs(10) {
-            return Err(if zh {
-                "终端超时"
-            } else {
-                "Terminal timeout"
-            }
-            .into());
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
-    stream.set_read_timeout(Some(Duration::from_millis(3)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let stream = accept(listener, enabled, zh)?;
     Ok((stream, child))
 }
 
@@ -446,9 +435,8 @@ fn send_size(stream: &mut impl Write) -> std::io::Result<()> {
 #[cfg(target_os = "linux")]
 pub fn run(endpoint: &OsStr, title: &OsStr) -> Result<()> {
     use std::os::fd::AsRawFd;
-    use std::os::unix::net::UnixStream;
 
-    let mut stream = UnixStream::connect(endpoint)?;
+    let mut stream = Stream::connect(endpoint)?;
     let _raw = if unsafe { libc::isatty(0) } != 0 {
         let mut orig = unsafe { std::mem::zeroed::<libc::termios>() };
         if unsafe { libc::tcgetattr(0, &mut orig) } == 0 {

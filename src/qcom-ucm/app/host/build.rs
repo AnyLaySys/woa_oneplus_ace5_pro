@@ -3,7 +3,7 @@ fn main() {
     {
         let mut build = cc::Build::new();
         let mut libs = Vec::new();
-        for lib in ["gio-2.0", "gstreamer-app-1.0"] {
+        for lib in ["gio-2.0", "gstreamer-app-1.0", "gtk+-3.0"] {
             let library = pkg_config::Config::new()
                 .cargo_metadata(false)
                 .probe(lib)
@@ -11,7 +11,12 @@ fn main() {
             build.includes(library.include_paths);
             libs.extend(library.libs);
         }
-        build.file("src/display.c").compile("display");
+        build
+            .file("src/display.c")
+            .file("src/mirror.c")
+            .compile("display");
+        println!("cargo:rerun-if-changed=src/mirror.h");
+        println!("cargo:rerun-if-changed=src/mirror.c");
         for lib in libs {
             println!("cargo:rustc-link-lib={lib}");
         }

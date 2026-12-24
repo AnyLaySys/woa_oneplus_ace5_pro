@@ -35,7 +35,7 @@ bool make_resident(Device *d,Resource *r) {
  r->resident=true;return true;
 }
 static bool imported_image(Device *d,Resource *r) {
- A830_ALLOCATION_ADDRESS a={A830_ABI_VERSION,r->allocation,0,0,0,0,0};D3DDDICB_ESCAPE e{};e.hDevice=d->runtime;e.hContext=d->context;e.pPrivateDriverData=&a;e.PrivateDriverDataSize=sizeof(a);
+ A830_ALLOCATION_ADDRESS a={A830_ABI_VERSION,r->allocation,0,0,0,0,r->storage.image?A830_RESOURCE_UBWC:0u};D3DDDICB_ESCAPE e{};e.hDevice=d->runtime;e.hContext=d->context;e.pPrivateDriverData=&a;e.PrivateDriverDataSize=sizeof(a);
  HRESULT hr=d->callbacks.pfnEscapeCb(d->adapter,&e);if(FAILED(hr)){error(d,hr);return false;}
  r->pitch=a.Pitch;return image_create(d,r,a.Address,a.Size);
 }
@@ -122,7 +122,7 @@ void create_resource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE *p,D3D1
      A830_RESOURCE &data=payload.Resource;
      data={A830_ABI_VERSION,0,r->width,r->height,(r->width*bytes+255)&~255u,native,A830_RESOURCE_OWNED|(primary?A830_RESOURCE_PRIMARY:0u)};
      if(d->planes>1 && (primary || (r->bind&D3D10_DDI_BIND_PRESENT)) &&
-        (native==D3DDDIFMT_A8R8G8B8 || native==D3DDDIFMT_A8B8G8R8))
+        A830ScanoutFormat(native))
        data.Flags|=A830_RESOURCE_OVERLAY;
      data.Rotation=D3DDDI_ROTATION_IDENTITY;
      if(primary) {
@@ -134,7 +134,15 @@ void create_resource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE *p,D3D1
      }
      UINT rows=data.Height+(planar(r->format)?data.Height/2:0);
      if(rows>(r->format==DXGI_FORMAT_P010?0x8000000u:0x4000000u)/data.Pitch){error(d,E_OUTOFMEMORY);return;}data.Size=data.Pitch*rows;
-     if(!image_layout(d,r,&data.Pitch,&data.Size))return;
+     if(d->overlay_scale && !primary && r->format==DXGI_FORMAT_R8G8B8A8_UNORM && !r->cpu_access &&
+        (r->bind&D3D10_DDI_BIND_PRESENT) && !(r->bind&~(D3D10_DDI_BIND_PRESENT|D3D10_DDI_BIND_RENDER_TARGET|D3D10_DDI_BIND_SHADER_RESOURCE)) &&
+        !(p->MiscFlags&~(D3D10_DDI_RESOURCE_MISC_DISCARD_ON_PRESENT|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE))) {
+       A830_RESOURCE tiled=data;
+       tiled.Flags|=A830_RESOURCE_UBWC;
+       tiled.Size+=A830MetaBytes(data.Width,data.Height);
+       if(ubwc_image(d,r,tiled))data=tiled;
+     }
+     if(!r->storage.image && !image_layout(d,r,&data.Pitch,&data.Size))return;
      UINT data_size=primary?sizeof(payload):sizeof(data);
      D3DDDI_ALLOCATIONINFO info{};info.pPrivateDriverData=&payload;info.PrivateDriverDataSize=data_size;
      if(primary) {
@@ -145,6 +153,7 @@ void create_resource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE *p,D3D1
      D3DDDICB_ALLOCATE a{};a.pPrivateDriverData=&payload;a.PrivateDriverDataSize=data_size;a.hResource=rt.handle;a.NumAllocations=1;a.pAllocationInfo=&info;
      HRESULT result=d->callbacks.pfnAllocateCb(d->runtime,&a);
      if(FAILED(result)) {
+       if(r->storage.image){d->vk.DestroyImage(d->device,r->storage.image,nullptr);r->storage.image=VK_NULL_HANDLE;}
        if(result==D3DDDIERR_OUTOFVIDEOMEMORY || result==E_OUTOFMEMORY)d->errors.pfnSetErrorCb(d->core,E_OUTOFMEMORY);
        else error(d,result);
        return;
@@ -184,6 +193,7 @@ void APIENTRY OpenResource(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *p,
      r->scanout_rotation=(D3DDDI_ROTATION)a->Rotation;
    }
  }
+ if((a->Flags&A830_RESOURCE_UBWC) && !ubwc_image(d,r,*a)){error(d,DXGI_ERROR_UNSUPPORTED);return;}
  r->allocation=p->pOpenAllocationInfo[0].hAllocation;r->kmresource=p->hKMResource.handle;r->runtime=rt.handle;imported_image(d,r);
 }
 void APIENTRY DestroyResource(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr) {

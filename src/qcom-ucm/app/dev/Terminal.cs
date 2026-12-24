@@ -18,7 +18,6 @@ internal sealed unsafe class TerminalSession : IDisposable
     public static void Run(UsbDriver driver, int session, byte[] read, byte[] write, int count, CancellationToken stop)
     {
         short cols = 120, rows = 30;
-        byte[] initial = [];
         long deadline = Environment.TickCount64 + 150;
         var pending = new List<byte>();
         fixed (byte* rx = read, tx = write)
@@ -30,25 +29,22 @@ internal sealed unsafe class TerminalSession : IDisposable
                 if (pending.Count > 0 && pending[0] != 0x1b || pending.Count > 1 && pending[1] != (byte)'_' || pending.Count > 2 && pending[2] != (byte)'R') break;
                 if (Environment.TickCount64 >= deadline) break;
                 Thread.Sleep(5);
-                count = driver.ReadStream(rx, read.Length);
+                count = driver.ReadStream(UsbDriver.Serial, rx, read.Length);
             }
             if (stop.IsCancellationRequested || *(int*)rx != session) return;
-            if (pending.Count > 0) initial = pending.ToArray();
             using var term = new TerminalSession(cols, rows);
-            if (initial.Length > 0) term.Feed(initial, 0, initial.Length);
-            *(int*)tx = 14;
-            *(int*)(tx + 4) = session;
+            if (pending.Count > 0) term.Feed(pending.ToArray(), 0, pending.Count);
             int n = 0;
             bool exitSent = false;
             while (!stop.IsCancellationRequested && *(int*)rx == session)
             {
-                count = driver.ReadStream(rx, read.Length);
+                count = driver.ReadStream(UsbDriver.Serial, rx, read.Length);
                 if (*(int*)rx != session) break;
                 if (count > 0) term.Feed(read, 4, count);
                 term.FlushEscape();
                 if (n == 0)
                 {
-                    if (term.TryDequeue(out byte[]? chunk, out bool done) && chunk != null)
+                    if (term.Dequeue(out bool done) is { } chunk)
                     {
                         chunk.CopyTo(write.AsSpan(8));
                         n = chunk.Length;
@@ -65,7 +61,7 @@ internal sealed unsafe class TerminalSession : IDisposable
                 {
                     try
                     {
-                        if (driver.WriteStream(tx, 8 + n) != 0) n = 0;
+                        if (driver.WriteStream(UsbDriver.Serial, tx, n, session)) n = 0;
                     }
                     catch (Win32Exception) { break; }
                 }
@@ -195,20 +191,19 @@ internal sealed unsafe class TerminalSession : IDisposable
         lock (sync) { eof = true; }
     }
 
-    private bool TryDequeue(out byte[]? chunk, out bool done)
+    private byte[]? Dequeue(out bool done)
     {
         lock (sync)
         {
             if (queue.Count > 0)
             {
-                chunk = queue.Dequeue();
+                var chunk = queue.Dequeue();
                 Monitor.PulseAll(sync);
                 done = false;
-                return true;
+                return chunk;
             }
-            chunk = null;
             done = eof;
-            return false;
+            return null;
         }
     }
 

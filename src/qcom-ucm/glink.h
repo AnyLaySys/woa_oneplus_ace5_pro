@@ -1,5 +1,5 @@
 #pragma once
-enum { UsbDetached,UsbHost,UsbFunction };
+enum { UsbDetached,UsbHost,UsbFunction,UsbPause,UsbResume };
 static inline NTSTATUS UsbChannel(PCALLBACK_OBJECT *channel)
 {
     UNICODE_STRING name=RTL_CONSTANT_STRING(L"\\Callback\\HummerUsbPort");

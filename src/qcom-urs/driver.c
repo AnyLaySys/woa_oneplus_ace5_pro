@@ -1,8 +1,5 @@
-#include <ntddk.h>
-#include <wdf.h>
-#include <initguid.h>
-#include <wdmguid.h>
-#include <GenericUsbFnIoctl.h>
+#include "../qcom-ucm/usb_wdf.h"
+#include "../qcom-ucm/glink.h"
 #include <urs\1.0\UrsCx.h>
 
 #define USB2_SESSION_VALID ((1u<<20)|(1u<<28))
@@ -12,11 +9,10 @@
 
 typedef struct {
     PULONG Control,Vbus;
-    PVOID Arrival;
     ULONG SavedPhy;
+    PVOID Registration;
 } CONTROLLER;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(CONTROLLER,Controller)
-#define TRY(call) do{NTSTATUS rc=(call);if(!NT_SUCCESS(rc))return rc;}while(0)
 
 static NTSTATUS Resources(WDFDEVICE device,WDFIORESREQLIST requirements,URSIORESLIST host,URSIORESLIST function)
 {
@@ -33,19 +29,42 @@ static NTSTATUS Resources(WDFDEVICE device,WDFIORESREQLIST requirements,URSIORES
     return STATUS_DEVICE_CONFIGURATION_ERROR;
 }
 
+static VOID Disconnect(PVOID context,PVOID query,PVOID role)
+{
+    PULONG vbus=context;
+    if(!query&&PtrToLong(role)!=UsbFunction&&PtrToLong(role)!=UsbResume)
+        WRITE_REGISTER_ULONG(vbus,READ_REGISTER_ULONG(vbus)&~USB2_SESSION_VALID);
+}
+
+static void Unregister(CONTROLLER *c)
+{
+    if(c->Registration){
+        ExUnregisterCallback(c->Registration);
+        c->Registration=NULL;
+    }
+}
+
 static NTSTATUS Switch(WDFDEVICE device,URS_ROLE role)
 {
     CONTROLLER *c=Controller(device);
+    Unregister(c);
     ULONG v=READ_REGISTER_ULONG(c->Vbus)&~USB2_SESSION_VALID;
-    if(role!=UrsRoleFunction)WRITE_REGISTER_ULONG(c->Vbus,v);
     PULONG phy=c->Control+USB2_PHY_OFFSET/sizeof(ULONG);
     if(role==UrsRoleFunction){
+        PCALLBACK_OBJECT channel;
+        TRY(UsbChannel(&channel));
+        c->Registration=ExRegisterCallback(channel,Disconnect,c->Vbus);
+        ObDereferenceObject(channel);
+        if(!c->Registration)return STATUS_INSUFFICIENT_RESOURCES;
         ULONG value=READ_REGISTER_ULONG(phy);
         c->SavedPhy|=value&USB2_PHY_SUSPEND;
         WRITE_REGISTER_ULONG(phy,value&~USB2_PHY_SUSPEND);
-    }else if(c->SavedPhy){
-        WRITE_REGISTER_ULONG(phy,READ_REGISTER_ULONG(phy)|c->SavedPhy);
-        c->SavedPhy=0;
+    }else{
+        WRITE_REGISTER_ULONG(c->Vbus,v);
+        if(c->SavedPhy){
+            WRITE_REGISTER_ULONG(phy,READ_REGISTER_ULONG(phy)|c->SavedPhy);
+            c->SavedPhy=0;
+        }
     }
     if(role!=UrsRoleNone){
         ULONG g=READ_REGISTER_ULONG(c->Control);
@@ -53,26 +72,6 @@ static NTSTATUS Switch(WDFDEVICE device,URS_ROLE role)
         if(role==UrsRoleFunction)WRITE_REGISTER_ULONG(c->Vbus,v|USB2_SESSION_VALID);
     }
     return STATUS_SUCCESS;
-}
-
-static NTSTATUS Activate(PVOID notification,PVOID context)
-{
-    PDEVICE_INTERFACE_CHANGE_NOTIFICATION n=notification;
-    if(!IsEqualGUID(&n->Event,&GUID_DEVICE_INTERFACE_ARRIVAL))return STATUS_SUCCESS;
-    WDFIOTARGET target;
-    TRY(WdfIoTargetCreate((WDFDEVICE)context,NULL,&target));
-    WDF_IO_TARGET_OPEN_PARAMS open;
-    WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&open,n->SymbolicLinkName,GENERIC_READ|GENERIC_WRITE);
-    open.ShareAccess=FILE_SHARE_READ|FILE_SHARE_WRITE;
-    NTSTATUS status=WdfIoTargetOpen(target,&open);
-    if(NT_SUCCESS(status)){
-        WDF_REQUEST_SEND_OPTIONS options;
-        WDF_REQUEST_SEND_OPTIONS_INIT(&options,WDF_REQUEST_SEND_OPTION_TIMEOUT);
-        WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&options,WDF_REL_TIMEOUT_IN_SEC(3));
-        status=WdfIoTargetSendIoctlSynchronously(target,NULL,IOCTL_GENERICUSBFN_ACTIVATE_USB_BUS,NULL,NULL,&options,NULL);
-    }
-    WdfObjectDelete(target);
-    return status;
 }
 
 static NTSTATUS Prepare(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST translated)
@@ -90,17 +89,15 @@ static NTSTATUS Prepare(WDFDEVICE device,WDFCMRESLIST raw,WDFCMRESLIST translate
             c->Vbus=MmMapIoSpaceEx(address,4,PAGE_READWRITE|PAGE_NOCACHE);
     }
     if(!c->Control||!c->Vbus)return STATUS_DEVICE_CONFIGURATION_ERROR;
-    static const GUID function={0xfc8dadc9,0xf12a,0x427b,{0xa3,0x14,0x08,0x91,0x05,0xad,0x56,0x84}};
     UrsSetHardwareEventSupport(device,FALSE);
-    return IoRegisterPlugPlayNotification(EventCategoryDeviceInterfaceChange,0,(PVOID)&function,
-        WdfDriverWdmGetDriverObject(WdfDeviceGetDriver(device)),Activate,device,&c->Arrival);
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS Release(WDFDEVICE device,WDFCMRESLIST resources)
 {
     UNREFERENCED_PARAMETER(resources);
     CONTROLLER *c=Controller(device);
-    if(c->Arrival)IoUnregisterPlugPlayNotificationEx(c->Arrival);
+    Unregister(c);
     if(c->Control)MmUnmapIoSpace(c->Control,CONTROL_SIZE);
     if(c->Vbus)MmUnmapIoSpace(c->Vbus,4);
     RtlZeroMemory(c,sizeof(*c));
@@ -124,12 +121,4 @@ static NTSTATUS Add(WDFDRIVER driver,PWDFDEVICE_INIT init)
     URS_CONFIG_INIT(&config,UrsHostInterfaceTypeXhci,Resources);
     config.EvtUrsSetRole=Switch;
     return UrsDeviceInitialize(device,&config);
-}
-
-DRIVER_INITIALIZE DriverEntry;
-NTSTATUS DriverEntry(PDRIVER_OBJECT driver,PUNICODE_STRING path)
-{
-    WDF_DRIVER_CONFIG config;
-    WDF_DRIVER_CONFIG_INIT(&config,Add);
-    return WdfDriverCreate(driver,path,NULL,&config,NULL);
 }

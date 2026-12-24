@@ -47,6 +47,7 @@
   </PropertyGroup>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="..\..\Driver.props" />
   <Import Project="$(VCTargetsPath)\BuildCustomizations\marmasm.props" />
 
   <PropertyGroup>
@@ -75,7 +76,6 @@
   <ItemDefinitionGroup>
 
     <ClCompile>
-      <DebugInformationFormat>None</DebugInformationFormat>
 
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..</AdditionalIncludeDirectories>
 
@@ -88,13 +88,11 @@
 
       <RuntimeTypeInfo>false</RuntimeTypeInfo>
 
-      <AdditionalOptions>/Zc:throwingNew- %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/Ob3 /Zc:throwingNew- %(AdditionalOptions)</AdditionalOptions>
 
     </ClCompile>
 
     <Link>
-      <GenerateDebugInformation>false</GenerateDebugInformation>
-      <Profile>false</Profile>
 
       <AdditionalDependencies>wdmsec.lib;portcls.lib;ks.lib;ksguid.lib;ntstrsafe.lib;%(AdditionalDependencies)</AdditionalDependencies>
 

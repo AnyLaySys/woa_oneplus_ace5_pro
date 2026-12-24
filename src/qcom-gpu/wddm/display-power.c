@@ -611,7 +611,11 @@ static NTSTATUS Get(PVOID context,PUCHAR brightness) {*brightness=((A830_ADAPTER
 static USHORT Target(A830_ADAPTER *a) {
     if(a->AodActive)return (USHORT)(1+(a->AodSettings.Brightness-1)*(0xdbbu-1)/99);
     if(ReadAcquire(&a->DisplayBlanked) || ReadAcquire(&a->DisplayOverrides))return 0;
-    return a->HbmCheck && a->Brightness==100 && a->HdrEnabled?4094:A830BacklightLevel(a->Brightness);
+    ULONG level=a->Brightness;
+    if(!a->HdrEnabled)return A830BacklightLevel((UCHAR)level);
+    if(a->HbmCheck && level==100)return 4094;
+    ULONG scale=200+3*level;
+    return (USHORT)(1+(level*5*(0xDBBu-1)+scale/2)/scale);
 }
 static NTSTATUS Adjust(A830_ADAPTER *a,BOOLEAN off) {
     LONGLONG position=0,origin=0;ULONGLONG tick=0;ULONG elapsed=0,failures=0;USHORT previous=MAXUSHORT;

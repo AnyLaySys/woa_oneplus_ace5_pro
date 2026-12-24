@@ -410,6 +410,24 @@ static VkImageCreateInfo image_info(Resource *r,bool linear) {
  if(r->dimension==D3D10DDIRESOURCE_TEXTURE3D && (r->bind&D3D10_DDI_BIND_RENDER_TARGET))ci.flags|=VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
  return ci;
 }
+bool ubwc_image(Device *d,Resource *r,const A830_RESOURCE &layout) {
+ if(!d->image_surface || !A830UbwcLayout(&layout))return false;
+ auto ci=image_info(r,false);
+ ci.initialLayout=VK_IMAGE_LAYOUT_PREINITIALIZED;
+ VkImage image{};
+ if(d->vk.CreateImage(d->device,&ci,nullptr,&image)!=VK_SUCCESS)return false;
+ VkMemoryRequirements req{};
+ d->vk.GetImageMemoryRequirements(d->device,image,&req);
+ A830Surface s{};
+ if(req.size==layout.Size && req.alignment<=4096 && d->image_surface(image,&s) && s.tileMode==3 &&
+    !s.flagsAddress && s.flagsPitch==A830MetaPitch(layout.Width) && s.flagsBytes==A830MetaBytes(layout.Width,layout.Height) &&
+    s.address==s.flagsBytes && s.pitch==layout.Pitch && s.layerBytes==layout.Size-s.flagsBytes) {
+   r->storage.image=image;
+   return true;
+ }
+ d->vk.DestroyImage(d->device,image,nullptr);
+ return false;
+}
 bool image_layout(Device *d,Resource *r,UINT *pitch,UINT *size) {
  auto ci=image_info(r,true);
  ImageLayoutKey key{ci.flags,ci.imageType,ci.format,ci.extent.width,ci.extent.height,ci.extent.depth,ci.mipLevels,ci.arrayLayers,ci.usage,(VkImageAspectFlags)(planar(r->format)?VK_IMAGE_ASPECT_PLANE_0_BIT:VK_IMAGE_ASPECT_COLOR_BIT)};
@@ -424,8 +442,9 @@ bool image_layout(Device *d,Resource *r,UINT *pitch,UINT *size) {
  *pitch=(UINT)layout.rowPitch;*size=(UINT)req.size;d->image_layouts.emplace(key,std::array<UINT,2>{*pitch,*size});return true;
 }
 bool image_create(Device *d,Resource *r,uint64_t address,unsigned size) {
+ bool ubwc=r->storage.image!=VK_NULL_HANDLE;
  bool decoder=(r->bind&D3D11_DDI_BIND_DECODER)!=0;
- auto ci=image_info(r,address!=0 || decoder);
+ auto ci=image_info(r,(address && !ubwc) || decoder);
  if(r->samples!=VK_SAMPLE_COUNT_1_BIT) {
    VkImageFormatProperties properties{};
    if(d->vk.GetPhysicalDeviceImageFormatProperties(d->physical,ci.format,ci.imageType,ci.tiling,ci.usage,ci.flags,&properties)!=VK_SUCCESS ||
@@ -440,7 +459,7 @@ bool image_create(Device *d,Resource *r,uint64_t address,unsigned size) {
    mapped=d->vk.GetPhysicalDeviceImageFormatProperties(d->physical,ci.format,ci.imageType,VK_IMAGE_TILING_LINEAR,ci.usage,ci.flags,&props)==VK_SUCCESS && r->width<=props.maxExtent.width && r->height<=props.maxExtent.height;
    if(mapped){ci.tiling=VK_IMAGE_TILING_LINEAR;ci.initialLayout=VK_IMAGE_LAYOUT_PREINITIALIZED;}
  }
- if(!check(d,d->vk.CreateImage(d->device,&ci,nullptr,&r->storage.image)))return false;
+ if(!ubwc && !check(d,d->vk.CreateImage(d->device,&ci,nullptr,&r->storage.image)))return false;
  VkMemoryRequirements req;d->vk.GetImageMemoryRequirements(d->device,r->storage.image,&req);
  bool readback=mapped && (r->cpu_access&D3D10_DDI_CPU_ACCESS_READ);
  UINT type=memory_type(d,req.memoryTypeBits,mapped?VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|(readback?VK_MEMORY_PROPERTY_HOST_CACHED_BIT:VK_MEMORY_PROPERTY_HOST_COHERENT_BIT):VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -470,7 +489,11 @@ bool image_create(Device *d,Resource *r,uint64_t address,unsigned size) {
    VkDeviceMemoryOpaqueCaptureAddressInfo info{VK_STRUCTURE_TYPE_DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO};info.memory=r->storage.memory;
    r->storage.address=d->vk.GetDeviceMemoryOpaqueCaptureAddress(d->device,&info);
  }
- if(address) {
+ if(ubwc) {
+   const auto &s=r->storage.surface;
+   if(!address || s.flagsAddress!=address || s.address!=address+s.flagsBytes || s.pitch!=r->pitch ||
+      uint64_t(s.flagsBytes)+s.layerBytes>size){error(d,E_INVALIDARG);return false;}
+ } else if(address) {
    VkImageSubresource sub{};sub.aspectMask=planar(r->format)?VK_IMAGE_ASPECT_PLANE_0_BIT:VK_IMAGE_ASPECT_COLOR_BIT;VkSubresourceLayout layout{};
    d->vk.GetImageSubresourceLayout(d->device,r->storage.image,&sub,&layout);
    if(layout.rowPitch!=r->pitch || layout.offset){error(d,E_INVALIDARG);return false;}

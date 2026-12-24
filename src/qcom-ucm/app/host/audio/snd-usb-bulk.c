@@ -118,9 +118,9 @@ static int stream(void *data)
         a->packet[0] = 0xa0 | mask;
         if (mask & 1)
             transfer(a, SNDRV_PCM_STREAM_PLAYBACK, 0);
-        err = usb_bulk_msg(a->usb, usb_sndbulkpipe(a->usb, 1), a->packet, sizeof(a->packet), &len, 300);
+        err = usb_bulk_msg(a->usb, usb_sndbulkpipe(a->usb, 3), a->packet, sizeof(a->packet), &len, 300);
         if (!err && (mask & 2)) {
-            err = usb_bulk_msg(a->usb, usb_rcvbulkpipe(a->usb, 1), a->packet, FRAMES * 2, &len, 300);
+            err = usb_bulk_msg(a->usb, usb_rcvbulkpipe(a->usb, 3), a->packet, FRAMES * 2, &len, 300);
             if (!err && len != FRAMES * 2)
                 err = -EIO;
             if (!err)
@@ -150,8 +150,8 @@ static int probe(struct usb_interface *intf, const struct usb_device_id *id)
     a->usb = interface_to_usbdev(intf);
     init_waitqueue_head(&a->wait);
     strscpy(card->driver, "USB-Bulk");
-    strscpy(card->shortname, "OnePlus Ace 5 Pro");
-    strscpy(card->longname, "OnePlus Ace 5 Pro USB Audio");
+    snprintf(card->longname, sizeof(card->longname), "USB Audio (%s)", a->usb->product);
+    strscpy(card->shortname, card->longname);
     err = snd_pcm_new(card, card->shortname, 0, 1, 1, &a->pcm);
     if (err)
         goto fail;
@@ -189,7 +189,11 @@ static void disconnect(struct usb_interface *intf)
 }
 
 static const struct usb_device_id ids[] = {
-    { USB_DEVICE_INTERFACE_NUMBER(0x22d9, 0x8750, 0) }, {}
+#define AUDIO_ID(pid) { USB_DEVICE_INTERFACE_NUMBER(0x22d9, pid, 2) }
+    AUDIO_ID(0x8770), AUDIO_ID(0x8771), AUDIO_ID(0x8772), AUDIO_ID(0x8773),
+    AUDIO_ID(0x8774), AUDIO_ID(0x8775), AUDIO_ID(0x8776), AUDIO_ID(0x8777),
+    AUDIO_ID(0x8778), AUDIO_ID(0x8779), AUDIO_ID(0x877a), AUDIO_ID(0x877b),
+    {}
 };
 MODULE_DEVICE_TABLE(usb, ids);
 

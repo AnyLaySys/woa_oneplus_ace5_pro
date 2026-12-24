@@ -494,7 +494,7 @@ static USHORT Execute(SESSION *s,ULONG *args,ULONG *reply,ULONG *params)
         Word(b,100);Put(b,6);Word(b,100);String(b,L"microsoft.com: 1.0;");Word(b,0);
         Put(b,RTL_NUMBER_OF(ops));Append(b,ops,sizeof(ops));
         Put(b,0);Put(b,0);Put(b,0);Put(b,2);Word(b,0x3000);Word(b,0x3001);
-        String(b,L"OnePlus");String(b,L"OnePlus Ace 5 Pro");String(b,L"1.1");String(b,L"HummerMTP01");
+        String(b,Manufacturer);String(b,Product);String(b,L"1.1");String(b,DeviceSerial);
         return OK;
     }
     case 0x1002:

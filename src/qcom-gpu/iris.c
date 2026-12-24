@@ -296,23 +296,23 @@ static NTSTATUS SystemInit(IRIS *v) {
     NTSTATUS status=WriteCommand(v,header);return NT_SUCCESS(status)?Response(v,id):status;
 }
 static ULONG Align(ULONG value,ULONG alignment) {return (value+alignment-1)&~(alignment-1);}
-static VOID InternalSizes(ULONG width,ULONG height,ULONG sizes[6]) {
-    ULONG w=Align(width,16),h=Align(height,16),mw=w/16,mh=h/16,n=mw*mh;
+static VOID InternalSizes(ULONG w,ULONG h,ULONG block,ULONG sizes[6]) {
+    ULONG mw=w/16,mh=h/16,x=w/block,y=h/block,n=x*y;
     ULONG bitstream=w*h*3;if(w*h>480*320)bitstream/=4;
     ULONG bin=Align(Align(Align(bitstream,256)*17/10,256)/2,256);
     sizes[0]=Align(bin+64*((w+32)*(h+32)/1024)+384,256)*12+512;
-    sizes[1]=Align(48*(n+32),256)*2+Align(((mw+7)/8)*32*mh,256)*6;
-    ULONG rc=Align(Align((256+16*(14+(mh+7)/8))*11,256)*4,512)*6;
+    sizes[1]=Align(block==32?16*(4*n+32):48*(n+32),256)*2+Align(((mw+7)/8)*32*mh,256)*6;
+    ULONG rc=Align(Align((256+16*(14+(y+7)/8))*11,256)*4,512)*6;
     sizes[2]=Align(256+n*16,256)+20480+6144+rc+Align(256+4*n,256)+Align(256+n/8,256)+
-        98304+2816+Align(16*((mh*(mw+8)+7)/8),256)*2+Align(Align(n*2,8)*3,256);
+        98304+2816+Align(16*((y*(x+8)+7)/8),256)*2+Align(Align(n*2,8)*3,256);
     sizes[3]=Align(w,256)*2+Align(8*w+1024,256)+Align((8*w+1024)/2,256)*2+
-        Align(mh*80+512,512)*4+Align(2*h+256,2048)+Align(256+16*mw,256)+
+        Align((block==32?64*(y+1):80*y)+512,512)*4+Align(2*h+256,2048)+Align(block==32?64*x:256+16*x,256)+
         Align(256+64*(h/64),256)*4+Align(256+64*(h/32),256)*4+Align(2*w,256)+
         Align(256+64*mh,2048)*4+Align(256+16*mw,256)+Align(16*(w/32),256)+
         Align((65600+((max(w,h)*2+3)/4)*32+64)*8+
             (((max(w,h)*2+3)/4)*16+256+((max(w,h)+3)/4)*16+256)*2+(w+1)*8+h*32,256);
-    ULONG metadata=Align(Align((width+31)/32,64)*Align((height+7)/8,16),4096);
-    sizes[4]=sizes[5]=(Align(height,32)+Align(height/2,32))*Align(width,128)+metadata*2;
+    ULONG metadata=Align(Align((w+31)/32,64)*Align((h+7)/8,16),4096);
+    sizes[4]=sizes[5]=(Align(h,32)+Align(h/2,32))*Align(w,128)+metadata*2;
 }
 static NTSTATUS Property(IRIS *v,ULONG type,ULONG payload,ULONG port,ULONG value) {
     return Send(v,type,0,payload,v->Session,port,&value,4,NULL);
@@ -338,7 +338,7 @@ NTSTATUS IrisStart(IRIS *v,const GPU_VIDEO_CONFIG *config) {
     NTSTATUS status=Send(v,0x01000003,3,1,0,0,&session,4,&id);
     if(!NT_SUCCESS(status))return status;
     v->Session=session;v->Width=width;v->Height=height;v->Bitrate=bitrate;
-    status=Property(v,0x03000100,9,0,2);
+    status=Property(v,0x03000100,9,0,config->Hevc?4:2);
     if(NT_SUCCESS(status))status=Response(v,id);
     if(NT_SUCCESS(status))status=Property(v,0x03000102,1,0,0);
     if(NT_SUCCESS(status))status=GpuAllocateContiguous(&v->Arp,204800,MmNonCached,0xdfffffff,0);
@@ -359,10 +359,11 @@ NTSTATUS IrisStart(IRIS *v,const GPU_VIDEO_CONFIG *config) {
     if(NT_SUCCESS(status)){status=Command(v,0x01000005,2);if(NT_SUCCESS(status))v->Started=2;}
     if(!NT_SUCCESS(status)){v->Error=status;return status;}
     Header(v,header,session);
+    ULONG block=config->Hevc?32:16,w=Align(width,block),h=Align(height,block);
     ULONG values[][3]={
-        {0x03000103,10,(Align(width,16)<<16)|Align(height,16)},
+        {0x03000103,10,(w<<16)|h},
         {0x03000107,9,config->Profile},{0x03000108,9,config->Level},
-        {0x0300010c,8,rate<<16},{0x03000121,1,config->Profile>=2},{0x03000123,1,4},
+        {0x0300010c,8,rate<<16},{config->Hevc?0x03000109:0x03000121,config->Hevc?9:1,config->Hevc || config->Profile>=2},{0x03000123,1,4},
         {0x0300012a,9,1},{0x03000134,1,0},{0x03000139,1,1},
         {0x03000147,1,0},{0x03000148,9,2},{0x03000149,9,4}
     };
@@ -378,11 +379,11 @@ NTSTATUS IrisStart(IRIS *v,const GPU_VIDEO_CONFIG *config) {
     Packet(v,header,0x03000146,0,1,2,&gop,4);
     ULONG stage=2,pipes=4;
     Packet(v,header,0x0300010a,0,1,0,&stage,4);Packet(v,header,0x0300010b,0,1,0,&pipes,4);
-    crop[1]=(Align(width,16)-width)<<16|(Align(height,16)-height);
+    crop[1]=(w-width)<<16|(h-height);
     Packet(v,header,0x03000105,0,13,1,crop,sizeof(crop));
     ULONG subscribe[]={2,0x03000162};Packet(v,header,0x0100000b,0,11,1,subscribe,sizeof(subscribe));
     status=WriteCommand(v,header);
-    ULONG sizes[6],types[]={7,10,11,8,6,6};InternalSizes(width,height,sizes);
+    ULONG sizes[6],types[]={7,10,11,8,6,6};InternalSizes(w,h,block,sizes);
     for(ULONG i=0;NT_SUCCESS(status) && i<RTL_NUMBER_OF(v->Internal);i++) {
         status=GpuAllocateContiguous(v->Internal+i,sizes[i],MmNonCached,0xdfffffff,0);
         if(NT_SUCCESS(status))status=Buffer(v,types[i],i>3?i-4:0,v->Internal+i,1,0,0);
@@ -440,26 +441,23 @@ static VOID DecodeSizes(IRIS *v,ULONG sizes[6]) {
     ULONG alignment=v->Codec==3?32:16;
     ULONG w=Align(v->Width,alignment),h=Align(v->Height,alignment),n=v->DpbCount+(v->Codec==7?7u:0u);
     RtlZeroMemory(sizes,sizeof(ULONG)*6);
+    sizes[0]=IrisDecodeBin(w,h,v->Codec);
     if(v->Codec==1) {
-        sizes[0]=IrisDecode_hfi_buffer_bin_h264d(w,h,4);
         sizes[1]=IrisDecode_hfi_buffer_comv_h264d(w,h,n);
-        sizes[2]=IrisDecode_hfi_buffer_non_comv_h264d(w,h,4);
-        sizes[3]=IrisDecode_hfi_buffer_line_h264d(w,h,1,4);
+        sizes[2]=IrisDecode_hfi_buffer_non_comv_h264d(h);
+        sizes[3]=IrisDecode_hfi_buffer_line_h264d(w,h);
         sizes[4]=IrisDecode_hfi_buffer_persist_h264d();
     } else if(v->Codec==3) {
-        sizes[0]=IrisDecode_hfi_buffer_bin_h265d(w,h,4);
         sizes[1]=IrisDecode_hfi_buffer_comv_h265d(w,h,n);
-        sizes[2]=IrisDecode_hfi_buffer_non_comv_h265d(w,h,4);
-        sizes[3]=IrisDecode_hfi_buffer_line_h265d(w,h,1,4);
+        sizes[2]=IrisDecode_hfi_buffer_non_comv_h265d(w,h);
+        sizes[3]=IrisDecode_hfi_buffer_line_h265d(w,h);
         sizes[4]=IrisDecode_hfi_buffer_persist_h265d();
     } else if(v->Codec==5) {
-        sizes[0]=IrisDecode_hfi_buffer_bin_vp9d(w,h,4);
-        sizes[3]=IrisDecode_hfi_buffer_line_vp9d(w,h,n,1,4);
+        sizes[3]=IrisDecode_hfi_buffer_line_vp9d(w,h);
         sizes[4]=IrisDecode_hfi_buffer_persist_vp9d();
     } else {
-        sizes[0]=IrisDecode_hfi_buffer_bin_av1d(w,h,4);
         sizes[1]=IrisDecode_hfi_buffer_comv_av1d(w,h,n);
-        sizes[3]=IrisDecode_hfi_buffer_line_av1d(w,h,1,4);
+        sizes[3]=IrisDecode_hfi_buffer_line_av1d(w,h);
         sizes[4]=IrisDecode_hfi_buffer_persist_av1d();
         sizes[5]=max(IrisDecode_size_av1d_ibc_ubwc(w,h,FALSE),IrisDecode_size_av1d_ibc_ubwc(w,h,TRUE));
     }

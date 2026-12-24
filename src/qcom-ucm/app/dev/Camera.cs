@@ -41,7 +41,7 @@ public sealed partial class MainWindow
         if (stop.IsCancellationRequested) return 0;
         var source = capture.FrameSources.Values.FirstOrDefault(s => s.Info.SourceKind == MediaFrameSourceKind.Color &&
             s.Info.MediaStreamType == MediaStreamType.VideoPreview)
-            ?? throw new InvalidOperationException(Text("无彩色预览流", "Color preview unavailable"));
+            ?? throw new InvalidOperationException(Text("未找到可用的彩色预览流", "Color preview unavailable"));
         using var ready = new AutoResetEvent(false);
         using var reader = await capture.CreateFrameReaderAsync(source, MediaEncodingSubtypes.Nv12,
             new BitmapSize { Width = 640, Height = 480 });
@@ -61,7 +61,7 @@ public sealed partial class MainWindow
         {
             while (!stop.IsCancellationRequested && (!cameraLive || Environment.TickCount64 < end))
             {
-                int count = driver.ReadStream(p, 65540);
+                int count = driver.ReadStream(UsbDriver.Camera, p);
                 if (count == 1 && p[4] == 1) return *(int*)p;
                 if (cameraLive && (count != 0 || *(int*)p == 0)) break;
                 Thread.Sleep(cameraLive ? 1 : 30);
@@ -87,10 +87,8 @@ public sealed partial class MainWindow
                 for (byte i = 0; i < 8; i++)
                 {
                     byte* tx = p + i * chunk;
-                    *(int*)tx = 14;
-                    *(int*)(tx + 4) = session;
                     tx[8] = i;
-                    if (!driver.SendStream(tx, chunk + 9, end, stop)) return 0;
+                    if (!driver.SendStream(UsbDriver.Camera, tx, chunk + 1, session, end, stop)) return 0;
                 }
                 int next = WaitForCamera(data, stop);
                 if (next != session || index != lens) return next;

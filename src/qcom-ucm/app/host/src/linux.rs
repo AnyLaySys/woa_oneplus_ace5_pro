@@ -47,7 +47,7 @@ const KEYS: [u16; 79] = [
 ];
 
 impl Input {
-    pub fn new() -> Result<Self> {
+    pub fn new(model: &str) -> Result<Self> {
         let keys = KEYS
             .into_iter()
             .filter(|&k| k != 0)
@@ -61,11 +61,11 @@ impl Input {
             RelativeAxisCode::REL_WHEEL,
         ]);
         let keyboard = VirtualDevice::builder()?
-            .name("USB Keyboard")
+            .name(&crate::label("USB Keyboard", model))
             .with_keys(&keys)?
             .build()?;
         let mouse = VirtualDevice::builder()?
-            .name("USB Mouse")
+            .name(&crate::label("USB Mouse", model))
             .with_keys(&buttons)?
             .with_relative_axes(&axes)?
             .build()?;
@@ -148,10 +148,10 @@ impl Gamepad {
     ];
     const AXES: [u16; 8] = [0, 1, 3, 4, 2, 5, 16, 17];
 
-    pub fn new() -> crate::Result<Self> {
+    pub fn new(name: &str) -> crate::Result<Self> {
         let keys = AttributeSet::from_iter(Self::KEYS.map(|(_, code)| KeyCode(code)));
         let mut pad = VirtualDevice::builder()?
-            .name("Xbox 360 Controller")
+            .name(name)
             .input_id(InputId::new(BusType::BUS_USB, 0x045e, 0x028e, 0x114))
             .with_keys(&keys)?;
         for code in Self::AXES {
@@ -223,7 +223,7 @@ pub fn capture() -> crate::Result<()> {
 
 pub fn display(
     iface: nusb::Interface,
-    ui: &slint::Weak<crate::Host>,
+    ui: &crate::Session,
     enabled: &std::sync::atomic::AtomicBool,
     zh: bool,
 ) -> crate::Result<()> {
@@ -283,10 +283,7 @@ pub fn display(
                 usb.write_all(&frame)?;
                 usb.flush()?;
                 if !online {
-                    ui.upgrade_in_event_loop(move |w| {
-                        w.set_online(true);
-                        w.set_status("1600 × 900".into());
-                    })?;
+                    crate::status(ui, true, "1600 × 900")?;
                     online = true;
                 }
             }
@@ -307,11 +304,11 @@ pub fn display(
 pub struct Camera(std::process::Child);
 
 impl Camera {
-    pub fn new() -> crate::Result<Self> {
+    pub fn new(name: &str) -> crate::Result<Self> {
         if !std::path::Path::new("/dev/video42").exists() {
-            grant("camera")?;
+            grant(&format!("camera:{name}"))?;
         }
-        if std::fs::read_to_string("/sys/class/video4linux/video42/name")?.trim() != "USB Camera" {
+        if std::fs::read_to_string("/sys/class/video4linux/video42/name")?.trim() != name {
             return Err("Video device in use".into());
         }
         Ok(Self(

@@ -17,15 +17,16 @@
     <Driver_SpectreMitigation>Spectre</Driver_SpectreMitigation>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="..\..\Driver.props" />
   <PropertyGroup>
-    <TargetName>qcom_mtp</TargetName>
+    <TargetName>qcom_usbfn</TargetName>
     <OutDir>$(MSBuildThisFileDirectory)..\..\..\out\qcom-ucm\ARM64\Release\bin\</OutDir>
     <IntDir>$(MSBuildThisFileDirectory)..\..\..\out\qcom-ucm\ARM64\Release\obj\</IntDir>
   </PropertyGroup>
   <ItemDefinitionGroup>
-    <ClCompile><PreprocessorDefinitions>POOL_NX_OPTIN=1;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><Optimization>MinSpace</Optimization><DebugInformationFormat>None</DebugInformationFormat></ClCompile>
-    <Link><AdditionalDependencies>wdmsec.lib;%(AdditionalDependencies)</AdditionalDependencies><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile></Link>
+    <ClCompile><PreprocessorDefinitions>POOL_NX_OPTIN=1;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <Link><AdditionalDependencies>wdmsec.lib;cng.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   </ItemDefinitionGroup>
-  <ItemGroup><ClCompile Include="driver.c" /><ClCompile Include="protocol.c" /><ClCompile Include="storage.c" /><ClCompile Include="config.c" /><FilesToPackage Include="$(TargetPath)" /></ItemGroup>
+  <ItemGroup><ClCompile Include="driver.c"><InlineFunctionExpansion>OnlyExplicitInline</InlineFunctionExpansion></ClCompile><ClCompile Include="protocol.c" /><ClCompile Include="storage.c" /><ClCompile Include="config.c" /><FilesToPackage Include="$(TargetPath)" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

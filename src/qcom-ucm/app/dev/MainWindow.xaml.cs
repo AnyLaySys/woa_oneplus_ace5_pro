@@ -1,3 +1,4 @@
+using Microsoft.UI.Xaml.Automation;
 using System.Globalization;
 using System.Numerics;
 using Microsoft.UI.Xaml.Hosting;
@@ -12,8 +13,6 @@ namespace USB.App;
 
 public sealed partial class MainWindow : Window
 {
-    private static readonly int[] DiskModes = [3, 1, 0, 2];
-    private int SelectedMode => DiskModes[Mode.SelectedIndex];
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     internal static string Text(string zh, string en) =>
         CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" ? zh : en;
@@ -48,6 +47,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        DeviceModel.Text = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\USBFN", "ProductString", null) as string ?? "USB";
         SystemBackdrop = new MicaBackdrop();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -71,26 +71,24 @@ public sealed partial class MainWindow : Window
             Grid.SetColumn(Settings, wide ? 1 : 0);
             Dashboard.ColumnSpacing = wide ? 12 : 0;
             Dashboard.RowSpacing = wide ? 0 : 12;
+            ArrangeDisplay();
         };
         Heading.Text = Text("键鼠控制", "Keyboard and mouse control");
-        CameraTitle.Text = Text("相机共享", "Camera sharing");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(CameraSwitch, CameraTitle.Text);
+        BindPort(CameraSwitch, CameraTitle, Text("相机共享", "Camera sharing"));
         Lens.Items.Add(Text("前置", "Front") + " · IMX471");
         Lens.Items.Add(Text("主摄", "Main") + " · IMX906");
         Lens.Items.Add(Text("超广角", "Ultrawide") + " · IMX355");
         Lens.Items.Add(Text("微距", "Macro") + " · OV02B10");
         Lens.SelectedIndex = 0;
         Lens.SelectionChanged += (_, _) => lens = Lens.SelectedIndex;
-        CameraSwitch.Toggled += TogglePort;
-        MicTitle.Text = Text("音频输入", "Audio input");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(MicSwitch, MicTitle.Text);
-        MicSwitch.Toggled += TogglePort;
-        SpeakerTitle.Text = Text("音频输出", "Audio output");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SpeakerSwitch, SpeakerTitle.Text);
-        SpeakerSwitch.Toggled += TogglePort;
-        DisplayTitle.Text = Text("扩展显示", "Extend display");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DisplaySwitch, DisplayTitle.Text);
-        DisplaySwitch.Toggled += TogglePort;
+        BindPort(MicSwitch, MicTitle, Text("音频输入", "Audio input"));
+        BindPort(SpeakerSwitch, SpeakerTitle, Text("音频输出", "Audio output"));
+        BindPort(MirrorSwitch, MirrorTitle, Text("屏幕镜像", "Screen mirroring"));
+        int[] rates = [120, 90, 72, 60];
+        foreach (int rate in rates) MirrorMode.Items.Add($"{rate} FPS");
+        MirrorMode.SelectionChanged += (_, _) => mirrorRate = rates[MirrorMode.SelectedIndex];
+        MirrorMode.SelectedIndex = 0;
+        BindPort(DisplaySwitch, DisplayTitle, Text("扩展显示", "Extend display"));
         Screen.SizeChanged += (_, e) =>
         {
             double w = e.NewSize.Width, h = e.NewSize.Height;
@@ -98,44 +96,42 @@ public sealed partial class MainWindow : Window
             Picture.Height = Math.Min(w, h);
             Rotation.Angle = h > w ? 90 : 0;
         };
-        SerialTitle.Text = Text("串口终端", "Serial terminal");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SerialSwitch, SerialTitle.Text);
-        NetTitle.Text = Text("网络共享", "USB tethering");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(NetSwitch, NetTitle.Text);
-        SerialSwitch.Toggled += TogglePort;
-        NetSwitch.Toggled += TogglePort;
+        BindPort(SerialSwitch, SerialTitle, Text("串口终端", "Serial terminal"));
+        BindPort(NetSwitch, NetTitle, Text("网络共享", "USB tethering"));
         GameTitle.Text = Text("游戏手柄", "Gamepad");
         BindMode(ControlSwitch, Heading, Keys, Text("打开键盘", "Open keyboard"));
         BindMode(GameSwitch, GameTitle, OpenPad, Text("打开手柄", "Open gamepad"));
         Controller.Back += GoHome;
         Input.Back += GoHome;
         DiskTitle.Text = Text("磁盘导出", "Disk export");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DiskSwitch, DiskTitle.Text);
+        AutomationProperties.SetName(DiskSwitch, DiskTitle.Text);
         Capacity.Header = Text("新建镜像大小 (GiB)", "New image size (GiB)");
-        Mode.Items.Add(Text("物理磁盘", "Physical disk"));
-        Mode.Items.Add(Text("物理分区", "Physical partition"));
-        Mode.Items.Add(Text("虚拟磁盘", "Virtual disk"));
-        Mode.Items.Add(Text("虚拟光驱", "Virtual optical drive"));
+        Mode.Items.Add(Text("本地卷", "Local volumes"));
+        Mode.Items.Add(Text("虚拟盘", "Virtual drive"));
+        SourcePath.Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "USB.img");
+        SourcePath.TextChanged += (_, _) => UpdateCapacity();
         Mode.SelectionChanged += (_, _) =>
         {
-            int mode = SelectedMode;
-            SourcePath.Text = mode == 0 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "USB.img") : "";
-            PathRow.Visibility = mode == 3 ? Visibility.Collapsed : Visibility.Visible;
-            Volumes.Visibility = mode == 3 ? Visibility.Visible : Visibility.Collapsed;
-            SourcePath.PlaceholderText = mode == 1 ? "D:" : mode == 2 ? "ISO" : "IMG";
-            Browse.Visibility = mode == 1 ? Visibility.Collapsed : Visibility.Visible;
-            Capacity.Visibility = mode == 0 ? Visibility.Visible : Visibility.Collapsed;
+            PathRow.Visibility = Mode.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+            UpdateCapacity();
             diskError = null;
             Reveal(MediaOptions);
         };
         Mode.SelectedIndex = 0;
         Files.Text = Text("文件传输", "File transfer");
         SystemSettings.Text = Text("系统 USB 设置", "System USB settings");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Enabled, Files.Text);
-        Warning.Message = Text("锁屏后仍允许连接的电脑以 SYSTEM 权限读写本地磁盘。请只连接可信电脑。", "Connected computers can read and write local drives as SYSTEM even while locked. Only connect trusted computers.");
+        AutomationProperties.SetName(Enabled, Files.Text);
+        Warning.Message = Text("锁屏后电脑仍可读写本地文件，请仅连接可信电脑。", "Connected computers can read and write local drives as SYSTEM even while locked. Only connect trusted computers.");
         timer.Tick += (_, _) => Refresh();
         Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) Reset(); };
-        Closed += (_, _) => { timer.Stop(); stream?.Cancel(); driver.Dispose(); };
+        Closed += (_, _) =>
+        {
+            timer.Stop();
+            foreach (var stream in streams.Values) stream.Stop.Cancel();
+            driver.Dispose();
+            ShareNetwork(null);
+            sharing.GetAwaiter().GetResult();
+        };
     }
 
     private void Theme()
@@ -147,20 +143,21 @@ public sealed partial class MainWindow : Window
         bar.ButtonInactiveForegroundColor = dark ? Colors.LightGray : Colors.Gray;
     }
 
-    private static bool Present(Guid id) =>
-        CM_Get_Device_Interface_List_SizeW(out uint size, in id, 0, 0) == 0 && size > 1;
-
-    [DllImport("cfgmgr32.dll", ExactSpelling = true)]
-    private static extern uint CM_Get_Device_Interface_List_SizeW(out uint size, in Guid id, nint device, uint flags);
-
     private bool changing;
 
     private readonly UsbDriver driver = new();
 
+    private void BindPort(ToggleSwitch toggle, TextBlock title, string name)
+    {
+        title.Text = name;
+        AutomationProperties.SetName(toggle, name);
+        toggle.Toggled += TogglePort;
+    }
+
     private void BindMode(ToggleSwitch toggle, TextBlock title, Button arrow, string hint)
     {
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, title.Text);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(arrow, hint);
+        AutomationProperties.SetName(toggle, title.Text);
+        AutomationProperties.SetName(arrow, hint);
         ToolTipService.SetToolTip(arrow, hint);
         toggle.Toggled += (_, _) => Refresh();
         arrow.Click += (_, _) => OpenMode();
@@ -178,6 +175,7 @@ public sealed partial class MainWindow : Window
         Reset();
         Controller.Visibility = Input.Visibility = Visibility.Collapsed;
         Home.Visibility = Visibility.Visible;
+        ArrangeDisplay();
         Reveal(Home, -12);
     }
 
@@ -186,113 +184,144 @@ public sealed partial class MainWindow : Window
         UIElement panel = GameSwitch.IsOn ? Controller : Input;
         Home.Visibility = Visibility.Collapsed;
         panel.Visibility = Visibility.Visible;
+        ArrangeDisplay();
         Reveal(panel, 18);
     }
 
-    private CancellationTokenSource? stream;
+    private readonly Dictionary<int, (CancellationTokenSource Stop, Task Work)> streams = new();
     private string? portError;
 
     [DllImport("UsbDevice.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern bool StartSharing(string inf);
+    private static extern bool SetSharing(string? inf, bool online);
+
+    private Task<bool> sharing = Task.FromResult(true);
+
+    private bool? network;
+
+    private void ShareNetwork(bool? online)
+    {
+        if (network == online) return;
+        network = online;
+        sharing = sharing.ContinueWith(_ => SetSharing(online.HasValue ? Path.Combine(AppContext.BaseDirectory, "OemVista.inf") : null, online == true), TaskScheduler.Default);
+    }
 
     private async void TogglePort(object sender, RoutedEventArgs e)
     {
         if (changing) return;
         portError = null;
-        int previous = audio;
-        audio = (SpeakerSwitch.IsOn ? 1 : 0) | (MicSwitch.IsOn ? 2 : 0);
-        if (previous != 0 && audio != 0) { Refresh(); return; }
-        stream?.Cancel();
+        var toggle = (ToggleSwitch)sender;
+        int channel = toggle == NetSwitch ? UsbDriver.Network : toggle == SerialSwitch ? UsbDriver.Serial :
+            toggle == CameraSwitch ? UsbDriver.Camera : toggle == MicSwitch || toggle == SpeakerSwitch ? UsbDriver.Audio : UsbDriver.Screen;
+        bool on = toggle.IsOn;
+        if (channel == UsbDriver.Audio)
+        {
+            int previous = audio;
+            audio = (SpeakerSwitch.IsOn ? 1 : 0) | (MicSwitch.IsOn ? 2 : 0);
+            if (previous != 0 && audio != 0) { Refresh(); return; }
+        }
         try
         {
-            bool display = DisplaySwitch.IsOn;
-            bool camera = CameraSwitch.IsOn;
-            driver.Input(display || camera || audio != 0 ? 16 : NetSwitch.IsOn ? 15 : SerialSwitch.IsOn ? 12 : 3);
+            int mode = !on ? 3 : toggle == NetSwitch ? 15 : toggle == SerialSwitch ? 12 : toggle == DisplaySwitch ? 17 : 16;
+            driver.Select(channel | mode);
+            if (streams.TryGetValue(channel, out var prior)) prior.Stop.Cancel();
             Refresh();
-            if (NetSwitch.IsOn)
-            {
-                if (!await Task.Run(() => StartSharing(Path.Combine(AppContext.BaseDirectory, "OemVista.inf"))) && NetSwitch.IsOn)
-                {
-                    portError = Text("网络共享失败，请检查设备的上网连接", "Sharing failed. Check the device’s Internet connection.");
-                    Refresh();
-                }
-                return;
-            }
-            if (!display && !camera && audio == 0 && !SerialSwitch.IsOn) return;
+            if (!on || toggle == NetSwitch) return;
             using var source = new CancellationTokenSource();
-            stream = source;
-            try
-            {
-                if (audio != 0) await Task.Run(() => ShareAudio(source.Token));
-                else if (display) await ShowDisplay(source.Token);
-                else if (camera) await ShareCamera(source.Token);
-                else await Task.Run(() => driver.Terminal(source.Token));
-            }
+            var work = RunStream(toggle, prior.Work, source.Token);
+            streams[channel] = (source, work);
+            try { await work; }
             catch (Exception) when (source.IsCancellationRequested) { }
-            finally { if (stream == source) stream = null; }
+            finally
+            {
+                if (streams[channel].Stop == source) streams.Remove(channel);
+            }
         }
         catch (Exception ex)
         {
-            if (audio != 0) MicSwitch.IsOn = SpeakerSwitch.IsOn = false;
-            else ((ToggleSwitch)sender).IsOn = false;
+            if (channel == UsbDriver.Audio) MicSwitch.IsOn = SpeakerSwitch.IsOn = false;
+            else if (!on)
+            {
+                changing = true;
+                toggle.IsOn = true;
+                changing = false;
+            }
+            else toggle.IsOn = false;
             portError = ex.Message;
             Refresh();
         }
     }
 
+    private async Task RunStream(ToggleSwitch toggle, Task? prior, CancellationToken stop)
+    {
+        if (prior != null) await prior.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        if (stop.IsCancellationRequested) return;
+        if (toggle == CameraSwitch) await ShareCamera(stop);
+        else if (toggle == DisplaySwitch) await ShowDisplay(stop);
+        else if (toggle == MirrorSwitch) await Task.Run(() => ShareMirror(stop));
+        else if (toggle == SerialSwitch) await Task.Run(() => driver.Terminal(stop));
+        else await Task.Run(() => ShareAudio(stop));
+    }
+
+    private static void Caption(TextBlock label, string text)
+    {
+        Update(label, text);
+        label.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void Refresh()
     {
-        bool connected = Present(new("1B0444ED-41E4-4900-8136-72AF43109A37"));
         bool game = GameSwitch.IsOn;
         (int mode, int flags, string path) state;
         try { state = driver.State(); }
         catch (System.ComponentModel.Win32Exception ex)
         {
-            MicSwitch.IsEnabled = SpeakerSwitch.IsEnabled = CameraSwitch.IsEnabled = DisplaySwitch.IsEnabled = NetSwitch.IsEnabled = SerialSwitch.IsEnabled = ControlSwitch.IsEnabled = GameSwitch.IsEnabled = DiskSwitch.IsEnabled = Enabled.IsEnabled = false;
+            MicSwitch.IsEnabled = SpeakerSwitch.IsEnabled = CameraSwitch.IsEnabled = MirrorSwitch.IsEnabled = DisplaySwitch.IsEnabled = NetSwitch.IsEnabled = SerialSwitch.IsEnabled = ControlSwitch.IsEnabled = GameSwitch.IsEnabled = DiskSwitch.IsEnabled = Enabled.IsEnabled = false;
             Update(Connection, ex.Message);
             return;
         }
-        bool serial = (state.flags & 0x40000) != 0;
-        bool net = (state.flags & 0x80000) != 0;
+        bool connected = (state.flags & 0x200000) != 0;
+        bool serial = SerialSwitch.IsOn;
+        bool net = NetSwitch.IsOn;
+        ShareNetwork(net ? (state.flags & 0x80000) != 0 : null);
+        bool mirror = MirrorSwitch.IsOn;
         bool display = DisplaySwitch.IsOn;
         bool camera = CameraSwitch.IsOn;
-        bool normal = audio == 0 && !camera && state.mode < 0 && !serial && !net && !display;
-        bool online = (state.flags & 0x20000) != 0;
+        bool disk = state.mode >= 0;
+        bool keyboard = ControlSwitch.IsOn;
         changing = true;
-        if (state.mode >= 0)
+        if (disk)
         {
-            Mode.SelectedIndex = Array.IndexOf(DiskModes, state.mode);
-            if (state.mode != 3) SourcePath.Text = state.path;
+            Mode.SelectedIndex = state.mode == 1 ? 0 : 1;
+            if (state.mode != 1 && SourcePath.Text != state.path) SourcePath.Text = state.path;
         }
-        if (!pending) DiskSwitch.IsOn = state.mode >= 0;
-        bool idle = !connected && !game && !ControlSwitch.IsOn;
-        DiskSwitch.IsEnabled = audio == 0 && !camera && !display && !serial && !net && idle;
-        Mode.IsEnabled = SourcePath.IsEnabled = Browse.IsEnabled = Capacity.IsEnabled = normal;
-        if (SelectedMode == 3) Volumes.Text = normal ? Text("所有带盘符的本地卷", "All local volumes with drive letters")
-            : string.Join("   ", state.path.Select((letter, i) => letter + ((state.flags & (1 << i)) != 0 ? ": RO" : ": RW")));
-        MtpCard.Visibility = normal ? Visibility.Visible : Visibility.Collapsed;
-        Update(DiskStatus, diskError ?? (audio != 0 ? Text("音频共享已开启", "Audio sharing is on") : camera ? Text("相机共享已开启", "Camera sharing is on") : display ? Text("扩展显示已开启", "Extended display is on") : net ? Text("网络共享已开启", "USB tethering is on") : serial ? Text("串口终端已开启", "Serial terminal is on") : normal ? connected ? Text("拔线后可切换磁盘模式", "Unplug to switch modes") :
-            Text("磁盘模式会暂停其他 USB 功能", "Disk mode pauses other USB functions") :
-            !connected ? Text("请连接数据线，或关闭磁盘模式", "Connect a cable or turn off disk mode") :
-            online ? Text("已连接，请先在电脑弹出再拔线", "Connected. Eject before unplugging.") :
-            Text("等待主机识别", "Waiting for host")));
-        ControlSwitch.IsEnabled = normal && !game;
-        GameSwitch.IsEnabled = normal && !ControlSwitch.IsOn;
-        bool active = connected && (game || ControlSwitch.IsOn);
-        bool video = normal && !game && !ControlSwitch.IsOn;
-        MicSwitch.IsEnabled = SpeakerSwitch.IsEnabled = audio != 0 || video;
-        DisplaySwitch.IsEnabled = display || video;
-        CameraSwitch.IsEnabled = camera || video;
-        SerialSwitch.IsEnabled = serial || normal && idle;
-        NetSwitch.IsEnabled = net || normal && idle;
-        string off = connected ? Text("拔线后可开启", "Unplug to enable") : Text("已关闭", "Off");
-        Update(SerialState, serial ? online ? Text("终端已连接", "Terminal connected") :
-            Text("等待 USB Host", "Waiting for USB Host") : off);
-        Update(NetState, net ? online ? Text("已连接", "Connected") : Text("等待主机识别", "Waiting for host") : off);
-        if (normal) driver.Input(active ? game ? 5 : 4 : 3);
+        if (!pending) DiskSwitch.IsOn = disk;
+        DiskSwitch.IsEnabled = true;
+        Mode.IsEnabled = SourcePath.IsEnabled = Browse.IsEnabled = Capacity.IsEnabled = !disk;
+        Caption(Volumes, state.mode == 1 ? string.Join("   ", state.path.Select((letter, i) =>
+            letter + ((state.flags & (1 << i)) != 0 ? Text(": 只读", ": RO") : Text(": 读写", ": RW")))) : "");
+        string detecting = Text("等待识别", "Waiting for host");
+        string cable = Text("请连接 USB 数据线", "Connect a USB cable");
+        string connecting = Text("等待连接", "Waiting for connection");
+        Caption(DiskStatus, diskError ?? (!disk ? "" :
+            !connected ? cable :
+            (state.flags & 0x100000) != 0 ? Text("切换前请先弹出磁盘", "Eject the disk before switching USB functions.") :
+            detecting));
+        ControlSwitch.IsEnabled = !game && !mirror;
+        GameSwitch.IsEnabled = !keyboard;
+        MirrorSwitch.IsEnabled = !keyboard && !display;
+        DisplaySwitch.IsEnabled = !mirror;
+        MicSwitch.IsEnabled = SpeakerSwitch.IsEnabled = CameraSwitch.IsEnabled = SerialSwitch.IsEnabled = NetSwitch.IsEnabled = true;
+        bool active = connected && (game || keyboard);
+        string disabled = Text("已关闭", "Off"), linked = Text("已连接", "Connected");
+        Update(SerialState, serial ? (state.flags & 0x40000) != 0 ? linked : connecting : disabled);
+        Update(NetState, sharing.IsCompleted && !sharing.Result
+            ? net ? Text("网络共享失败", "Network sharing failed")
+                : Text("无法关闭网络共享", "Could not stop sharing")
+            : net ? network == true && sharing.IsCompleted ? linked : detecting : disabled);
+        driver.Input(active ? game ? 5 : 4 : 3);
         Controller.Port = active && game ? driver : null;
         Input.Port = active && !game ? driver : null;
-        bool ready = active && online;
+        bool ready = active && (state.flags & 0x20000) != 0;
         if (ready != (Keys.Visibility == Visibility.Visible || OpenPad.Visibility == Visibility.Visible))
         {
             Keys.Visibility = ready && !game ? Visibility.Visible : Visibility.Collapsed;
@@ -300,37 +329,47 @@ public sealed partial class MainWindow : Window
             if (ready) OpenMode();
             else GoHome();
         }
-        string message = !connected ? Text("请连接 USB 数据线", "Connect a USB cable") :
-            ready ? Text("已连接", "Connected") : Text("请在电脑端开启相同功能", "Enable the same mode on your computer");
-        string waiting = !connected ? message : Text("等待应用调用", "Waiting for audio use");
-        Update(MicState, !MicSwitch.IsOn ? Text("已关闭", "Off") : (audioLive & 2) != 0 ? Text("录音中", "Recording") : waiting);
-        Update(SpeakerState, !SpeakerSwitch.IsOn ? Text("已关闭", "Off") : (audioLive & 1) != 0 ? Text("播放中", "Playing") : waiting);
-        Update(CameraState, camera ? !connected ? message : cameraLive ? Text("采集中", "Streaming") : Text("等待应用调用", "Waiting for camera use") : Text("已关闭", "Off"));
-        Update(DisplayState, Screen.Visibility == Visibility.Visible ? Text("已连接", "Connected") : display ? message : Text("已关闭", "Off"));
-        Update(State, ControlSwitch.IsOn ? message : Text("已关闭", "Off"));
-        Update(GameState, game ? message : Text("已关闭", "Off"));
+        string message = connected ? connecting : cable;
+        string waiting = connected ? Text("等待应用调用", "Waiting for an app") : cable;
+        Update(MicState, !MicSwitch.IsOn ? disabled : (audioLive & 2) != 0 ? Text("录音中", "Recording") : waiting);
+        Update(SpeakerState, !SpeakerSwitch.IsOn ? disabled : (audioLive & 1) != 0 ? Text("播放中", "Playing") : waiting);
+        Update(CameraState, !camera ? disabled : connected && cameraLive ? Text("拍摄中", "Streaming") : waiting);
+        Update(MirrorState, mirrorLive ? linked : mirror ? message : disabled);
+        Update(DisplayState, Screen.Visibility == Visibility.Visible ? linked : display ? message : disabled);
+        Update(State, keyboard ? ready ? linked : message : disabled);
+        Update(GameState, game ? ready ? linked : message : disabled);
         Update(Connection, portError ?? (connected ? Text("USB 设备模式", "USB device mode") : Text("未连接到电脑", "No PC connected")));
-        Enabled.IsOn = (state.flags & 0x10000) != 0;
-        Enabled.IsEnabled = !connected;
-        Update(Status, connected ? Text("断开数据线后可切换文件传输。", "Unplug the USB cable to change file transfer.") : "");
-        Status.Visibility = Status.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        if (Warning.IsOpen != Enabled.IsOn)
-        {
-            Warning.IsOpen = Enabled.IsOn;
-            Reveal(Settings);
-        }
+        Enabled.IsOn = !disk && (state.flags & 0x10000) != 0;
+        Enabled.IsEnabled = !disk;
+        Warning.IsOpen = Enabled.IsOn;
         changing = false;
     }
 
     private string? diskError;
     private bool pending;
 
+    private string ImagePath => SourcePath.Text.Trim();
+    private int ImageMode => Path.GetExtension(ImagePath).ToLowerInvariant() switch
+    {
+        ".img" => 0,
+        ".iso" => 2,
+        _ => -1
+    };
+
+    private bool NewImage => ImageMode == 0 && !File.Exists(ImagePath);
+    private void UpdateCapacity() => Capacity.Visibility = Mode.SelectedIndex == 1 && NewImage
+        ? Visibility.Visible : Visibility.Collapsed;
+
     private async void Pick(object sender, RoutedEventArgs e)
     {
-        var picker = new Windows.Storage.Pickers.FileOpenPicker();
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-        picker.FileTypeFilter.Add(SelectedMode == 0 ? ".img" : ".iso");
-        if (await picker.PickSingleFileAsync() is { } file) SourcePath.Text = file.Path;
+        var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
+        picker.FileTypeFilter.Add(".img");
+        picker.FileTypeFilter.Add(".iso");
+        if (await picker.PickSingleFileAsync() is { } file)
+        {
+            diskError = null;
+            SourcePath.Text = file.Path;
+        }
     }
 
     private async void ToggleDisk(object sender, RoutedEventArgs e)
@@ -341,38 +380,41 @@ public sealed partial class MainWindow : Window
         try
         {
             if (!DiskSwitch.IsOn) { driver.Select(6); return; }
-            int mode = SelectedMode;
-            string path = SourcePath.Text.Trim();
-            if (path.Length > 0) path = char.ToUpperInvariant(path[0]) + path[1..];
-            if (mode is 1 or 3)
+            if (Mode.SelectedIndex == 0)
             {
-                bool whole = mode == 3;
-                string title = path;
-                if (whole)
-                {
-                    var paths = DriveInfo.GetDrives().Where(d => d.DriveType is DriveType.Fixed or DriveType.Removable && d.IsReady)
-                        .Select(d => d.Name[..2]).ToArray();
-                    if (paths.Length is 0 or > 16) throw new IOException(Text("需要 1 至 16 个本地卷", "Requires 1 to 16 local volumes"));
-                    title = string.Join("  ", paths);
-                    path = string.Concat(paths.Select(p => p[0]));
-                }
-                else if (path.Length != 2 || !char.IsAsciiLetter(path[0]) || path[1] != ':' ||
-                    new DriveInfo(path).DriveType is not (DriveType.Fixed or DriveType.Removable)) throw new ArgumentException("D:");
+                var list = new ListView { SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 240 };
+                foreach (var drive in DriveInfo.GetDrives())
+                    if (drive.DriveType is DriveType.Fixed or DriveType.Removable && drive.IsReady)
+                        list.Items.Add($"{drive.Name[..2]}  {drive.VolumeLabel}");
+                var all = new Button { Content = Text("全选", "Select all") };
+                all.Click += (_, _) => list.SelectAll();
+                string notice = Text("系统卷和占用中的卷只读，其他卷可被写入或格式化。", "System and busy volumes are read-only. Other volumes can be written to or formatted.");
+                var warning = new TextBlock { TextWrapping = TextWrapping.Wrap, Text = notice };
                 var dialog = new ContentDialog
                 {
                     XamlRoot = Root.XamlRoot,
-                    Title = (whole ? Text("导出磁盘 ", "Export disk ") : Text("导出分区 ", "Export volume ")) + title,
-                    Content = whole ? Text("系统卷和占用中的卷只读。其他卷由电脑独占，可写入或格式化。", "System and busy volumes are read-only. The computer can write to or format exclusively locked volumes.") : Text("电脑可以覆盖或格式化整个分区。请先备份数据。", "The computer can overwrite or format this volume. Back up your data first."),
-                    PrimaryButtonText = whole ? Text("全部导出", "Export all") : Text("独占导出", "Export exclusively"),
+                    Title = Text("选择本地卷", "Select local volumes"),
+                    Content = new StackPanel { Spacing = 8, Children = { all, list, warning } },
+                    PrimaryButtonText = Text("导出", "Export"),
+                    IsPrimaryButtonEnabled = false,
                     CloseButtonText = Text("取消", "Cancel")
                 };
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary || !DiskSwitch.IsEnabled) return;
+                list.SelectionChanged += (_, _) =>
+                {
+                    int count = list.SelectedItems.Count;
+                    dialog.IsPrimaryButtonEnabled = count is > 0 and <= 16;
+                    warning.Text = count > 16 ? Text("最多选择 16 个卷", "Select up to 16 volumes") : notice;
+                };
+                if (await dialog.ShowAsync() == ContentDialogResult.Primary && DiskSwitch.IsEnabled)
+                    driver.Mount(1, 0, new string(list.SelectedItems.Cast<string>().Select(s => s[0]).Order().ToArray()));
+                return;
             }
-            else if (!Path.IsPathFullyQualified(path) || path[1] != ':' ||
-                !path.EndsWith(mode == 0 ? ".img" : ".iso", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException(Text("请填写完整镜像路径", "Enter a full image path"));
-            int size = mode == 0 && !File.Exists(path) ? checked((int)Capacity.Value) : 0;
-            driver.Mount(mode, size, path);
+            string path = ImagePath;
+            int mode = ImageMode;
+            if (!Path.IsPathFullyQualified(path) || path[1] != ':' || mode < 0)
+                throw new ArgumentException(Text("镜像路径无效", "Invalid image path"));
+            driver.Mount(mode, NewImage ? checked((int)Capacity.Value) : 0, char.ToUpperInvariant(path[0]) + path[1..]);
+            UpdateCapacity();
         }
         catch (Exception ex) { diskError = ex.Message; }
         finally

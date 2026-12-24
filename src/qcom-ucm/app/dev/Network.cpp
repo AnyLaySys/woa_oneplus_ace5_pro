@@ -52,6 +52,7 @@ static bool Adapter(GUID &id,PCWSTR inf)
         if(SUCCEEDED(CLSIDFromString(path+8,&id))&&!ConvertInterfaceGuidToLuid(&id,&row.InterfaceLuid)&&
            !GetIfEntry2(&row)&&!wcsncmp(row.Description,L"TAP-Windows Adapter V9",22))return true;
     }
+    if(!inf)return false;
     HDEVINFO set=SetupDiCreateDeviceInfoList(&GUID_DEVCLASS_NET,NULL);
     if(set==INVALID_HANDLE_VALUE)return false;
     bool ok=Install(set,id,inf);
@@ -95,7 +96,7 @@ static bool Share(GUID tap,GUID uplink)
         CHECK(hr);
         if(id==tap){
             target=config;
-            connection->Rename(name);
+            if(uplink!=GUID_NULL)connection->Rename(name);
         }
         if(id==uplink)source=config;
         VARIANT_BOOL enabled;
@@ -107,22 +108,15 @@ static bool Share(GUID tap,GUID uplink)
         else if(id==tap)shared=true;
         else return false;
     }
-    if(!source||!target||(old&&!shared))return false;
-    if(old==source&&shared){
-        SC_HANDLE scm=OpenSCManagerW(NULL,NULL,SC_MANAGER_CONNECT);
-        if(!scm)return false;
-        SC_HANDLE service=OpenServiceW(scm,L"SharedAccess",SERVICE_START);
-        CloseServiceHandle(scm);
-        if(!service)return false;
-        bool started=StartServiceW(service,0,NULL)||GetLastError()==ERROR_SERVICE_ALREADY_RUNNING;
-        CloseServiceHandle(service);
-        return started;
-    }
+    if(uplink==GUID_NULL){
+        if(!shared)return true;
+    }else if(!source||!target||(old&&!shared))return false;
     if(shared){CHECK(target->DisableSharing());}
     if(old&&FAILED(old->DisableSharing())){
         target->EnableSharing(ICSSHARINGTYPE_PRIVATE);
         return false;
     }
+    if(!source)return true;
     if(SUCCEEDED(source->EnableSharing(ICSSHARINGTYPE_PUBLIC))){
         if(SUCCEEDED(target->EnableSharing(ICSSHARINGTYPE_PRIVATE)))return true;
         source->DisableSharing();
@@ -132,18 +126,20 @@ static bool Share(GUID tap,GUID uplink)
     return false;
 }
 
-extern "C" __declspec(dllexport) BOOL StartSharing(PCWSTR inf)
+extern "C" __declspec(dllexport) BOOL SetSharing(PCWSTR inf,BOOL online)
 {
     GUID tap;
     if(!Adapter(tap,inf))return FALSE;
-    SOCKADDR_INET dest={},best;
-    dest.si_family=AF_INET;
-    dest.Ipv4.sin_addr.S_un.S_addr=0x01010101;
-    MIB_IPFORWARD_ROW2 route;
     MIB_IF_ROW2 row={};
-    if(GetBestRoute2(NULL,0,NULL,&dest,0,&route,&best))return FALSE;
-    row.InterfaceLuid=route.InterfaceLuid;
-    if(GetIfEntry2(&row)||!row.InterfaceAndOperStatusFlags.HardwareInterface)return FALSE;
+    if(online){
+        SOCKADDR_INET dest={},best;
+        dest.si_family=AF_INET;
+        dest.Ipv4.sin_addr.S_un.S_addr=0x01010101;
+        MIB_IPFORWARD_ROW2 route;
+        if(GetBestRoute2(NULL,0,NULL,&dest,0,&route,&best))return FALSE;
+        row.InterfaceLuid=route.InterfaceLuid;
+        if(GetIfEntry2(&row)||!row.InterfaceAndOperStatusFlags.HardwareInterface)return FALSE;
+    }
     HRESULT hr=CoInitializeEx(NULL,COINIT_MULTITHREADED);
     if(FAILED(hr)&&hr!=RPC_E_CHANGED_MODE)return FALSE;
     bool ok=Share(tap,row.InterfaceGuid);

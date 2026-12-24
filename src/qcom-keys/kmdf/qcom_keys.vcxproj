@@ -17,6 +17,7 @@
     <Driver_SpectreMitigation>Spectre</Driver_SpectreMitigation>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="..\..\Driver.props" />
   <PropertyGroup>
     <TargetName>qcom_keys</TargetName>
     <KeysVersionDate Condition="'$(KeysVersionDate)' == ''">2026-12-20</KeysVersionDate>
@@ -29,8 +30,7 @@
     <IntDir>$(MSBuildThisFileDirectory)..\..\..\out\qcom-keys\ARM64\Release\obj\</IntDir>
   </PropertyGroup>
   <ItemDefinitionGroup>
-    <ClCompile><PreprocessorDefinitions>_UNICODE;UNICODE;POOL_NX_OPTIN=1;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><Optimization>MinSpace</Optimization><DebugInformationFormat>None</DebugInformationFormat></ClCompile>
-    <Link><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile></Link>
+    <ClCompile><PreprocessorDefinitions>_UNICODE;UNICODE;POOL_NX_OPTIN=1;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
     <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>$(KeysDriverDate)</DateStamp><TimeStamp>$(KeysDriverVersion)</TimeStamp></Inf>
     <ResourceCompile><PreprocessorDefinitions>ALS_DRIVER_VERSION=$(KeysDriverVersionComma);ALS_DRIVER_VERSION_TEXT=$(KeysDriverVersion);%(PreprocessorDefinitions)</PreprocessorDefinitions></ResourceCompile>
   </ItemDefinitionGroup>

@@ -12,12 +12,12 @@ public sealed partial class MainWindow
     private unsafe void ShareAudio(CancellationToken stop)
     {
         long deadline = 0;
-        fixed (byte* data = new byte[65540])
+        fixed (byte* data = new byte[UsbDriver.PacketSize])
         try
         {
             while (!stop.IsCancellationRequested)
             {
-                int size = driver.ReadStream(data, 65540);
+                int size = driver.ReadStream(UsbDriver.Audio, data);
                 if (size != 1921 || (data[4] & 0xfc) != 0xa0)
                 {
                     if (audioLive != 0 && Environment.TickCount64 >= deadline)
@@ -37,9 +37,7 @@ public sealed partial class MainWindow
                 deadline = Environment.TickCount64 + 250;
                 if ((request & 2) == 0) continue;
                 if ((active & 2) == 0) new Span<byte>(data + 8, 960).Clear();
-                *(int*)data = 14;
-                *(int*)(data + 4) = session;
-                driver.SendStream(data, 968, deadline, stop);
+                driver.SendStream(UsbDriver.Audio, data, 960, session, deadline, stop);
             }
         }
         finally

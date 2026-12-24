@@ -17,6 +17,16 @@
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
                 <Setter Property="TextWrapping" Value="Wrap" />
             </Style>
+            <Style x:Key="FeatureTitle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="17" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+            </Style>
+            <Style TargetType="ToggleSwitch">
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="OnContent" Value="" />
+                <Setter Property="OffContent" Value="" />
+            </Style>
         </Grid.Resources>
         <Grid x:Name="AppTitleBar" Padding="14,0,140,0" Background="Transparent">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -31,7 +41,7 @@
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14">
                             <Image Source="Assets/AppIcon.png" Width="64" Height="64" />
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
-                                <TextBlock Text="OnePlus Ace 5 Pro" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock x:Name="DeviceModel" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" />
                                 <TextBlock x:Name="Connection" Style="{StaticResource Caption}" />
                             </StackPanel>
                         </Grid>
@@ -40,102 +50,112 @@
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                             <FontIcon Glyph="&#xE839;" />
                             <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                <TextBlock x:Name="NetTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
-                                <TextBlock x:Name="NetState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                                <TextBlock x:Name="NetTitle" Style="{StaticResource FeatureTitle}" />
+                                <TextBlock x:Name="NetState" Style="{StaticResource Caption}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="NetSwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                            <ToggleSwitch x:Name="NetSwitch" Grid.Column="2" />
                         </Grid>
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
                             <FontIcon Glyph="&#xE765;" />
                             <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                <TextBlock x:Name="Heading" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
-                                <TextBlock x:Name="State" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                                <TextBlock x:Name="Heading" Style="{StaticResource FeatureTitle}" />
+                                <TextBlock x:Name="State" Style="{StaticResource Caption}" />
                             </StackPanel>
                             <Button x:Name="Keys" Grid.Column="2" Visibility="Collapsed">
                                 <FontIcon Glyph="&#xE72A;" />
                             </Button>
-                            <ToggleSwitch x:Name="ControlSwitch" Grid.Column="3" MinWidth="0" OnContent="" OffContent="" />
+                            <ToggleSwitch x:Name="ControlSwitch" Grid.Column="3" />
                         </Grid>
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
                             <FontIcon Glyph="&#xE7FC;" />
                             <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                <TextBlock x:Name="GameTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
-                                <TextBlock x:Name="GameState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                                <TextBlock x:Name="GameTitle" Style="{StaticResource FeatureTitle}" />
+                                <TextBlock x:Name="GameState" Style="{StaticResource Caption}" />
                             </StackPanel>
                             <Button x:Name="OpenPad" Grid.Column="2" Visibility="Collapsed">
                                 <FontIcon Glyph="&#xE72A;" />
                             </Button>
-                            <ToggleSwitch x:Name="GameSwitch" Grid.Column="3" MinWidth="0" OnContent="" OffContent="" />
+                            <ToggleSwitch x:Name="GameSwitch" Grid.Column="3" />
                         </Grid>
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                             <FontIcon Glyph="&#xE714;" />
                             <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                <TextBlock x:Name="CameraTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                <TextBlock x:Name="CameraTitle" Style="{StaticResource FeatureTitle}" />
                                 <ComboBox x:Name="Lens" HorizontalAlignment="Stretch" />
-                                <TextBlock x:Name="CameraState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                                <TextBlock x:Name="CameraState" Style="{StaticResource Caption}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="CameraSwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                            <ToggleSwitch x:Name="CameraSwitch" Grid.Column="2" />
                         </Grid>
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                             <FontIcon Glyph="&#xE720;" />
                             <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                <TextBlock x:Name="MicTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
-                                <TextBlock x:Name="MicState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                                <TextBlock x:Name="MicTitle" Style="{StaticResource FeatureTitle}" />
+                                <TextBlock x:Name="MicState" Style="{StaticResource Caption}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="MicSwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                            <ToggleSwitch x:Name="MicSwitch" Grid.Column="2" />
                         </Grid>
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                             <FontIcon Glyph="&#xE767;" />
                             <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                <TextBlock x:Name="SpeakerTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
-                                <TextBlock x:Name="SpeakerState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                                <TextBlock x:Name="SpeakerTitle" Style="{StaticResource FeatureTitle}" />
+                                <TextBlock x:Name="SpeakerState" Style="{StaticResource Caption}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="SpeakerSwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                            <ToggleSwitch x:Name="SpeakerSwitch" Grid.Column="2" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+                <StackPanel x:Name="Settings" Grid.Row="1" Spacing="12">
+                    <Border Style="{StaticResource Card}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                            <FontIcon Glyph="&#xE8B5;" />
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="MirrorTitle" Style="{StaticResource FeatureTitle}" />
+                                <ComboBox x:Name="MirrorMode" HorizontalAlignment="Stretch" />
+                                <TextBlock x:Name="MirrorState" Style="{StaticResource Caption}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="MirrorSwitch" Grid.Column="2" />
                         </Grid>
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                             <FontIcon Glyph="&#xE7F8;" />
                             <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                <TextBlock x:Name="DisplayTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
-                                <TextBlock x:Name="DisplayState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                                <TextBlock x:Name="DisplayTitle" Style="{StaticResource FeatureTitle}" />
+                                <TextBlock x:Name="DisplayState" Style="{StaticResource Caption}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="DisplaySwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                            <ToggleSwitch x:Name="DisplaySwitch" Grid.Column="2" />
                         </Grid>
                     </Border>
                     <Border Style="{StaticResource Card}">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                             <FontIcon Glyph="&#xE756;" />
                             <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                <TextBlock x:Name="SerialTitle" FontSize="17" TextWrapping="Wrap" FontWeight="SemiBold" />
-                                <TextBlock x:Name="SerialState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13" TextWrapping="Wrap" />
+                                <TextBlock x:Name="SerialTitle" Style="{StaticResource FeatureTitle}" />
+                                <TextBlock x:Name="SerialState" Style="{StaticResource Caption}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="SerialSwitch" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" />
+                            <ToggleSwitch x:Name="SerialSwitch" Grid.Column="2" />
                         </Grid>
                     </Border>
-                </StackPanel>
-                <StackPanel x:Name="Settings" Grid.Row="1" Spacing="12">
-                    <Border x:Name="MtpCard" Style="{StaticResource Card}">
+                    <Border Style="{StaticResource Card}">
                         <StackPanel Spacing="14">
                             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
                                 <FontIcon Glyph="&#xE8B7;" />
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
-                                    <TextBlock x:Name="Files" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="Files" Style="{StaticResource FeatureTitle}" />
                                     <TextBlock Text="MTP" Style="{StaticResource Caption}" />
                                 </StackPanel>
-                                <ToggleSwitch Grid.Column="2" x:Name="Enabled" MinWidth="0" OnContent="" OffContent="" Toggled="Toggle" />
+                                <ToggleSwitch Grid.Column="2" x:Name="Enabled" Toggled="Toggle" />
                             </Grid>
-                            <TextBlock x:Name="Status" Style="{StaticResource Caption}" />
                             <InfoBar x:Name="Warning" IsOpen="True" IsClosable="False" Severity="Warning" />
                         </StackPanel>
                     </Border>
@@ -143,8 +163,8 @@
                         <StackPanel Spacing="12">
                             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
                                 <FontIcon Glyph="&#xEDA2;" />
-                                <TextBlock x:Name="DiskTitle" Grid.Column="1" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <ToggleSwitch Grid.Column="2" x:Name="DiskSwitch" MinWidth="0" OnContent="" OffContent="" Toggled="ToggleDisk" />
+                                <TextBlock x:Name="DiskTitle" Grid.Column="1" Style="{StaticResource FeatureTitle}" VerticalAlignment="Center" />
+                                <ToggleSwitch Grid.Column="2" x:Name="DiskSwitch" Toggled="ToggleDisk" />
                             </Grid>
                             <StackPanel x:Name="MediaOptions" Spacing="8">
                                 <ComboBox x:Name="Mode" HorizontalAlignment="Stretch" />

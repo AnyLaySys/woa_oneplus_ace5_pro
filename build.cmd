@@ -4,7 +4,7 @@ for %%I in ("%~dp0.") do set "ROOT=%%~fI"
 set "WOA_ROOT=%ROOT%"
 set "WOA_BUILD_ENTRY=%~f0"
 set "DRIVERS=qcom-gh qcom-smmu qcom-cpupwr qcom-thermal qcom-ddrpwr qcom-audio qcom-ucm qcom-urs ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
-set "APP_TARGETS=ir-remote battery-app usb-device usb-host telephony-app scr-off-app emulation-app"
+set "APP_TARGETS=ir-remote battery-app usb-dev usb-host telephony-app scr-off-app emulation-app"
 set "VS=C:\Program Files\Microsoft Visual Studio\18\Insiders"
 set "MSB=%VS%\MSBuild\Current\Bin\MSBuild.exe"
 set "KIT_VERSION=10.0.26100.0"
@@ -19,7 +19,7 @@ if /i "%~1"=="install-fw" goto install_fw
 if not "%~2"=="" goto invalid
 if /i "%~1"=="all" goto build_all
 if /i "%~1"=="app" goto build_app
-if /i "%~1"=="usb-device" goto build_usb_device
+if /i "%~1"=="usb-dev" goto build_usb_dev
 if /i "%~1"=="usb-host" goto build_usb_host
 if /i "%~1"=="battery-app" goto build_battery_app
 if /i "%~1"=="telephony-app" goto build_telephony_app
@@ -126,12 +126,11 @@ if "%NAME%"=="qcom-audio" (
   call :package_audio || exit /b 1
 )
 if "%NAME%"=="qcom-ucm" (
-  call :copy_files "%SRC%" "%DST%" "qcom_ufx.inf" || exit /b 1
-  "%MSB%" "%SRC%\mtp\qcom_mtp.vcxproj" /t:Rebuild /p:Configuration=Release /p:Platform=ARM64 /p:OutDir="%BIN%/" /p:IntDir="%WORK%\mtp-obj/" /p:SignMode=Off /p:SkipPackageVerification=true /v:minimal || exit /b 1
-  call :copy_files "%BIN%" "%DST%" "qcom_mtp.sys" || exit /b 1
-  call :sign_files "%DST%" "qcom_mtp.sys" || exit /b 1
-  if exist "%DST%\Mtp.exe" del "%DST%\Mtp.exe" || exit /b 1
-  set "CATALOGS=%CATALOGS% qcom_ufx.cat"
+  call :copy_files "%SRC%" "%DST%" "qcom_ufx.inf qcom_usbfn.inf" || exit /b 1
+  "%MSB%" "%SRC%\usbfn\qcom_usbfn.vcxproj" /t:Rebuild /p:Configuration=Release /p:Platform=ARM64 /p:OutDir="%BIN%/" /p:IntDir="%WORK%\usbfn-obj/" /p:SignMode=Off /p:SkipPackageVerification=true /v:minimal || exit /b 1
+  call :copy_files "%BIN%" "%DST%" "qcom_usbfn.sys" || exit /b 1
+  call :sign_files "%DST%" "qcom_usbfn.sys" || exit /b 1
+  set "CATALOGS=%CATALOGS% qcom_ufx.cat qcom_usbfn.cat"
 )
 if "%NAME%"=="qcom-sensors" (
   call :copy_files "%ROOT%\src\platform" "%DST%" "hummer.inf hummer_components.inf" || exit /b 1
@@ -218,15 +217,15 @@ for %%F in ("%ROOT%\fw\cdsp\cdsp.*" "%ROOT%\fw\cdsp\cdsp_dtb.*") do copy /y "%%~
 set "CATALOGS=%CATALOGS% qcom_npu_mcdm.cat"
 exit /b 0
 
-:build_usb_device
+:build_usb_dev
 call :publish_app "qcom-ucm" "usb\dev" "\dev" || exit /b 1
-set "USB_WORK=%ROOT%\out\usb-device"
+set "USB_WORK=%ROOT%\out\usb-dev"
 set "TAP=%USB_WORK%\tap.zip"
 if not exist "%TAP%" curl.exe -fL --retry 2 -o "%TAP%" https://github.com/OpenVPN/tap-windows6/releases/download/9.27.0/dist.win10.zip || exit /b 1
 certutil -hashfile "%TAP%" SHA256 | findstr /i 36e2609b7ceefedcb978ce5c48caf9e0e5af83423717c4e2e3c1d7ebca8f62a5 >nul || exit /b 1
 tar.exe -xf "%TAP%" -C "%APP_OUTPUT%" --strip-components 2 dist.win10/arm64/OemVista.inf dist.win10/arm64/tap0901.sys dist.win10/arm64/tap0901.cat || exit /b 1
 call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x64_arm64 >nul || exit /b 1
-cl /nologo /LD /MT /O1 /W4 /WX /Fo"%USB_WORK%/" "%ROOT%\src\qcom-ucm\app\dev\Audio.cpp" "%ROOT%\src\qcom-ucm\app\dev\Network.cpp" /link /out:"%APP_OUTPUT%\UsbDevice.dll" /implib:"%USB_WORK%\UsbDevice.lib" winmm.lib setupapi.lib newdev.lib uuid.lib iphlpapi.lib advapi32.lib ole32.lib oleaut32.lib || exit /b 1
+cl /nologo /LD /std:c++20 /EHsc /MT /O1 /W4 /WX /Fo"%USB_WORK%/" "%ROOT%\src\qcom-ucm\app\dev\Audio.cpp" "%ROOT%\src\qcom-ucm\app\dev\Network.cpp" "%ROOT%\src\qcom-ucm\app\dev\Mirror.cpp" /link /out:"%APP_OUTPUT%\UsbDevice.dll" /implib:"%USB_WORK%\UsbDevice.lib" windowsapp.lib d3d11.lib mfplat.lib mfuuid.lib user32.lib shell32.lib winmm.lib setupapi.lib newdev.lib uuid.lib iphlpapi.lib advapi32.lib ole32.lib oleaut32.lib || exit /b 1
 call :sign_file "%APP_OUTPUT%\UsbDevice.dll"
 exit /b %errorlevel%
 
@@ -239,7 +238,7 @@ if not exist "%DEST%\windows-x64" mkdir "%DEST%\windows-x64" || exit /b 1
 copy /y "%CARGO_TARGET_DIR%\release\usb.exe" "%DEST%\windows-x64\USB.exe" >nul || exit /b 1
 if not exist "%DEST%\linux-x64" mkdir "%DEST%\linux-x64" || exit /b 1
 call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x64 >nul || exit /b 1
-cl /nologo /std:c++17 /EHsc /MT /O1 /LD /W4 /WX /Fo"%CARGO_TARGET_DIR%\Camera.obj" "%HOST%\src\camera.cpp" /link /out:"%DEST%\windows-x64\UsbCamera.dll" /def:"%HOST%\src\camera.def" /implib:"%CARGO_TARGET_DIR%\UsbCamera.lib" mfplat.lib mfsensorgroup.lib mfuuid.lib ole32.lib advapi32.lib || exit /b 1
+cl /nologo /std:c++17 /EHsc /MT /O1 /LD /W4 /WX /Fo"%CARGO_TARGET_DIR%/" "%HOST%\src\camera.cpp" "%HOST%\src\mirror.cpp" /link /out:"%DEST%\windows-x64\UsbCamera.dll" /def:"%HOST%\src\camera.def" /implib:"%CARGO_TARGET_DIR%\UsbCamera.lib" d3d11.lib user32.lib shell32.lib uuid.lib mfplat.lib mfsensorgroup.lib mfuuid.lib ole32.lib advapi32.lib || exit /b 1
 call :sign_file "%DEST%\windows-x64\UsbCamera.dll" || exit /b 1
 wsl.exe --cd "%HOST%" -- cargo build --locked --release --target-dir $HOME/.cache/woa-usb-host || exit /b 1
 wsl.exe --cd "%DEST%\linux-x64" -- cp $HOME/.cache/woa-usb-host/release/usb . || exit /b 1

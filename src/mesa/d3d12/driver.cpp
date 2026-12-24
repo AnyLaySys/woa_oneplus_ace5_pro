@@ -24,6 +24,7 @@ typedef LONG NTSTATUS;
 #include <d3d12umddi.h>
 #include "../../qcom-gpu/wddm/abi.h"
 #include "backend.h"
+#include "../dxgi-overlay.h"
 #include "dxbc.h"
 #define DEFAULT_PITCH_ALIGN 256U
 #define DEFAULT_OFFSET_ALIGN 512U
@@ -31,16 +32,12 @@ typedef LONG NTSTATUS;
 #define DXGI_ERROR_DEVICE_HUNG ((HRESULT)0x887A0006L)
 #endif
 #define D12_STATE_COMMON 0x00000000u
-#define D12_STATE_VERTEX_AND_CONSTANT_BUF 0x00000001u
-#define D12_STATE_INDEX_BUFFER 0x00000002u
 #define D12_STATE_RENDER_TARGET 0x00000004u
 #define D12_STATE_UNORDERED_ACCESS 0x00000008u
 #define D12_STATE_DEPTH_WRITE 0x00000010u
 #define D12_STATE_DEPTH_READ 0x00000020u
 #define D12_STATE_NON_PIXEL_SHADER_RES 0x00000040u
 #define D12_STATE_PIXEL_SHADER_RES 0x00000080u
-#define D12_STATE_STREAM_OUT 0x00000100u
-#define D12_STATE_INDIRECT_ARGUMENT 0x00000200u
 #define D12_STATE_COPY_DEST 0x00000400u
 #define D12_STATE_COPY_SOURCE 0x00000800u
 #define D12_STATE_RESOLVE_DEST 0x00001000u
@@ -536,7 +533,7 @@ static HRESULT CreateLinearExternalRes(Device *dev, Resource *res, HANDLE hRTRes
   D3D12DDI_ALLOCATION_INFO_0022 info{};
   info.pPrivateDriverData = &data;
   info.PrivateDriverDataSize = sizeof(data);
-  if (dev->adapter->planes>1 && (isPrimary || (rd->d3d12Flags & 0x20u)) && (data.Format==21 || data.Format==32)) data.Flags|=A830_RESOURCE_OVERLAY;
+  if (dev->adapter->planes>1 && (isPrimary || (rd->d3d12Flags & 0x20u)) && A830ScanoutFormat(data.Format)) data.Flags|=A830_RESOURCE_OVERLAY;
   if (isPrimary) info.Flags = D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY;
   D3D12DDICB_ALLOCATE_0022 al{&data, sizeof(data), hRTRes, 0, 1, &info};
   HRESULT hr = dev->umCallbacks0022.pfnAllocateCb(dev->hRTDevice, &al);
@@ -1761,6 +1758,7 @@ static VOID APIENTRY D12CheckFormatSupport(D3D12DDI_HDEVICE hDev, DXGI_FORMAT fm
   UINT flags = 0U;
   if (dev && dev->vk) {
     if (BackendCheckFormatSupport(dev->vk, (uint32_t)fmt, &s1, &s2) == 0) flags = MapVkd3dFormatSupport(s1, s2) & DepthPlaneSupportMask(fmt, s1);
+    if (mpo_format(fmt,dev->adapter->planes)) flags |= D3D12DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY;
     DXGI_FORMAT canon = CanonicalTypedFormat(fmt);
     if (canon != fmt) {
       uint32_t cs1 = 0u, cs2 = 0u;
@@ -3436,7 +3434,7 @@ static HRESULT APIENTRY D12OpenHeapAndResource(D3D12DDI_HDEVICE hDev, const D3D1
   } else if (pOpen->pPrivateDriverData && pOpen->PrivateDriverDataSize >= sizeof(*priv)) {
     priv = (const A830_RESOURCE *)pOpen->pPrivateDriverData;
   }
-  if (!priv || priv->Version != A830_ABI_VERSION || !priv->Width || !priv->Height) {
+  if (!priv || priv->Version != A830_ABI_VERSION || (priv->Flags & A830_RESOURCE_UBWC) || !priv->Width || !priv->Height) {
     return E_INVALIDARG;
   }
   D3DKMT_HANDLE hAlloc = pOpen->pOpenAllocationInfo[0].hAllocation;
@@ -3792,6 +3790,7 @@ static D3DKMT_HANDLE allocation(DXGI_DDI_HRESOURCE h) { return ResourceAllocatio
 static auto &callbacks(DXGI_DDI_HDEVICE h) { return ((Device *)h)->ktCallbacks; }
 static HANDLE runtime(DXGI_DDI_HDEVICE h) { return ((Device *)h)->hRTDevice.handle; }
 static D3DKMT_HANDLE paging(DXGI_DDI_HDEVICE h) { return ((Device *)h)->pagingQueue; }
+static MpoCaps mpo_caps(DXGI_DDI_HDEVICE h){auto *a=((Device *)h)->adapter;return {a->planes,a->scale};}
 #include "../dxgi-memory.h"
 static HRESULT APIENTRY D12DxgiPresent(DXGI_DDI_ARG_PRESENT *p) {
   auto *d=(Device *)p->hDevice;
@@ -3879,21 +3878,6 @@ static HRESULT APIENTRY D12DxgiResolveShared(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE 
   if (!r || r->dev!=(Device *)p->hDevice || !r->vkRes) return E_INVALIDARG;
   if (!ResourceAllocation(r) && !r->presentShadow) return DXGI_ERROR_UNSUPPORTED;
   BackendDeviceWaitIdle(r->dev->vk);
-  return S_OK;
-}
-static HRESULT APIENTRY D12DxgiGetMpoCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS *p) {
-  auto *a=((Device *)p->hDevice)->adapter;
-  p->MultiplaneOverlayCaps=p->VidPnSourceId || !a->planes ? DXGI_DDI_MULTIPLANE_OVERLAY_CAPS{} :
-    DXGI_DDI_MULTIPLANE_OVERLAY_CAPS{a->planes,1};
-  return S_OK;
-}
-static HRESULT APIENTRY D12DxgiGetMpoGroupCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYGROUPCAPS *p) {
-  auto *a=((Device *)p->hDevice)->adapter;
-  if (p->VidPnSourceId || p->GroupIndex || !a->planes) return E_INVALIDARG;
-  float factor=a->scale ? float(A830_OVERLAY_MAX_SCALE) : 1.0f;
-  UINT flags=DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_RGB;
-  if (a->scale) flags|=DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_BILINEAR_FILTER;
-  p->MultiplaneOverlayGroupCaps={a->planes,factor,1.0f/factor,flags,0};
   return S_OK;
 }
 template<class T>
@@ -4529,12 +4513,12 @@ static HRESULT APIENTRY D12FillDdiTable(D3D12DDI_HADAPTER hAdapter, D3D12DDI_TAB
       b2->pfnBlt1 = D12DxgiBlt1;
       b2->pfnOfferResources = _OfferResources;
       b2->pfnReclaimResources = _ReclaimResources;
-      b2->pfnGetMultiplaneOverlayCaps = D12DxgiGetMpoCaps;
+      b2->pfnGetMultiplaneOverlayCaps = GetMpoCaps;
       b2->pfnPresentMultiplaneOverlay = D12DxgiPresentMpo;
     }
     if (TableSize >= sizeof(DXGI1_3_DDI_BASE_FUNCTIONS)) {
       DXGI1_3_DDI_BASE_FUNCTIONS *b3 = (DXGI1_3_DDI_BASE_FUNCTIONS *)pTable;
-      b3->pfnGetMultiplaneOverlayGroupCaps = D12DxgiGetMpoGroupCaps;
+      b3->pfnGetMultiplaneOverlayGroupCaps = GetMpoGroupCaps;
       b3->pfnPresent1 = D12DxgiPresent1;
       b3->pfnCheckPresentDurationSupport = CheckPresentDur;
     }

@@ -1,0 +1,33 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=USB
+ClassGuid={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%Provider%
+DriverVer=12/23/2026,26.12.23.5
+CatalogFile=qcom_usbfn.cat
+PnpLockdown=1
+[Manufacturer]
+%Manufacturer%=Functions,NTarm64.10.0...22000
+[Functions.NTarm64.10.0...22000]
+%Camera%=Function,USBFN\Camera
+%Audio%=Function,USBFN\Audio
+%Controls%=Function,USBFN\Controls
+%Drive%=Function,USBFN\Drive
+%Network%=Function,USBFN\UsbNet
+%Serial%=Function,USBFN\UsbSerial
+%Serial%=Function,USBFN\UsbConsole
+[Function.NT]
+Include=genericusbfn.inf
+Needs=genericusbfn.Install.NT
+[Function.NT.Services]
+Include=genericusbfn.inf
+Needs=genericusbfn.Install.NT.Services
+[Strings]
+Provider="AnyLaySys"
+Manufacturer="Qualcomm"
+Camera="USB Camera Function"
+Audio="USB Audio Function"
+Controls="USB Input Function"
+Drive="USB Mass Storage Function"
+Network="USB CDC-NCM Function"
+Serial="USB CDC-ACM Function"

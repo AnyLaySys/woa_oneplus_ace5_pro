@@ -39,9 +39,7 @@ pnputil /add-driver .\out\drv\*.inf /subdirs /install
 
 **USB 文件访问权限**　内核 MTP 以 SYSTEM 身份访问带盘符的本地磁盘。无需登录或解锁，接入的 USB 主机可读取、写入、改名、移动和删除 SYSTEM 有权操作的文件。只连接可信主机。驱动跳过重解析点，卷的只读状态、文件 ACL 和共享锁仍然生效。
 
-使用 `build.cmd qcom-ucm` 构建并签名，使用 `sc.exe query qcom_mtp` 检查服务状态。首次开启网络共享时，USB 应用会安装专用 TAP 网卡并配置 Windows Internet 连接共享。
-
-首次启动后，在手机的管理员 PowerShell 中运行 `.\src\qcom-thermal\Set-ThermalZoneNames.ps1`，按设备实例为六个 ACPI 温区设置名称。
+使用 `build.cmd qcom-ucm` 构建并签名，使用 `sc.exe query qcom_usbfn` 检查服务状态。USB 应用首次开启网络共享时安装专用 TAP 网卡。关闭共享或正常退出应用时撤销该网卡的 Internet 连接共享。
 
 离线安装固件前填入本机原厂蓝牙地址。已有有效地址可省略 `-BluetoothAddress`，将 `-Force` 换成 `-WhatIf` 可预览。
 

@@ -21,6 +21,7 @@ static NTSTATUS SurfaceAddress(A830_ADAPTER *a,A830_ALLOCATION *allocation,ULONG
     const RECT *rect,BOOLEAN requireResident,PVOID *map,ULONG *pitch,ULONG *format,A830_ALLOCATION **owned,
     ULONGLONG *sharedAddress,SIZE_T *bytes,BOOLEAN *sharedMap) {
     if(!allocation)return STATUS_INVALID_PARAMETER;
+    if(allocation->Resource.Flags&A830_RESOURCE_UBWC)return STATUS_NOT_SUPPORTED;
     ULONG bpp=A830PixelBytes(allocation->Resource.Format);
     if(bpp<4 || rect->left<0 || rect->top<0 || rect->right<=rect->left || rect->bottom<=rect->top ||
         (ULONG)rect->right>allocation->Resource.Width || (ULONG)rect->bottom>allocation->Resource.Height ||

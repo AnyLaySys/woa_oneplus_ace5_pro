@@ -62,7 +62,7 @@ typedef struct {
     A830_MEMORY Memory;
     KMUTEX PagingLock;
     DXGK_DISPLAY_INFORMATION DisplayInfo;
-    volatile LONG DisplayRotation;
+    volatile LONG DisplayRotation,PathRotation;
     SIZE_T FramebufferSize;
     BOOLEAN PanelOn,AdapterOn,MonitorOn;
     UCHAR Brightness;

@@ -100,14 +100,6 @@ static int a830_context_wait_until(windows_context *ctx,uint64_t fence,uint64_t 
    if(result!=1)return result;
    if(!deadline)return 2;
    uint64_t now=clock();
-   if(now>=deadline)return 2;
-   uint64_t spin=deadline-now<32000?deadline:now+32000;
-   do {
-      YieldProcessor();
-      result=a830_context_status_fast(ctx,fence);
-      if(result!=1)return result;
-      now=clock();
-   } while(now<spin);
    while(now<deadline) {
       a830_arm_completion(ctx,fence);
       result=a830_context_status_fast(ctx,fence);

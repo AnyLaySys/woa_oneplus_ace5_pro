@@ -27,7 +27,7 @@ void Unmount(void)
 
 static NTSTATUS OpenUnit(UNIT *u,ULONG mode,ULONG gib,PCWSTR path)
 {
-    BOOLEAN raw=mode==VOLUME||mode==VOLUMES;
+    BOOLEAN raw=mode==VOLUMES;
     WCHAR name[1040];
     if(path[0]<L'A'||path[0]>L'Z'||path[1]!=L':'||
         (raw?path[2]!=0:path[2]!=L'\\'))return STATUS_INVALID_PARAMETER;
@@ -40,7 +40,6 @@ static NTSTATUS OpenUnit(UNIT *u,ULONG mode,ULONG gib,PCWSTR path)
     IO_STATUS_BLOCK io;
     BOOLEAN create=mode==IMAGE&&gib;
     u->ro=mode==OPTICAL||(raw&&path[0]==RtlUpcaseUnicodeChar(SharedUserData->NtSystemRoot[0]));
-    if(u->ro&&mode==VOLUME)return STATUS_ACCESS_DENIED;
 retry:
     st=ZwCreateFile(&u->file,SYNCHRONIZE|FILE_READ_DATA|FILE_READ_ATTRIBUTES|(u->ro?0:FILE_WRITE_DATA),
         &oa,&io,NULL,FILE_ATTRIBUTE_NORMAL,raw?FILE_SHARE_READ|FILE_SHARE_WRITE:0,
@@ -51,7 +50,7 @@ retry:
         if(!NT_SUCCESS(st))ZwClose(u->file);
     }
     if(!NT_SUCCESS(st)){
-        if(mode==VOLUMES&&!u->ro){u->ro=TRUE;goto retry;}
+        if(raw&&!u->ro){u->ro=TRUE;goto retry;}
         return st;
     }
     LONGLONG size=0;
@@ -88,7 +87,7 @@ NTSTATUS Mount(ULONG mode,ULONG gib,PWCHAR path)
     NTSTATUS st=STATUS_INVALID_PARAMETER;
     if(gib>1024||!*path)return st;
     do{
-        if(UnitCount==RTL_NUMBER_OF(Units)){st=STATUS_INVALID_PARAMETER;break;}
+        if(UnitCount==RTL_NUMBER_OF(Units)||(UnitCount&&*path<=path[-1])){st=STATUS_INVALID_PARAMETER;break;}
         WCHAR letter[]={*path,L':',0};
         UNIT *u=&Units[UnitCount];
         st=OpenUnit(u,mode,gib,mode==VOLUMES?letter:path);
@@ -96,10 +95,6 @@ NTSTATUS Mount(ULONG mode,ULONG gib,PWCHAR path)
         if(u->ro)Settings.flags|=1u<<UnitCount;
         UnitCount++;
     }while(mode==VOLUMES&&*++path);
-    if(NT_SUCCESS(st)){
-        st=Configure(TRUE);
-        if(!NT_SUCCESS(st))Configure(FALSE);
-    }
     if(!NT_SUCCESS(st))Unmount();
     return st;
 }
@@ -116,10 +111,10 @@ static void Put32(PUCHAR p,ULONG value)
 
 BOOLEAN Storage(PORT *port,PUCHAR data)
 {
-    PUCHAR cbw=data+MTP_CHUNK,c=cbw+15;
+    PUCHAR cbw=data+2*MTP_CHUNK,c=cbw+15;
     if(Transfer(port,cbw,512,RxCommand)!=31||*(ULONG *)cbw!=0x43425355||
         !cbw[14]||cbw[14]>16)return FALSE;
-    ULONG left=*(ULONG *)(cbw+8),index=cbw[13],error=0,n=0;
+    ULONG left=*(ULONG *)(cbw+8),index=cbw[13],error=0,n=0,tail=0;
     BOOLEAN input=cbw[12]==128,cd=Settings.mode==OPTICAL;
     UNIT *u=&Units[index<UnitCount?index:0];
     IO_STATUS_BLOCK io;
@@ -142,14 +137,15 @@ BOOLEAN Storage(PORT *port,PUCHAR data)
             data[1]=c[2];
             if(!c[2]){data[3]=2;data[5]=128;n=6;}
             else if(c[2]==128){
-                data[3]=8;
-                RtlCopyMemory(data+4,"USB08751",8);
-                if(UnitCount>1)data[11]=(UCHAR)"0123456789ABCDEF"[index];
-                n=12;
+                RtlStringCchPrintfA((PCHAR)data+4,35,"%ws%02X",DeviceSerial,index);
+                data[3]=34;n=38;
             }else error=0x052400;
         }else{
             data[1]=128;data[2]=5;data[3]=2;data[4]=31;
-            RtlCopyMemory(data+8,cd?"OnePlus USB CD-ROM      1.00":"OnePlus USB Disk        1.00",28);
+            RtlStringCchPrintfA((PCHAR)data+8,25,cd?"%-8.8ws%.9ws CD-ROM":"%-8.8ws%.11ws Disk",Manufacturer,Model);
+            SIZE_T end=strlen((PCHAR)data+8)+8;
+            RtlFillMemory(data+end,32-end,' ');
+            RtlCopyMemory(data+32,"1.00",4);
             n=36;
         }
         n=min(n,c[4]);break;
@@ -211,6 +207,7 @@ BOOLEAN Storage(PORT *port,PUCHAR data)
                 ULONG size=min(left,MTP_CHUNK);
                 if(read&&(!NT_SUCCESS(ZwReadFile(u->file,NULL,NULL,NULL,&io,data,size,&offset,NULL))||
                     io.Information!=size)){error=0x031100;break;}
+                if(read&&size==left){tail=size;left=0;break;}
                 if(Transfer(port,data,size,read?Tx:Rx)!=(LONG)size)return FALSE;
                 left-=size;
                 if(!read&&(!NT_SUCCESS(ZwWriteFile(u->file,NULL,NULL,NULL,&io,data,size,&offset,NULL))||
@@ -238,5 +235,6 @@ BOOLEAN Storage(PORT *port,PUCHAR data)
     }
     if(error)u->sense=error;
     cbw[3]='S';*(ULONG *)(cbw+8)=left;cbw[12]=error!=0;
-    return Transfer(port,cbw,13,Tx)==13;
+    RtlCopyMemory(data+tail,cbw,13);
+    return Transfer(port,data,tail+13,Tx)==(LONG)(tail+13);
 }

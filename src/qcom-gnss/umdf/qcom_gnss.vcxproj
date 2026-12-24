@@ -5,10 +5,11 @@
  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props"/>
  <PropertyGroup Label="Configuration"><TargetVersion>Windows10</TargetVersion><DriverTargetPlatform>Desktop</DriverTargetPlatform><DriverType>UMDF</DriverType><PlatformToolset>WindowsUserModeDriver10.0</PlatformToolset><ConfigurationType>DynamicLibrary</ConfigurationType><UseDebugLibraries>false</UseDebugLibraries></PropertyGroup>
  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props"/>
+ <Import Project="..\..\Driver.props" />
  <PropertyGroup><TargetName>qcom_gnss</TargetName><Inf2CatUseLocalTime>true</Inf2CatUseLocalTime></PropertyGroup>
  <ItemDefinitionGroup>
-  <ClCompile><WarningLevel>Level4</WarningLevel><DisableSpecificWarnings>4471;%(DisableSpecificWarnings)</DisableSpecificWarnings><TreatWarningAsError>true</TreatWarningAsError><Optimization>MinSpace</Optimization><DebugInformationFormat>None</DebugInformationFormat><PreprocessorDefinitions>UNICODE;_UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard>stdcpp20</LanguageStandard></ClCompile>
-  <Link><GenerateDebugInformation>false</GenerateDebugInformation><Profile>false</Profile><ModuleDefinitionFile>qcom_gnss.def</ModuleDefinitionFile><AdditionalDependencies>advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies><AdditionalOptions>/NOCOFFGRPINFO %(AdditionalOptions)</AdditionalOptions></Link>
+  <ClCompile><WarningLevel>Level4</WarningLevel><DisableSpecificWarnings>4471;%(DisableSpecificWarnings)</DisableSpecificWarnings><TreatWarningAsError>true</TreatWarningAsError><PreprocessorDefinitions>UNICODE;_UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard>stdcpp20</LanguageStandard></ClCompile>
+  <Link><ModuleDefinitionFile>qcom_gnss.def</ModuleDefinitionFile><AdditionalDependencies>advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/08/2026</DateStamp><TimeStamp>26.12.8.0</TimeStamp></Inf>
  </ItemDefinitionGroup>
  <ItemGroup><ClCompile Include="..\gnss.cpp"/><ClCompile Include="..\loc.cpp"/><ClCompile Include="..\nmea.cpp"/><ClCompile Include="..\..\qcom-modem\proto.c"/><ClInclude Include="..\loc.h"/><ClInclude Include="..\nmea.h"/><ClInclude Include="..\serial.inc"/><Inf Include="qcom_gnss.inx"/><None Include="qcom_gnss.def"/><FilesToPackage Include="$(TargetPath)"/></ItemGroup>

@@ -86,20 +86,20 @@ pub fn grant(mode: &str) -> crate::Result<()> {
     let uid = std::env::var("PKEXEC_UID")?.parse::<u32>()?;
     let rules = match mode {
         "display" => return display(uid),
-        "camera" => {
+        _ if mode.starts_with("camera:") => {
             return run(
                 "/usr/sbin/modprobe",
                 &[
                     "v4l2loopback",
                     "video_nr=42",
-                    "card_label=USB Camera",
+                    &format!("card_label={}", &mode[7..]),
                     "exclusive_caps=1",
                 ],
             );
         }
         "serial" => vec![(
             "tty",
-            r#"KERNEL=="ttyACM*", ATTRS{idVendor}=="22d9", ATTRS{idProduct}=="8752""#,
+            r#"KERNEL=="ttyACM*", ATTRS{idVendor}=="22d9", ATTRS{idProduct}=="877[13579b]""#,
         )],
         "input" => {
             run("/usr/sbin/modprobe", &["uinput"])?;
@@ -107,7 +107,7 @@ pub fn grant(mode: &str) -> crate::Result<()> {
                 ("misc", r#"KERNEL=="uinput""#),
                 (
                     "usb",
-                    r#"ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="22d9", ATTR{idProduct}=="8750""#,
+                    r#"ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="22d9", ATTR{idProduct}=="877[0-9ab]""#,
                 ),
             ]
         }

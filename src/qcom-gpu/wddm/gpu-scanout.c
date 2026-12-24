@@ -82,7 +82,7 @@ NTSTATUS QcomGpuScanoutQueueBlank(PVOID context,ULONGLONG presentId) {
     access.Request.PresentId=presentId;access.Request.Valid=TRUE;
     if(A830DpuEnabled(a)) {
         access.Request.DirectPhysical=QcomGpuScanoutBlankPhysical(a);
-        if(!A830ScanoutFits(access.Request.DirectPhysical,access.Request.Pitch,
+        if(!A830ScanoutFits(access.Request.DirectPhysical,access.Request.Pitch,access.Request.Format,
                             a->DisplayInfo.Width,a->DisplayInfo.Height,s->Blank.Size))
             return STATUS_DEVICE_NOT_READY;
     }

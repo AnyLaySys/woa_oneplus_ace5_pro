@@ -67,8 +67,8 @@ static NTSTATUS ResetSparse(A830_BRIDGE *g,A830_CLIENT *c) {
     }
     return STATUS_SUCCESS;
 }
-static NTSTATUS BindSparse(A830_BRIDGE *g,A830_CLIENT *c,ULONG count,const GPU_VA_BIND *binds,A830_SPARSE **selected) {
-    BOOLEAN replacing=FALSE,needFlush=FALSE;
+static NTSTATUS ValidateBinds(A830_CLIENT *c,ULONG count,const GPU_VA_BIND *binds,A830_SPARSE **selected,BOOLEAN *replacing,BOOLEAN *needFlush) {
+    *replacing=*needFlush=FALSE;
     for(ULONG i=0;i<count;i++) {
         const GPU_VA_BIND *b=binds+i;A830_SPARSE *s=FindSparse(c,b->Handle);
         if(!s || !b->Size || ((b->Offset|b->BufferOffset|b->Size)&(PAGE_SIZE-1)) || b->Offset>s->Size || b->Size>s->Size-b->Offset || b->Buffer>GPU_MAX_BUFFERS)return STATUS_INVALID_PARAMETER;
@@ -77,11 +77,17 @@ static NTSTATUS BindSparse(A830_BRIDGE *g,A830_CLIENT *c,ULONG count,const GPU_V
             if(!bo->Mdl || GpuIsDeferred(&c->Deferred,b->Buffer-1,FALSE) || b->BufferOffset>bo->Size || b->Size>bo->Size-b->BufferOffset)return STATUS_INVALID_PARAMETER;
         } else if(b->BufferOffset)return STATUS_INVALID_PARAMETER;
         selected[i]=s;
-        if(s->Zero)needFlush=TRUE;
+        if(s->Zero)*needFlush=TRUE;
         ULONG at=(ULONG)(b->Offset>>PAGE_SHIFT),pages=(ULONG)(b->Size>>PAGE_SHIFT);
-        if(!b->Buffer){replacing=TRUE;needFlush=TRUE;}
-        else for(ULONG p=0;!replacing && p<pages;p++)if(s->Pages[at+p]){replacing=TRUE;needFlush=TRUE;}
+        if(!b->Buffer)*replacing=*needFlush=TRUE;
+        else for(ULONG p=0;!*replacing && p<pages;p++)if(s->Pages[at+p])*replacing=*needFlush=TRUE;
     }
+    return STATUS_SUCCESS;
+}
+static NTSTATUS BindSparse(A830_BRIDGE *g,A830_CLIENT *c,ULONG count,const GPU_VA_BIND *binds,A830_SPARSE **selected) {
+    BOOLEAN replacing,needFlush;
+    NTSTATUS status=ValidateBinds(c,count,binds,selected,&replacing,&needFlush);
+    if(!NT_SUCCESS(status))return status;
     if(replacing) {
         GPU *hardware=g->Hardware;
         ULONGLONG waitFence=(ULONGLONG)ReadAcquire64(&c->LastFence);
@@ -91,21 +97,8 @@ static NTSTATUS BindSparse(A830_BRIDGE *g,A830_CLIENT *c,ULONG count,const GPU_V
             KeWaitForSingleObject(&c->ClientLock,Executive,KernelMode,FALSE,NULL);
             if(!NT_SUCCESS(waited))return waited;
             if(ReadAcquire8((volatile CHAR *)&c->Draining) || g->Hardware!=hardware || !hardware->Online)return STATUS_DEVICE_NOT_READY;
-            needFlush=FALSE;
-            for(ULONG i=0;i<count;i++) {
-                const GPU_VA_BIND *b=binds+i;A830_SPARSE *s=FindSparse(c,b->Handle);
-                if(!s || !b->Size || ((b->Offset|b->BufferOffset|b->Size)&(PAGE_SIZE-1)) || b->Offset>s->Size || b->Size>s->Size-b->Offset || b->Buffer>GPU_MAX_BUFFERS)return STATUS_INVALID_PARAMETER;
-                if(b->Buffer) {
-                    GPU_BO *bo=c->Buffers+b->Buffer-1;
-                    if(!bo->Mdl || GpuIsDeferred(&c->Deferred,b->Buffer-1,FALSE) || b->BufferOffset>bo->Size || b->Size>bo->Size-b->BufferOffset)return STATUS_INVALID_PARAMETER;
-                } else if(b->BufferOffset)return STATUS_INVALID_PARAMETER;
-                selected[i]=s;
-                if(s->Zero || !b->Buffer)needFlush=TRUE;
-                else {
-                    ULONG at=(ULONG)(b->Offset>>PAGE_SHIFT),pages=(ULONG)(b->Size>>PAGE_SHIFT);
-                    for(ULONG p=0;!needFlush && p<pages;p++)if(s->Pages[at+p])needFlush=TRUE;
-                }
-            }
+            status=ValidateBinds(c,count,binds,selected,&replacing,&needFlush);
+            if(!NT_SUCCESS(status))return status;
         }
     }
     GPU_MAP_RANGE local[64],*ranges=local;
@@ -121,7 +114,7 @@ static NTSTATUS BindSparse(A830_BRIDGE *g,A830_CLIENT *c,ULONG count,const GPU_V
         ranges[i].Offset=b->BufferOffset;
         ranges[i].Zero=s->Zero;
     }
-    NTSTATUS status=GpuMapRanges(g->Hardware,0,ranges,count,needFlush);
+    status=GpuMapRanges(g->Hardware,0,ranges,count,needFlush);
     if(ranges!=local)ExFreePoolWithTag(ranges,GPU_TAG);
     if(!NT_SUCCESS(status)){GpuSetFault(g->Hardware,(ULONG)status);return status;}
     for(ULONG i=0;i<count;i++) {

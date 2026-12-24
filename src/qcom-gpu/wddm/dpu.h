@@ -5,8 +5,16 @@ typedef struct {
     ULONGLONG Physical,PresentId;
     ULONG Pitch,Format,SourceX,SourceY,X,Y,Width,Height;
     ULONG SourceWidth,SourceHeight;
+    ULONG WhiteLevel;
+    UCHAR Rotation;
     BOOLEAN Blend;
 } A830_OVERLAY;
+static inline BOOLEAN A830Rgb10(ULONG format) {
+    return format==D3DDDIFMT_A2R10G10B10 || format==D3DDDIFMT_A2B10G10R10;
+}
+static inline BOOLEAN A830UsesVig(const A830_OVERLAY *p) {
+    return p->Rotation || p->SourceWidth!=p->Width || p->SourceHeight!=p->Height;
+}
 typedef struct {
     ULONGLONG Physical,Address,PresentId;
     ULONG Pitch,Format;

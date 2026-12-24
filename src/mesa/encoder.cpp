@@ -27,9 +27,15 @@ static GPU_VIDEO_CONFIG Config(IMFMediaType *type) {
  GPU_VIDEO_CONFIG c{};UINT32 n=0,d=0;
  MFGetAttributeSize(type,MF_MT_FRAME_SIZE,&c.Width,&c.Height);MFGetAttributeRatio(type,MF_MT_FRAME_RATE,&n,&d);c.Rate=d?(UINT32)(((UINT64)n+d/2)/d):0;
  c.Bitrate=MFGetAttributeUINT32(type,MF_MT_AVG_BITRATE,3000000);
+ GUID subtype{};type->GetGUID(MF_MT_SUBTYPE,&subtype);
+ if(subtype==MFVideoFormat_HEVC){
+  c.Hevc=1;c.Profile=MFGetAttributeUINT32(type,MF_MT_MPEG2_PROFILE,eAVEncH265VProfile_Main_420_8)-1;
+  if(MFGetAttributeUINT32(type,MF_MT_MPEG2_LEVEL,eAVEncH265VLevel6_2)==eAVEncH265VLevel6_2)c.Level=12;
+  return c;
+ }
  UINT32 profile=MFGetAttributeUINT32(type,MF_MT_MPEG2_PROFILE,eAVEncH264VProfile_Base),level=MFGetAttributeUINT32(type,MF_MT_MPEG2_LEVEL,42);
  c.Profile=profile==eAVEncH264VProfile_Base?0:profile==eAVEncH264VProfile_ConstrainedBase?1:profile==eAVEncH264VProfile_Main?2:profile==eAVEncH264VProfile_High?4:3;
- const UINT32 levels[]={30,31,32,40,41,42,50,51};for(UINT32 i=0;i<8;i++)if(levels[i]==level)c.Level=i+8;
+ const UINT32 levels[GPU_VIDEO_LEVELS]={30,31,32,40,41,42,50,51,52,60};for(UINT32 i=0;i<GPU_VIDEO_LEVELS;i++)if(levels[i]==level)c.Level=i+8;
  return c;
 }
 static HRESULT Type(IMFMediaType *type,bool output) {
@@ -37,7 +43,7 @@ static HRESULT Type(IMFMediaType *type,bool output) {
  GUID major{},subtype{};UINT32 w=0,h=0,n=0,d=0;
  if(FAILED(type->GetGUID(MF_MT_MAJOR_TYPE,&major)) || major!=MFMediaType_Video ||
     FAILED(type->GetGUID(MF_MT_SUBTYPE,&subtype)) ||
-    (output?subtype!=MFVideoFormat_H264:subtype!=MFVideoFormat_NV12))return MF_E_INVALIDMEDIATYPE;
+    (output?subtype!=MFVideoFormat_H264 && subtype!=MFVideoFormat_HEVC:subtype!=MFVideoFormat_NV12))return MF_E_INVALIDMEDIATYPE;
  if(FAILED(MFGetAttributeSize(type,MF_MT_FRAME_SIZE,&w,&h)) || !w || !h || ((w|h)&1) || w>4096 || h>4096)return MF_E_INVALIDMEDIATYPE;
  if(output && (FAILED(MFGetAttributeRatio(type,MF_MT_FRAME_RATE,&n,&d)) || !n || !d || (UINT64)n>65535ULL*d))return MF_E_INVALIDMEDIATYPE;
  if(output){auto config=Config(type);if(!GpuVideoConfigValid(&config))return MF_E_INVALIDMEDIATYPE;}
@@ -121,7 +127,7 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   return MFGetAttributeUINT32(attributes_.Get(),MF_TRANSFORM_ASYNC_UNLOCK,0)?S_OK:MF_E_TRANSFORM_ASYNC_LOCKED;
  }
  ULONG BitrateLimit() {
-  if(!output_)return GpuVideoLimits[7][2]*5/4;
+  if(!output_)return GpuVideoLimits[GPU_VIDEO_LEVELS-1][2]*5/4;
   auto config=Config(output_.Get());return GpuVideoMaxBitrate(&config);
  }
  HRESULT Request() {
@@ -282,7 +288,7 @@ public:
  HRESULT Initialize() {
   HRESULT hr=MFCreateAttributes(&attributes_,8);if(FAILED(hr))return hr;
   attributes_->SetUINT32(MF_TRANSFORM_ASYNC,TRUE);attributes_->SetUINT32(MF_SA_D3D11_AWARE,TRUE);attributes_->SetUINT32(MFT_SUPPORT_DYNAMIC_FORMAT_CHANGE,TRUE);
-  attributes_->SetUINT32(MF_VIDEO_MAX_MB_PER_SEC,GpuVideoLimits[7][1]);
+  attributes_->SetUINT32(MF_VIDEO_MAX_MB_PER_SEC,GpuVideoLimits[GPU_VIDEO_LEVELS-1][1]);
   hr=MFCreateAttributes(&inputAttributes_,4);if(FAILED(hr))return hr;
   hr=MFCreateAttributes(&outputAttributes_,4);if(FAILED(hr))return hr;
   hr=MFCreateEventQueue(&events_);if(FAILED(hr))return hr;
@@ -302,11 +308,12 @@ public:
  STDMETHODIMP GetInputAvailableType(DWORD id,DWORD index,IMFMediaType **out) override {return Available(id,index,false,out);}
  STDMETHODIMP GetOutputAvailableType(DWORD id,DWORD index,IMFMediaType **out) override {return Available(id,index,true,out);}
  HRESULT Available(DWORD id,DWORD index,bool output,IMFMediaType **out) {
-  if(id)return MF_E_INVALIDSTREAMNUMBER;if(!out)return E_POINTER;if(index>=(output?2u:1u))return MF_E_NO_MORE_TYPES;
+  if(id)return MF_E_INVALIDSTREAMNUMBER;if(!out)return E_POINTER;static const UINT32 levels[]={42,51,52,60,eAVEncH265VLevel6_2};if(index>=(output?_countof(levels):1u))return MF_E_NO_MORE_TYPES;
   ComPtr<IMFMediaType> type;HRESULT hr=MFCreateMediaType(&type);if(FAILED(hr))return hr;
-  type->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video);type->SetGUID(MF_MT_SUBTYPE,output?MFVideoFormat_H264:MFVideoFormat_NV12);
+  bool hevc=index==_countof(levels)-1;
+  type->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video);type->SetGUID(MF_MT_SUBTYPE,output?(hevc?MFVideoFormat_HEVC:MFVideoFormat_H264):MFVideoFormat_NV12);
   type->SetUINT32(MF_MT_INTERLACE_MODE,MFVideoInterlace_Progressive);
-  if(output){type->SetUINT32(MF_MT_MPEG2_PROFILE,eAVEncH264VProfile_Base);type->SetUINT32(MF_MT_MPEG2_LEVEL,index?51:42);type->SetUINT32(MF_MT_AVG_BITRATE,bitrate_);}
+  if(output){type->SetUINT32(MF_MT_MPEG2_PROFILE,hevc?1:eAVEncH264VProfile_Base);type->SetUINT32(MF_MT_MPEG2_LEVEL,levels[index]);type->SetUINT32(MF_MT_AVG_BITRATE,bitrate_);}
   *out=type.Detach();return S_OK;
  }
  STDMETHODIMP SetInputType(DWORD id,IMFMediaType *type,DWORD flags) override {return SetType(id,type,flags,false);}

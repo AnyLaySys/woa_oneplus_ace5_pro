@@ -2,13 +2,14 @@
 
 #[cfg(target_os = "linux")]
 mod access;
+mod mirror;
 mod terminal;
 
 use nusb::{
     MaybeFuture,
     transfer::{Bulk, In},
 };
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model, VecModel};
 use std::{
     sync::{
         Arc,
@@ -28,28 +29,26 @@ mod input;
 slint::slint! {
     #[edition = "1.19"]
     import { Switch, Palette } from "std-widgets.slint";
+    export struct Port { active: bool, online: bool, stopping: bool, status: string }
     export component Host inherits Window {
         title: "USB";
         icon: @image-url("../../AppIcon.png");
         preferred-width: 540px;
         preferred-height: self.min-height;
         min-width: 330px;
-        min-height: linux ? 574px : 390px;
+        min-height: linux ? 666px : 482px;
         in property <bool> linux;
         background: Palette.background;
         in property <bool> zh;
-        in property <string> status;
-        in-out property <bool> active;
-        in property <bool> online;
-        in property <bool> stopping;
+        in property <[Port]> ports;
         callback toggle(int);
         private property <length> inset: root.width < 440px ? 12px : 16px;
-        in property <int> mode;
         private property <color> muted: Palette.foreground.with-alpha(0.68);
-        for title[i] in [root.zh ? "键鼠控制" : "Keyboard and mouse", root.zh ? "游戏手柄" : "Gamepad", root.zh ? "相机共享" : "Camera sharing", root.zh ? "扩展显示" : "Extend display", root.zh ? "串口终端" : "Serial terminal", root.zh ? "音频共享" : "Audio sharing"]: Rectangle {
-            visible: root.linux || (i != 3 && i != 5);
+        for title[i] in [root.zh ? "键鼠控制" : "Keyboard and mouse", root.zh ? "游戏手柄" : "Gamepad", root.zh ? "相机共享" : "Camera sharing", root.zh ? "屏幕镜像" : "Screen mirroring", root.zh ? "扩展显示" : "Extend display", root.zh ? "串口终端" : "Serial terminal", root.zh ? "音频共享" : "Audio sharing"]: Rectangle {
+            property <Port> port: root.ports[i];
+            visible: root.linux || (i != 4 && i != 6);
             x: root.inset;
-            y: root.inset + (i == 4 && !root.linux ? 3 : i) * (self.height + 10px);
+            y: root.inset + (i == 5 && !root.linux ? 4 : i) * (self.height + 10px);
             width: parent.width - 2 * root.inset;
             height: 82px;
             border-radius: 12px;
@@ -69,8 +68,8 @@ slint::slint! {
                         font-weight: 600;
                     }
                     Text {
-                        text: root.mode == i ? root.status : (root.zh ? "已关闭" : "Off");
-                        color: root.online && root.mode == i ? Palette.foreground : root.muted;
+                        text: port.status;
+                        color: port.online ? Palette.foreground : root.muted;
                         font-size: 13px;
                         wrap: word-wrap;
                         overflow: elide;
@@ -78,9 +77,12 @@ slint::slint! {
                     }
                 }
                 Switch {
-                    private property <bool> receiving: root.active && root.mode == i;
+                    private property <bool> receiving: port.active;
                     changed receiving => { self.checked = self.receiving; }
-                    enabled: !root.stopping && (!root.active || root.mode == i);
+                    enabled: !port.stopping && !((i == 0 && (root.ports[1].active || root.ports[3].active))
+                        || (i == 1 && root.ports[0].active)
+                        || (i == 3 && (root.ports[0].active || root.ports[4].active))
+                        || (i == 4 && root.ports[3].active));
                     accessible-label: title;
                     toggled => { root.toggle(i); }
                 }
@@ -91,50 +93,72 @@ slint::slint! {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn connected(ui: &slint::Weak<Host>, zh: bool, online: &mut bool) -> Result<()> {
+fn disconnected(zh: bool) -> Result<()> {
+    Err(if zh { "连接中断" } else { "Disconnected" }.into())
+}
+
+struct Session {
+    window: slint::Weak<Host>,
+    index: usize,
+}
+
+fn status(ui: &Session, online: bool, message: impl Into<slint::SharedString> + Send + 'static) -> Result<()> {
+    let i = ui.index;
+    ui.window.upgrade_in_event_loop(move |w| {
+        let ports = w.get_ports();
+        let mut port = ports.row_data(i).unwrap();
+        port.online = online;
+        port.status = message.into();
+        ports.set_row_data(i, port);
+    })?;
+    Ok(())
+}
+
+fn connected(ui: &Session, zh: bool, online: &mut bool) -> Result<()> {
     if !*online {
-        ui.upgrade_in_event_loop(move |w| {
-            w.set_online(true);
-            w.set_status(if zh { "已连接" } else { "Connected" }.into())
-        })?;
+        status(ui, true, if zh { "已连接" } else { "Connected" })?;
         *online = true;
     }
     Ok(())
 }
 
-#[cfg(windows)]
-fn waiting(ui: &slint::Weak<Host>, zh: bool) -> Result<()> {
-    ui.upgrade_in_event_loop(move |w| {
-        w.set_online(false);
-        w.set_status(
-            if zh {
-                "等待应用调用"
-            } else {
-                "Waiting for camera use"
-            }
-            .into(),
-        );
-    })?;
-    Ok(())
-}
-
 const FRAME: usize = 640 * 480 * 3 / 2;
 
+fn flush(out: &mut impl std::io::Write, enabled: &AtomicBool, online: bool) -> std::io::Result<()> {
+    loop {
+        match out.flush() {
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut && !online => {
+                if !enabled.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+            }
+            result => return result,
+        }
+    }
+}
+
+fn label(function: &str, model: &str) -> String {
+    if model.is_empty() { function.into() } else { format!("{function} ({model})") }
+}
+
 fn camera(
+    name: &str,
     iface: nusb::Interface,
-    ui: &slint::Weak<Host>,
+    ui: &Session,
     enabled: &AtomicBool,
     zh: bool,
 ) -> Result<()> {
     use std::io::Write;
-    let mut camera = input::Camera::new()?;
+    let mut camera = input::Camera::new(name)?;
     #[cfg(windows)]
-    waiting(ui, zh)?;
+    let waiting = || status(ui, false, if zh { "等待应用调用" } else { "Waiting for camera use" });
+    #[cfg(windows)]
+    waiting()?;
     let mut request = iface
-        .endpoint::<Bulk, nusb::transfer::Out>(1)?
+        .endpoint::<Bulk, nusb::transfer::Out>(2)?
         .writer(512)
         .with_write_timeout(Duration::from_millis(200));
-    let mut ep = iface.endpoint::<Bulk, In>(0x81)?;
+    let mut ep = iface.endpoint::<Bulk, In>(0x82)?;
     let mut frame = Vec::with_capacity(FRAME);
     let mut online = false;
     let mut last = Instant::now();
@@ -148,22 +172,13 @@ fn camera(
             if !camera.requested()? {
                 if online && last.elapsed() > Duration::from_millis(500) {
                     online = false;
-                    waiting(ui, zh)?;
+                    waiting()?;
                 }
                 thread::sleep(Duration::from_millis(if online { 1 } else { 30 }));
                 continue;
             }
             request.write_all(&[1])?;
-            loop {
-                match request.flush() {
-                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut && !online => {
-                        if !enabled.load(Ordering::Acquire) {
-                            return Ok(());
-                        }
-                    }
-                    result => break result?,
-                }
-            }
+            flush(&mut request, enabled, online)?;
             last = Instant::now();
             pull = false;
         }
@@ -186,29 +201,29 @@ fn camera(
         }
         if !online && last.elapsed() > Duration::from_secs(5) {
             return Err(if zh {
-                "相机未返回画面，请检查设备端"
+                "相机未返回画面，请检查设备端的相机共享"
             } else {
                 "No frames. Check the device camera"
             }
             .into());
         }
         if online && last.elapsed() > Duration::from_secs(4) {
-            return Err(if zh { "连接中断" } else { "Disconnected" }.into());
+            return disconnected(zh);
         }
     }
     Ok(())
 }
 
-fn receive(ui: &slint::Weak<Host>, enabled: &AtomicBool, zh: bool, mode: i32) -> Result<()> {
+fn receive(ui: &Session, enabled: &AtomicBool, zh: bool, mode: i32) -> Result<()> {
     #[cfg(target_os = "linux")]
-    if mode == 5 {
+    if mode == 6 {
         let _audio = std::fs::File::open("/dev/usb-bulk-audio")?;
         let mut online = false;
         while enabled.load(Ordering::Acquire) {
             if std::path::Path::new("/proc/asound/USBBulk").exists() {
                 connected(ui, zh, &mut online)?;
             } else if online {
-                return Err(if zh { "连接中断" } else { "Disconnected" }.into());
+                return disconnected(zh);
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -216,35 +231,40 @@ fn receive(ui: &slint::Weak<Host>, enabled: &AtomicBool, zh: bool, mode: i32) ->
     }
     let info = nusb::list_devices()
         .wait()?
-        .find(|d| d.vendor_id() == 0x22d9 && d.product_id() == 0x8750)
-        .ok_or(if zh { "未连接设备" } else { "No device" })?;
+        .find(|d| d.vendor_id() == 0x22d9 && (0x8770..=0x877b).contains(&d.product_id()))
+        .ok_or(if zh { "未检测到 USB 设备" } else { "No device" })?;
     #[cfg(windows)]
     if info
         .driver()
         .is_some_and(|d| d.eq_ignore_ascii_case("vmusb"))
     {
-        return Err(if zh {
-            "虚拟机占用中"
-        } else {
-            "In use by VMware"
-        }
-        .into());
+        return Err(if zh { "USB 设备已被占用" } else { "USB device in use" }.into());
     }
     #[cfg(target_os = "linux")]
     input::authorize(&info)?;
+    let model = info.product_string().unwrap_or_default();
     let dev = info.open().wait()?;
-    let iface = dev.claim_interface(0).wait()?;
+    let interface = match mode {
+        0 | 1 => 3,
+        2 => 1,
+        _ => 0,
+    };
+    let iface = dev.claim_interface(interface).wait()?;
     #[cfg(target_os = "linux")]
-    if mode == 3 {
+    if mode == 4 {
         return input::display(iface, ui, enabled, zh);
     }
+    if mode == 3 {
+        return mirror::run(iface, ui, enabled, zh);
+    }
     if mode == 2 {
-        return camera(iface, ui, enabled, zh);
+        return camera(&label("USB Camera", model), iface, ui, enabled, zh);
     }
     let game = mode == 1;
-    let mut ep = iface.endpoint::<Bulk, In>(0x81)?;
-    let mut pad = game.then(input::Gamepad::new).transpose()?;
-    let mut keyboard = (!game).then(input::Input::new).transpose()?;
+    let mut ep = iface.endpoint::<Bulk, In>(0x84)?;
+    let name = label(if game { "USB Gamepad" } else { "USB Input" }, model);
+    let mut pad = game.then(|| input::Gamepad::new(&name)).transpose()?;
+    let mut keyboard = (!game).then(|| input::Input::new(model)).transpose()?;
     let mut last = Instant::now();
     let mut online = false;
     let mut held = 0;
@@ -258,7 +278,10 @@ fn receive(ui: &slint::Weak<Host>, enabled: &AtomicBool, zh: bool, mode: i32) ->
             if buf.starts_with(&[0x55, 1])
                 && ((!game && buf.len() == 8) || (game && buf.len() == 15 && buf[2] == 4))
             {
-                connected(ui, zh, &mut online)?;
+                if !online {
+                    status(ui, true, name.clone())?;
+                    online = true;
+                }
                 last = Instant::now();
                 if let Some(pad) = &mut pad {
                     let word = |i: usize| i16::from_le_bytes([buf[i], buf[i + 1]]);
@@ -290,7 +313,7 @@ fn receive(ui: &slint::Weak<Host>, enabled: &AtomicBool, zh: bool, mode: i32) ->
             ep.submit(buf);
         }
         if online && last.elapsed() > Duration::from_secs(2) {
-            return Err(if zh { "连接中断" } else { "Disconnected" }.into());
+            return disconnected(zh);
         }
     }
     Ok(())
@@ -317,47 +340,49 @@ fn main() -> Result<()> {
     let idle = if zh { "已关闭" } else { "Off" };
     ui.set_zh(zh);
     ui.set_linux(cfg!(target_os = "linux"));
-    ui.set_status(idle.into());
-    let enabled = Arc::new(AtomicBool::new(false));
-    let worker = std::rc::Rc::new(std::cell::Cell::new(None));
-    let handle = worker.clone();
-    let active = enabled.clone();
+    ui.set_ports(VecModel::from_slice(&vec![Port { status: idle.into(), ..Default::default() }; 7]));
+    let workers = std::rc::Rc::new(std::array::from_fn::<_, 7, _>(|_| {
+        (Arc::new(AtomicBool::new(false)), std::cell::Cell::new(None))
+    }));
+    let tasks = workers.clone();
     let window = ui.as_weak();
     ui.on_toggle(move |mode| {
         let Some(w) = window.upgrade() else { return };
-        if w.get_active() {
-            w.set_stopping(true);
-            active.store(false, Ordering::Release);
+        let index = mode as usize;
+        let ports = w.get_ports();
+        let mut port = ports.row_data(index).unwrap();
+        let (flag, worker) = &tasks[index];
+        if port.active {
+            port.stopping = true;
+            ports.set_row_data(index, port);
+            flag.store(false, Ordering::Release);
             return;
         }
-        w.set_mode(mode);
-        w.set_active(true);
-        w.set_status(if zh { "等待连接" } else { "Waiting" }.into());
-        active.store(true, Ordering::Release);
-        let flag = active.clone();
-        let weak = window.clone();
-        handle.set(Some(thread::spawn(move || {
-            let result = if mode == 4 {
-                terminal::connect(&weak, &flag, zh)
+        port.active = true;
+        port.status = if zh { "等待连接" } else { "Waiting" }.into();
+        ports.set_row_data(index, port);
+        flag.store(true, Ordering::Release);
+        let flag = flag.clone();
+        let session = Session { window: window.clone(), index };
+        let task = thread::spawn(move || {
+            let result = if mode == 5 {
+                terminal::connect(&session, &flag, zh)
             } else {
-                receive(&weak, &flag, zh, mode)
+                receive(&session, &flag, zh, mode)
             };
-            let message = match result {
-                Ok(()) => idle.to_owned(),
-                Err(e) => e.to_string(),
-            };
-            let _ = weak.upgrade_in_event_loop(move |w| {
-                w.set_active(false);
-                w.set_online(false);
-                w.set_stopping(false);
-                w.set_status(message.into());
+            let message = result.map_or_else(|e| e.to_string(), |_| idle.to_owned());
+            let _ = session.window.upgrade_in_event_loop(move |w| {
+                w.get_ports().set_row_data(index, Port { status: message.into(), ..Default::default() });
             });
-        })));
+        });
+        worker.set(Some(task));
     });
     let result = ui.run();
-    enabled.store(false, Ordering::Release);
-    if let Some(task) = worker.take() {
-        let _ = task.join();
+    for (flag, _) in workers.iter() {
+        flag.store(false, Ordering::Release);
+    }
+    for (_, worker) in workers.iter() {
+        if let Some(task) = worker.take() { let _ = task.join(); }
     }
     result?;
     Ok(())

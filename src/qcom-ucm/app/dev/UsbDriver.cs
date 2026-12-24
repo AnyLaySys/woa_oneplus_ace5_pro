@@ -8,6 +8,8 @@ internal sealed unsafe class UsbDriver : IDisposable
 {
     private SafeFileHandle? file;
     private int input;
+    internal const int Screen = 0, Camera = 1 << 8, Audio = 2 << 8, Controls = 3 << 8, Network = 5 << 8, Serial = 6 << 8;
+    internal const int PacketSize = 65540;
     private const int Size = 2056;
 
     public void Dispose() => file?.Dispose();
@@ -19,7 +21,7 @@ internal sealed unsafe class UsbDriver : IDisposable
             file = CreateFileW(@"\\.\UsbFunctionControl", 0xc0000000, 0, 0, 3, 0, 0);
             if (file.IsInvalid) throw new Win32Exception();
         }
-        if (DeviceIoControl(file, 0x22e000, data, length, data, output, out int bytes, 0)) return bytes;
+        if (DeviceIoControl(file, 0x22e004, data, length, data, output, out int bytes, 0)) return bytes;
         if (*(int*)data != 11) throw new Win32Exception();
         input = 0;
         return 0;
@@ -30,21 +32,26 @@ internal sealed unsafe class UsbDriver : IDisposable
     public void Input(int mode)
     {
         if (input == mode) return;
-        Select(mode);
+        Select(Controls | mode);
         input = mode;
     }
 
-    internal int ReadStream(byte* data, int size)
+    internal int ReadStream(int channel, byte* data, int size = PacketSize)
     {
-        *(int*)data = 13;
+        *(int*)data = channel | 13;
         return Call(data, 4, size) - 4;
     }
 
-    internal int WriteStream(void* data, int length) => Call(data, length, 4);
-
-    internal bool SendStream(byte* data, int length, long deadline, CancellationToken stop)
+    internal bool WriteStream(int channel, byte* data, int length, int session)
     {
-        while (WriteStream(data, length) == 0)
+        *(int*)data = channel | 14;
+        *(int*)(data + 4) = session;
+        return Call(data, length + 8, 4) != 0;
+    }
+
+    internal bool SendStream(int channel, byte* data, int length, int session, long deadline, CancellationToken stop)
+    {
+        while (!WriteStream(channel, data, length, session))
         {
             if (stop.IsCancellationRequested || Environment.TickCount64 >= deadline) return false;
             Thread.Sleep(1);
@@ -60,7 +67,7 @@ internal sealed unsafe class UsbDriver : IDisposable
         {
             while (!stop.IsCancellationRequested && Environment.TickCount64 < end)
             {
-                int count = ReadStream(data, packet.Length);
+                int count = ReadStream(Screen, data);
                 if (count == 0) { Thread.Sleep(*(int*)data == 0 ? 30 : 1); continue; }
                 if (frame.Length + count > 4194304) throw new InvalidDataException();
                 frame.Write(packet, 4, count);
@@ -81,7 +88,7 @@ internal sealed unsafe class UsbDriver : IDisposable
             int count, session;
             fixed (byte* rx = read)
             {
-                count = ReadStream(rx, read.Length);
+                count = ReadStream(Serial, rx, read.Length);
                 session = *(int*)rx;
             }
             if (session == 0 || session == last) { Thread.Sleep(30); continue; }

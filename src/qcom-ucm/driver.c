@@ -1,5 +1,4 @@
-#include <ntddk.h>
-#include <wdf.h>
+#include "usb_wdf.h"
 #include <ucm\1.0\UcmCx.h>
 #include "glink.h"
 
@@ -7,18 +6,21 @@ typedef struct {
     UCMCONNECTOR Connector;
     WDFWORKITEM Work;
     PVOID Registration;
-    volatile LONG Role;
+    volatile LONG Role,Paused;
     LONG Active;
 } PORT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(PORT,Port)
-#define TRY(call) do{NTSTATUS rc=(call);if(!NT_SUCCESS(rc))return rc;}while(0)
 
 static VOID Report(WDFWORKITEM work)
 {
     PORT *p=Port((WDFDEVICE)WdfWorkItemGetParentObject(work));
-    LONG role=p->Role;
+    LONG role=p->Paused&&p->Role==UsbFunction?UsbDetached:p->Role;
     if(role==p->Active)return;
     if(p->Active){
+        if(p->Active==UsbFunction){
+            LARGE_INTEGER delay={.QuadPart=-1000000};
+            KeDelayExecutionThread(KernelMode,FALSE,&delay);
+        }
         if(!NT_SUCCESS(UcmConnectorTypeCDetach(p->Connector)))return;
         p->Active=UsbDetached;
     }
@@ -35,7 +37,9 @@ static VOID Changed(PVOID context,PVOID query,PVOID role)
 {
     PORT *p=context;
     if(!query){
-        InterlockedExchange(&p->Role,PtrToLong(role));
+        LONG value=PtrToLong(role);
+        if(value>=UsbPause)InterlockedExchange(&p->Paused,value==UsbPause);
+        else InterlockedExchange(&p->Role,value);
         WdfWorkItemEnqueue(p->Work);
     }
 }
@@ -62,7 +66,7 @@ static NTSTATUS ExitD0(WDFDEVICE device,WDF_POWER_DEVICE_STATE next)
     ExUnregisterCallback(p->Registration);
     WdfWorkItemFlush(p->Work);
     POWER_ACTION action=WdfDeviceGetSystemPowerAction(device);
-    if(action!=PowerActionShutdown&&action!=PowerActionShutdownReset&&action!=PowerActionShutdownOff&&p->Active)
+    if(p->Active&&(action<PowerActionShutdown||action>PowerActionShutdownOff))
         UcmConnectorTypeCDetach(p->Connector);
     p->Active=UsbDetached;
     return STATUS_SUCCESS;
@@ -103,12 +107,4 @@ static NTSTATUS Add(WDFDRIVER driver,PWDFDEVICE_INIT init)
     WDF_WORKITEM_CONFIG work;
     WDF_WORKITEM_CONFIG_INIT(&work,Report);
     return WdfWorkItemCreate(&work,&a,&p->Work);
-}
-
-DRIVER_INITIALIZE DriverEntry;
-NTSTATUS DriverEntry(PDRIVER_OBJECT driver,PUNICODE_STRING path)
-{
-    WDF_DRIVER_CONFIG config;
-    WDF_DRIVER_CONFIG_INIT(&config,Add);
-    return WdfDriverCreate(driver,path,NULL,&config,NULL);
 }

@@ -26,6 +26,7 @@
     <ConfigurationType>Driver</ConfigurationType>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="..\..\Driver.props" />
   <PropertyGroup>
     <TargetName>qcom_wlan</TargetName>
 
@@ -37,11 +38,12 @@
       <TimeStamp>26.12.19.3</TimeStamp>
     </Inf>
     <ClCompile>
+      <InlineFunctionExpansion>Disabled</InlineFunctionExpansion>
       <PreprocessorDefinitions>%(PreprocessorDefinitions);POOL_NX_OPTIN=1</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..;$(DDK_INC_PATH)wlan\2.0</AdditionalIncludeDirectories>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
     </ClCompile>
-    <Link><Profile>false</Profile><GenerateDebugInformation>false</GenerateDebugInformation><AdditionalDependencies>%(AdditionalDependencies);Cng.lib;Fwpkclnt.lib;Netio.lib;$(DDK_LIB_PATH)wlan\2.0\WificxTLVGenParse.lib</AdditionalDependencies></Link>
+    <Link><AdditionalDependencies>%(AdditionalDependencies);Cng.lib;Fwpkclnt.lib;Netio.lib;$(DDK_LIB_PATH)wlan\2.0\WificxTLVGenParse.lib</AdditionalDependencies></Link>
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
     </DriverSign>
@@ -78,6 +80,7 @@
     <ClCompile Include="..\mhi.c" />
     <ClCompile Include="..\qrtr.c" />
     <ClCompile Include="..\qmi.c" />
+    <ClCompile Update="..\balance.cpp;..\stage8-queue.cpp;..\stage6.c;..\capabilities.c;..\mhi.c"><InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\wcn7861.h" />

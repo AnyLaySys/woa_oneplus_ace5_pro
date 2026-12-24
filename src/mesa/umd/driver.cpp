@@ -1,4 +1,5 @@
 #include "umd.h"
+#include "../dxgi-overlay.h"
 #include "rotation.h"
 
 void APIENTRY DestroyDevice(D3D10DDI_HDEVICE h){Device *d=dev(h);destroy(d);d->~Device();}
@@ -95,6 +96,7 @@ void APIENTRY CheckFormatSupport(D3D10DDI_HDEVICE h,DXGI_FORMAT f,UINT *caps) {
     f==DXGI_FORMAT_R8G8B8A8_UNORM || f==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
     f==DXGI_FORMAT_R10G10B10A2_UNORM || f==DXGI_FORMAT_R16G16B16A16_FLOAT)
    *caps|=D3D11_1DDI_FORMAT_SUPPORT_DISPLAY;
+ if(mpo_format(f,d->planes))*caps|=D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY;
  if(properties.optimalTilingFeatures&VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) {
    *caps|=D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET;
    if(d->logic_op && logic_op_format(f))*caps|=D3D11_1DDI_FORMAT_SUPPORT_OUTPUT_MERGER_LOGIC_OP;
@@ -133,6 +135,7 @@ static D3DKMT_HANDLE allocation(DXGI_DDI_HRESOURCE h){return h?res(h)->allocatio
 static auto &callbacks(DXGI_DDI_HDEVICE h){return dev(h)->callbacks;}
 static HANDLE runtime(DXGI_DDI_HDEVICE h){return dev(h)->runtime;}
 static D3DKMT_HANDLE paging(DXGI_DDI_HDEVICE h){return SUCCEEDED(paging_queue(dev(h)))?dev(h)->paging_queue:0;}
+static MpoCaps mpo_caps(DXGI_DDI_HDEVICE h){auto *d=dev(h);return {d->planes,d->overlay_scale};}
 #include "../dxgi-memory.h"
 static HRESULT APIENTRY _OverlayCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS *);
 static HRESULT APIENTRY _OverlayFilterRange(void *);
@@ -144,7 +147,7 @@ static void APIENTRY ResourceLayout(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UIN
  D3DWDDM2_0DDI_TEXTURE_LAYOUT *layout,UINT *transition,D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT *subresources) {
  Device *d=dev(h);Resource *r=res(hr);
  *allocation=r->allocation;*layout=D3DWDDM2_0DDI_TL_UNDEFINED;*transition=0;
- if(!r->allocation || !r->storage.image || planar(r->format))return;
+ if(!r->allocation || !r->storage.image || r->storage.surface.flagsAddress || planar(r->format))return;
  *layout=D3DWDDM2_0DDI_TL_ROW_MAJOR;*transition=r->levels;
  if(!subresources)return;
  for(UINT i=0;i<count && i<r->levels*r->layers;i++) {
@@ -519,19 +522,8 @@ static void modern_dxgi_functions(DXGI1_6_1_DDI_BASE_FUNCTIONS *f) {
      return paging_result(d,result,args.PagingFenceValue);
    });
  };
- f->pfnGetMultiplaneOverlayCaps=[](DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS *p){
-   p->MultiplaneOverlayCaps=p->VidPnSourceId?DXGI_DDI_MULTIPLANE_OVERLAY_CAPS{}:DXGI_DDI_MULTIPLANE_OVERLAY_CAPS{dev(p->hDevice)->planes,1};
-   return S_OK;
- };
- f->pfnGetMultiplaneOverlayGroupCaps=[](DXGI_DDI_ARG_GETMULTIPLANEOVERLAYGROUPCAPS *p){
-   if(p->VidPnSourceId || p->GroupIndex)return E_INVALIDARG;
-   const Device *d=dev(p->hDevice);
-   const float factor=d->overlay_scale?float(A830_OVERLAY_MAX_SCALE):1.0f;
-   UINT features=DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_RGB;
-   if(d->overlay_scale)features|=DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_BILINEAR_FILTER;
-   p->MultiplaneOverlayGroupCaps={d->planes,factor,1.0f/factor,features,0};
-   return S_OK;
- };
+ f->pfnGetMultiplaneOverlayCaps=GetMpoCaps;
+ f->pfnGetMultiplaneOverlayGroupCaps=GetMpoGroupCaps;
  f->pfnPresentMultiplaneOverlay=_PresentOverlay;
  f->pfnPresent1=_PresentModern;
  f->pfnPresentMultiplaneOverlay1=_PresentOverlayModern;

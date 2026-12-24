@@ -1,8 +1,8 @@
 #pragma once
 #include "../gpu.h"
-static inline BOOLEAN A830ScanoutFits(ULONGLONG physical,ULONG pitch,ULONG width,ULONG height,ULONGLONG available) {
+static inline BOOLEAN A830ScanoutFits(ULONGLONG physical,ULONG pitch,ULONG format,ULONG width,ULONG height,ULONGLONG available) {
     ULONGLONG bytes=(ULONGLONG)pitch*height;
-    return physical && physical<=MAXULONG && width && pitch>=(ULONGLONG)width*4 && pitch<=0xffffu &&
+    return physical && physical<=MAXULONG && width && pitch>=(ULONGLONG)width*A830PixelBytes(format) && pitch<=0xffffu &&
         bytes && bytes<=available && bytes-1<=MAXULONG-physical;
 }
 NTSTATUS A830ScanoutStart(PVOID adapter);

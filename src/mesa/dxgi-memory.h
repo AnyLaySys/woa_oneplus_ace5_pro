@@ -66,8 +66,26 @@ static HRESULT APIENTRY CheckPresentDur(DXGI_DDI_ARG_CHECKPRESENTDURATIONSUPPORT
  p->ClosestSmallerDuration=p->ClosestLargerDuration=0;
  return S_OK;
 }
+static HRESULT APIENTRY GetMpoCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS *p) {
+ auto a=mpo_caps(p->hDevice);
+ p->MultiplaneOverlayCaps=p->VidPnSourceId?DXGI_DDI_MULTIPLANE_OVERLAY_CAPS{}:
+   DXGI_DDI_MULTIPLANE_OVERLAY_CAPS{a.planes,a.scale?a.planes:1u};
+ return S_OK;
+}
+static HRESULT APIENTRY GetMpoGroupCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYGROUPCAPS *p) {
+ auto a=mpo_caps(p->hDevice);
+ if(p->VidPnSourceId || p->GroupIndex>=(a.scale?a.planes:1u))return E_INVALIDARG;
+ bool scale=a.scale && !p->GroupIndex;
+ float factor=scale?float(A830_OVERLAY_MAX_SCALE):1.0f;
+ UINT features=DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_RGB;
+ if(scale)features|=DXGI_DDI_MULTIPLANE_OVERLAY_FEATURE_CAPS_BILINEAR_FILTER;
+ p->MultiplaneOverlayGroupCaps={a.scale?1u:a.planes,factor,1.0f/factor,features,0};
+ return S_OK;
+}
 static HRESULT APIENTRY CheckMpoColor(DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYCOLORSPACESUPPORT *p) {
- p->Supported=!p->VidPnSourceId && p->ColorSpace==D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 &&
-   (p->Format==DXGI_FORMAT_B8G8R8A8_UNORM || p->Format==DXGI_FORMAT_R8G8B8A8_UNORM || p->Format==DXGI_FORMAT_R10G10B10A2_UNORM);
+ auto space=p->Format==DXGI_FORMAT_R16G16B16A16_FLOAT?D3DDDI_COLOR_SPACE_RGB_FULL_G10_NONE_P709:
+   p->Format==DXGI_FORMAT_R10G10B10A2_UNORM?D3DDDI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020:
+   D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+ p->Supported=!p->VidPnSourceId && p->ColorSpace==space && mpo_format(p->Format,mpo_caps(p->hDevice).planes);
  return S_OK;
 }

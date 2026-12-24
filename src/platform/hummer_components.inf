@@ -1,35 +1,119 @@
 [Version]
 Signature="$WINDOWS NT$"
-Class=SoftwareComponent
-ClassGuid={5c4c3332-344d-483c-8739-259e934c9cc8}
+Class=Extension
+ClassGuid={e2f84ce7-8efa-411c-aa69-97454ca4cb57}
 Provider=%Provider%
-DriverVer=12/20/2026,26.12.20.4
+DriverVer=12/24/2026,26.12.24.1
 CatalogFile=hummer_components.cat
 PnpLockdown=1
+ExtensionId={966e69af-c70e-40c6-a080-70d56e275eec}
 [Manufacturer]
-"Southchip"=Southchip,NTarm64.10.0...22000
-"Qualcomm"=Qualcomm,NTarm64.10.0...22000
-"SI-IN"=SI-IN,NTarm64.10.0...22000
-[Southchip.NTarm64.10.0...22000]
-"Southchip SC8517 Charge Pump"=Component,SWC\Hummer_SC8517
-[Qualcomm.NTarm64.10.0...22000]
-"Qualcomm WCD9395 Audio Codec"=Component,SWC\Hummer_WCD9395
-"Qualcomm PMIH010X Haptic Controller"=Component,SWC\Hummer_Haptics
-"Qualcomm PMK8550 Die Temperature Sensor"=Component,SWC\Hummer_PMK8550
-"Qualcomm PM8550 Die Temperature Sensor"=Component,SWC\Hummer_PM8550
-"Qualcomm PM8550VE-D Die Temperature Sensor"=Component,SWC\Hummer_PM8550VED
-"Qualcomm PM8550VE-F Die Temperature Sensor"=Component,SWC\Hummer_PM8550VEF
-"Qualcomm PM8550VE-G Die Temperature Sensor"=Component,SWC\Hummer_PM8550VEG
-"Qualcomm PMIH010X Die Temperature Sensor"=Component,SWC\Hummer_PMIH010X
-"Qualcomm PM8550VE-I Die Temperature Sensor"=Component,SWC\Hummer_PM8550VEI
-"Qualcomm PM8550VS-J Die Temperature Sensor"=Component,SWC\Hummer_PM8550VSJ
-"Qualcomm PMIH010X Charger Temperature Sensor"=Component,SWC\Hummer_Charger
-"Qualcomm PMIH010X Lite Temperature Sensor"=Component,SWC\Hummer_Lite
-[SI-IN.NTarm64.10.0...22000]
-"SI-IN SIA9177 Left Speaker Amplifier"=Component,SWC\Hummer_SIA9177L
-"SI-IN SIA9177 Right Speaker Amplifier"=Component,SWC\Hummer_SIA9177R
-[Component.NT]
-[Component.NT.Services]
-AddService=,2
+%Provider%=Devices,NTarm64.10.0...22000
+[Devices.NTarm64.10.0...22000]
+%SC8517%=SC8517,SWC\Hummer_SC8517
+%WCD9395%=WCD9395,SWC\Hummer_WCD9395
+%Haptics%=Haptics,SWC\Hummer_Haptics
+%PMK8550%=PMK8550,SWC\Hummer_PMK8550
+%PM8550%=PM8550,SWC\Hummer_PM8550
+%PM8550VED%=PM8550VED,SWC\Hummer_PM8550VED
+%PM8550VEF%=PM8550VEF,SWC\Hummer_PM8550VEF
+%PM8550VEG%=PM8550VEG,SWC\Hummer_PM8550VEG
+%PMIH010X%=PMIH010X,SWC\Hummer_PMIH010X
+%PM8550VEI%=PM8550VEI,SWC\Hummer_PM8550VEI
+%PM8550VSJ%=PM8550VSJ,SWC\Hummer_PM8550VSJ
+%Charger%=Charger,SWC\Hummer_Charger
+%Lite%=Lite,SWC\Hummer_Lite
+%SIA9177L%=SIA9177L,SWC\Hummer_SIA9177L
+%SIA9177R%=SIA9177R,SWC\Hummer_SIA9177R
+[SC8517.NT]
+[SC8517.NT.HW]
+AddReg=SC8517.Name
+[SC8517.Name]
+HKR,,FriendlyName,0,%SC8517%
+[WCD9395.NT]
+[WCD9395.NT.HW]
+AddReg=WCD9395.Name
+[WCD9395.Name]
+HKR,,FriendlyName,0,%WCD9395%
+[Haptics.NT]
+[Haptics.NT.HW]
+AddReg=Haptics.Name
+[Haptics.Name]
+HKR,,FriendlyName,0,%Haptics%
+[PMK8550.NT]
+[PMK8550.NT.HW]
+AddReg=PMK8550.Name
+[PMK8550.Name]
+HKR,,FriendlyName,0,%PMK8550%
+[PM8550.NT]
+[PM8550.NT.HW]
+AddReg=PM8550.Name
+[PM8550.Name]
+HKR,,FriendlyName,0,%PM8550%
+[PM8550VED.NT]
+[PM8550VED.NT.HW]
+AddReg=PM8550VED.Name
+[PM8550VED.Name]
+HKR,,FriendlyName,0,%PM8550VED%
+[PM8550VEF.NT]
+[PM8550VEF.NT.HW]
+AddReg=PM8550VEF.Name
+[PM8550VEF.Name]
+HKR,,FriendlyName,0,%PM8550VEF%
+[PM8550VEG.NT]
+[PM8550VEG.NT.HW]
+AddReg=PM8550VEG.Name
+[PM8550VEG.Name]
+HKR,,FriendlyName,0,%PM8550VEG%
+[PMIH010X.NT]
+[PMIH010X.NT.HW]
+AddReg=PMIH010X.Name
+[PMIH010X.Name]
+HKR,,FriendlyName,0,%PMIH010X%
+[PM8550VEI.NT]
+[PM8550VEI.NT.HW]
+AddReg=PM8550VEI.Name
+[PM8550VEI.Name]
+HKR,,FriendlyName,0,%PM8550VEI%
+[PM8550VSJ.NT]
+[PM8550VSJ.NT.HW]
+AddReg=PM8550VSJ.Name
+[PM8550VSJ.Name]
+HKR,,FriendlyName,0,%PM8550VSJ%
+[Charger.NT]
+[Charger.NT.HW]
+AddReg=Charger.Name
+[Charger.Name]
+HKR,,FriendlyName,0,%Charger%
+[Lite.NT]
+[Lite.NT.HW]
+AddReg=Lite.Name
+[Lite.Name]
+HKR,,FriendlyName,0,%Lite%
+[SIA9177L.NT]
+[SIA9177L.NT.HW]
+AddReg=SIA9177L.Name
+[SIA9177L.Name]
+HKR,,FriendlyName,0,%SIA9177L%
+[SIA9177R.NT]
+[SIA9177R.NT.HW]
+AddReg=SIA9177R.Name
+[SIA9177R.Name]
+HKR,,FriendlyName,0,%SIA9177R%
 [Strings]
 Provider="AnyLaySys"
+SC8517="Southchip SC8517 Charge Pump"
+WCD9395="Qualcomm WCD9395 Audio Codec"
+Haptics="Qualcomm PMIH010X Haptic Controller"
+PMK8550="Qualcomm PMK8550 Die Temperature Sensor"
+PM8550="Qualcomm PM8550 Die Temperature Sensor"
+PM8550VED="Qualcomm PM8550VE-D Die Temperature Sensor"
+PM8550VEF="Qualcomm PM8550VE-F Die Temperature Sensor"
+PM8550VEG="Qualcomm PM8550VE-G Die Temperature Sensor"
+PMIH010X="Qualcomm PMIH010X Die Temperature Sensor"
+PM8550VEI="Qualcomm PM8550VE-I Die Temperature Sensor"
+PM8550VSJ="Qualcomm PM8550VS-J Die Temperature Sensor"
+Charger="Qualcomm PMIH010X Charger Temperature Sensor"
+Lite="Qualcomm PMIH010X Lite Temperature Sensor"
+SIA9177L="SI-IN SIA9177 Left Speaker Amplifier"
+SIA9177R="SI-IN SIA9177 Right Speaker Amplifier"

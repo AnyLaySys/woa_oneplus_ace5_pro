@@ -1,5 +1,4 @@
 #include "adapter.h"
-#include "dpu.h"
 
 const ULONG A830RefreshRates[4]={120,90,72,60};
 ULONG A830RefreshRate(const A830_ADAPTER *a) {return (ULONG)ReadAcquire(&a->RefreshRate);}
@@ -116,7 +115,8 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
         if(q->OutputDataSize<sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION))return STATUS_BUFFER_TOO_SMALL;
         DXGK_DISPLAY_DRIVERCAPS_EXTENSION *c=q->pOutputData;RtlZeroMemory(c,sizeof(*c));
         c->VirtualModeSupport=1;c->VirtualRefreshRateSupport=A830DpuCanRefresh(a);
-        c->HdrARGB10ScanoutSupport=A830DpuEnabled(a);return STATUS_SUCCESS;
+        c->HdrFP16ScanoutSupport=a->DisplayTopology.OverlayCapacity==2;
+        c->HdrARGB10ScanoutSupport=A830DpuEnabled(a) && !c->HdrFP16ScanoutSupport;return STATUS_SUCCESS;
     }
     if(q->Type==DXGKQAITYPE_INTEGRATED_DISPLAY_DESCRIPTOR2 || q->Type==DXGKQAITYPE_QUERYCOLORIMETRYOVERRIDES) {
         if(q->InputDataSize!=sizeof(DXGK_QAITARGETIN) || !q->pInputData ||

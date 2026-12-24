@@ -442,7 +442,7 @@ VkResult tu_windows_submit_streams(tu_queue *queue,const tu_cs &draw,const tu_cs
 }
 extern "C" __declspec(dllexport) bool VKAPI_CALL A830ImageSurface(VkImage handle, A830Surface *surface) {
    VK_FROM_HANDLE(tu_image, image, handle);
-   if (!image || !surface || !image->iova || image->vk.image_type != VK_IMAGE_TYPE_2D ||
+   if (!image || !surface || image->vk.image_type != VK_IMAGE_TYPE_2D ||
        image->vk.samples != VK_SAMPLE_COUNT_1_BIT || image->vk.array_layers != 1 ||
        image->vk.mip_levels != 1 || (image->vk.format != VK_FORMAT_R8G8B8A8_UNORM &&
        image->vk.format != VK_FORMAT_B8G8R8A8_UNORM)) return false;

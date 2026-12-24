@@ -13,17 +13,7 @@ return (n+a-1)/a*a;}
 static inline GPU_U32 IrisDecodeCeil(GPU_U32 n,GPU_U32 a){
 return (n+a-1)/a;}
 #define IrisDecode_BIN_BUFFER_THRESHOLD        (1280 * 736)
-#define IrisDecode_H264_CABAC_HDR_RATIO_HD_TOT    1
-#define IrisDecode_H264_CABAC_RES_RATIO_HD_TOT    3
 #define IrisDecode_DMA_ALIGNMENT            256
-#define IrisDecode_H265_CABAC_HDR_RATIO_HD_TOT 2
-#define IrisDecode_H265_CABAC_RES_RATIO_HD_TOT 2
-#define IrisDecode_VPX_DECODER_FRAME_BIN_HDR_BUDGET 1
-#define IrisDecode_VPX_DECODER_FRAME_BIN_DENOMINATOR 2
-#define IrisDecode_VPX_DECODER_FRAME_CONCURENCY_LVL (2)
-#define IrisDecode_VPX_DECODER_FRAME_BIN_RES_BUDGET 3
-#define IrisDecode_AV1_CABAC_HDR_RATIO_HD_TOT 2
-#define IrisDecode_AV1_CABAC_RES_RATIO_HD_TOT 2
 #define IrisDecode_SIZE_H264D_BUFTAB_T        256
 #define IrisDecode_H264D_MAX_SLICE            1800
 #define IrisDecode_SIZE_H264D_BSE_CMD_PER_BUF    (32 * 4)
@@ -97,90 +87,14 @@ return (n+a-1)/a;}
 #define IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_Y_TILE_HEIGHT (4)
 #define IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_UV_TILE_WIDTH (24)
 
-static inline GPU_U32 IrisDecode_size_h264d_hw_bin_buffer(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 num_vpp_pipes)
+#define IRIS_VPP_PIPES 4u
+static inline GPU_U32 IrisDecodeBin(GPU_U32 width, GPU_U32 height, GPU_U32 codec)
 {
-    GPU_U32 size_yuv, size_bin_hdr, size_bin_res;
-
-    size_yuv = ((frame_width * frame_height) <= IrisDecode_BIN_BUFFER_THRESHOLD) ?
-            ((IrisDecode_BIN_BUFFER_THRESHOLD * 3) >> 1) :
-            ((frame_width * frame_height * 3) >> 1);
-    size_bin_hdr = size_yuv * IrisDecode_H264_CABAC_HDR_RATIO_HD_TOT;
-    size_bin_res = size_yuv * IrisDecode_H264_CABAC_RES_RATIO_HD_TOT;
-    size_bin_hdr = IrisDecodeAlign(size_bin_hdr / num_vpp_pipes,
-                 IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes;
-    size_bin_res = IrisDecodeAlign(size_bin_res / num_vpp_pipes,
-                 IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes;
-
-    return size_bin_hdr + size_bin_res;
-}
-
-static inline GPU_U32 IrisDecode_hfi_buffer_bin_h264d(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 num_vpp_pipes)
-{
-    GPU_U32 n_aligned_h = IrisDecodeAlign(frame_height, 16);
-    GPU_U32 n_aligned_w = IrisDecodeAlign(frame_width, 16);
-
-    return IrisDecode_size_h264d_hw_bin_buffer(n_aligned_w, n_aligned_h, num_vpp_pipes);
-}
-
-static inline GPU_U32 IrisDecode_size_h265d_hw_bin_buffer(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 num_vpp_pipes)
-{
-    GPU_U32 product = frame_width * frame_height;
-    GPU_U32 size_yuv, size_bin_hdr, size_bin_res;
-
-    size_yuv = (product <= IrisDecode_BIN_BUFFER_THRESHOLD) ?
-        ((IrisDecode_BIN_BUFFER_THRESHOLD * 3) >> 1) : ((product * 3) >> 1);
-    size_bin_hdr = size_yuv * IrisDecode_H265_CABAC_HDR_RATIO_HD_TOT;
-    size_bin_res = size_yuv * IrisDecode_H265_CABAC_RES_RATIO_HD_TOT;
-    size_bin_hdr = IrisDecodeAlign(size_bin_hdr / num_vpp_pipes, IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes;
-    size_bin_res = IrisDecodeAlign(size_bin_res / num_vpp_pipes, IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes;
-
-    return size_bin_hdr + size_bin_res;
-}
-
-static inline GPU_U32 IrisDecode_hfi_buffer_bin_h265d(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 num_vpp_pipes)
-{
-    GPU_U32 n_aligned_w = IrisDecodeAlign(frame_width, 16);
-    GPU_U32 n_aligned_h = IrisDecodeAlign(frame_height, 16);
-
-    return IrisDecode_size_h265d_hw_bin_buffer(n_aligned_w, n_aligned_h, num_vpp_pipes);
-}
-
-static inline GPU_U32 IrisDecode_hfi_buffer_bin_vp9d(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 num_vpp_pipes)
-{
-    GPU_U32 _size_yuv = IrisDecodeAlign(frame_width, 16) * IrisDecodeAlign(frame_height, 16) * 3 / 2;
-    GPU_U32 _size = IrisDecodeAlign(((IrisDecodeMax(_size_yuv, ((IrisDecode_BIN_BUFFER_THRESHOLD * 3) >> 1)) *
-            IrisDecode_VPX_DECODER_FRAME_BIN_HDR_BUDGET / IrisDecode_VPX_DECODER_FRAME_BIN_DENOMINATOR *
-            IrisDecode_VPX_DECODER_FRAME_CONCURENCY_LVL) / num_vpp_pipes), IrisDecode_DMA_ALIGNMENT) +
-            IrisDecodeAlign(((IrisDecodeMax(_size_yuv, ((IrisDecode_BIN_BUFFER_THRESHOLD * 3) >> 1)) *
-            IrisDecode_VPX_DECODER_FRAME_BIN_RES_BUDGET / IrisDecode_VPX_DECODER_FRAME_BIN_DENOMINATOR *
-            IrisDecode_VPX_DECODER_FRAME_CONCURENCY_LVL) / num_vpp_pipes), IrisDecode_DMA_ALIGNMENT);
-
-    return _size * num_vpp_pipes;
-}
-
-static inline GPU_U32 IrisDecode_size_av1d_hw_bin_buffer(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 num_vpp_pipes)
-{
-    GPU_U32 size_yuv, size_bin_hdr, size_bin_res;
-
-    size_yuv = ((frame_width * frame_height) <= IrisDecode_BIN_BUFFER_THRESHOLD) ?
-        ((IrisDecode_BIN_BUFFER_THRESHOLD * 3) >> 1) :
-        ((frame_width * frame_height * 3) >> 1);
-    size_bin_hdr = size_yuv * IrisDecode_AV1_CABAC_HDR_RATIO_HD_TOT;
-    size_bin_res = size_yuv * IrisDecode_AV1_CABAC_RES_RATIO_HD_TOT;
-    size_bin_hdr = IrisDecodeAlign(size_bin_hdr / num_vpp_pipes,
-                 IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes;
-    size_bin_res = IrisDecodeAlign(size_bin_res / num_vpp_pipes,
-                 IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes;
-
-    return size_bin_hdr + size_bin_res;
-}
-
-static inline GPU_U32 IrisDecode_hfi_buffer_bin_av1d(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 num_vpp_pipes)
-{
-    GPU_U32 n_aligned_h = IrisDecodeAlign(frame_height, 16);
-    GPU_U32 n_aligned_w = IrisDecodeAlign(frame_width, 16);
-
-    return IrisDecode_size_av1d_hw_bin_buffer(n_aligned_w, n_aligned_h, num_vpp_pipes);
+    GPU_U32 yuv = IrisDecodeMax(width * height, IrisDecode_BIN_BUFFER_THRESHOLD) * 3 / 2;
+    GPU_U32 header = (codec == 1 || codec == 5) ? yuv : yuv * 2;
+    GPU_U32 residual = yuv * 4 - header;
+    return (IrisDecodeAlign(header / IRIS_VPP_PIPES, IrisDecode_DMA_ALIGNMENT) +
+            IrisDecodeAlign(residual / IRIS_VPP_PIPES, IrisDecode_DMA_ALIGNMENT)) * IRIS_VPP_PIPES;
 }
 
 static inline GPU_U32 IrisDecode_hfi_buffer_comv_h264d(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 _comv_bufcount)
@@ -203,7 +117,6 @@ static inline GPU_U32 IrisDecode_hfi_buffer_comv_h264d(GPU_U32 frame_width, GPU_
     size_colloc <<= 1;
     size_colloc = IrisDecodeAlign(size_colloc, 512);
     size_colloc += (col_zero_size + IrisDecode_SIZE_H264D_BUFTAB_T * 2);
-
     return (size_colloc * (_comv_bufcount)) + 512;
 }
 
@@ -214,7 +127,6 @@ static inline GPU_U32 IrisDecode_hfi_buffer_comv_h265d(GPU_U32 frame_width, GPU_
     GPU_U32 _size;
 
     _size = IrisDecodeAlign(((frame_width_in_mbs * frame_height_in_mbs) << 8), 512);
-
     return (_size * (_comv_bufcount)) + 512;
 }
 
@@ -234,14 +146,12 @@ static inline GPU_U32 IrisDecode_hfi_buffer_comv_av1d(GPU_U32 frame_width, GPU_U
               IrisDecode_AV1D_SIZE_BSE_COL_MV_128x128),
               IrisDecode_DMA_ALIGNMENT);
     size *= comv_bufcount;
-
     return size;
 }
 
 static inline GPU_U32 IrisDecode_size_h264d_bse_cmd_buf(GPU_U32 frame_height)
 {
     GPU_U32 height = IrisDecodeAlign(frame_height, 32);
-
     return IrisDecodeMin((IrisDecodeCeil(height, 16) * 48), IrisDecode_H264D_MAX_SLICE) *
         IrisDecode_SIZE_H264D_BSE_CMD_PER_BUF;
 }
@@ -252,62 +162,34 @@ static inline GPU_U32 IrisDecode_size_h264d_vpp_cmd_buf(GPU_U32 frame_height)
 
     size = IrisDecodeMin((IrisDecodeCeil(height, 16) * 48), IrisDecode_H264D_MAX_SLICE) *
             IrisDecode_SIZE_H264D_VPP_CMD_PER_BUF;
-
     return size > IrisDecode_VPP_CMD_MAX_SIZE ? IrisDecode_VPP_CMD_MAX_SIZE : size;
 }
 
-static inline GPU_U32 IrisDecode_hfi_buffer_non_comv_h264d(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 num_vpp_pipes)
+static inline GPU_U32 IrisDecode_hfi_buffer_non_comv_h264d(GPU_U32 frame_height)
 {
-    (void)frame_width;
-    (void)num_vpp_pipes;
     GPU_U32 size_bse = IrisDecode_size_h264d_bse_cmd_buf(frame_height);
     GPU_U32 size_vpp = IrisDecode_size_h264d_vpp_cmd_buf(frame_height);
     GPU_U32 size = IrisDecodeAlign(size_bse, IrisDecode_DMA_ALIGNMENT) +
         IrisDecodeAlign(size_vpp, IrisDecode_DMA_ALIGNMENT) +
         IrisDecodeAlign(IrisDecode_SIZE_HW_PIC(IrisDecode_SIZE_H264D_HW_PIC_T), IrisDecode_DMA_ALIGNMENT);
-
     return IrisDecodeAlign(size, IrisDecode_DMA_ALIGNMENT);
 }
 
-static inline GPU_U32 IrisDecode_size_h265d_bse_cmd_buf(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_hfi_buffer_non_comv_h265d(GPU_U32 frame_width, GPU_U32 frame_height)
 {
-    GPU_U32 _size = IrisDecodeAlign(((IrisDecodeAlign(frame_width, IrisDecode_LCU_MAX_SIZE_PELS) / IrisDecode_LCU_MIN_SIZE_PELS) *
-               (IrisDecodeAlign(frame_height, IrisDecode_LCU_MAX_SIZE_PELS) / IrisDecode_LCU_MIN_SIZE_PELS)) *
-                IrisDecode_NUM_HW_PIC_BUF, IrisDecode_DMA_ALIGNMENT);
-    _size = IrisDecodeMin(_size, IrisDecode_H265D_MAX_SLICE + 1);
-    _size = 2 * _size * IrisDecode_SIZE_H265D_BSE_CMD_PER_BUF;
-
-    return _size;
-}
-
-static inline GPU_U32 IrisDecode_size_h265d_vpp_cmd_buf(GPU_U32 frame_width, GPU_U32 frame_height)
-{
-    GPU_U32 _size = IrisDecodeAlign(((IrisDecodeAlign(frame_width, IrisDecode_LCU_MAX_SIZE_PELS) / IrisDecode_LCU_MIN_SIZE_PELS) *
-               (IrisDecodeAlign(frame_height, IrisDecode_LCU_MAX_SIZE_PELS) / IrisDecode_LCU_MIN_SIZE_PELS)) *
-              IrisDecode_NUM_HW_PIC_BUF, IrisDecode_DMA_ALIGNMENT);
-    _size = IrisDecodeMin(_size, IrisDecode_H265D_MAX_SLICE + 1);
-    _size = IrisDecodeAlign(_size, 4);
-    _size = 2 * _size * IrisDecode_SIZE_H265D_VPP_CMD_PER_BUF;
-    if (_size > IrisDecode_VPP_CMD_MAX_SIZE)
-        _size = IrisDecode_VPP_CMD_MAX_SIZE;
-
-    return _size;
-}
-
-static inline GPU_U32 IrisDecode_hfi_buffer_non_comv_h265d(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 num_vpp_pipes)
-{
-    (void)num_vpp_pipes;
-    GPU_U32 _size_bse = IrisDecode_size_h265d_bse_cmd_buf(frame_width, frame_height);
-    GPU_U32 _size_vpp = IrisDecode_size_h265d_vpp_cmd_buf(frame_width, frame_height);
+    GPU_U32 blocks = (IrisDecodeAlign(frame_width, IrisDecode_LCU_MAX_SIZE_PELS) / IrisDecode_LCU_MIN_SIZE_PELS) *
+                     (IrisDecodeAlign(frame_height, IrisDecode_LCU_MAX_SIZE_PELS) / IrisDecode_LCU_MIN_SIZE_PELS);
+    GPU_U32 slices = IrisDecodeMin(IrisDecodeAlign(blocks * IrisDecode_NUM_HW_PIC_BUF, IrisDecode_DMA_ALIGNMENT),
+                                  IrisDecode_H265D_MAX_SLICE + 1);
+    GPU_U32 _size_bse = 2 * slices * IrisDecode_SIZE_H265D_BSE_CMD_PER_BUF;
+    GPU_U32 _size_vpp = IrisDecodeMin(2 * IrisDecodeAlign(slices, 4) * IrisDecode_SIZE_H265D_VPP_CMD_PER_BUF,
+                                     IrisDecode_VPP_CMD_MAX_SIZE);
     GPU_U32 _size = IrisDecodeAlign(_size_bse, IrisDecode_DMA_ALIGNMENT) +
         IrisDecodeAlign(_size_vpp, IrisDecode_DMA_ALIGNMENT) +
         IrisDecodeAlign(IrisDecode_NUM_HW_PIC_BUF * 20 * 22 * 4, IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(2 * 2u *
-        (IrisDecodeAlign(frame_width, IrisDecode_LCU_MAX_SIZE_PELS) / IrisDecode_LCU_MIN_SIZE_PELS) *
-        (IrisDecodeAlign(frame_height, IrisDecode_LCU_MAX_SIZE_PELS) / IrisDecode_LCU_MIN_SIZE_PELS), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecodeAlign(4 * blocks, IrisDecode_DMA_ALIGNMENT) +
         IrisDecodeAlign(IrisDecode_SIZE_HW_PIC(IrisDecode_SIZE_H265D_HW_PIC_T), IrisDecode_DMA_ALIGNMENT) +
         IrisDecode_HDR10_HIST_EXTRADATA_SIZE;
-
     return IrisDecodeAlign(_size, IrisDecode_DMA_ALIGNMENT);
 }
 
@@ -346,87 +228,60 @@ static inline GPU_U32 IrisDecode_size_h264d_lb_vsp_top(GPU_U32 frame_width)
     return (IrisDecodeCeil(frame_width, 16) << 7);
 }
 
-static inline GPU_U32 IrisDecode_size_h264d_lb_recon_dma_metadata_wr(GPU_U32 frame_height)
+static inline GPU_U32 IrisDecodeReconMetadata16(GPU_U32 frame_height)
 {
     return IrisDecodeAlign(frame_height, 16) * 32;
 }
 
-static inline GPU_U32 IrisDecode_size_h264d_qp(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecodeQpSize(GPU_U32 frame_width, GPU_U32 frame_height)
 {
     return IrisDecodeCeil(frame_width, 64) * IrisDecodeCeil(frame_height, 64) * 128;
 }
 
 static inline GPU_U32 IrisDecode_size_vpss_lb(GPU_U32 frame_width, GPU_U32 frame_height)
 {
-    GPU_U32 opb_lb_wr_llb_y_buffer_size, opb_lb_wr_llb_uv_buffer_size;
-    GPU_U32 opb_wr_top_line_chroma_buffer_size;
-    GPU_U32 opb_wr_top_line_luma_buffer_size;
-    GPU_U32 macrotiling_size = 32;
-
-    opb_wr_top_line_luma_buffer_size =
-        IrisDecodeAlign(frame_width, macrotiling_size) / macrotiling_size * 256;
-    opb_wr_top_line_luma_buffer_size =
-        IrisDecodeAlign(opb_wr_top_line_luma_buffer_size, IrisDecode_DMA_ALIGNMENT) +
-        (IrisDecode_MAX_TILE_COLUMNS - 1) * 256;
-    opb_wr_top_line_luma_buffer_size =
-        IrisDecodeMax(opb_wr_top_line_luma_buffer_size, (32 * IrisDecodeAlign(frame_height, 8)));
-    opb_wr_top_line_chroma_buffer_size = opb_wr_top_line_luma_buffer_size;
-    opb_lb_wr_llb_uv_buffer_size =
-        IrisDecodeAlign((IrisDecodeAlign(frame_height, 8) / (4 / 2)) * 64, 32);
-    opb_lb_wr_llb_y_buffer_size =
-        IrisDecodeAlign((IrisDecodeAlign(frame_height, 8) / (4 / 2)) * 64, 32);
-    return opb_wr_top_line_luma_buffer_size +
-        opb_wr_top_line_chroma_buffer_size +
-        opb_lb_wr_llb_uv_buffer_size +
-        opb_lb_wr_llb_y_buffer_size;
+    GPU_U32 top = (IrisDecodeCeil(frame_width, 32) + IrisDecode_MAX_TILE_COLUMNS - 1) * 256;
+    GPU_U32 left = IrisDecodeAlign(frame_height, 8) * 32;
+    return 2 * (IrisDecodeMax(top, left) + left);
 }
 
-static inline GPU_U32 IrisDecode_hfi_buffer_line_h264d(GPU_U32 frame_width, GPU_U32 frame_height,
-                 int is_opb, GPU_U32 num_vpp_pipes)
+static inline GPU_U32 IrisDecode_hfi_buffer_line_h264d(GPU_U32 frame_width, GPU_U32 frame_height)
 {
-    GPU_U32 vpss_lb_size = 0;
     GPU_U32 size;
 
     size = IrisDecodeAlign(IrisDecode_size_h264d_lb_fe_top_data(frame_width), IrisDecode_DMA_ALIGNMENT) +
         IrisDecodeAlign(IrisDecode_size_h264d_lb_fe_top_ctrl(frame_width), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_h264d_lb_fe_left_ctrl(frame_height), IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes +
+        IrisDecodeAlign(IrisDecode_size_h264d_lb_fe_left_ctrl(frame_height), IrisDecode_DMA_ALIGNMENT) * IRIS_VPP_PIPES +
         IrisDecodeAlign(IrisDecode_size_h264d_lb_se_top_ctrl(frame_width), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_h264d_lb_se_left_ctrl(frame_height), IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes +
+        IrisDecodeAlign(IrisDecode_size_h264d_lb_se_left_ctrl(frame_height), IrisDecode_DMA_ALIGNMENT) * IRIS_VPP_PIPES +
         IrisDecodeAlign(IrisDecode_size_h264d_lb_pe_top_data(frame_width), IrisDecode_DMA_ALIGNMENT) +
         IrisDecodeAlign(IrisDecode_size_h264d_lb_vsp_top(frame_width), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_h264d_lb_recon_dma_metadata_wr(frame_height), IrisDecode_DMA_ALIGNMENT) * 2 +
-        IrisDecodeAlign(IrisDecode_size_h264d_qp(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT);
+        IrisDecodeAlign(IrisDecodeReconMetadata16(frame_height), IrisDecode_DMA_ALIGNMENT) * 2 +
+        IrisDecodeAlign(IrisDecodeQpSize(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT);
     size = IrisDecodeAlign(size, IrisDecode_DMA_ALIGNMENT);
-    if (is_opb)
-        vpss_lb_size = IrisDecode_size_vpss_lb(frame_width, frame_height);
-
-    return IrisDecodeAlign((size + vpss_lb_size), IrisDecode_DMA_ALIGNMENT);
+    return IrisDecodeAlign((size + IrisDecode_size_vpss_lb(frame_width, frame_height)), IrisDecode_DMA_ALIGNMENT);
 }
 
-static inline GPU_U32 IrisDecode_size_h265d_lb_fe_top_data(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_h265d_lb_fe_top_data(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return IrisDecode_MAX_FE_NBR_DATA_LUMA_LINE_BUFFER_SIZE *
         (IrisDecodeAlign(frame_width, 64) + 8) * 2;
 }
 
-static inline GPU_U32 IrisDecode_size_h265d_lb_fe_top_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_h265d_lb_fe_top_ctrl(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return IrisDecode_MAX_FE_NBR_CTRL_LCU64_LINE_BUFFER_SIZE *
         (IrisDecodeAlign(frame_width, IrisDecode_LCU_MAX_SIZE_PELS) / IrisDecode_LCU_MIN_SIZE_PELS);
 }
 
-static inline GPU_U32 IrisDecode_size_h265d_lb_fe_left_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_h265d_lb_fe_left_ctrl(GPU_U32 frame_height)
 {
-    (void)frame_width;
     return IrisDecode_MAX_FE_NBR_CTRL_LCU64_LINE_BUFFER_SIZE *
         (IrisDecodeAlign(frame_height, IrisDecode_LCU_MAX_SIZE_PELS) / IrisDecode_LCU_MIN_SIZE_PELS);
 }
 
-static inline GPU_U32 IrisDecode_size_h265d_lb_se_left_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_h265d_lb_se_left_ctrl(GPU_U32 frame_height)
 {
-    (void)frame_width;
     return IrisDecodeMax(((frame_height + 16 - 1) / 8) *
         IrisDecode_MAX_SE_NBR_CTRL_LCU16_LINE_BUFFER_SIZE,
         IrisDecodeMax(((frame_height + 32 - 1) / 8) *
@@ -435,69 +290,50 @@ static inline GPU_U32 IrisDecode_size_h265d_lb_se_left_ctrl(GPU_U32 frame_width,
         IrisDecode_MAX_SE_NBR_CTRL_LCU64_LINE_BUFFER_SIZE));
 }
 
-static inline GPU_U32 IrisDecode_size_h265d_lb_se_top_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_h265d_lb_se_top_ctrl(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return (IrisDecode_LCU_MAX_SIZE_PELS / 8 * (128 / 8)) * ((frame_width + 15) >> 4);
 }
 
-static inline GPU_U32 IrisDecode_size_h265d_lb_pe_top_data(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_h265d_lb_pe_top_data(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return IrisDecode_MAX_PE_NBR_DATA_LCU64_LINE_BUFFER_SIZE *
         (IrisDecodeAlign(frame_width, IrisDecode_LCU_MIN_SIZE_PELS) / IrisDecode_LCU_MIN_SIZE_PELS);
 }
 
-static inline GPU_U32 IrisDecode_size_h265d_lb_vsp_top(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_h265d_lb_vsp_top(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return ((frame_width + 63) >> 6) * 128;
 }
 
-static inline GPU_U32 IrisDecode_size_h265d_lb_vsp_left(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_h265d_lb_vsp_left(GPU_U32 frame_height)
 {
-    (void)frame_width;
     return ((frame_height + 63) >> 6) * 128;
 }
 
-static inline GPU_U32 IrisDecode_size_h265d_lb_recon_dma_metadata_wr(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_hfi_buffer_line_h265d(GPU_U32 frame_width, GPU_U32 frame_height)
 {
-    (void)frame_width;
-    return IrisDecode_size_h264d_lb_recon_dma_metadata_wr(frame_height);
-}
+    GPU_U32 _size;
 
-static inline GPU_U32 IrisDecode_size_h265d_qp(GPU_U32 frame_width, GPU_U32 frame_height)
-{
-    return IrisDecode_size_h264d_qp(frame_width, frame_height);
-}
-
-static inline GPU_U32 IrisDecode_hfi_buffer_line_h265d(GPU_U32 frame_width, GPU_U32 frame_height, int is_opb, GPU_U32 num_vpp_pipes)
-{
-    GPU_U32 vpss_lb_size = 0, _size;
-
-    _size = IrisDecodeAlign(IrisDecode_size_h265d_lb_fe_top_data(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_h265d_lb_fe_top_ctrl(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_h265d_lb_fe_left_ctrl(frame_width, frame_height),
-              IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes +
-        IrisDecodeAlign(IrisDecode_size_h265d_lb_se_left_ctrl(frame_width, frame_height),
-              IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes +
-        IrisDecodeAlign(IrisDecode_size_h265d_lb_se_top_ctrl(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_h265d_lb_pe_top_data(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_h265d_lb_vsp_top(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_h265d_lb_vsp_left(frame_width, frame_height),
-              IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes +
-        IrisDecodeAlign(IrisDecode_size_h265d_lb_recon_dma_metadata_wr(frame_width, frame_height),
+    _size = IrisDecodeAlign(IrisDecode_size_h265d_lb_fe_top_data(frame_width), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecodeAlign(IrisDecode_size_h265d_lb_fe_top_ctrl(frame_width), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecodeAlign(IrisDecode_size_h265d_lb_fe_left_ctrl(frame_height),
+              IrisDecode_DMA_ALIGNMENT) * IRIS_VPP_PIPES +
+        IrisDecodeAlign(IrisDecode_size_h265d_lb_se_left_ctrl(frame_height),
+              IrisDecode_DMA_ALIGNMENT) * IRIS_VPP_PIPES +
+        IrisDecodeAlign(IrisDecode_size_h265d_lb_se_top_ctrl(frame_width), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecodeAlign(IrisDecode_size_h265d_lb_pe_top_data(frame_width), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecodeAlign(IrisDecode_size_h265d_lb_vsp_top(frame_width), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecodeAlign(IrisDecode_size_h265d_lb_vsp_left(frame_height),
+              IrisDecode_DMA_ALIGNMENT) * IRIS_VPP_PIPES +
+        IrisDecodeAlign(IrisDecodeReconMetadata16(frame_height),
               IrisDecode_DMA_ALIGNMENT) * 4 +
-        IrisDecodeAlign(IrisDecode_size_h265d_qp(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT);
-    if (is_opb)
-        vpss_lb_size = IrisDecode_size_vpss_lb(frame_width, frame_height);
-
-    return IrisDecodeAlign((_size + vpss_lb_size), IrisDecode_DMA_ALIGNMENT);
+        IrisDecodeAlign(IrisDecodeQpSize(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT);
+    return IrisDecodeAlign((_size + IrisDecode_size_vpss_lb(frame_width, frame_height)), IrisDecode_DMA_ALIGNMENT);
 }
 
-static inline GPU_U32 IrisDecode_size_vpxd_lb_fe_left_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_vpxd_lb_fe_left_ctrl(GPU_U32 frame_height)
 {
-    (void)frame_width;
     return IrisDecodeMax(((frame_height + 15) >> 4) *
              IrisDecode_MAX_FE_NBR_CTRL_LCU16_LINE_BUFFER_SIZE,
              IrisDecodeMax(((frame_height + 31) >> 5) *
@@ -506,9 +342,8 @@ static inline GPU_U32 IrisDecode_size_vpxd_lb_fe_left_ctrl(GPU_U32 frame_width, 
                IrisDecode_MAX_FE_NBR_CTRL_LCU64_LINE_BUFFER_SIZE));
 }
 
-static inline GPU_U32 IrisDecode_size_vpxd_lb_se_left_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_vpxd_lb_se_left_ctrl(GPU_U32 frame_height)
 {
-    (void)frame_width;
     return IrisDecodeMax(((frame_height + 15) >> 4) *
              IrisDecode_MAX_SE_NBR_CTRL_LCU16_LINE_BUFFER_SIZE,
              IrisDecodeMax(((frame_height + 31) >> 5) *
@@ -517,98 +352,70 @@ static inline GPU_U32 IrisDecode_size_vpxd_lb_se_left_ctrl(GPU_U32 frame_width, 
                IrisDecode_MAX_SE_NBR_CTRL_LCU64_LINE_BUFFER_SIZE));
 }
 
-static inline GPU_U32 IrisDecode_size_vp9d_lb_vsp_top(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_vp9d_lb_vsp_top(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return (((IrisDecodeAlign(IrisDecodeAlign(frame_width, 8), 64) >> 6) * 64 * 8) + 256);
 }
 
-static inline GPU_U32 IrisDecode_size_vpxd_lb_fe_top_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_vpxd_lb_fe_top_ctrl(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return ((IrisDecodeAlign(frame_width, 64) + 8) * 10 * 2);
 }
 
-static inline GPU_U32 IrisDecode_size_vpxd_lb_recon_dma_metadata_wr(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_vpxd_lb_recon_dma_metadata_wr(GPU_U32 frame_height)
 {
-    (void)frame_width;
     return IrisDecodeAlign((IrisDecodeAlign(frame_height, 8) / (4 / 2)) * 64,
         IrisDecode_BUFFER_ALIGNMENT_32_BYTES);
 }
 
-static inline GPU_U32 IrisDecode_size_vpxd_lb_se_top_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_vpxd_lb_se_top_ctrl(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return ((frame_width + 15) >> 4) * IrisDecode_MAX_FE_NBR_CTRL_LCU16_LINE_BUFFER_SIZE;
 }
 
-static inline GPU_U32 IrisDecode_size_vp9d_lb_pe_top_data(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_vp9d_lb_pe_top_data(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return ((IrisDecodeAlign(IrisDecodeAlign(frame_width, 8), 64) >> 6) * 176);
 }
 
-static inline GPU_U32 IrisDecode_size_vp9d_lb_fe_top_data(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_vp9d_lb_fe_top_data(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return (IrisDecodeAlign(IrisDecodeAlign(frame_width, 8), 64) + 8) * 10 * 2;
 }
 
-static inline GPU_U32 IrisDecode_size_vp9d_qp(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_hfi_buffer_line_vp9d(GPU_U32 frame_width, GPU_U32 frame_height)
 {
-    return IrisDecode_size_h264d_qp(frame_width, frame_height);
-}
-
-static inline GPU_U32 IrisDecode_hfi_iris3_vp9d_lb_size(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 num_vpp_pipes)
-{
-    return IrisDecodeAlign(IrisDecode_size_vpxd_lb_fe_left_ctrl(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) *
-        num_vpp_pipes +
-        IrisDecodeAlign(IrisDecode_size_vpxd_lb_se_left_ctrl(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) *
-        num_vpp_pipes +
-        IrisDecodeAlign(IrisDecode_size_vp9d_lb_vsp_top(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_vpxd_lb_fe_top_ctrl(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) +
-        2 * IrisDecodeAlign(IrisDecode_size_vpxd_lb_recon_dma_metadata_wr(frame_width, frame_height),
+    return IrisDecodeAlign(IrisDecode_size_vpxd_lb_fe_left_ctrl(frame_height), IrisDecode_DMA_ALIGNMENT) *
+        IRIS_VPP_PIPES +
+        IrisDecodeAlign(IrisDecode_size_vpxd_lb_se_left_ctrl(frame_height), IrisDecode_DMA_ALIGNMENT) *
+        IRIS_VPP_PIPES +
+        IrisDecodeAlign(IrisDecode_size_vp9d_lb_vsp_top(frame_width), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecodeAlign(IrisDecode_size_vpxd_lb_fe_top_ctrl(frame_width), IrisDecode_DMA_ALIGNMENT) +
+        2 * IrisDecodeAlign(IrisDecode_size_vpxd_lb_recon_dma_metadata_wr(frame_height),
               IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_vpxd_lb_se_top_ctrl(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_vp9d_lb_pe_top_data(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_vp9d_lb_fe_top_data(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_vp9d_qp(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT);
+        IrisDecodeAlign(IrisDecode_size_vpxd_lb_se_top_ctrl(frame_width), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecodeAlign(IrisDecode_size_vp9d_lb_pe_top_data(frame_width), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecodeAlign(IrisDecode_size_vp9d_lb_fe_top_data(frame_width), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecodeAlign(IrisDecodeQpSize(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) +
+        IrisDecode_size_vpss_lb(frame_width, frame_height);
 }
 
-static inline GPU_U32 IrisDecode_hfi_buffer_line_vp9d(GPU_U32 frame_width, GPU_U32 frame_height, GPU_U32 _yuv_bufcount_min, int is_opb,
-             GPU_U32 num_vpp_pipes)
+static inline GPU_U32 IrisDecode_size_av1d_lb_fe_top_data(GPU_U32 frame_width)
 {
-    (void)_yuv_bufcount_min;
-    GPU_U32 vpss_lb_size = 0;
-    GPU_U32 _lb_size;
-
-    _lb_size = IrisDecode_hfi_iris3_vp9d_lb_size(frame_width, frame_height, num_vpp_pipes);
-
-    if (is_opb)
-        vpss_lb_size = IrisDecode_size_vpss_lb(frame_width, frame_height);
-
-    return _lb_size + vpss_lb_size;
-}
-
-static inline GPU_U32 IrisDecode_size_av1d_lb_fe_top_data(GPU_U32 frame_width, GPU_U32 frame_height)
-{
-    (void)frame_height;
     return (IrisDecodeAlign(frame_width, IrisDecode_AV1D_LCU_MAX_SIZE_PELS) *
         ((IrisDecode_BITS_PER_PIX * IrisDecode_NUM_LINES_LUMA) >> 3) +
           IrisDecodeAlign(frame_width, IrisDecode_AV1D_LCU_MAX_SIZE_PELS) / 2 *
         ((IrisDecode_BITS_PER_PIX * IrisDecode_NUM_LINES_CHROMA) >> 3) * 2);
 }
 
-static inline GPU_U32 IrisDecode_size_av1d_lb_fe_top_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_av1d_lb_fe_top_ctrl(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return (IrisDecode_NUM_CTRL_PACK_LCU * ((frame_width + IrisDecode_AV1D_LCU_MIN_SIZE_PELS - 1) /
         IrisDecode_AV1D_LCU_MIN_SIZE_PELS) * IrisDecode_BITS_PER_CTRL_PACK / 8);
 }
 
-static inline GPU_U32 IrisDecode_size_av1d_lb_fe_left_data(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_av1d_lb_fe_left_data(GPU_U32 frame_height)
 {
-    (void)frame_width;
     return (32 * (IrisDecodeAlign(frame_height, IrisDecode_AV1D_LCU_MAX_SIZE_PELS) +
               IrisDecodeAlign(frame_height, IrisDecode_AV1D_LCU_MAX_SIZE_PELS) /
               IrisDecode_AV1D_LCU_MIN_SIZE_PELS * 16) +
@@ -632,9 +439,8 @@ static inline GPU_U32 IrisDecode_size_av1d_lb_fe_left_data(GPU_U32 frame_width, 
               IrisDecode_AV1D_LCU_MIN_SIZE_PELS * 12) * 2);
 }
 
-static inline GPU_U32 IrisDecode_size_av1d_lb_fe_left_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_av1d_lb_fe_left_ctrl(GPU_U32 frame_height)
 {
-    (void)frame_width;
     return (16 * ((IrisDecodeAlign(frame_height, IrisDecode_AV1D_LCU_MAX_SIZE_PELS) / 16) +
         (IrisDecodeAlign(frame_height, IrisDecode_AV1D_LCU_MAX_SIZE_PELS) /
          IrisDecode_AV1D_LCU_MIN_SIZE_PELS)) +
@@ -642,9 +448,8 @@ static inline GPU_U32 IrisDecode_size_av1d_lb_fe_left_ctrl(GPU_U32 frame_width, 
          IrisDecode_AV1D_LCU_MIN_SIZE_PELS));
 }
 
-static inline GPU_U32 IrisDecode_size_av1d_lb_se_left_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_av1d_lb_se_left_ctrl(GPU_U32 frame_height)
 {
-    (void)frame_width;
     return (IrisDecodeMax(((frame_height + 15) / 16) *
         IrisDecode_MAX_SE_NBR_CTRL_LCU16_LINE_BUFFER_SIZE,
         IrisDecodeMax(((frame_height + 31) / 32) *
@@ -653,15 +458,13 @@ static inline GPU_U32 IrisDecode_size_av1d_lb_se_left_ctrl(GPU_U32 frame_width, 
         IrisDecode_MAX_SE_NBR_CTRL_LCU64_LINE_BUFFER_SIZE)));
 }
 
-static inline GPU_U32 IrisDecode_size_av1d_lb_se_top_ctrl(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_av1d_lb_se_top_ctrl(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return (((frame_width + 7) / 8) * IrisDecode_MAX_SE_NBR_CTRL_LCU16_LINE_BUFFER_SIZE);
 }
 
-static inline GPU_U32 IrisDecode_size_av1d_lb_pe_top_data(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_av1d_lb_pe_top_data(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return (IrisDecodeMax(((frame_width + 15) / 16) *
         IrisDecode_MAX_PE_NBR_DATA_LCU16_LINE_BUFFER_SIZE,
         IrisDecodeMax(((frame_width + 31) / 32) *
@@ -670,87 +473,49 @@ static inline GPU_U32 IrisDecode_size_av1d_lb_pe_top_data(GPU_U32 frame_width, G
         IrisDecode_MAX_PE_NBR_DATA_LCU64_LINE_BUFFER_SIZE)));
 }
 
-static inline GPU_U32 IrisDecode_size_av1d_lb_vsp_top(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_av1d_lb_vsp_top(GPU_U32 frame_width)
 {
-    (void)frame_height;
     return (IrisDecodeMax(((frame_width + 63) / 64) * 1280,
             ((frame_width + 127) / 128) * IrisDecode_MAX_HEIGHT));
 }
 
-static inline GPU_U32 IrisDecode_size_av1d_lb_recon_dma_metadata_wr(GPU_U32 frame_width,
-                             GPU_U32 frame_height)
+static inline GPU_U32 IrisDecode_size_av1d_lb_recon_dma_metadata_wr(GPU_U32 frame_height)
 {
-    (void)frame_width;
-    return ((IrisDecodeAlign(frame_height, 8) / (4 / 2)) * 64);
+    return IrisDecodeAlign(frame_height, 8) * 32;
 }
 
-static inline GPU_U32 IrisDecode_size_av1d_qp(GPU_U32 frame_width, GPU_U32 frame_height)
+static inline GPU_U32 IrisDecodeAv1Opb(GPU_U32 width)
 {
-    return IrisDecode_size_h264d_qp(frame_width, frame_height);
+    GPU_U32 nv12 = IrisDecodeCeil(IrisDecodeAlign(width, 128), IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_Y_TILE_WIDTH);
+    GPU_U32 tp10 = IrisDecodeCeil(IrisDecodeAlign(width, 192) * 4 / 3, IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_Y_TILE_WIDTH);
+    return (IrisDecodeMax(nv12, tp10) + IrisDecode_AV1D_MAX_TILE_COLS - 1) * IrisDecode_UBWC_TILE_SIZE;
 }
 
-static inline GPU_U32 IrisDecode_size_av1d_lb_opb_wr1_nv12_ubwc(GPU_U32 frame_width, GPU_U32 frame_height)
-{
-    (void)frame_height;
-    GPU_U32 size, y_width, y_width_a = 128;
-
-    y_width = IrisDecodeAlign(frame_width, y_width_a);
-
-    size = ((y_width + IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_Y_TILE_WIDTH - 1) /
-         IrisDecode_HFI_COLOR_FORMAT_YUV420_NV12_UBWC_Y_TILE_WIDTH  +
-         (IrisDecode_AV1D_MAX_TILE_COLS - 1));
-    return size * IrisDecode_UBWC_TILE_SIZE;
-}
-
-static inline GPU_U32 IrisDecode_size_av1d_lb_opb_wr1_tp10_ubwc(GPU_U32 frame_width, GPU_U32 frame_height)
-{
-    (void)frame_height;
-    GPU_U32 size, y_width, y_width_a = 256;
-
-    y_width = IrisDecodeAlign(IrisDecodeAlign(frame_width,192)*4/3,y_width_a);
-
-    size = ((y_width + IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_Y_TILE_WIDTH - 1) /
-         IrisDecode_HFI_COLOR_FORMAT_YUV420_TP10_UBWC_Y_TILE_WIDTH +
-         (IrisDecode_AV1D_MAX_TILE_COLS - 1));
-
-    return size * IrisDecode_UBWC_TILE_SIZE;
-}
-
-static inline GPU_U32 IrisDecode_hfi_buffer_line_av1d(GPU_U32 frame_width, GPU_U32 frame_height,
-                int is_opb, GPU_U32 num_vpp_pipes)
+static inline GPU_U32 IrisDecode_hfi_buffer_line_av1d(GPU_U32 frame_width, GPU_U32 frame_height)
 {
 
-    GPU_U32 size, vpss_lb_size, opbwrbufsize, opbwr8, opbwr10;
+    GPU_U32 size;
 
-    size = IrisDecodeAlign(IrisDecode_size_av1d_lb_fe_top_data(frame_width, frame_height),
+    size = IrisDecodeAlign(IrisDecode_size_av1d_lb_fe_top_data(frame_width),
              IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_av1d_lb_fe_top_ctrl(frame_width, frame_height),
+        IrisDecodeAlign(IrisDecode_size_av1d_lb_fe_top_ctrl(frame_width),
               IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_av1d_lb_fe_left_data(frame_width, frame_height),
-              IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes +
-        IrisDecodeAlign(IrisDecode_size_av1d_lb_fe_left_ctrl(frame_width, frame_height),
-              IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes +
-        IrisDecodeAlign(IrisDecode_size_av1d_lb_se_left_ctrl(frame_width, frame_height),
-              IrisDecode_DMA_ALIGNMENT) * num_vpp_pipes +
-        IrisDecodeAlign(IrisDecode_size_av1d_lb_se_top_ctrl(frame_width, frame_height),
+        IrisDecodeAlign(IrisDecode_size_av1d_lb_fe_left_data(frame_height),
+              IrisDecode_DMA_ALIGNMENT) * IRIS_VPP_PIPES +
+        IrisDecodeAlign(IrisDecode_size_av1d_lb_fe_left_ctrl(frame_height),
+              IrisDecode_DMA_ALIGNMENT) * IRIS_VPP_PIPES +
+        IrisDecodeAlign(IrisDecode_size_av1d_lb_se_left_ctrl(frame_height),
+              IrisDecode_DMA_ALIGNMENT) * IRIS_VPP_PIPES +
+        IrisDecodeAlign(IrisDecode_size_av1d_lb_se_top_ctrl(frame_width),
               IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_av1d_lb_pe_top_data(frame_width, frame_height),
+        IrisDecodeAlign(IrisDecode_size_av1d_lb_pe_top_data(frame_width),
               IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_av1d_lb_vsp_top(frame_width, frame_height),
+        IrisDecodeAlign(IrisDecode_size_av1d_lb_vsp_top(frame_width),
               IrisDecode_DMA_ALIGNMENT) +
-        IrisDecodeAlign(IrisDecode_size_av1d_lb_recon_dma_metadata_wr
-              (frame_width, frame_height), IrisDecode_DMA_ALIGNMENT) * 2 +
-        IrisDecodeAlign(IrisDecode_size_av1d_qp(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT);
-    opbwr8 = IrisDecode_size_av1d_lb_opb_wr1_nv12_ubwc(frame_width, frame_height);
-    opbwr10 = IrisDecode_size_av1d_lb_opb_wr1_tp10_ubwc(frame_width, frame_height);
-    opbwrbufsize = opbwr8 >= opbwr10 ? opbwr8 : opbwr10;
-    size = IrisDecodeAlign((size + opbwrbufsize), IrisDecode_DMA_ALIGNMENT);
-    if (is_opb) {
-        vpss_lb_size = IrisDecode_size_vpss_lb(frame_width, frame_height);
-        size = IrisDecodeAlign(size + vpss_lb_size, IrisDecode_DMA_ALIGNMENT);
-    }
-
-    return size;
+        IrisDecodeAlign(IrisDecode_size_av1d_lb_recon_dma_metadata_wr(frame_height), IrisDecode_DMA_ALIGNMENT) * 2 +
+        IrisDecodeAlign(IrisDecodeQpSize(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT);
+    size = IrisDecodeAlign(size + IrisDecodeAv1Opb(frame_width), IrisDecode_DMA_ALIGNMENT);
+    return IrisDecodeAlign(size + IrisDecode_size_vpss_lb(frame_width, frame_height), IrisDecode_DMA_ALIGNMENT);
 }
 
 static inline GPU_U32 IrisDecode_hfi_buffer_persist_h264d(void)
