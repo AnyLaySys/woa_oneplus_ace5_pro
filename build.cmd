@@ -119,6 +119,11 @@ if "%NAME%"=="ir-remote" (
 )
 call :copy_files "%BIN%" "%DST%" "%TARGET%.inf" || exit /b 1
 set "CATALOGS=%TARGET%.cat"
+if "%NAME%"=="jiiov-fp" (
+  cmd /c call "%SRC%\winbio\build.cmd" || exit /b 1
+  call :sign_files "%ROOT%\out\jfp-adapter" "JfpPanel.dll JfpEngine.dll" || exit /b 1
+  python "%SRC%\winbio\wbf-package.py" "%DST%" "%ROOT%\out\jfp-adapter" "%DST%" --system-sensor || exit /b 1
+)
 if "%NAME%"=="qcom-gpu" (
   call :package_gpu || exit /b 1
 )

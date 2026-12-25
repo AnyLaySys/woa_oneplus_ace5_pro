@@ -221,45 +221,38 @@ static NTSTATUS ChargeAppDispatch(PIO_STACK_LOCATION S,PIRP Irp,ULONG *Bytes)
 static NTSTATUS Dispatch(PDEVICE_OBJECT Device,PIRP Irp)
 {
     PIO_STACK_LOCATION S=IoGetCurrentIrpStackLocation(Irp);
-    if(Device==AppControl) {
-        ULONG Bytes=0;NTSTATUS Status=ChargeAppDispatch(S,Irp,&Bytes);
-        Irp->IoStatus.Status=Status;Irp->IoStatus.Information=Bytes;IoCompleteRequest(Irp,IO_NO_INCREMENT);return Status;
-    }
-    if(Device==RecordControl) {
-        NTSTATUS Status=STATUS_INVALID_DEVICE_REQUEST;ULONG Bytes=0;
-        if(S->MajorFunction==IRP_MJ_CLEANUP)SiaRecordDetach(S->FileObject);
-        if(S->MajorFunction==IRP_MJ_CREATE || S->MajorFunction==IRP_MJ_CLOSE || S->MajorFunction==IRP_MJ_CLEANUP)Status=STATUS_SUCCESS;
-        else if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL &&
-            (S->Parameters.DeviceIoControl.IoControlCode==SIA_RECORD_CONTROL_IOCTL || S->Parameters.DeviceIoControl.IoControlCode==SIA_RECORD_READ_IOCTL))Status=SiaRecordControl(Irp,&Bytes);
-        Irp->IoStatus.Status=Status;Irp->IoStatus.Information=Bytes;IoCompleteRequest(Irp,IO_NO_INCREMENT);return Status;
-    }
-    if(Device==SensorControl) {
-        NTSTATUS Status=STATUS_INVALID_DEVICE_REQUEST;ULONG Bytes=0;
-        if(S->MajorFunction==IRP_MJ_CREATE || S->MajorFunction==IRP_MJ_CLOSE || S->MajorFunction==IRP_MJ_CLEANUP)Status=STATUS_SUCCESS;
-        else if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==QCOM_SENSOR_READ)Status=SensorRead(S,Irp,&Bytes);
-        Irp->IoStatus.Status=Status;Irp->IoStatus.Information=Bytes;IoCompleteRequest(Irp,IO_NO_INCREMENT);return Status;
-    }
-    if(Device!=Control)return Prev[S->MajorFunction](Device,Irp);
-    if(S->MajorFunction==IRP_MJ_CLEANUP){QcomRpcDetach(S->FileObject);SiaRecordDetach(S->FileObject);}
     NTSTATUS Status=STATUS_INVALID_DEVICE_REQUEST;ULONG Bytes=0;
-    if(S->MajorFunction==IRP_MJ_CREATE||S->MajorFunction==IRP_MJ_CLOSE||S->MajorFunction==IRP_MJ_CLEANUP)Status=STATUS_SUCCESS;
-    if(S->MajorFunction==IRP_MJ_CREATE)Status=QcomRpcOpen(S->FileObject);
-    if(S->MajorFunction==IRP_MJ_CLOSE)QcomRpcClose(S->FileObject);
-    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==QH_VOLUME) {
-        if(S->Parameters.DeviceIoControl.InputBufferLength)Status=STATUS_INVALID_PARAMETER;
-        else if(S->Parameters.DeviceIoControl.OutputBufferLength<sizeof(ULONG))Status=STATUS_BUFFER_TOO_SMALL;
-        else {*(ULONG*)Irp->AssociatedIrp.SystemBuffer=SiaVolumeLimits();Bytes=sizeof(ULONG);Status=STATUS_SUCCESS;}
+    if(Device==AppControl)Status=ChargeAppDispatch(S,Irp,&Bytes);
+    else if(Device!=Control && Device!=RecordControl && Device!=SensorControl)return Prev[S->MajorFunction](Device,Irp);
+    else if(S->MajorFunction==IRP_MJ_CREATE)Status=Device==Control?QcomRpcOpen(S->FileObject):STATUS_SUCCESS;
+    else if(S->MajorFunction==IRP_MJ_CLOSE){
+        if(Device==Control)QcomRpcClose(S->FileObject);
+        Status=STATUS_SUCCESS;
+    }else if(S->MajorFunction==IRP_MJ_CLEANUP){
+        if(Device==Control)QcomRpcDetach(S->FileObject);
+        if(Device!=SensorControl)SiaRecordDetach(S->FileObject);
+        Status=STATUS_SUCCESS;
+    }else if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL){
+        ULONG Code=S->Parameters.DeviceIoControl.IoControlCode;
+        ULONG Input=S->Parameters.DeviceIoControl.InputBufferLength,Output=S->Parameters.DeviceIoControl.OutputBufferLength;
+        if(Device==SensorControl){
+            if(Code==QCOM_SENSOR_READ)Status=SensorRead(S,Irp,&Bytes);
+        }else if(Code==SIA_RECORD_CONTROL_IOCTL || Code==SIA_RECORD_READ_IOCTL)Status=SiaRecordControl(Irp,&Bytes);
+        else if(Device==Control)switch(Code){
+        case QH_VOLUME:
+            if(Input)Status=STATUS_INVALID_PARAMETER;
+            else if(Output<sizeof(ULONG))Status=STATUS_BUFFER_TOO_SMALL;
+            else {*(ULONG*)Irp->AssociatedIrp.SystemBuffer=SiaVolumeLimits();Bytes=sizeof(ULONG);Status=STATUS_SUCCESS;}
+            break;
+        case ALS_CHARGE_CONTROL:Status=ChargeControl(S,Irp,&Bytes);break;
+        case QCOM_RPC_INVOKE:Status=QcomRpcInvoke(Irp,&Bytes);break;
+        case QCOM_RPC_READY:if(!Input && !Output)Status=QcomRpcReady(S->FileObject);break;
+        case QCOM_RPC_CANCEL:if(!Input && !Output){QcomRpcDetach(S->FileObject);Status=STATUS_SUCCESS;}break;
+        case SIA_VOICE_IOCTL:Status=SiaVoiceControl(Irp,&Bytes);break;
+        case 0x002260dcu:Status=SiaDspDiagnostics(Irp,&Bytes);break;
+        case SIA_RECORD_DIAGNOSTICS_IOCTL:Status=SiaRecordDiagnostics(Irp,&Bytes);break;
+        }
     }
-    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==ALS_CHARGE_CONTROL)Status=ChargeControl(S,Irp,&Bytes);
-    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==QCOM_RPC_INVOKE)Status=QcomRpcInvoke(Irp,&Bytes);
-    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && !S->Parameters.DeviceIoControl.InputBufferLength && !S->Parameters.DeviceIoControl.OutputBufferLength) {
-        if(S->Parameters.DeviceIoControl.IoControlCode==QCOM_RPC_READY)Status=QcomRpcReady(S->FileObject);
-        if(S->Parameters.DeviceIoControl.IoControlCode==QCOM_RPC_CANCEL){QcomRpcDetach(S->FileObject);Status=STATUS_SUCCESS;}
-    }
-    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==SIA_VOICE_IOCTL)Status=SiaVoiceControl(Irp,&Bytes);
-    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==0x002260dcu)Status=SiaDspDiagnostics(Irp,&Bytes);
-    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && S->Parameters.DeviceIoControl.IoControlCode==SIA_RECORD_DIAGNOSTICS_IOCTL)Status=SiaRecordDiagnostics(Irp,&Bytes);
-    if(S->MajorFunction==IRP_MJ_DEVICE_CONTROL && (S->Parameters.DeviceIoControl.IoControlCode==SIA_RECORD_CONTROL_IOCTL || S->Parameters.DeviceIoControl.IoControlCode==SIA_RECORD_READ_IOCTL))Status=SiaRecordControl(Irp,&Bytes);
     Irp->IoStatus.Status=Status;Irp->IoStatus.Information=Bytes;IoCompleteRequest(Irp,IO_NO_INCREMENT);return Status;
 }
 VOID QchRemove(VOID)

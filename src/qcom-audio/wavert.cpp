@@ -362,12 +362,12 @@ static NTSTATUS VolumeProperty(PPCPROPERTY_REQUEST Request)
     BOOLEAN Capture=Top->Capture;
     BOOLEAN Mute=Request->PropertyItem->Id==KSPROPERTY_AUDIO_MUTE;
     LONG Minimum=Capture?SIA_MIC_VOLUME_STEP:SIA_VOLUME_MIN,Maximum=Capture?SIA_MIC_VOLUME_MAX:0,Step=Capture?SIA_MIC_VOLUME_STEP:SIA_VOLUME_STEP;
-    ULONG Channels=Capture?1:2,Access=VolumeAccess,Full=sizeof(KSPROPERTY_DESCRIPTION)+sizeof(KSPROPERTY_MEMBERSHEADER)+Channels*sizeof(KSPROPERTY_STEPPING_LONG);
+    ULONG Channels=Capture?1:2,Full=sizeof(KSPROPERTY_DESCRIPTION)+sizeof(KSPROPERTY_MEMBERSHEADER)+Channels*sizeof(KSPROPERTY_STEPPING_LONG);
     if(Request->Verb&KSPROPERTY_TYPE_BASICSUPPORT) {
         if(Request->ValueSize<sizeof(ULONG))return STATUS_BUFFER_TOO_SMALL;
-        if(Request->ValueSize<sizeof(KSPROPERTY_DESCRIPTION)){*(ULONG*)Request->Value=Access;Request->ValueSize=sizeof(ULONG);return STATUS_SUCCESS;}
+        if(Request->ValueSize<sizeof(KSPROPERTY_DESCRIPTION)){*(ULONG*)Request->Value=VolumeAccess;Request->ValueSize=sizeof(ULONG);return STATUS_SUCCESS;}
         auto Desc=(PKSPROPERTY_DESCRIPTION)Request->Value;RtlZeroMemory(Desc,sizeof(*Desc));
-        Desc->AccessFlags=Access;Desc->DescriptionSize=Full;Desc->PropTypeSet.Set=KSPROPTYPESETID_General;Desc->PropTypeSet.Id=Mute?VT_BOOL:VT_I4;Desc->MembersListCount=1;
+        Desc->AccessFlags=VolumeAccess;Desc->DescriptionSize=Full;Desc->PropTypeSet.Set=KSPROPTYPESETID_General;Desc->PropTypeSet.Id=Mute?VT_BOOL:VT_I4;Desc->MembersListCount=1;
         if(Request->ValueSize>=Full) {
             auto Members=(PKSPROPERTY_MEMBERSHEADER)(Desc+1);*Members={KSPROPERTY_MEMBER_STEPPEDRANGES,sizeof(KSPROPERTY_STEPPING_LONG),Channels,Capture?0u:KSPROPERTY_MEMBER_FLAG_BASICSUPPORT_MULTICHANNEL};
             auto Range=(PKSPROPERTY_STEPPING_LONG)(Members+1);

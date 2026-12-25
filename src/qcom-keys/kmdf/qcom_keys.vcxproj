@@ -20,8 +20,8 @@
   <Import Project="..\..\Driver.props" />
   <PropertyGroup>
     <TargetName>qcom_keys</TargetName>
-    <KeysVersionDate Condition="'$(KeysVersionDate)' == ''">2026-12-20</KeysVersionDate>
-    <KeysRevision Condition="'$(KeysRevision)' == ''">1</KeysRevision>
+    <KeysVersionDate Condition="'$(KeysVersionDate)' == ''">2026-12-25</KeysVersionDate>
+    <KeysRevision Condition="'$(KeysRevision)' == ''">2</KeysRevision>
     <KeysDriverDate>$([System.DateTime]::Parse('$(KeysVersionDate)').ToString('MM/dd/yyyy'))</KeysDriverDate>
     <KeysDriverVersion>$([System.DateTime]::Parse('$(KeysVersionDate)').ToString('yy.M.d')).$(KeysRevision)</KeysDriverVersion>
     <KeysDriverVersionComma>$([System.String]::Copy('$(KeysDriverVersion)').Replace('.', ','))</KeysDriverVersionComma>

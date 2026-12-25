@@ -8,10 +8,11 @@ ap.add_argument('plugins',type=Path)
 ap.add_argument('dest',type=Path)
 ap.add_argument('--system-sensor',action='store_true',help='Generate submission INF for Hello certification')
 args=ap.parse_args()
-args.dest.mkdir(exist_ok=False)
+if args.dest.resolve()!=args.driver.resolve():
+    args.dest.mkdir()
+    shutil.copy2(args.driver/'jiiov_fp.sys',args.dest)
 for name in ['JfpPanel.dll','JfpEngine.dll']:
     shutil.copy2(args.plugins/name,args.dest/name)
-shutil.copy2(args.driver/'jiiov_fp.sys',args.dest)
 s=(args.driver/'jiiov_fp.inf').read_text()
 assert 'CopyFiles=DriverCopy' in s and 'AddReg=Hardware' in s
 s=s.replace('DriverCopy=13','DriverCopy=13\nBioPlugins=11,WinBioPlugIns')
