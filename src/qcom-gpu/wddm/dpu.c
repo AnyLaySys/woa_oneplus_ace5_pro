@@ -236,7 +236,10 @@ typedef struct {
     BOOLEAN TransactionAod,AodProgrammed;
     ULONG IrqTearMask,IrqMdpMask,TxDoneSeen,PpDoneSeen;
     volatile LONG IrqActive;
+    BOOLEAN IrqLost;
+    ULONGLONG IrqSince;
 } A830_DPU;
+#define DPU_IRQ_LIMIT 1000000ULL
 static ULONGLONG PollStep(A830_DPU *d){return min(max(max(d->Period/128,d->EdgeError/4),500ULL),1000ULL);}
 static BOOLEAN AdvanceTransaction(PVOID context);
 static ULONG Read(A830_DPU *d,ULONG offset);
@@ -256,6 +259,7 @@ static VOID UpdateDpuIrq(A830_DPU *d) {
     if(tear!=d->IrqTearMask) {
         ULONG current=Read(d,d->Intf+0x800);
         Write(d,d->Intf+0x800,(current&~9u)|tear);
+        if((tear&8u) && !(d->IrqTearMask&8u))d->IrqSince=GpuNow();
         d->IrqTearMask=tear;
     }
     if(mdp!=d->IrqMdpMask) {
@@ -376,7 +380,7 @@ ULONGLONG A830DpuWork(A830_ADAPTER *a) {
         if((!irq && d->Vsync) || HasDisplayWork(d,FALSE))SetPoll(d,GpuNow()+(irq?200000:2000));
     }
     if(d) {
-        if(d->LtpoIdle && d->Vsync)SetPoll(d,GpuNow()+d->Period);
+        if(d->Vsync)SetPoll(d,GpuNow()+(d->LtpoIdle?d->Period:DPU_IRQ_LIMIT));
         wake=InterlockedExchange(&d->WakeNeeded,0)!=0;
     }
     KeReleaseSpinLock(&a->QueueLock,old);
@@ -739,7 +743,7 @@ static BOOLEAN RefreshAccess(PVOID context) {
         if(r->Idle)InterlockedExchange(&d->LtpoIdle,0);
         InterlockedExchange(&d->Changing,0);
         UpdateDpuIrq(d);
-        if((!ReadAcquire(&d->IrqActive) && (!r->Idle || d->Vsync)) || HasDisplayWork(d,FALSE))SetPoll(d,GpuNow()+10000);
+        if(d->Vsync || HasDisplayWork(d,FALSE))SetPoll(d,GpuNow()+10000);
     }
     KeMemoryBarrier();return TRUE;
 }
@@ -935,6 +939,29 @@ static VOID RestoreTransaction(A830_DPU *d) {
     Write(d,d->Intf+0x288,d->TransactionSync);KeMemoryBarrier();
     d->TransactionGated=FALSE;
 }
+static VOID ClearTransaction(A830_DPU *d) {
+    d->OverlayFlush=0;RtlZeroMemory(&d->TransactionOverlay,sizeof(d->TransactionOverlay));
+    InterlockedExchange64(&d->TransactionPhysical,0);d->TransactionState=0;
+    d->TxDoneSeen=0;d->PpDoneSeen=0;
+}
+BOOLEAN A830DpuRestart(PVOID context) {
+    A830_ADAPTER *a=context;
+    A830_DPU *d=a->Dpu;
+    if(!d || !d->Enabled || d->Stopping)return TRUE;
+    InterlockedExchange(&d->IrqActive,0);
+    d->IrqLost=FALSE;d->IrqSince=GpuNow();
+    if(d->TransactionState==4) {
+        InterlockedIncrement64(&d->OwnershipSequence);
+        ClearTransaction(d);
+        InterlockedIncrement64(&d->OwnershipSequence);
+        UpdateDpuIrq(d);
+    }
+    if(d->Vsync || HasDisplayWork(d,TRUE)){
+        InterlockedExchange(&d->Kick,1);
+        A830WakeDisplay(a);
+    }
+    return TRUE;
+}
 static VOID CompleteTransaction(A830_DPU *d) {
     d->ActiveHdr=d->TransactionHdr;
     d->AodProgrammed=d->TransactionAod;
@@ -953,11 +980,8 @@ static VOID CompleteTransaction(A830_DPU *d) {
             filled=(Read(d,d->OverlayHalves[i].Mixer+0x224)&0xffff)==DPU_DMA0_SOURCE;
         InterlockedExchange(&d->Adapter->FingerFillLatched,filled);
     }
-    d->OverlayFlush=0;RtlZeroMemory(&d->TransactionOverlay,sizeof(d->TransactionOverlay));
     InterlockedExchange64(&d->Applied,d->TransactionSequence);
-
-    InterlockedExchange64(&d->TransactionPhysical,0);d->TransactionState=0;
-    d->TxDoneSeen=0;d->PpDoneSeen=0;
+    ClearTransaction(d);
     InterlockedExchange(&d->AodFramePending,0);
     InterlockedIncrement64(&d->OwnershipSequence);
     UpdateDpuIrq(d);
@@ -1077,7 +1101,6 @@ BOOLEAN A830DpuInterrupt(PVOID context) {
     ULONG tear=tearMask?(Read(d,d->Intf+0x804)&tearMask):0;
     ULONG mdp=mdpMask?(Read(d,0x14)&mdpMask):0;
     if(!tear && !mdp)return FALSE;
-    InterlockedExchange(&d->IrqActive,1);
     if(tear)Write(d,d->Intf+0x808,tear);
     if(mdp)Write(d,0x18,mdp);
     if(tear&1u)d->TxDoneSeen|=1u;
@@ -1085,7 +1108,9 @@ BOOLEAN A830DpuInterrupt(PVOID context) {
     if(HasDisplayWork(d,TRUE))
         AdvanceTransaction(d);
     if((tear&8u) && d->Vsync && !d->LtpoIdle && !d->Stopping) {
-        d->LastEdge=GpuNow();
+        d->IrqSince=d->LastEdge=GpuNow();
+        InterlockedExchange(&d->IrqActive,1);
+        d->IrqLost=FALSE;
         A830NotifyVsync(a);
     }
     UpdateDpuIrq(d);
@@ -1149,6 +1174,34 @@ static BOOLEAN NotifyIdleVsync(PVOID context) {
     if(d->LtpoIdle && d->Vsync && !d->Stopping)A830NotifyVsync(d->Adapter);
     return TRUE;
 }
+static BOOLEAN CheckVsync(PVOID context) {
+    A830_DPU *d=context;
+    if(!d->Vsync || d->Stopping || d->Changing || d->LtpoIdle || d->TransactionState==4)return TRUE;
+    ULONGLONG now=GpuNow();
+    if(!d->Adapter->PanelOn || !d->Adapter->MonitorOn || !d->Adapter->AdapterOn){
+        d->IrqSince=now;return TRUE;
+    }
+    if(!d->IrqLost && now>=d->IrqSince+DPU_IRQ_LIMIT) {
+        d->IrqLost=TRUE;
+        InterlockedExchange(&d->IrqActive,0);
+        d->IrqTearMask=d->IrqMdpMask=MAXULONG;
+        UpdateDpuIrq(d);
+    }
+    if(d->IrqActive)return TRUE;
+    ULONGLONG gap=d->LastSample?now-d->LastSample:0;d->LastSample=now;
+    BOOLEAN edge=(Read(d,d->Intf+0x804)&8)!=0;
+    if(edge) {
+        Write(d,d->Intf+0x808,8);
+        if(gap>d->Period*3/2)d->LastEdge=0;
+        else if(gap && gap<=d->Period/4) {
+            SampleEdge(d,now-gap/2);d->EdgeError=gap/2;
+        }
+        else if(!d->LastEdge)d->LastEdge=now;
+        d->PollBegin=now;
+        A830NotifyVsync(d->Adapter);
+    }
+    return TRUE;
+}
 static VOID Poll(PEX_TIMER timer,PVOID context) {
     A830_DPU *d=context;UNREFERENCED_PARAMETER(timer);
     KIRQL old;KeAcquireSpinLock(&d->Adapter->QueueLock,&old);
@@ -1166,28 +1219,19 @@ static VOID Poll(PEX_TIMER timer,PVOID context) {
     if(HasDisplayWork(d,TRUE))RunDisplayCallback(d->Adapter,AdvanceTransaction,d);
     if(InterlockedExchange(&d->WakeNeeded,0))KeSetEvent(&d->Adapter->Wake,IO_NO_INCREMENT,FALSE);
     if(d->TransactionState==4)return;
+    if(d->Vsync && (!ReadAcquire(&d->IrqActive) || now>=d->IrqSince+DPU_IRQ_LIMIT))
+        RunDisplayCallback(d->Adapter,CheckVsync,d);
     if(ReadAcquire(&d->IrqActive) && !d->LtpoIdle) {
-        if(!HasDisplayWork(d,TRUE))return;
-        KeAcquireSpinLock(&d->Adapter->QueueLock,&old);SetPoll(d,GpuNow()+200000);
+        BOOLEAN pending=HasDisplayWork(d,TRUE);
+        if(!pending && !d->Vsync)return;
+        KeAcquireSpinLock(&d->Adapter->QueueLock,&old);SetPoll(d,GpuNow()+(pending?200000:DPU_IRQ_LIMIT));
         KeReleaseSpinLock(&d->Adapter->QueueLock,old);
         return;
     }
-    now=GpuNow();ULONGLONG gap=d->LastSample?now-d->LastSample:0;d->LastSample=now;
-    BOOLEAN edge=(Read(d,d->Intf+0x804)&8)!=0;
-    if(edge) {
-        Write(d,d->Intf+0x808,8);
-        if(gap>d->Period*3/2)d->LastEdge=0;
-        else if(gap && gap<=d->Period/4) {
-            SampleEdge(d,now-gap/2);d->EdgeError=gap/2;
-        }
-        else if(!d->LastEdge)d->LastEdge=now;
-        d->PollBegin=now;
-    }
-    if(edge && d->Vsync)RunDisplayCallback(d->Adapter,A830NotifyVsync,d->Adapter);
-
+    if(!d->Vsync && !HasDisplayWork(d,TRUE))return;
     now=GpuNow();ULONGLONG step=PollStep(d),guard=step*2,wait=d->LastEdge?step:2000;
     if(d->LastEdge) {
-        ULONGLONG elapsed=edge?now-d->LastEdge:d->PollBegin-d->LastEdge+d->Period/2;
+        ULONGLONG elapsed=d->PollBegin==d->LastSample?now-d->LastEdge:d->PollBegin-d->LastEdge+d->Period/2;
         ULONGLONG next=d->LastEdge+(elapsed/d->Period+1)*d->Period;
         ULONGLONG lead=d->EdgeError+(d->TimerLate<guard?guard-d->TimerLate:0);
         if(next>now)wait=next-now>lead?next-now-lead:step;
@@ -1197,7 +1241,6 @@ static VOID Poll(PEX_TIMER timer,PVOID context) {
     else if(d->LastEdge && now-d->LastEdge>d->Period*32)wait=min(wait,2000);
     if(d->TransactionState)wait=min(wait,d->TransactionWait);
     else if(d->AodFramePending || FrameQueued(d))wait=min(wait,2000);
-    if(!d->Vsync && !HasDisplayWork(d,TRUE))return;
     KeAcquireSpinLock(&d->Adapter->QueueLock,&old);SetPoll(d,now+wait);
     KeReleaseSpinLock(&d->Adapter->QueueLock,old);
 }
@@ -1446,7 +1489,7 @@ VOID A830DpuEnableVsync(PVOID context,BOOLEAN enabled) {
         if(InterlockedExchange(&d->Vsync,enabled)!=enabled) {
             BOOLEAN result=FALSE;
             a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,SyncDpuIrq,d,0,&result);
-            if(enabled && (!ReadAcquire(&d->IrqActive) || d->LtpoIdle))SetPoll(d,GpuNow()+10000);
+            if(enabled)SetPoll(d,GpuNow()+(ReadAcquire(&d->IrqActive)?DPU_IRQ_LIMIT:10000));
         }
     }
     KeReleaseSpinLock(&a->QueueLock,old);

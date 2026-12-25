@@ -492,7 +492,9 @@ static NTSTATUS APIENTRY Reset(HANDLE adapter) {
 }
 static NTSTATUS APIENTRY Restart(HANDLE adapter) {
     A830_ADAPTER *a=adapter;if(a->Failed)return (NTSTATUS)a->Failed;
-    return StartWorker(a);
+    BOOLEAN result=FALSE;
+    NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,A830DpuRestart,a,0,&result);
+    return NT_SUCCESS(status)?StartWorker(a):status;
 }
 static NTSTATUS APIENTRY EngineGroup(HANDLE adapter,DXGKARG_QUERYDEPENDENTENGINEGROUP *p) {
     UNREFERENCED_PARAMETER(adapter);if(p->NodeOrdinal>=A830_NODE_COUNT || p->EngineOrdinal)return STATUS_INVALID_PARAMETER;

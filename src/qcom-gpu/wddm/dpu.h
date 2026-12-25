@@ -26,6 +26,7 @@ NTSTATUS A830QueuePlanes(PVOID adapter,const A830_PRIMARY_FLIP *primary,const A8
 
 NTSTATUS A830DpuInitialize(PVOID adapter);
 BOOLEAN A830DpuInterrupt(PVOID adapter);
+BOOLEAN A830DpuRestart(PVOID adapter);
 BOOLEAN A830DpuCanRefresh(PVOID adapter);
 NTSTATUS A830DpuSetRefresh(PVOID adapter,ULONG hz);
 NTSTATUS A830DpuStop(PVOID adapter);

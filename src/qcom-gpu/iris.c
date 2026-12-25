@@ -255,7 +255,7 @@ static NTSTATUS Response(IRIS *v,ULONG id) {
                     if(b->Type==(session->Codec?2u:1u)) {
                         if(b->Index>=session->OutputCount)return STATUS_DEVICE_DATA_ERROR;
                         IRIS_OUTPUT *o=session->Output+b->Index;
-                        if(b->Address!=(session->Codec?o->Buffer.Address:o->Buffer.Physical) || b->Offset || b->DataOffset>o->Buffer.Size ||
+                        if(b->Address!=o->Buffer.Address || b->Offset || b->DataOffset>o->Buffer.Size ||
                            b->DataSize>o->Buffer.Size-b->DataOffset || o->Ready)return STATUS_DEVICE_DATA_ERROR;
                         o->Offset=b->DataOffset;o->Size=b->DataSize;o->Time=b->Time;o->Order=++session->OutputSequence;o->Ready=TRUE;o->Queued=FALSE;outputs|=1u<<b->Index;
                         if(session->Codec && (b->Flags&0x10000000))session->DecodeDrained=TRUE;
@@ -318,11 +318,23 @@ static NTSTATUS Property(IRIS *v,ULONG type,ULONG payload,ULONG port,ULONG value
     return Send(v,type,0,payload,v->Session,port,&value,4,NULL);
 }
 static NTSTATUS Buffer(IRIS *v,ULONG type,ULONG index,GPU_BO *bo,ULONG port,ULONG bytes,ULONGLONG time) {
-    IRIS_BUFFER b={0};b.Type=type;b.Index=index;b.Address=v->Codec?bo->Address:bo->Physical;b.Size=bo->Size;
+    IRIS_BUFFER b={0};b.Type=type;b.Index=index;b.Address=!v->Codec && (type==2 || type==9)?bo->Physical:bo->Address;b.Size=bo->Size;
     b.DataSize=bytes;b.Time=time;b.Flags=v->Codec?0x200:(type==2 || type==6?0x2000:0x200);
     NTSTATUS status=Send(v,0x01000009,1,5,v->Session,port,&b,sizeof(b),NULL);
     if(NT_SUCCESS(status) && v->Codec && type==2)v->Output[index].Queued=TRUE;
     return status;
+}
+static NTSTATUS InternalBuffers(IRIS *v,const ULONG sizes[6]) {
+    static const ULONG types[]={7,10,11,8,12,5};
+    if(!v->Codec)v->DpbCount=2;
+    for(ULONG i=0;i<RTL_NUMBER_OF(v->Internal);i++)if(sizes[i]) {
+        BOOLEAN dpb=!v->Codec && i>=4;
+        GPU_BO *bo=dpb?v->Dpb+i-4:v->Internal+i;
+        NTSTATUS status=IrisMemoryAllocate(&v->Core->Memory[dpb],bo,sizes[i],FALSE);
+        if(NT_SUCCESS(status))status=Buffer(v,dpb?6:types[i],dpb?i-4:0,bo,dpb || i!=4,0,0);
+        if(!NT_SUCCESS(status))return status;
+    }
+    return STATUS_SUCCESS;
 }
 static NTSTATUS Command(IRIS *v,ULONG type,ULONG port) {
     ULONG id=0;NTSTATUS status=Send(v,type,type==0x01000005?3:7,0,v->Session,port,NULL,0,&id);
@@ -383,13 +395,10 @@ NTSTATUS IrisStart(IRIS *v,const GPU_VIDEO_CONFIG *config) {
     Packet(v,header,0x03000105,0,13,1,crop,sizeof(crop));
     ULONG subscribe[]={2,0x03000162};Packet(v,header,0x0100000b,0,11,1,subscribe,sizeof(subscribe));
     status=WriteCommand(v,header);
-    ULONG sizes[6],types[]={7,10,11,8,6,6};InternalSizes(w,h,block,sizes);
-    for(ULONG i=0;NT_SUCCESS(status) && i<RTL_NUMBER_OF(v->Internal);i++) {
-        status=GpuAllocateContiguous(v->Internal+i,sizes[i],MmNonCached,0xdfffffff,0);
-        if(NT_SUCCESS(status))status=Buffer(v,types[i],i>3?i-4:0,v->Internal+i,1,0,0);
-    }
+    ULONG sizes[6];InternalSizes(w,h,block,sizes);
+    if(NT_SUCCESS(status))status=InternalBuffers(v,sizes);
     for(ULONG i=0;NT_SUCCESS(status) && i<v->OutputCount;i++)
-        status=GpuAllocateContiguous(&v->Output[i].Buffer,GpuVideoOutputSize(width,height),MmCached,0xdfffffff,0);
+        status=IrisMemoryAllocate(&v->Core->Memory[0],&v->Output[i].Buffer,GpuVideoOutputSize(width,height),TRUE);
     if(NT_SUCCESS(status)){status=Command(v,0x01000005,1);if(NT_SUCCESS(status))v->Started=3;}
     for(ULONG i=0;NT_SUCCESS(status) && i<v->OutputCount;i++)
         status=Buffer(v,1,i,&v->Output[i].Buffer,1,0,0);
@@ -530,11 +539,8 @@ NTSTATUS IrisDecodeStart(IRIS *v,const GPU_DECODE_CONFIG *config) {
             {0x03000180,0},{0x03000181,0},{0x03000107,0},{0x03000108,31},{0x03000109,0},{0x03000155,0}};
         for(ULONG i=0;NT_SUCCESS(status) && i<RTL_NUMBER_OF(values);i++)status=Property(v,values[i][0],i<=2 || i==8?1:9,1,values[i][1]);
     }
-    ULONG sizes[6],types[]={7,10,11,8,12,5};DecodeSizes(v,sizes);
-    for(ULONG i=0;NT_SUCCESS(status) && i<RTL_NUMBER_OF(v->Internal);i++)if(sizes[i]) {
-        status=IrisMemoryAllocate(&v->Core->Memory[0],v->Internal+i,sizes[i],FALSE);
-        if(NT_SUCCESS(status))status=Buffer(v,types[i],0,v->Internal+i,i==4?0:1,0,0);
-    }
+    ULONG sizes[6];DecodeSizes(v,sizes);
+    if(NT_SUCCESS(status))status=InternalBuffers(v,sizes);
     ULONG bytes=Align(max(v->Width*v->Height*3/2,4*1024*1024u),4096);
     if(NT_SUCCESS(status))status=IrisMemoryAllocate(&v->Core->Memory[0],v->DecodeInput,bytes,FALSE);
     if(NT_SUCCESS(status) && v->QueuedSurfaces && (v->Codec==1 || v->Codec==7) && v->Width*v->Height>4096u*2160)
@@ -858,7 +864,7 @@ NTSTATUS IrisDelete(IRIS *v) {
         NTSTATUS status=IrisMemoryFree(&core->Memory[0],v->Internal+i);if(!NT_SUCCESS(status))return status;
     }
     for(ULONG i=0;i<v->OutputCount;i++) {
-        NTSTATUS status=v->Surfaces?IrisMemoryReturn(&core->Memory[1],&v->Output[i].Buffer):IrisMemoryFree(&core->Memory[1],&v->Output[i].Buffer);if(!NT_SUCCESS(status))return status;
+        NTSTATUS status=v->Surfaces?IrisMemoryReturn(&core->Memory[1],&v->Output[i].Buffer):IrisMemoryFree(&core->Memory[v->Codec!=0],&v->Output[i].Buffer);if(!NT_SUCCESS(status))return status;
     }
     for(ULONG i=0;i<v->DpbCount;i++) {
         NTSTATUS status=IrisMemoryFree(&core->Memory[1],v->Dpb+i);if(!NT_SUCCESS(status))return status;
