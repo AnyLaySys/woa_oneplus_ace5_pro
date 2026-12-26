@@ -123,6 +123,10 @@ struct Resource {
  bool resident = false;
  uint64_t generation = 1;
  Mapping mapping;
+ bool pageable=false;
+ uint64_t retired_generation=0;
+ std::vector<VkImageView> resident_views;
+ std::unique_ptr<unsigned char[]> backing;
  std::vector<View> blit_sources,blit_targets;
 };
 struct View {
@@ -509,6 +513,8 @@ struct Device : Batch {
  std::vector<Query *> active_queries;
  Query *predicate=nullptr;
  bool predicate_value=false,predicate_resolved=false,predicate_pass=true;
+ std::vector<Resource *> render_images;
+ Storage readback_image;
  Shader blit_vertex,rotation_pixel,video_pixel;
 };
 
@@ -533,8 +539,8 @@ static inline void advance_batch(Device *d) {
  d->pending[0]=std::move(static_cast<Batch &>(*d));
  static_cast<Batch &>(*d)=std::move(oldest);
 }
-void error(Device *, HRESULT);
-bool check(Device *, VkResult);
+void error(Device *, HRESULT,const char *file=__builtin_FILE(),unsigned line=__builtin_LINE());
+bool check(Device *, VkResult,const char *file=__builtin_FILE(),unsigned line=__builtin_LINE(),uint64_t bytes=0);
 bool flush(Device *,bool = false);
 bool wddm_sync(Device *);
 void flush_pending_clear(Device *,Storage &);
@@ -565,6 +571,7 @@ void storage_recycle(Device *,Storage &);
 bool sync_memory(Device *,Storage &,bool,VkDeviceSize = 0,VkDeviceSize = VK_WHOLE_SIZE);
 Storage *upload_space(Device *,VkDeviceSize,VkDeviceSize &);
 bool clear_attachment(Device *,View *,const VkClearAttachment &);
+bool restore_image(Device *,Resource *);
 bool image_create(Device *, Resource *, uint64_t = 0, unsigned = 0);
 bool image_layout(Device *,Resource *,UINT *,UINT *);
 bool ubwc_image(Device *,Resource *,const A830_RESOURCE &);

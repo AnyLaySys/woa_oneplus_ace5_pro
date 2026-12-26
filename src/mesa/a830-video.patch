@@ -1,0 +1,27 @@
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -801,10 +801,24 @@
+          .plane = i,
+       };
+ 
++      const bool video_linear = pCreateInfo->tiling == VK_IMAGE_TILING_LINEAR &&
++         !plane_layouts && image->vk.mip_levels == 1 &&
++         (image->vk.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ||
++          image->vk.format == VK_FORMAT_G16_B16R16_2PLANE_420_UNORM);
++      if (video_linear) {
++         params.width0 = ALIGN_POT(width0, 128u >> i);
++         params.height0 = ALIGN_POT(height0, 64u >> i);
++      }
++
+       if (!fdl6_layout_image(layout, &device->physical_device->dev_info,
+                              &params, plane_layouts ? &plane_layout : NULL)) {
+          assert(plane_layouts); /* can only fail with explicit layout */
+          return vk_error(device, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
++      }
++
++      if (video_linear) {
++         layout->width0 = width0;
++         layout->height0 = height0;
+       }
+ 
+       if (TU_DEBUG(LAYOUT))

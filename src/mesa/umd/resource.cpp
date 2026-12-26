@@ -55,8 +55,76 @@ static void image_written(Device *d,Storage &s) {
 }
 SIZE_T APIENTRY CalcPrivateResourceSize(D3D10DDI_HDEVICE,const D3D10DDIARG_CREATERESOURCE *) {return sizeof(Resource);}
 SIZE_T APIENTRY CalcPrivateOpenedResourceSize(D3D10DDI_HDEVICE,const D3D10DDIARG_OPENRESOURCE *) {return sizeof(Resource);}
+static bool image_bound(Device *d,Resource *r) {
+ for(auto *v:d->targets)if(v && v->resource==r)return true;
+ for(auto &stage:d->textures)for(auto *v:stage)if(v && v->resource==r)return true;
+ return false;
+}
+static bool page_out_image(Device *d,Resource *r) {
+ auto &s=r->storage;
+ const size_t bytes=(size_t)r->width*r->height*4;
+ std::unique_ptr<unsigned char[]> copy(new(std::nothrow) unsigned char[bytes]);
+ if(!copy)return false;
+ if(!flush(d,true))return false;
+ if(s.initialized && !s.discarded) {
+   auto &b=d->readback_image;
+   if(b.capacity<bytes) {
+     storage_destroy(d,b);
+     if(!buffer_create(d,b,bytes,0,true)){storage_destroy(d,b);return false;}
+   }
+   if(!begin(d))return false;
+   access(d,s,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+   access(d,b,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+   VkBufferImageCopy region{};
+   region.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+   region.imageExtent={r->width,r->height,1};
+   d->vk.CmdCopyImageToBuffer(d->cmd,s.image,VK_IMAGE_LAYOUT_GENERAL,b.buffer,1,&region);
+   if(!flush(d,true) || !sync_memory(d,b,true))return false;
+   memcpy(copy.get(),b.map,bytes);
+ } else memset(copy.get(),0,bytes);
+ for(auto image:r->resident_views) {
+   while(auto framebuffer=d->framebuffers.first_using(image)) {
+     auto it=d->framebuffers.find(*framebuffer->key);
+     d->vk.DestroyFramebuffer(d->device,it->second.handle,nullptr);
+     d->framebuffers.erase(it);
+   }
+   d->vk.DestroyImageView(d->device,image,nullptr);
+ }
+ r->resident_views.clear();
+ r->retired_generation=r->generation++;
+ storage_destroy(d,s);
+ r->backing=std::move(copy);
+ resource_changed(d,r);
+ return true;
+}
+static void limit_render_images(Device *d) {
+ VkDeviceSize total=0;
+ for(auto *r:d->render_images)total+=r->storage.size;
+ if(total<(1536ull<<20))return;
+ Resource *oldest=nullptr;
+ for(auto *r:d->render_images) {
+   if(!r->storage.image || r->storage.clear_pending || r->storage.used>=d->next_submit || image_bound(d,r))continue;
+   if(!oldest || r->storage.used<oldest->storage.used)oldest=r;
+ }
+ if(oldest)page_out_image(d,oldest);
+}
+bool restore_image(Device *d,Resource *r) {
+ if(!r->backing)return true;
+ if(!image_create(d,r)){storage_destroy(d,r->storage);return false;}
+ image_upload(d,r,0,nullptr,r->backing.get(),r->width*4,0,nullptr);
+ if(FAILED(d->failure))return false;
+ r->backing.reset();
+ resource_changed(d,r);
+ return true;
+}
 void create_resource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE *p,D3D10DDI_HRESOURCE hr,D3D10DDI_HRTRESOURCE rt,UINT stride) {
- Device *d=dev(h);auto *r=new(hr.pDrvPrivate) Resource{};r->format=p->Format;r->vkformat=format(p->Format);r->dimension=p->ResourceDimension;r->bind=p->BindFlags;r->cpu_access=p->MapFlags;r->runtime=rt.handle;
+ Device *d=dev(h);
+ struct CreationStatus {
+   Device *device;
+   HRESULT previous;
+   ~CreationStatus(){if(device->failure==E_OUTOFMEMORY)device->failure=previous;}
+ } status{d,d->failure};
+ auto *r=new(hr.pDrvPrivate) Resource{};r->format=p->Format;r->vkformat=format(p->Format);r->dimension=p->ResourceDimension;r->bind=p->BindFlags;r->cpu_access=p->MapFlags;r->runtime=rt.handle;
  r->levels=std::max(1u,p->MipLevels);r->layers=std::max(1u,p->ArraySize);r->width=p->pMipInfoList[0].TexelWidth;r->height=p->pMipInfoList[0].TexelHeight;r->depth=p->pMipInfoList[0].TexelDepth;
  if(p->pPrimaryDesc)p->pPrimaryDesc->DriverFlags=0;
  if(!r->width){error(d,E_INVALIDARG);return;}
@@ -69,7 +137,7 @@ void create_resource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE *p,D3D1
    if(p->BindFlags&D3D11_DDI_BIND_UNORDERED_ACCESS)usage|=VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
    if(d->transform_feedback && (p->BindFlags&D3D10_DDI_BIND_STREAM_OUTPUT))usage|=VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
    bool host_visible=(p->MapFlags!=0) || (p->Usage==D3D10_DDI_USAGE_DYNAMIC) || (p->Usage==D3D10_DDI_USAGE_STAGING);
-   if(!buffer_create(d,r->storage,r->width,usage,!!(p->MapFlags&D3D10_DDI_CPU_ACCESS_READ),host_visible))return;
+   if(!buffer_create(d,r->storage,r->width,usage,!!(p->MapFlags&D3D10_DDI_CPU_ACCESS_READ),host_visible)){storage_destroy(d,r->storage);return;}
  } else {
    r->height=std::max(1u,r->height);r->depth=std::max(1u,r->depth);
    if(p->BindFlags&D3D10_DDI_BIND_DEPTH_STENCIL) {
@@ -81,7 +149,9 @@ void create_resource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE *p,D3D1
    bool shared=(p->MiscFlags&D3D10_DDI_RESOURCE_MISC_SHARED)||(p->BindFlags&(D3D10_DDI_BIND_PRESENT|D3D11_DDI_BIND_CAPTURE));
    if(p->SampleDesc.Count>1) {
      UINT count=p->SampleDesc.Count;
-     if((count!=2 && count!=4 && count!=8) || p->SampleDesc.Quality || shared ||
+     if((count!=2 && count!=4 && count!=8) ||
+        (p->SampleDesc.Quality != 0 && p->SampleDesc.Quality != static_cast<UINT>(D3D10_1_DDIARG_STANDARD_MULTISAMPLE_PATTERN)) ||
+        shared ||
         r->dimension!=D3D10DDIRESOURCE_TEXTURE2D || r->levels!=1 || r->cpu_access ||
         p->pInitialDataUP || (r->bind&D3D11_DDI_BIND_DECODER)) {
        error(d,DXGI_ERROR_UNSUPPORTED);
@@ -165,7 +235,15 @@ void create_resource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE *p,D3D1
        r->scanout_rotation=(D3DDDI_ROTATION)data.Rotation;
      }
      if(!imported_image(d,r))return;
-   } else if(!image_create(d,r))return;
+   } else {
+     bool eligible=r->dimension==D3D10DDIRESOURCE_TEXTURE2D && r->levels==1 && r->layers==1 &&
+       r->samples==VK_SAMPLE_COUNT_1_BIT && !r->cpu_access && r->bind==(D3D10_DDI_BIND_RENDER_TARGET|D3D10_DDI_BIND_SHADER_RESOURCE) &&
+       (r->format==DXGI_FORMAT_R8G8B8A8_UNORM || r->format==DXGI_FORMAT_B8G8R8A8_UNORM) &&
+       (uint64_t)r->width*r->height>=2097152;
+     if(eligible)limit_render_images(d);
+     if(FAILED(d->failure) || !image_create(d,r)){storage_destroy(d,r->storage);return;}
+     if(eligible){r->pageable=true;d->render_images.push_back(r);}
+   }
  }
  if(p->pInitialDataUP)for(UINT i=0;i<r->levels*r->layers;i++) {
    auto &data=p->pInitialDataUP[i];update_subresource(d,r,i,nullptr,data.pSysMem,data.SysMemPitch,data.SysMemSlicePitch);
@@ -198,6 +276,7 @@ void APIENTRY OpenResource(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *p,
 }
 void APIENTRY DestroyResource(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr) {
  Device *d=dev(h);Resource *r=res(hr);
+ if(r->pageable)std::erase(d->render_images,r);
  drop_pending_clear(d,&r->storage);
  for(auto &slot:d->so_targets)if(slot==r)slot=nullptr;
  if(r->allocation)flush(d,false);
@@ -282,7 +361,7 @@ void APIENTRY ResourceUnmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UINT) {
  } else buffer_recycle(d,m.staging);
 }
 static void update_subresource(Device *d,Resource *r,UINT sub,const D3D10_DDI_BOX *box,const void *data,UINT pitch,UINT slice) {
- if(!data)return;
+ if(!data || !restore_image(d,r))return;
  if(r->storage.buffer) {
    UINT x=box?box->left:0,size=box?box->right-box->left:r->width;
    if(x>r->width || size>r->width-x){error(d,E_INVALIDARG);return;}
@@ -357,6 +436,7 @@ void copy_region(Device *d,Resource *dst,UINT ds,UINT x,UINT y,UINT z,Resource *
    error(d,E_INVALIDARG);
    return;
  }
+ if(!restore_image(d,src) || !restore_image(d,dst))return;
  if(capture_present_image(d,src))return;
  bool same=dst==src || (src->storage.external && src->storage.address==dst->storage.address);
  if(same && ds==ss && x==(box?box->left:0u) && y==(box?box->top:0u) && z==(box?box->front:0u))return;
@@ -391,11 +471,12 @@ void APIENTRY ResourceCopy(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE dst,D3D10DDI_HR
  Resource *r=res(src);for(UINT i=0;i<r->levels*r->layers;i++)copy_region(d,res(dst),i,0,0,0,r,i,nullptr);
 }
 BOOL APIENTRY ResourceIsStagingBusy(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr){Resource *r=res(hr);return !ready(dev(h),std::max(r->storage.used,r->mapping.pending));}
-void APIENTRY ResourceReadAfterWriteHazard(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr){Resource *r=res(hr);if(r)access(dev(h),r->storage,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,r->storage.image?VK_ACCESS_SHADER_READ_BIT:VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_UNIFORM_READ_BIT|VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT);}
-void APIENTRY ShaderResourceViewReadAfterWriteHazard(D3D10DDI_HDEVICE h,D3D10DDI_HSHADERRESOURCEVIEW hv,D3D10DDI_HRESOURCE hr){View *v=object<View>(hv);Resource *r=res(hr);if(v && r)access(dev(h),r->storage,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,VK_ACCESS_SHADER_READ_BIT,false,v->level,v->levels,v->layer,v->layers);}
+void APIENTRY ResourceReadAfterWriteHazard(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr){Resource *r=res(hr);if(r && restore_image(dev(h),r))access(dev(h),r->storage,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,r->storage.image?VK_ACCESS_SHADER_READ_BIT:VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_UNIFORM_READ_BIT|VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT);}
+void APIENTRY ShaderResourceViewReadAfterWriteHazard(D3D10DDI_HDEVICE h,D3D10DDI_HSHADERRESOURCEVIEW hv,D3D10DDI_HRESOURCE hr){View *v=object<View>(hv);Resource *r=res(hr);if(v && r && restore_image(dev(h),r))access(dev(h),r->storage,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,VK_ACCESS_SHADER_READ_BIT,false,v->level,v->levels,v->layer,v->layers);}
 void APIENTRY ResourceResolveSubResource(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hd,UINT ds,D3D10DDI_HRESOURCE hs,UINT ss,DXGI_FORMAT f) {
  if(!predicate_allows(dev(h)))return;
  Device *d=dev(h);Resource *dst=res(hd),*src=res(hs);
+ if(!restore_image(d,dst))return;
  VkFormat typed=format(f);
  if(!src->storage.image || !dst->storage.image || src->samples==VK_SAMPLE_COUNT_1_BIT ||
     dst->samples!=VK_SAMPLE_COUNT_1_BIT || src->vkformat!=typed || dst->vkformat!=typed ||

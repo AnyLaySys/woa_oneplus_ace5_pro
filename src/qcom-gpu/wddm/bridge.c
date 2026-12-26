@@ -2,6 +2,9 @@
 #include "../uapi.h"
 #include "../regs.h"
 #include <wdmsec.h>
+#include <ntstrsafe.h>
+static REGHANDLE TraceHandle;
+static const GUID TraceProvider={0x78adc911,0xce89,0x4732,{0xaf,0x85,0x6a,0x9c,0x4d,0x23,0x9a,0x11}};
 #include "../deferred-free.h"
 #include "../iris.h"
 typedef struct A830_CLIENT A830_CLIENT;
@@ -14,6 +17,12 @@ typedef struct {
     BOOLEAN Zero,Released;
     ULONGLONG Pages[];
 } A830_SPARSE;
+typedef struct {
+    IRIS *Decoder;
+    ULONG Id;
+    A830_DECODE_REFERENCE DecodeSources[20];
+    A830_ALLOCATION *DecodeShared[20];
+} A830_DECODE_SESSION;
 struct A830_CLIENT {
     LIST_ENTRY Entry,Sparse,ReleasedSparse,DeferredEntry;
     SINGLE_LIST_ENTRY SparseBuckets[64];
@@ -41,10 +50,8 @@ struct A830_CLIENT {
     ULONG ImportBits[GPU_MAX_BUFFERS/32],ImportHint;
     BOOLEAN DeferredQueued;
     GPU_DEFERRED_FREE Deferred;
-    IRIS *Decoder;
-    ULONG DecodeReferences[GPU_MAX_BUFFERS];
-    A830_DECODE_REFERENCE DecodeSources[20];
-    A830_ALLOCATION *DecodeShared[6];
+    ULONG DecodeReferences[GPU_MAX_BUFFERS],NextDecoder;
+    A830_DECODE_SESSION Sessions[9];
 };
 typedef struct {
     PDEVICE_OBJECT Device;
@@ -66,7 +73,7 @@ typedef struct {
     KSPIN_LOCK DeferredLock;
     RTL_BITMAP Addresses;
     PULONG AddressBits;
-    ULONG AddressHint;
+    ULONG AddressHint[2],LargeCursor;
     NPAGED_LOOKASIDE_LIST PreparedPool;
     EX_RUNDOWN_REF ClockAccess,FreeRundown;
     BOOLEAN ClockStopped,FreeStopped;
@@ -260,7 +267,7 @@ static NTSTATUS CloseVideo(VOID) {
     }
     return status;
 }
-static NTSTATUS CloseDecoder(A830_CLIENT *c) {
+static NTSTATUS CloseDecoder(A830_DECODE_SESSION *c) {
     NTSTATUS status=IrisDelete(c->Decoder);
     if(NT_SUCCESS(status)) {
         LockBridge();
@@ -275,14 +282,32 @@ static NTSTATUS CloseDecoder(A830_CLIENT *c) {
     }
     return status;
 }
+static BOOLEAN HasDecoder(A830_CLIENT *c) {
+    for(ULONG i=0;i<RTL_NUMBER_OF(c->Sessions);i++)if(c->Sessions[i].Decoder)return TRUE;
+    return FALSE;
+}
+static NTSTATUS CloseDecoders(A830_CLIENT *c,A830_CLIENT *owner) {
+    for(ULONG i=0;i<RTL_NUMBER_OF(c->Sessions);i++) {
+        A830_DECODE_SESSION *session=c->Sessions+i;
+        if(!session->Decoder)continue;
+        if(owner) {
+            ULONG j=0;
+            while(j<RTL_NUMBER_OF(session->DecodeSources) && session->DecodeSources[j].Owner!=owner)j++;
+            if(j==RTL_NUMBER_OF(session->DecodeSources))continue;
+        }
+        NTSTATUS status=CloseDecoder(session);
+        if(!NT_SUCCESS(status))return status;
+    }
+    return STATUS_SUCCESS;
+}
 static NTSTATUS CloseAllVideo(VOID) {
     NTSTATUS status=CloseVideo();if(!NT_SUCCESS(status))return status;
     LockBridge();
     for(PLIST_ENTRY entry=Bridge.Clients.Flink;entry!=&Bridge.Clients;entry=entry->Flink) {
         A830_CLIENT *c=CONTAINING_RECORD(entry,A830_CLIENT,Entry);
-        if(!c->Decoder)continue;
+        if(!HasDecoder(c))continue;
         InterlockedIncrement(&c->PendingRefs);
-        UnlockBridge();status=CloseDecoder(c);
+        UnlockBridge();status=CloseDecoders(c,NULL);
         LockBridge();
         ReleaseClientRef(c);
         if(!NT_SUCCESS(status))break;
@@ -517,6 +542,33 @@ static VOID Cleanup(A830_BRIDGE *g,A830_CLIENT *c) {
     c->Deferred.Fence=0;
     ObDereferenceObject(c->Owner);c->Owner=NULL;
 }
+static ULONG FindLargeRange(A830_BRIDGE *g,ULONG pages,ULONG count) {
+    ULONG end=g->LargeCursor;
+    if(end<=pages && end>=count && RtlAreBitsClear(&g->Addresses,end-count,count))return end-count;
+    end=pages;
+    while(end>=count) {
+        ULONG start=0;
+        ULONG length=RtlFindLastBackwardRunClear(&g->Addresses,end-1,&start);
+        if(!length || start>=end)break;
+        if(length>=count && length<=end-start)return start+length-count;
+        end=start;
+    }
+    return MAXULONG;
+}
+static ULONG FindAddressRange(A830_BRIDGE *g,ULONG begin,ULONG end,ULONG count,ULONG phase,ULONG band) {
+    if(count>end-begin)return MAXULONG;
+    RTL_BITMAP range;
+    RtlInitializeBitMap(&range,g->AddressBits+begin/32,end-begin);
+    ULONG hint=g->AddressHint[band],offset=MAXULONG;
+    if(phase<512 && !(count&511u) && count+511<=end-begin) {
+        ULONG base=RtlFindClearBits(&range,count+511,hint);
+        if(base!=MAXULONG)offset=base+((phase-begin-base)&511u);
+    }
+    if(offset==MAXULONG)offset=RtlFindClearBits(&range,count,hint);
+    if(offset==MAXULONG)return MAXULONG;
+    g->AddressHint[band]=offset+count==end-begin?0:offset+count;
+    return begin+offset;
+}
 static ULONGLONG Address(A830_BRIDGE *g,ULONGLONG size,ULONGLONG requested,ULONG phase) {
     const ULONG pages=(ULONG)(GPU_CLIENT_VA_SIZE>>PAGE_SHIFT);
     if(!size || (size&(PAGE_SIZE-1)) || size>GPU_CLIENT_VA_SIZE)return 0;
@@ -535,18 +587,28 @@ static ULONGLONG Address(A830_BRIDGE *g,ULONGLONG size,ULONGLONG requested,ULONG
             else RtlSetBits(&g->Addresses,index,count);
         }
     } else {
-        if(phase<512 && count+511<=pages) {
-            ULONG base=RtlFindClearBits(&g->Addresses,count+511,g->AddressHint);
-            if(base!=MAXULONG) {
-                index=base+((phase-base)&511u);
-                RtlSetBits(&g->Addresses,index,count);
-            }
+        const ULONG normal=(ULONG)(GPU_CLIENT_NORMAL_SIZE>>PAGE_SHIFT);
+        const ULONG limits[]={0,normal/2,normal};
+        // Allocate decoder-sized arrays from the top band first. Do not
+        // advance the ordinary image cursor into that band. Both can still
+        // fall back to the whole bitmap under pressure.
+        if(size>=0x20000000ULL && count<=pages-normal) {
+            RTL_BITMAP large;
+            RtlInitializeBitMap(&large,g->AddressBits+normal/32,pages-normal);
+            ULONG offset=RtlFindClearBits(&large,count,0);
+            if(offset!=MAXULONG)index=normal+offset;
         }
-        if(index==MAXULONG)index=RtlFindClearBitsAndSet(&g->Addresses,count,g->AddressHint);
-    }
-    if(index!=MAXULONG) {
-        g->AddressHint=index+count;
-        if(g->AddressHint>=pages)g->AddressHint=0;
+        if(index==MAXULONG && count>=2048 && count<=normal) {
+            index=FindLargeRange(g,normal,count);
+            if(index!=MAXULONG)g->LargeCursor=index;
+        }
+        ULONG preferred=count>=512?1:0;
+        for(ULONG i=0;i<2 && index==MAXULONG;i++) {
+            ULONG band=preferred^i;
+            index=FindAddressRange(g,limits[band],limits[band+1],count,phase,band);
+        }
+        if(index==MAXULONG)index=RtlFindClearBits(&g->Addresses,count,0);
+        if(index!=MAXULONG)RtlSetBits(&g->Addresses,index,count);
     }
     ExReleaseFastMutex(&g->AddressLock);
     if(index==MAXULONG)return 0;
@@ -727,17 +789,25 @@ static NTSTATUS AllocateClientBuffer(A830_BRIDGE *g,A830_CLIENT *c,ULONG size,BO
     PVOID map=NULL;
     ObReferenceObject(owner);
     KeReleaseMutex(&c->ClientLock,FALSE);
+    PCWSTR stage=L"pages";
     NTSTATUS status=user?GpuPin(&buffer,user,size):GpuAllocateClient(&buffer,size,cached);
-    if(NT_SUCCESS(status) && !user && mapUser)
-        status=MapUser(owner,buffer.Mdl,cached?MmCached:MmWriteCombined,0,&map);
+    if(NT_SUCCESS(status) && !user && mapUser){
+        stage=L"userMap";status=MapUser(owner,buffer.Mdl,cached?MmCached:MmWriteCombined,0,&map);
+    }
     KeWaitForSingleObject(&c->ClientLock,Executive,KernelMode,FALSE,NULL);
     if(NT_SUCCESS(status)) {
+        stage=L"slots";
         if(ReadAcquire8((volatile CHAR *)&c->Draining) || hardware!=g->Hardware || !hardware->Online)status=STATUS_DEVICE_NOT_READY;
         else {
             ULONG slot=RtlFindClearBitsAndSet(&c->BufferSlots,1,c->BufferHint);
             if(slot==MAXULONG)status=STATUS_INSUFFICIENT_RESOURCES;
             else {
                 ULONGLONG address=Address(g,buffer.Size,0,GpuHugePhase(&buffer));
+                if(!address && c->Deferred.Pending) {
+                    CollectClientDeferred(g,c,FALSE,1);
+                    address=Address(g,buffer.Size,0,GpuHugePhase(&buffer));
+                }
+                stage=address?L"gpuMap":L"VA";
                 status=address?GpuMap(hardware,0,&buffer,address):STATUS_INSUFFICIENT_RESOURCES;
                 if(NT_SUCCESS(status)) {
                     KeEnterCriticalRegion();
@@ -756,6 +826,14 @@ static NTSTATUS AllocateClientBuffer(A830_BRIDGE *g,A830_CLIENT *c,ULONG size,BO
         }
     }
     if(!NT_SUCCESS(status)) {
+        if(TraceHandle && EtwProviderEnabled(TraceHandle,2,1)){
+            WCHAR message[200];ULONG freePages=0,largest=0,start=0;
+            ExAcquireFastMutex(&g->AddressLock);
+            if(g->AddressBits){freePages=RtlNumberOfClearBits(&g->Addresses);largest=RtlFindLongestRunClear(&g->Addresses,&start);}
+            ExReleaseFastMutex(&g->AddressLock);
+            RtlStringCchPrintfW(message,RTL_NUMBER_OF(message),L"KMD %ws nt=%08lx bytes=%lu slots=%lu pending=%u freePages=%lu largest=%lu",stage,(ULONG)status,size,RtlNumberOfSetBits(&c->BufferSlots),c->Deferred.Pending,freePages,largest);
+            EtwWriteString(TraceHandle,2,1,NULL,message);
+        }
         KeReleaseMutex(&c->ClientLock,FALSE);
         UnmapUser(owner,buffer.Mdl,map);
         GpuFree(&buffer);
@@ -865,7 +943,7 @@ static NTSTATUS ClientFastIo(A830_BRIDGE *g,A830_CLIENT *c,PIRP request,ULONG co
         else if(inLength==sizeof(GPU_PIN) && outLength>=sizeof(GPU_ALLOCATION) && PsGetCurrentProcess()==c->Owner) {
             const GPU_PIN pin=*(GPU_PIN *)in;
             if(pin.Address && pin.Size && !((pin.Address|pin.Size)&(PAGE_SIZE-1)) &&
-               pin.Size<=GPU_MAX_BUFFER_SIZE && pin.Address<=(ULONG_PTR)MmHighestUserAddress &&
+               pin.Size<=GPU_MAX_SHARED_SIZE && pin.Address<=(ULONG_PTR)MmHighestUserAddress &&
                pin.Size-1<=(ULONG_PTR)MmHighestUserAddress-pin.Address) {
                 GPU_ALLOCATION allocation;
                 status=AllocateClientBuffer(g,c,(ULONG)pin.Size,TRUE,FALSE,(PVOID)(ULONG_PTR)pin.Address,&allocation);
@@ -991,9 +1069,19 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
     LockBridge();
     NTSTATUS status=STATUS_INVALID_PARAMETER;
     PVOID data=request->AssociatedIrp.SystemBuffer;
+    ULONG id=0;
+    if(code==GPU_IOCTL_DECODE_FRAME && data && inLength>=sizeof(GPU_DECODE_FRAME))id=((GPU_DECODE_FRAME *)data)->Input.Reserved;
+    if(code==GPU_IOCTL_VIDEO_CLOSE && data && inLength==sizeof(ULONG))id=*(ULONG *)data;
+    ULONG sessionSlot=id&15;
+    A830_DECODE_SESSION *session=sessionSlot<RTL_NUMBER_OF(c->Sessions)?c->Sessions+sessionSlot:NULL;
+    if(code==GPU_IOCTL_DECODE_OPEN && data && inLength==sizeof(GPU_DECODE_CONFIG) && outLength==sizeof(ULONG)) {
+        session=NULL;
+        for(ULONG i=1;i<RTL_NUMBER_OF(c->Sessions);i++)if(!c->Sessions[i].Decoder){session=c->Sessions+i;break;}
+    }
     if(!Bridge.Adapter || !Bridge.Hardware || !Bridge.Hardware->Online || Bridge.Adapter->Stopping || c->Draining)status=STATUS_DEVICE_NOT_READY;
+    else if(id && (!session || !session->Decoder || session->Id!=id))status=STATUS_INVALID_HANDLE;
     else if(code==GPU_IOCTL_VIDEO_OPEN && data && inLength==sizeof(GPU_VIDEO_CONFIG) && !outLength) {
-        if(Bridge.Video || c->Decoder)status=STATUS_DEVICE_BUSY;
+        if(Bridge.Video || HasDecoder(c))status=STATUS_DEVICE_BUSY;
         else {
             Bridge.VideoConfig=*(GPU_VIDEO_CONFIG *)data;Bridge.VideoClient=c;
             UnlockBridge();
@@ -1004,20 +1092,25 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
             }
             LockBridge();
         }
-    } else if(code==GPU_IOCTL_DECODE_OPEN && data && inLength==sizeof(GPU_DECODE_CONFIG) && !outLength) {
-        if(c->Decoder || Bridge.VideoClient==c)status=STATUS_DEVICE_BUSY;
+    } else if(code==GPU_IOCTL_DECODE_OPEN && data && inLength==sizeof(GPU_DECODE_CONFIG) && (!outLength || outLength==sizeof(ULONG))) {
+        if(!session || session->Decoder || Bridge.VideoClient==c)status=STATUS_DEVICE_BUSY;
         else {
             GPU_DECODE_CONFIG config=*(GPU_DECODE_CONFIG *)data;
             UnlockBridge();
-            status=IrisCreate(Bridge.Hardware,Bridge.Device->DriverObject,&c->Decoder);
-            if(NT_SUCCESS(status))status=IrisDecodeStart(c->Decoder,&config);
-            if(!NT_SUCCESS(status)){NTSTATUS closed=CloseDecoder(c);if(!NT_SUCCESS(closed))status=closed;}
+            status=IrisCreate(Bridge.Hardware,Bridge.Device->DriverObject,&session->Decoder);
+            if(NT_SUCCESS(status))status=IrisDecodeStart(session->Decoder,&config);
+            if(NT_SUCCESS(status) && outLength) {
+                session->Id=(++c->NextDecoder<<4)|(ULONG)(session-c->Sessions);
+                *(ULONG *)data=session->Id;
+                request->IoStatus.Information=sizeof(ULONG);
+            }
+            if(!NT_SUCCESS(status) && session->Decoder){NTSTATUS closed=CloseDecoder(session);if(!NT_SUCCESS(closed))status=closed;}
             LockBridge();
         }
-    } else if(c->Decoder && data &&
+    } else if(session->Decoder && data &&
               ((code==GPU_IOCTL_DECODE_SURFACE && inLength==sizeof(GPU_DECODE_SURFACE) && !outLength) ||
                (code==GPU_IOCTL_DECODE_FRAME && inLength>sizeof(GPU_DECODE_FRAME) && outLength==sizeof(GPU_DECODE_OUTPUT) &&
-                !((GPU_DECODE_FRAME *)data)->Input.Reserved && ((GPU_DECODE_FRAME *)data)->Input.Bytes==inLength-sizeof(GPU_DECODE_FRAME)))) {
+                ((GPU_DECODE_FRAME *)data)->Input.Bytes==inLength-sizeof(GPU_DECODE_FRAME)))) {
         GPU_DECODE_SURFACE surface=*(GPU_DECODE_SURFACE *)data;GPU_BO *source=NULL;
         status=STATUS_INVALID_ADDRESS;
         for(ULONG at=0;at<GPU_MAX_BUFFERS;) {
@@ -1026,9 +1119,9 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
             if(!shared || GpuIsDeferred(&c->Deferred,i,TRUE) || shared->Buffer.Address!=surface.Address ||
                (shared->Resource.Format!=A830_FORMAT_NV12 && shared->Resource.Format!=A830_FORMAT_P010))continue;
             ULONG ref=0;
-            while(ref<RTL_NUMBER_OF(c->DecodeShared) && c->DecodeShared[ref] && c->DecodeShared[ref]!=shared)ref++;
-            if(ref==RTL_NUMBER_OF(c->DecodeShared)){status=STATUS_INSUFFICIENT_RESOURCES;goto surfaceDone;}
-            if(!c->DecodeShared[ref]){c->DecodeShared[ref]=shared;SharedRetain(shared);}
+            while(ref<RTL_NUMBER_OF(session->DecodeShared) && session->DecodeShared[ref] && session->DecodeShared[ref]!=shared)ref++;
+            if(ref==RTL_NUMBER_OF(session->DecodeShared)){status=STATUS_INSUFFICIENT_RESOURCES;goto surfaceDone;}
+            if(!session->DecodeShared[ref]){session->DecodeShared[ref]=shared;SharedRetain(shared);}
             status=GpuWait(Bridge.Hardware,Bridge.Hardware->Submitted,10000000);
             if(!NT_SUCCESS(status))goto surfaceDone;
             source=&shared->Buffer;goto surfaceDone;
@@ -1043,10 +1136,10 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
                 if(!bo->Mdl || GpuIsDeferred(&owner->Deferred,slot,FALSE) || bo->Address!=surface.Address ||
                    surface.Offset>bo->Size || surface.ChromaOffset>bo->Size)continue;
                 ULONG ref=0;
-                while(ref<RTL_NUMBER_OF(c->DecodeSources) && c->DecodeSources[ref].Owner &&
-                     !(c->DecodeSources[ref].Owner==owner && c->DecodeSources[ref].Slot==slot))ref++;
-                if(ref==RTL_NUMBER_OF(c->DecodeSources)){status=STATUS_INSUFFICIENT_RESOURCES;KeReleaseMutex(&owner->ClientLock,FALSE);goto surfaceDone;}
-                if(!c->DecodeSources[ref].Owner){c->DecodeSources[ref].Owner=owner;c->DecodeSources[ref].Slot=slot;owner->DecodeReferences[slot]++;}
+                while(ref<RTL_NUMBER_OF(session->DecodeSources) && session->DecodeSources[ref].Owner &&
+                     !(session->DecodeSources[ref].Owner==owner && session->DecodeSources[ref].Slot==slot))ref++;
+                if(ref==RTL_NUMBER_OF(session->DecodeSources)){status=STATUS_INSUFFICIENT_RESOURCES;KeReleaseMutex(&owner->ClientLock,FALSE);goto surfaceDone;}
+                if(!session->DecodeSources[ref].Owner){session->DecodeSources[ref].Owner=owner;session->DecodeSources[ref].Slot=slot;owner->DecodeReferences[slot]++;}
                 source=bo;KeReleaseMutex(&owner->ClientLock,FALSE);goto surfaceDone;
             }
             KeReleaseMutex(&owner->ClientLock,FALSE);
@@ -1054,29 +1147,29 @@ static NTSTATUS VideoIo(A830_CLIENT *c,PIRP request,ULONG code,ULONG inLength,UL
 surfaceDone:
         if(source) {
             UnlockBridge();
-            status=IrisDecodeSurface(c->Decoder,source,&surface);
+            status=IrisDecodeSurface(session->Decoder,source,&surface);
             if(code==GPU_IOCTL_DECODE_FRAME && NT_SUCCESS(status)) {
                 GPU_DECODE_FRAME *frame=data;
-                status=IrisDecodeInput(c->Decoder,(PUCHAR)(frame+1),frame->Input.Bytes,frame->Input.Time);
-                if(NT_SUCCESS(status))status=IrisDecodeComplete(c->Decoder,data);
+                status=IrisDecodeInput(session->Decoder,(PUCHAR)(frame+1),frame->Input.Bytes,frame->Input.Time);
+                if(NT_SUCCESS(status))status=IrisDecodeComplete(session->Decoder,data);
                 if(NT_SUCCESS(status))request->IoStatus.Information=sizeof(GPU_DECODE_OUTPUT);
             }
             LockBridge();
         }
-    } else if(c->Decoder) {
+    } else if(session->Decoder) {
         UnlockBridge();
-        if(code==GPU_IOCTL_VIDEO_CLOSE && !inLength && !outLength)status=CloseDecoder(c);
+        if(code==GPU_IOCTL_VIDEO_CLOSE && (!inLength || id) && !outLength)status=CloseDecoder(session);
         else if(code==GPU_IOCTL_DECODE_INPUT && data && inLength>sizeof(GPU_DECODE_INPUT) && !outLength) {
             GPU_DECODE_INPUT *input=data;
             if(!input->Reserved && input->Bytes==inLength-sizeof(*input))
-                status=IrisDecodeInput(c->Decoder,(PUCHAR)(input+1),input->Bytes,input->Time);
+                status=IrisDecodeInput(session->Decoder,(PUCHAR)(input+1),input->Bytes,input->Time);
         } else if(code==GPU_IOCTL_DECODE_OUTPUT && !inLength && request->MdlAddress && outLength>sizeof(GPU_DECODE_OUTPUT)) {
             GPU_DECODE_OUTPUT *output=MmGetSystemAddressForMdlSafe(request->MdlAddress,NormalPagePriority|MdlMappingNoExecute);
-            if(output){ULONG bytes=0;status=IrisDecodeOutput(c->Decoder,output,outLength,&bytes);if(NT_SUCCESS(status))request->IoStatus.Information=bytes;}
+            if(output){ULONG bytes=0;status=IrisDecodeOutput(session->Decoder,output,outLength,&bytes);if(NT_SUCCESS(status))request->IoStatus.Information=bytes;}
             else status=STATUS_INSUFFICIENT_RESOURCES;
         } else if(code==GPU_IOCTL_DECODE_DEQUEUE && !inLength && data && outLength==sizeof(GPU_DECODE_COMPLETION)) {
-            status=IrisDecodeDequeue(c->Decoder,data);if(NT_SUCCESS(status))request->IoStatus.Information=sizeof(GPU_DECODE_COMPLETION);
-        } else if(code==GPU_IOCTL_DECODE_DRAIN && !inLength && !outLength)status=IrisDecodeDrain(c->Decoder);
+            status=IrisDecodeDequeue(session->Decoder,data);if(NT_SUCCESS(status))request->IoStatus.Information=sizeof(GPU_DECODE_COMPLETION);
+        } else if(code==GPU_IOCTL_DECODE_DRAIN && !inLength && !outLength)status=IrisDecodeDrain(session->Decoder);
         LockBridge();
     } else if(Bridge.VideoClient!=c)status=STATUS_INVALID_HANDLE;
     else if(code==GPU_IOCTL_VIDEO_CLOSE && !inLength && !outLength) {
@@ -1169,20 +1262,19 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT device,PIRP request) {
                 LockBridge();
                 status=STATUS_SUCCESS;
                 for(PLIST_ENTRY e=Bridge.Clients.Flink;e!=&Bridge.Clients;e=e->Flink) {
-                    A830_CLIENT *dependent=CONTAINING_RECORD(e,A830_CLIENT,Entry);BOOLEAN uses=FALSE;
-                    for(ULONG i=0;i<RTL_NUMBER_OF(dependent->DecodeSources);i++)if(dependent->DecodeSources[i].Owner==c)uses=TRUE;
-                    if(!uses)continue;
-                    UnlockBridge();status=CloseDecoder(dependent);
+                    A830_CLIENT *dependent=CONTAINING_RECORD(e,A830_CLIENT,Entry);
+                    if(!HasDecoder(dependent))continue;
+                    UnlockBridge();status=CloseDecoders(dependent,c);
                     LockBridge();
                     if(!NT_SUCCESS(status))break;
                 }
                 KeReleaseMutex(&Bridge.VideoLock,FALSE);
                 if(!NT_SUCCESS(status))break;
-                if(Bridge.VideoClient==c || c->Decoder) {
+                if(Bridge.VideoClient==c || HasDecoder(c)) {
                     UnlockBridge();
                     KeWaitForSingleObject(&Bridge.VideoLock,Executive,KernelMode,FALSE,NULL);
                     status=Bridge.VideoClient==c?CloseVideo():STATUS_SUCCESS;
-                    if(NT_SUCCESS(status) && c->Decoder)status=CloseDecoder(c);
+                    if(NT_SUCCESS(status) && HasDecoder(c))status=CloseDecoders(c,NULL);
                     KeReleaseMutex(&Bridge.VideoLock,FALSE);
                     LockBridge();
                     if(!NT_SUCCESS(status))break;
@@ -1330,6 +1422,7 @@ NTSTATUS A830BridgeInitialize(PDRIVER_OBJECT object) {
     status=PsCreateSystemThread(&Bridge.GovernorThread,SYNCHRONIZE,&attributes,NULL,NULL,Governor,&Bridge);
     if(!NT_SUCCESS(status)){IoDeleteSymbolicLink(&link);IoDeleteDevice(Bridge.Device);Bridge.Device=NULL;return status;}
     ExInitializeNPagedLookasideList(&Bridge.PreparedPool,NULL,NULL,POOL_NX_ALLOCATION,PreparedBytes(A830_PREPARED_LOOKASIDE_COUNT),GPU_TAG,0);
+    EtwRegister(&TraceProvider,NULL,NULL,&TraceHandle);
     Bridge.Device->Flags&=~DO_DEVICE_INITIALIZING;return STATUS_SUCCESS;
 }
 VOID A830BridgeRemove(VOID) {
@@ -1341,6 +1434,7 @@ VOID A830BridgeRemove(VOID) {
 }
 VOID A830BridgeDestroy(VOID) {
     A830BridgeRemove();Bridge.Device=NULL;
+    if(TraceHandle){EtwUnregister(TraceHandle);TraceHandle=0;}
     ExDeleteNPagedLookasideList(&Bridge.PreparedPool);
     if(Bridge.AddressBits){ExFreePoolWithTag(Bridge.AddressBits,GPU_TAG);Bridge.AddressBits=NULL;}
 }

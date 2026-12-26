@@ -161,7 +161,7 @@ static PVOID Segment(A830_ADAPTER *a,ULONGLONG offset,SIZE_T bytes) {
 }
 static NTSTATUS MapVirtualCpu(A830_ADAPTER *a,ULONGLONG root,ULONGLONG address,SIZE_T bytes,PVOID *map,PMDL *mapping) {
     *map=NULL;*mapping=NULL;
-    if(!bytes || bytes>GPU_MAX_BUFFER_SIZE || address>=0x8000000000ULL || bytes>0x8000000000ULL-address)return STATUS_INVALID_PARAMETER;
+    if(!bytes || bytes>GPU_MAX_SHARED_SIZE || address>=0x8000000000ULL || bytes>0x8000000000ULL-address)return STATUS_INVALID_PARAMETER;
     ULONG offset=(ULONG)(address&4095);SIZE_T pages=(offset+bytes+4095)/PAGE_SIZE;
     PMDL mdl=IoAllocateMdl((PVOID)(ULONG_PTR)offset,(ULONG)bytes,FALSE,FALSE,NULL);
     if(!mdl)return STATUS_INSUFFICIENT_RESOURCES;

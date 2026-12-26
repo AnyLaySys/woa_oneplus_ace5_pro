@@ -3,7 +3,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 for %%I in ("%~dp0.") do set "ROOT=%%~fI"
 set "WOA_ROOT=%ROOT%"
 set "WOA_BUILD_ENTRY=%~f0"
-set "DRIVERS=qcom-gh qcom-smmu qcom-cpupwr qcom-thermal qcom-ddrpwr qcom-audio qcom-ucm qcom-urs ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
+set "DRIVERS=qcom-gh qcom-smmu qcom-cpupwr qcom-thermal qcom-audio qcom-ucm qcom-urs ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
 set "APP_TARGETS=ir-remote battery-app usb-dev usb-host telephony-app scr-off-app emulation-app"
 set "VS=C:\Program Files\Microsoft Visual Studio\18\Insiders"
 set "MSB=%VS%\MSBuild\Current\Bin\MSBuild.exe"
@@ -974,7 +974,8 @@ if subprocess.run(['git', '-C', str(source), 'apply', '--ignore-whitespace', '--
     run('git', '-C', source, 'apply', '--ignore-whitespace', patch)
 composition_patch = local / 'a830-composition.patch'
 pipeline_patch = local / 'a830-pipeline.patch'
-for extra_patch in (composition_patch, pipeline_patch):
+video_patch = local / 'a830-video.patch'
+for extra_patch in (composition_patch, pipeline_patch, video_patch):
     apply = ['git', '-C', str(source), 'apply', '--ignore-whitespace']
     if subprocess.run([*apply, '--reverse', '--check', str(extra_patch)], capture_output=True).returncode:
         if extra_patch == composition_patch and subprocess.run([*apply, '--check', str(extra_patch)], capture_output=True).returncode:
@@ -1045,7 +1046,7 @@ options = [
     '-Dshader-cache=disabled', '-Dexpat=disabled', '-Dzlib=enabled', '-Dzstd=disabled',
     '-Dbuild-tests=false', '-Dspirv-tools=disabled', '-Dtools=[]', '-Ddefault_library=static',
     '-Dtu-build-id=' + hashlib.sha256(mesa_commit.encode() + b''.join(p.read_bytes() for p in
-        (patch, composition_patch, pipeline_patch, local / 'tu_knl_windows.cc', *wddm_headers))).hexdigest()]
+        (patch, composition_patch, pipeline_patch, video_patch, local / 'tu_knl_windows.cc', *wddm_headers))).hexdigest()]
 def build_mesa(directory, cross_file, config, *targets):
     setup = ['--reconfigure'] if (directory / 'build.ninja').exists() else []
     cached = directory / 'meson-private/cmd_line.txt'
@@ -1091,6 +1092,39 @@ if subprocess.run(['git', '-C', str(shader_source), 'apply', '--reverse', '--che
     run('git', '-C', shader_source, 'apply', '--check', shader_patch)
     run('git', '-C', shader_source, 'apply', shader_patch)
 umd = local / 'umd'
+def driver_version_resource(directory, dll):
+    inf = (root / 'src/qcom-gpu/wddm/qcom_gpu.inx').read_text()
+    version = re.search(r'^DriverVer=[^,]+,([0-9.]+)', inf, re.M)[1]
+    numbers = version.replace('.', ',')
+    rc = directory / (dll + '.rc')
+    res = rc.with_suffix('.res')
+    write(rc, f"""1 VERSIONINFO
+FILEVERSION {numbers}
+PRODUCTVERSION {numbers}
+FILEOS 0x40004
+FILETYPE 2
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904b0"
+  BEGIN
+   VALUE "CompanyName", "AnyLaySys"
+   VALUE "FileDescription", "Adreno 830 User Mode Driver"
+   VALUE "FileVersion", "{version}"
+   VALUE "OriginalFilename", "{dll}"
+   VALUE "ProductVersion", "{version}"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409,1200
+ END
+END
+""")
+    run('llvm-rc', '/fo', res, rc)
+    return res
+
+
 def build_forwarder(directory, target, definitions, native=None):
     directory.mkdir(parents=True, exist_ok=True)
     objects = []
@@ -1107,6 +1141,7 @@ def build_forwarder(directory, target, definitions, native=None):
             library = directory / (arch + '.lib')
             run('lld-link', '/lib', '/machine:' + machine, '/def:' + str(definition), '/out:' + str(library))
             objects.append(library)
+    objects.append(driver_version_resource(directory, target.name))
     run('lld-link', '/dll', '/noentry', '/nodefaultlib', '/machine:arm64x',
         '/defarm64native:' + str(directory / 'arm64.def'), '/def:' + str(directory / 'x64.def'),
         *objects, *(link + ['kernel32.lib'] if native else []), '/out:' + str(target), '/implib:' + str(directory / 'forward.lib'))
@@ -1174,7 +1209,8 @@ def build_umd(arch, compiler, link):
     write(definition, 'LIBRARY a830_umd\nEXPORTS\nOpenAdapter10\nOpenAdapter10_2\n')
     run('lld-link', '/DLL', '/MACHINE:' + machine, '/OUT:' + str(umd_build / ('a830_umd_' + arch + '.dll')),
         '/DEF:' + str(definition), *link,
-        *objects, 'kernel32.lib', 'user32.lib', 'gdi32.lib', 'oldnames.lib', 'uuid.lib')
+        *objects, driver_version_resource(umd_build, 'a830_umd_' + arch + '.dll'),
+        'kernel32.lib', 'user32.lib', 'gdi32.lib', 'oldnames.lib', 'uuid.lib', 'advapi32.lib')
     copy(umd_build / ('a830_umd_' + arch + '.dll'), package / ('a830_umd_' + arch + '.dll'))
 
 

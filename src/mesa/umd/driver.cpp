@@ -423,6 +423,7 @@ static HRESULT rotated_blt(Device *d,DXGI_DDI_ARG_BLT *p) {
 HRESULT APIENTRY _Blt(DXGI_DDI_ARG_BLT *p) {
  Device *d=dev(p->hDevice);Resource *src=res(p->hSrcResource),*dst=res(p->hDstResource);
  if(!src || !dst)return E_INVALIDARG;
+ if(!restore_image(d,src) || !restore_image(d,dst))return d->failure;
  if(src->samples!=VK_SAMPLE_COUNT_1_BIT || dst->samples!=VK_SAMPLE_COUNT_1_BIT)return DXGI_ERROR_UNSUPPORTED;
  if(p->Rotate>=DXGI_DDI_MODE_ROTATION_ROTATE90 && p->Rotate<=DXGI_DDI_MODE_ROTATION_ROTATE270)return rotated_blt(d,p);
  if(p->Rotate!=DXGI_DDI_MODE_ROTATION_IDENTITY && p->Rotate!=DXGI_DDI_MODE_ROTATION_UNSPECIFIED)return DXGI_ERROR_UNSUPPORTED;
@@ -438,6 +439,7 @@ HRESULT APIENTRY _Blt(DXGI_DDI_ARG_BLT *p) {
 static HRESULT APIENTRY _Blt1(DXGI_DDI_ARG_BLT1 *p) {
  Device *d=dev(p->hDevice);Resource *src=res(p->hSrcResource),*dst=res(p->hDstResource);
  if(!src || !dst)return E_INVALIDARG;
+ if(!restore_image(d,src) || !restore_image(d,dst))return d->failure;
  UINT sl=p->SrcSubresource%src->levels,sw=std::max(1u,src->width>>sl),sh=std::max(1u,src->height>>sl);
  if(!p->SrcLeft && !p->SrcTop && p->SrcRight==sw && p->SrcBottom==sh) {
    DXGI_DDI_ARG_BLT b{p->hDevice,p->hDstResource,p->DstSubresource,p->DstLeft,p->DstTop,p->DstRight,p->DstBottom,p->hSrcResource,p->SrcSubresource,p->Flags,p->Rotate};

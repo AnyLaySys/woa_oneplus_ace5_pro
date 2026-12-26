@@ -219,7 +219,7 @@ static VkResult check_status(tu_device *dev) {
 static int queue_new(tu_device *,tu_queue *queue) { queue->msm_queue_id=(queue->vk.queue_family_index<<16)+queue->vk.index_in_family+1;return 0; }
 
 static VkResult bo_init(tu_device *dev,vk_object_base *base,tu_bo **out,uint64_t size,uint64_t,uint64_t iova,VkMemoryPropertyFlags properties,tu_bo_alloc_flags,tu_sparse_vma *,const char *name) {
-   if(!size || size>GPU_MAX_BUFFER_SIZE || (iova && (iova<A830_SHARED_BASE || iova>=A830_SHARED_END || size>A830_SHARED_END-iova)))return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+   if(!size || size>(iova?GPU_MAX_SHARED_SIZE:GPU_MAX_BUFFER_SIZE) || (iova && (iova<A830_SHARED_BASE || iova>=A830_SHARED_END || size>A830_SHARED_END-iova)))return VK_ERROR_OUT_OF_DEVICE_MEMORY;
    auto bo=(tu_bo *)vk_zalloc(&dev->vk.alloc,sizeof(tu_bo),8,VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
    if(!bo)return VK_ERROR_OUT_OF_HOST_MEMORY;
    if(iova) {
@@ -252,7 +252,7 @@ VkResult tu_windows_alloc_external(tu_device *dev, tu_device_memory *mem,
    const auto *replay = vk_find_struct_const(info->pNext, MEMORY_OPAQUE_CAPTURE_ADDRESS_ALLOCATE_INFO);
    if (replay && replay->opaqueCaptureAddress)
       return VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS;
-   if (info->allocationSize > GPU_MAX_BUFFER_SIZE)
+   if (info->allocationSize > GPU_MAX_SHARED_SIZE)
       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
    const uint32_t size = align64(info->allocationSize, 4096);
 

@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=Display
 ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/22/2026,26.12.22.48
+DriverVer=12/26/2026,32.0.0.15
 CatalogFile=qcom_gpu.cat
 PnpLockdown=1
 [DestinationDirs]
@@ -37,7 +37,7 @@ vpu35_4v.mbn=1
 [Manufacturer]
 %Manufacturer%=Adreno,NT$ARCH$.10.0...26100
 [Adreno.NT$ARCH$.10.0...26100]
-%Device%=Adreno,ACPI\HMRG0830
+%Device%=Adreno,ACPI\QCOMA830
 [Adreno.NT]
 FeatureScore=F8
 CopyFiles=Driver.Files

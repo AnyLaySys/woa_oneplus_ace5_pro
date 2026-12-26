@@ -2,14 +2,43 @@
 #include "module.h"
 #include "a830_completion.h"
 
-void error(Device *d, HRESULT hr) {
+#include <evntprov.h>
+#include <cstdio>
+static void report_failure(const char *file,unsigned line,HRESULT hr,int vk,uint64_t bytes) {
+ static const GUID provider={0x78adc911,0xce89,0x4732,{0xaf,0x85,0x6a,0x9c,0x4d,0x23,0x9a,0x11}};
+ REGHANDLE handle=0;
+ if(EventRegister(&provider,nullptr,nullptr,&handle))return;
+ wchar_t message[384]{};
+ swprintf_s(message,384,L"UMD %hs:%u hr=%08lx vk=%d bytes=%llu",file,line,(unsigned long)hr,vk,(unsigned long long)bytes);
+ EventWriteString(handle,2,1,message);
+ EventUnregister(handle);
+}
+void error(Device *d, HRESULT hr,const char *file,unsigned line) {
  if (!d || SUCCEEDED(hr)) return;
+ report_failure(file,line,hr,0,0);
  d->failure=hr;
  if(d->errors.pfnSetErrorCb)d->errors.pfnSetErrorCb(d->core,hr);
 }
-bool check(Device *d,VkResult result) {
+static bool out_of_memory(VkResult result) {
+ return result==VK_ERROR_OUT_OF_DEVICE_MEMORY || result==VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+static VkResult allocate_storage(Device *d,const VkMemoryAllocateInfo &ai,VkDeviceMemory &memory,bool texture=false) {
+ VkDeviceMemory allocation=VK_NULL_HANDLE;
+ VkResult result=d->vk.AllocateMemory(d->device,&ai,nullptr,&allocation);
+ if(out_of_memory(result)) {
+   if(texture && d->next_submit>1 && !flush(d,true))return VK_ERROR_DEVICE_LOST;
+   trim_cache(d);
+   allocation=VK_NULL_HANDLE;
+   result=d->vk.AllocateMemory(d->device,&ai,nullptr,&allocation);
+ }
+ if(result==VK_SUCCESS)memory=allocation;
+ return result;
+}
+bool check(Device *d,VkResult result,const char *file,unsigned line,uint64_t bytes) {
  if(result==VK_SUCCESS)return true;
- error(d,result==VK_ERROR_DEVICE_LOST?DXGI_ERROR_DEVICE_REMOVED:E_FAIL);return false;
+ HRESULT hr=out_of_memory(result)?E_OUTOFMEMORY:result==VK_ERROR_DEVICE_LOST?DXGI_ERROR_DEVICE_REMOVED:E_FAIL;
+ report_failure(file,line,hr,(int)result,bytes);
+ error(d,hr,file,line);return false;
 }
 bool block_compressed(DXGI_FORMAT f) {
  return (f>=DXGI_FORMAT_BC1_TYPELESS && f<=DXGI_FORMAT_BC5_SNORM) || (f>=DXGI_FORMAT_BC6H_TYPELESS && f<=DXGI_FORMAT_BC7_UNORM_SRGB);
@@ -187,7 +216,7 @@ bool buffer_create(Device *d,Storage &s,VkDeviceSize size,VkBufferUsageFlags usa
  VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=req.size;ai.memoryTypeIndex=type;
  s.size=req.size;s.capacity=ci.size;s.usage=ci.usage;s.memory_type=type;s.readback=readback;s.host_visible=host_visible;
  s.coherent=!!(d->memory.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
- if(!check(d,d->vk.AllocateMemory(d->device,&ai,nullptr,&s.memory)) ||
+ if(!check(d,allocate_storage(d,ai,s.memory),__FILE__,__LINE__,ai.allocationSize) ||
     !check(d,d->vk.BindBufferMemory(d->device,s.buffer,s.memory,0)))return false;
  return !host_visible || check(d,d->vk.MapMemory(d->device,s.memory,0,VK_WHOLE_SIZE,0,&s.map));
 }
@@ -395,10 +424,6 @@ static VkImageCreateInfo image_info(Resource *r,bool linear) {
  ci.usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
  if(planar(r->format)) {
    ci.flags|=VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT|VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
-   if(linear) {
-     ci.extent.width=(ci.extent.width+127)&~127u;
-     ci.extent.height=(ci.extent.height+63)&~63u;
-   }
    if(r->bind&D3D10_DDI_BIND_RENDER_TARGET)ci.usage|=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
  }
  else if(r->bind&D3D10_DDI_BIND_RENDER_TARGET)ci.usage|=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -478,7 +503,7 @@ bool image_create(Device *d,Resource *r,uint64_t address,unsigned size) {
    }
    if(best!=d->image_cache.end()){r->storage.memory=best->memory;r->storage.size=best->size;d->image_cache_bytes-=best->size;d->image_cache.erase(best);}
  }
- if(!r->storage.memory && !check(d,d->vk.AllocateMemory(d->device,&ai,nullptr,&r->storage.memory)))return false;
+ if(!r->storage.memory && !check(d,allocate_storage(d,ai,r->storage.memory,!address),__FILE__,__LINE__,ai.allocationSize))return false;
  if(!check(d,d->vk.BindImageMemory(d->device,r->storage.image,r->storage.memory,0)))return false;
  if(d->image_surface)d->image_surface(r->storage.image,&r->storage.surface);
  if(mapped) {
@@ -519,6 +544,10 @@ void view_changed(Device *d,View *v) {
  for(UINT i=0;i<d->target_count;i++)if(d->targets[i]==v)d->targets_dirty=true;
 }
 void view_destroy(Device *d,View *v) {
+ if(v->image && v->resource && v->resource->pageable) {
+   if(v->generation<=v->resource->retired_generation)v->image=VK_NULL_HANDLE;
+   else std::erase(v->resource->resident_views,v->image);
+ }
  if(v->image || v->buffer) {
    while(auto framebuffer=d->framebuffers.first_using(v->image)) {
       auto it=d->framebuffers.find(*framebuffer->key);
@@ -539,6 +568,7 @@ View *blit_view(Device *d,Resource *r,UINT sub,bool sampled) {
 }
 bool view_create(Device *d,View *v,bool sampled,bool flat) {
  if(!v || !v->resource)return false;
+ if(!restore_image(d,v->resource))return false;
  if(v->generation==v->resource->generation && (v->image||v->buffer))return true;
  if(v->image||v->buffer)view_destroy(d,v);
  Resource *r=v->resource;
@@ -586,6 +616,7 @@ bool view_create(Device *d,View *v,bool sampled,bool flat) {
      ci.subresourceRange.aspectMask=v->format==y?VK_IMAGE_ASPECT_PLANE_0_BIT:VK_IMAGE_ASPECT_PLANE_1_BIT;
    }
    if(!check(d,d->vk.CreateImageView(d->device,&ci,nullptr,&v->image)))return false;
+   if(r->pageable)r->resident_views.push_back(v->image);
  }
  v->generation=r->generation;view_changed(d,v);return true;
 }
@@ -852,6 +883,7 @@ void destroy(Device *d) {
    for(auto &b:d->pending)destroy_batch(b);
    for(auto &f:d->framebuffers)d->vk.DestroyFramebuffer(d->device,f.second.handle,nullptr);d->framebuffers.clear();
    trim_cache(d);
+   storage_destroy(d,d->readback_image);
    view_destroy(d,&d->dummy_view);storage_destroy(d,d->dummy_buffer);storage_destroy(d,d->dummy_xfb_buffer);storage_destroy(d,d->dummy_image.storage);
    if(d->dummy_sampler.handle)d->vk.DestroySampler(d->device,d->dummy_sampler.handle,nullptr);
    if(d->pipeline_cache)d->vk.DestroyPipelineCache(d->device,d->pipeline_cache,nullptr);

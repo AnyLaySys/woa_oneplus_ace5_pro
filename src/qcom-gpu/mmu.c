@@ -2,7 +2,7 @@
 #include "mmu-table.h"
 
 static NTSTATUS Allocate(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache,BOOLEAN kernelMap) {
-    if(!size || size>GPU_BUFFER_LIMIT)return STATUS_INVALID_BUFFER_SIZE;
+    if(!size || size>(kernelMap?GPU_BUFFER_LIMIT:GPU_MAX_BUFFER_SIZE))return STATUS_INVALID_BUFFER_SIZE;
     size=(size+4095)&~4095u;
     PHYSICAL_ADDRESS low={0},high,skip={0};high.QuadPart=0xFFFFFFFFFFF;
     BOOLEAN large=size>=0x200000;

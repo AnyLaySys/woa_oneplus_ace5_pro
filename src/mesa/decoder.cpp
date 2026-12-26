@@ -262,7 +262,7 @@ public:
  HRESULT Initialize() {
   HRESULT hr=MFCreateAttributes(&attributes_,3);if(FAILED(hr))return hr;
   attributes_->SetUINT32(MF_TRANSFORM_ASYNC,async_);attributes_->SetUINT32(MF_SA_D3D11_AWARE,TRUE);
-  if(async_)attributes_->SetString(MFT_ENUM_HARDWARE_URL_Attribute,L"ACPI\\HMRG0830");
+  if(async_)attributes_->SetString(MFT_ENUM_HARDWARE_URL_Attribute,L"ACPI\\QCOMA830");
   hr=MFCreateAttributes(&inputAttributes_,1);if(FAILED(hr))return hr;hr=MFCreateAttributes(&outputAttributes_,1);if(FAILED(hr))return hr;
   hr=MFCreateEventQueue(&events_);if(FAILED(hr))return hr;hr=MFAllocateWorkQueueEx(MF_STANDARD_WORKQUEUE,&queue_);if(FAILED(hr))return hr;
   done_=CreateEventW(nullptr,TRUE,TRUE,nullptr);return done_?S_OK:HRESULT_FROM_WIN32(GetLastError());

@@ -7,11 +7,17 @@ typedef ULONGLONG GPU_U64;
 typedef uint32_t GPU_U32;
 typedef uint64_t GPU_U64;
 #endif
-#define GPU_UAPI_VERSION 9
-#define GPU_MAX_BUFFERS 4096
-#define GPU_MAX_BUFFER_SIZE 0x7ffff000u
+#define GPU_UAPI_VERSION 10
+#define GPU_MAX_BUFFERS 65536
+// A private 22-layer 8K P010 decoder array can exceed 2 GiB.
+// Shared, pinned and kernel-mapped allocations retain the signed-size ceiling.
+#define GPU_MAX_SHARED_SIZE 0x7ffff000u
+#define GPU_MAX_BUFFER_SIZE 0x90000000u
 #define GPU_CLIENT_VA_BASE 0x80000000ULL
-#define GPU_CLIENT_VA_SIZE 0x200000000ULL
+// Keep large private images out of the normal working set when possible.
+// This is VA only; no backing pages are reserved for the upper band.
+#define GPU_CLIENT_NORMAL_SIZE 0x200000000ULL
+#define GPU_CLIENT_VA_SIZE (GPU_CLIENT_NORMAL_SIZE+0x100000000ULL)
 #define GPU_CLIENT_VA_END (GPU_CLIENT_VA_BASE+GPU_CLIENT_VA_SIZE)
 #define GPU_SHARED_VA_BASE (GPU_CLIENT_VA_END+0x100000000ULL)
 #define GPU_VA_END (GPU_SHARED_VA_BASE+0x100000000ULL)
