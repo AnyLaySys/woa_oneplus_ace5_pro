@@ -1,4 +1,3 @@
-// LPASS Bluetooth SoundWire master, CVSD at 8 kHz on slave ports 1 and 4.
 #define BT_IRQ_MASK 0x406u
 
 static BOOLEAN BtIsr(PKINTERRUPT Interrupt, PVOID Context)

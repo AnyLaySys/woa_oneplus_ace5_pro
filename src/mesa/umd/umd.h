@@ -387,6 +387,7 @@ struct Batch {
  UINT constants_offset = 0;
 };
 struct Device : Batch {
+ bool synchronous_handoff=false;
  UINT planes=1;
  bool overlay_scale=false;
  using SubmitGraphics=VkResult (VKAPI_PTR *)(VkQueue,const GPU_SUBMIT *,uint64_t *);
@@ -406,8 +407,7 @@ struct Device : Batch {
  Submit native_submit=nullptr;
  Completion native_completion=nullptr;
  SyncWddm sync_wddm=nullptr;
- static constexpr UINT PendingBatches=3;
- Batch pending[PendingBatches];
+ std::vector<Batch> pending;
  size_t loaded_cache_size=0;
  std::vector<Storage *> pending_clears;
  uint64_t next_submit = 1,completed = 0;
@@ -436,6 +436,9 @@ struct Device : Batch {
  CRITICAL_SECTION lock{};
  void *command_buffer = nullptr;
  UINT command_buffer_size = 0;
+ D3DDDI_ALLOCATIONLIST *allocation_list = nullptr;
+ UINT allocation_capacity = 0;
+ D3DKMT_HANDLE present_write = 0;
  HMODULE module = nullptr;
  Dispatch vk;
  VkInstance instance = VK_NULL_HANDLE;
@@ -534,8 +537,8 @@ static inline Batch &latest_batch(Device *d) {
  return *best;
 }
 static inline void advance_batch(Device *d) {
- Batch oldest=std::move(d->pending[Device::PendingBatches-1]);
- for(UINT i=Device::PendingBatches-1;i>0;i--)d->pending[i]=std::move(d->pending[i-1]);
+ Batch oldest=std::move(d->pending[(UINT)d->pending.size()-1]);
+ for(UINT i=(UINT)d->pending.size()-1;i>0;i--)d->pending[i]=std::move(d->pending[i-1]);
  d->pending[0]=std::move(static_cast<Batch &>(*d));
  static_cast<Batch &>(*d)=std::move(oldest);
 }

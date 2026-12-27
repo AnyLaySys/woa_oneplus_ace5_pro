@@ -8,6 +8,7 @@
 #define QCOM_IMSDCM_Q_SLOTS 16u
 
 typedef struct {
+    dm_u32 LocalPort;
     dm_u32 SrcNode;
     dm_u32 SrcPort;
     dm_u32 Len;
@@ -29,21 +30,23 @@ typedef struct {
     dm_u32 WdsHead;
     dm_u32 WdsTail;
     volatile LONG Registered;
-    volatile LONG PrimarySlot;
+    dm_u8 Session;
     int Started;
     int Published;
     int WdaDone;
     dm_u32 MpssNode;
     dm_u16 NextWdsTxn;
     dm_u16 NextIndTxn;
-    dm_u32 ImsPdh;
-    QCOM_IMSDCM_ACTIVATE_REQ ActiveReq;
-    char ActiveIp[64];
+    struct {
+        dm_u32 ImsPdh;
+        QCOM_IMSDCM_ACTIVATE_REQ ActiveReq;
+        char ActiveIp[64];
+    } Bearer[2];
 } QCOM_IMSDCM_SVC;
 
 int QcomImsDcmSvcStart(QCOM_IMSDCM_SVC *s, HANDLE stop_event);
-void QcomImsDcmSvcSetRegistered(QCOM_IMSDCM_SVC *s, int registered, dm_u32 primary_slot_1based);
-void QcomImsDcmSvcDeliverDcm(QCOM_IMSDCM_SVC *s, dm_u32 src_node, dm_u32 src_port, const dm_u8 *data, dm_u32 len);
+void QcomImsDcmSvcSetRegistered(QCOM_IMSDCM_SVC *s, dm_u32 registered_mask);
+void QcomImsDcmSvcDeliverDcm(QCOM_IMSDCM_SVC *s, dm_u32 local_port, dm_u32 src_node, dm_u32 src_port, const dm_u8 *data, dm_u32 len);
 void QcomImsDcmSvcDeliverWds(QCOM_IMSDCM_SVC *s, dm_u32 src_node, dm_u32 src_port, const dm_u8 *data, dm_u32 len);
 void QcomImsDcmSvcStop(QCOM_IMSDCM_SVC *s);
 

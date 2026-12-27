@@ -867,7 +867,7 @@ NTSTATUS QcomQteeCbReply(const QCOM_MODEM_QTEE_CB_REPLY *rep) {
     return st;
 }
 
-NTSTATUS QcomQteeShmRead(ULONG slot, ULONG offset, UCHAR *dst, ULONG len) {
+NTSTATUS QcomQteeShm(ULONG slot, ULONG offset, UCHAR *buffer, ULONG len, BOOLEAN write) {
     QteeEnsureLocks();
     if (slot >= QTEE_MAX_LISTENERS || len == 0 || len > QCOM_MODEM_QTEE_MAX_SHM_IO) {
         return STATUS_INVALID_PARAMETER;
@@ -878,30 +878,7 @@ NTSTATUS QcomQteeShmRead(ULONG slot, ULONG offset, UCHAR *dst, ULONG len) {
     if (gQtee.Listeners[slot].Used && gQtee.Listeners[slot].Shm.Vaddr) {
         ULONG sz = gQtee.Listeners[slot].Shm.Size;
         if (offset <= sz && len <= sz - offset) {
-            KeMemoryBarrier();
-            RtlCopyMemory(dst, gQtee.Listeners[slot].Shm.Vaddr + offset, len);
-            st = STATUS_SUCCESS;
-        } else {
-            st = STATUS_INVALID_PARAMETER;
-        }
-    }
-    KeReleaseSpinLock(&gQtee.Lock, irql);
-    return st;
-}
-
-NTSTATUS QcomQteeShmWrite(ULONG slot, ULONG offset, const UCHAR *src, ULONG len) {
-    QteeEnsureLocks();
-    if (slot >= QTEE_MAX_LISTENERS || len == 0 || len > QCOM_MODEM_QTEE_MAX_SHM_IO) {
-        return STATUS_INVALID_PARAMETER;
-    }
-    KIRQL irql;
-    NTSTATUS st = STATUS_INVALID_DEVICE_STATE;
-    KeAcquireSpinLock(&gQtee.Lock, &irql);
-    if (gQtee.Listeners[slot].Used && gQtee.Listeners[slot].Shm.Vaddr) {
-        ULONG sz = gQtee.Listeners[slot].Shm.Size;
-        if (offset <= sz && len <= sz - offset) {
-            RtlCopyMemory(gQtee.Listeners[slot].Shm.Vaddr + offset, src, len);
-            KeMemoryBarrier();
+            QcomCopyShared(gQtee.Listeners[slot].Shm.Vaddr + offset, buffer, len, write);
             st = STATUS_SUCCESS;
         } else {
             st = STATUS_INVALID_PARAMETER;

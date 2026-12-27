@@ -9,6 +9,8 @@ static NTSTATUS Allocate(GPU_BO *bo,ULONG size,MEMORY_CACHING_TYPE cache,BOOLEAN
     ULONG flags=MM_ALLOCATE_FULLY_REQUIRED|(large?MM_ALLOCATE_PREFER_CONTIGUOUS:0);
     bo->Mdl=MmAllocatePagesForMdlEx(low,high,skip,size,cache,flags|(large?MM_ALLOCATE_FAST_LARGE_PAGES:0));
     if(!bo->Mdl && large)bo->Mdl=MmAllocatePagesForMdlEx(low,high,skip,size,cache,flags);
+    if(!bo->Mdl && !kernelMap && size>=64u*1024*1024)
+        bo->Mdl=MmAllocatePagesForMdlEx(low,high,skip,size,cache,MM_ALLOCATE_FULLY_REQUIRED);
     if(!bo->Mdl)return STATUS_INSUFFICIENT_RESOURCES;
     if(kernelMap) {
         bo->Cpu=MmMapLockedPagesSpecifyCache(bo->Mdl,KernelMode,cache,NULL,FALSE,NormalPagePriority|MdlMappingNoExecute);
@@ -97,7 +99,7 @@ VOID GpuFree(GPU_BO *bo) {
 }
 static NTSTATUS Tables(GPU_VM *vm) {
     if(vm->Tables.Mdl)return STATUS_SUCCESS;
-    NTSTATUS status=GpuAllocateContiguous(&vm->Tables,GPU_TABLE_BYTES,MmCached,0xFFFFFFFF,0);
+    NTSTATUS status=GpuAllocateContiguous(&vm->Tables,vm->Bank==1?GMU_TABLE_BYTES:GPU_TABLE_BYTES,MmCached,0xFFFFFFFF,0);
     if(NT_SUCCESS(status)){vm->Used=1;vm->RootGeneration++;}
     return status;
 }

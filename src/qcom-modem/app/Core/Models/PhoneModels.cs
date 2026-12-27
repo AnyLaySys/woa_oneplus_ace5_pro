@@ -39,18 +39,12 @@ public sealed class CallSession
     public int CallId { get; set; }
     [JsonPropertyName("state")]
     public string State { get; set; } = "unknown";
-    [JsonPropertyName("state_code")]
-    public int StateCode { get; set; }
     [JsonPropertyName("direction")]
     public string Direction { get; set; } = "unknown";
     [JsonPropertyName("mode")]
     public string Mode { get; set; } = "Voice";
     [JsonPropertyName("number")]
     public string Number { get; set; } = "";
-    [JsonPropertyName("multiparty")]
-    public bool Multiparty { get; set; }
-    [JsonPropertyName("end_reason")]
-    public int EndReason { get; set; }
     public bool IsIncoming => State is "incoming" or "waiting" or "setup" or "pre_alerting";
     public bool IsEnded => State == "ended";
     public bool IsActive => State == "active";
@@ -78,8 +72,6 @@ public sealed class IncomingSmsEvent
     public string Text { get; set; } = "";
     [JsonPropertyName("timestamp")]
     public string Timestamp { get; set; } = "";
-    [JsonPropertyName("ims")]
-    public bool OnIms { get; set; }
     [JsonPropertyName("concat_ref")]
     public int ConcatRef { get; set; }
     [JsonPropertyName("concat_seq")]
@@ -91,9 +83,6 @@ public sealed class PipeCommandResult
 {
     public bool Ok { get; init; }
     public string? Error { get; init; }
-    public int CallId { get; init; }
-    public int MsgId { get; init; }
-    public int Parts { get; init; }
 }
 public sealed class SmsMessageRecord
 {

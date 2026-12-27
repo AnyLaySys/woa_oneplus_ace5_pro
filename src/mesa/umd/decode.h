@@ -1,5 +1,6 @@
 #pragma once
 #include <winioctl.h>
+#include "video-trace.h"
 #include <dxva.h>
 #include "../av1-stream.h"
 #include "../hevc-stream.h"
@@ -62,7 +63,8 @@ struct Decoder {
  H264Stream::Parameters avcParameters;
  uint64_t sequence=0;
  ULONG session=0;
- DXVA_Status_H264 status[512]{};
+ union Status {DXVA_Status_H264 avc;DXVA_Status_HEVC hevc;};
+ Status status[512]{};
  UINT statusRead=0,statusCount=0;
  bool opened=false,hasPicture=false,hasMatrix=false;
  ~Decoder(){if(gpu!=INVALID_HANDLE_VALUE){if(opened)Io(gpu,GPU_IOCTL_VIDEO_CLOSE,&session,sizeof(session));CloseHandle(gpu);}}
@@ -125,9 +127,11 @@ struct Decoder {
   if(frame.Time!=sequence || frame.Bytes!=bytes || frame.Width!=width || frame.Height!=height || frame.BitDepth!=config.BitDepth)return E_FAIL;
   if(state)*state={VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_WRITE_BIT,0,true};
   else {storage.stages=VK_PIPELINE_STAGE_HOST_BIT;storage.access=VK_ACCESS_HOST_WRITE_BIT;storage.used=0;storage.initialized=true;}
-  if(codec==1 && avc.StatusReportFeedbackNumber && SUCCEEDED(d->failure)){
+  if(SUCCEEDED(d->failure) && ((codec==1 && avc.StatusReportFeedbackNumber) || (codec==3 && picture.StatusReportFeedbackNumber))){
    if(statusCount==std::size(status)){statusRead=(statusRead+1)%std::size(status);statusCount--;}
-   status[(statusRead+statusCount++)%std::size(status)]={avc.StatusReportFeedbackNumber,avc.CurrPic,(UCHAR)avc.field_pic_flag,DXVA_PICTURE_DECODING_FUNCTION,0xff,0,0,0};
+   auto &entry=status[(statusRead+statusCount++)%std::size(status)];
+   if(codec==1)entry.avc={avc.StatusReportFeedbackNumber,avc.CurrPic,(UCHAR)avc.field_pic_flag,DXVA_PICTURE_DECODING_FUNCTION,0xff,0,0,0};
+   else entry.hevc={static_cast<USHORT>(picture.StatusReportFeedbackNumber),picture.CurrPic,0xff,0,0,0};
   }
   return d->failure;
  }
@@ -150,11 +154,14 @@ static HRESULT APIENTRY Create(D3D10DDI_HDEVICE h,const D3D11_1DDIARG_CREATEVIDE
  if(!p || !Supported(p->Desc) || p->Config.ConfigBitstreamRaw!=(Codec(p->Desc.Guid)==1?2:1) || p->Config.guidConfigBitstreamEncryption!=NoEncrypt || p->Config.guidConfigMBcontrolEncryption!=NoEncrypt || p->Config.guidConfigResidDiffEncryption!=NoEncrypt)return E_INVALIDARG;
  auto *decoder=new(handle.pDrvPrivate) Decoder{};decoder->desc=p->Desc;
  decoder->gpu=CreateFileW(L"\\\\.\\QcomGpu",GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr);
- if(decoder->gpu==INVALID_HANDLE_VALUE && GetLastError()==ERROR_ACCESS_DENIED && (Codec(p->Desc.Guid)==1 || Codec(p->Desc.Guid)==7) && dev(h)->allocation_handle){
+ if(decoder->gpu==INVALID_HANDLE_VALUE && GetLastError()==ERROR_ACCESS_DENIED && (Codec(p->Desc.Guid)==1 || Codec(p->Desc.Guid)==3 || Codec(p->Desc.Guid)==7) && dev(h)->allocation_handle){
+  VideoTrace(L"reuse",Codec(p->Desc.Guid),p->Desc.SampleWidth,p->Desc.SampleHeight,0);
   HANDLE gpu=nullptr;
   if(DuplicateHandle(GetCurrentProcess(),dev(h)->allocation_handle,GetCurrentProcess(),&gpu,0,FALSE,DUPLICATE_SAME_ACCESS))decoder->gpu=gpu;
  }
- if(decoder->gpu==INVALID_HANDLE_VALUE){HRESULT hr=HRESULT_FROM_WIN32(GetLastError());decoder->~Decoder();return hr;}return S_OK;
+ if(decoder->gpu==INVALID_HANDLE_VALUE){HRESULT hr=HRESULT_FROM_WIN32(GetLastError());decoder->~Decoder();return hr;}
+ VideoTrace(L"create",Codec(p->Desc.Guid),p->Desc.SampleWidth,p->Desc.SampleHeight,p->Desc.OutputFormat);
+ return S_OK;
 }
 static void APIENTRY Destroy(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE h){object<Decoder>(h)->~Decoder();}
 static SIZE_T APIENTRY ViewSize(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW *){return sizeof(Output);}
@@ -199,15 +206,18 @@ template<class Buffer> static HRESULT APIENTRY Submit(D3D10DDI_HDEVICE h,D3D11_1
 }
 static void APIENTRY End(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE handle){
  auto *decoder=object<Decoder>(handle);HRESULT hr=E_FAIL;try{hr=decoder->Frame(dev(h));}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}decoder->target=nullptr;
+ VideoTrace(L"frame",Codec(decoder->desc.Guid),decoder->config.Width,decoder->config.Height,(UINT)hr);
  if(FAILED(hr)){decoder->avcParameters.encoded.clear();error(dev(h),hr);}
 }
 static HRESULT APIENTRY Extension(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE h,const D3D11_1DDIARG_VIDEODECODEREXTENSION *p){
  auto *decoder=object<Decoder>(h);
- if(p->Function!=DXVA_STATUS_REPORTING_FUNCTION || Codec(decoder->desc.Guid)!=1)return DXGI_ERROR_UNSUPPORTED;
- if(p->PrivateInputDataSize || p->ResourceCount || !p->pPrivateOutputData || p->PrivateOutputDataSize<sizeof(DXVA_Status_H264))return E_INVALIDARG;
+ UINT codec=Codec(decoder->desc.Guid);
+ if(p->Function!=DXVA_STATUS_REPORTING_FUNCTION || (codec!=1 && codec!=3))return DXGI_ERROR_UNSUPPORTED;
+ UINT size=codec==1?sizeof(DXVA_Status_H264):sizeof(DXVA_Status_HEVC);
+ if(p->PrivateInputDataSize || p->ResourceCount || !p->pPrivateOutputData || p->PrivateOutputDataSize<size)return E_INVALIDARG;
  memset(p->pPrivateOutputData,0,p->PrivateOutputDataSize);
- UINT count=std::min(decoder->statusCount,p->PrivateOutputDataSize/(UINT)sizeof(DXVA_Status_H264));
- for(UINT i=0;i<count;i++)((DXVA_Status_H264 *)p->pPrivateOutputData)[i]=decoder->status[(decoder->statusRead+i)%std::size(decoder->status)];
+ UINT count=std::min(decoder->statusCount,p->PrivateOutputDataSize/size);
+ for(UINT i=0;i<count;i++)memcpy((BYTE *)p->pPrivateOutputData+i*size,&decoder->status[(decoder->statusRead+i)%std::size(decoder->status)],size);
  decoder->statusRead=(decoder->statusRead+count)%std::size(decoder->status);decoder->statusCount-=count;return S_OK;
 }
 template<class Table> static void Functions(Table *f){

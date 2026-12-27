@@ -126,7 +126,7 @@ public sealed partial class MainWindow
     {
         if (_peerDetailsNumber is not { } number) return;
         var contact = _ctrl.Db.GetContact(_peerDetailsContactId);
-        int slot = contact is { PreferredSlot: >= 0 } ? contact.PreferredSlot : _ctrl.GetDefaultSlot();
+        int slot = _ctrl.GetDefaultSlot(contact);
         ClosePeerDetails();
         SelectTopTab(CallsTab);
         LoadDialNumber(number);
@@ -136,7 +136,7 @@ public sealed partial class MainWindow
     {
         if (_peerDetailsNumber is not { } number) return;
         var contact = _ctrl.Db.GetContact(_peerDetailsContactId);
-        OpenSmsWithPeer(number, contact is { PreferredSlot: >= 0 } ? contact.PreferredSlot : _ctrl.GetDefaultSlot());
+        OpenSmsWithPeer(number, _ctrl.GetDefaultSlot(contact));
     }
     private async void OnPlayPeerRecordingClick(object sender, RoutedEventArgs e)
     {

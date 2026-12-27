@@ -3,7 +3,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 for %%I in ("%~dp0.") do set "ROOT=%%~fI"
 set "WOA_ROOT=%ROOT%"
 set "WOA_BUILD_ENTRY=%~f0"
-set "DRIVERS=qcom-gh qcom-smmu qcom-cpupwr qcom-thermal qcom-audio qcom-ucm qcom-urs ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
+set "DRIVERS=qcom-gh qcom-smmu qcom-cpupwr qcom-thermal qcom-audio qcom-ucm qcom-urs google-usb ti-batt qcom-keys syna-touch qcom-sensors jiiov-fp qcom-ir qcom-cam qcom-gpu qcom-npu qcom-wlan qcom-bt nxp-nfc qcom-modem qcom-wwan qcom-gnss"
 set "APP_TARGETS=ir-remote battery-app usb-dev usb-host telephony-app scr-off-app emulation-app"
 set "VS=C:\Program Files\Microsoft Visual Studio\18\Insiders"
 set "MSB=%VS%\MSBuild\Current\Bin\MSBuild.exe"
@@ -80,6 +80,11 @@ if "%NAME%"=="qcom-audio" (
     exit /b 1
   )
 )
+if not exist "%DST%\" mkdir "%DST%" || exit /b 1
+if "%NAME%"=="google-usb" (
+  set "BIN=%SRC%"
+  goto package_inf
+)
 set "PROJECT="
 for /r "%SRC%" %%P in (%TARGET%.vcxproj) do if exist "%%~fP" (
   if defined PROJECT (
@@ -96,7 +101,6 @@ if not exist "%MSB%" (
   echo ERROR MSBuild not found under "%VS%".
   exit /b 1
 )
-if not exist "%DST%\" mkdir "%DST%" || exit /b 1
 call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" %VCARCH% >nul 2>&1
 if errorlevel 1 exit /b 1
 if "%NAME%"=="qcom-gpu" (
@@ -117,6 +121,7 @@ if "%NAME%"=="ir-remote" (
   echo APP=%DST%
   exit /b 0
 )
+:package_inf
 call :copy_files "%BIN%" "%DST%" "%TARGET%.inf" || exit /b 1
 set "CATALOGS=%TARGET%.cat"
 if "%NAME%"=="jiiov-fp" (
@@ -975,7 +980,8 @@ if subprocess.run(['git', '-C', str(source), 'apply', '--ignore-whitespace', '--
 composition_patch = local / 'a830-composition.patch'
 pipeline_patch = local / 'a830-pipeline.patch'
 video_patch = local / 'a830-video.patch'
-for extra_patch in (composition_patch, pipeline_patch, video_patch):
+autotune_patch = local / 'a830-autotune.patch'
+for extra_patch in (composition_patch, pipeline_patch, video_patch, autotune_patch):
     apply = ['git', '-C', str(source), 'apply', '--ignore-whitespace']
     if subprocess.run([*apply, '--reverse', '--check', str(extra_patch)], capture_output=True).returncode:
         if extra_patch == composition_patch and subprocess.run([*apply, '--check', str(extra_patch)], capture_output=True).returncode:
@@ -1046,7 +1052,7 @@ options = [
     '-Dshader-cache=disabled', '-Dexpat=disabled', '-Dzlib=enabled', '-Dzstd=disabled',
     '-Dbuild-tests=false', '-Dspirv-tools=disabled', '-Dtools=[]', '-Ddefault_library=static',
     '-Dtu-build-id=' + hashlib.sha256(mesa_commit.encode() + b''.join(p.read_bytes() for p in
-        (patch, composition_patch, pipeline_patch, video_patch, local / 'tu_knl_windows.cc', *wddm_headers))).hexdigest()]
+        (patch, composition_patch, pipeline_patch, video_patch, autotune_patch, local / 'tu_knl_windows.cc', *wddm_headers))).hexdigest()]
 def build_mesa(directory, cross_file, config, *targets):
     setup = ['--reconfigure'] if (directory / 'build.ninja').exists() else []
     cached = directory / 'meson-private/cmd_line.txt'
@@ -1279,6 +1285,9 @@ d3d12_source = cache / 'vkd3d-proton'
 dxil = d3d12_source / 'subprojects/dxil-spirv'
 patched_source(d3d12_source, 'Droid-VM/vkd3d-proton', '0dd4743a5125992b39d367cd5e8ff0625f936e69',
                'vkd3d.patch', ['khronos/SPIRV-Headers', 'khronos/Vulkan-Headers'])
+rgb_patch = local / 'a830-rgb32.patch'
+if subprocess.run(['git', '-C', d3d12_source, 'apply', '--reverse', '--check', rgb_patch], capture_output=True).returncode:
+    run('git', '-C', d3d12_source, 'apply', rgb_patch)
 patched_source(dxil, 'HansKristian-Work/dxil-spirv', 'c5e5522a121c5908a1c4fd472d68fa70c8fde9f4', 'dxil.patch', [])
 ddi = local / 'd3d12'
 for name in ['backend.c', 'backend.h', 'memory.c']:

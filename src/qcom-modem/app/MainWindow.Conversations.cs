@@ -170,15 +170,17 @@ public sealed partial class MainWindow
         bool recipient = _composingSms ? (string.IsNullOrWhiteSpace(SmsSearchBox.Text) ? _smsRecipients.Count > 0 : ValidSmsRecipientInput(SmsSearchBox.Text)) : _selectedPeer is { } peer && ValidSmsRecipient(peer);
         bool enabled = !_sendingSms && hasText && recipient;
         bool ready = IsSmsSlotReady(_smsSlot);
-        if (!ready && IsSmsSlotReady(1 - _smsSlot)) _smsSlot = 1 - _smsSlot;
+        bool otherReady = IsSmsSlotReady(1 - _smsSlot);
+        if (!ready && otherReady) _smsSlot = 1 - _smsSlot;
         SmsSlotNumber.Text = (_smsSlot + 1).ToString();
-        SmsSlotButton.IsEnabled = !_sendingSms && IsSmsSlotReady(0) && IsSmsSlotReady(1);
+        SmsSlotButton.IsEnabled = !_sendingSms && ready && otherReady;
         string slotLabel = $"SIM {_smsSlot + 1}";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SmsSlotButton, slotLabel + "，切换发送卡");
         ToolTipService.SetToolTip(SmsSlotButton, SmsSlotButton.IsEnabled ? slotLabel + "，点击切换" : slotLabel);
-        SmsSendButton.IsEnabled = enabled && IsSmsSlotReady(_smsSlot);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SmsSendButton, "用 " + slotLabel + " 发送");
-        ToolTipService.SetToolTip(SmsSendButton, "用 " + slotLabel + " 发送");
+        SmsSendButton.IsEnabled = enabled && (ready || otherReady);
+        string sendLabel = "用 " + slotLabel + " 发送";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SmsSendButton, sendLabel);
+        ToolTipService.SetToolTip(SmsSendButton, sendLabel);
         SmsInputBox.IsEnabled = !_sendingSms;
         if (_composingSms)
         {

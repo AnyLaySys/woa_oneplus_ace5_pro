@@ -85,7 +85,7 @@ public sealed class NotificationService : IDisposable
                 """;
             var notif = new AppNotification(xml)
             {
-                Tag = $"sms_{peerNumber.GetHashCode():X8}",
+                Tag = $"sms_{slotId}_{peerNumber.GetHashCode():X8}",
                 Group = "sms",
             };
             AppNotificationManager.Default.Show(notif);
@@ -119,7 +119,7 @@ public sealed class NotificationService : IDisposable
                 """;
             var notif = new AppNotification(xml)
             {
-                Tag = $"call_{callId}",
+                Tag = $"call_{slotId}_{callId}",
                 Group = "call",
                 Priority = AppNotificationPriority.High,
             };
@@ -127,10 +127,10 @@ public sealed class NotificationService : IDisposable
         }
         catch { }
     }
-    public void ClearIncomingCallToasts()
+    public void ClearIncomingCallToast(int slotId, int callId)
     {
         if (!_registered) return;
-        try { _ = AppNotificationManager.Default.RemoveByGroupAsync("call"); } catch { }
+        try { _ = AppNotificationManager.Default.RemoveByTagAndGroupAsync($"call_{slotId}_{callId}", "call"); } catch { }
     }
     private static Dictionary<string, string> ParseArgs(string? raw)
     {

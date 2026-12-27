@@ -718,11 +718,13 @@ void BackendDeviceWaitIdle(BackendDevice *dev) {
   LeaveCriticalSection(&dev->queueLock);
   if (dev->vkDev && dev->vkDeviceWaitIdle) dev->vkDeviceWaitIdle(dev->vkDev);
 }
-BackendHeap *BackendHeapCreate(BackendDevice *dev, const HeapDesc *desc) {
+BackendHeap *BackendHeapCreate(BackendDevice *dev, const HeapDesc *desc, int32_t *error) {
   BackendHeap *hp;
   D3D12_HEAP_DESC hd;
   HRESULT hr;
+  *error = E_INVALIDARG;
   if (!dev || !dev->d3d || !desc) return NULL;
+  *error = E_OUTOFMEMORY;
   hp = (BackendHeap *)calloc(1, sizeof(*hp));
   if (!hp) return NULL;
   hp->dev = dev;
@@ -735,6 +737,7 @@ BackendHeap *BackendHeapCreate(BackendDevice *dev, const HeapDesc *desc) {
   hp->heapType = hd.Properties.Type;
   hr = ID3D12Device_CreateHeap(dev->d3d, &hd, &IID_ID3D12Heap, (void **)&hp->heap);
   if (FAILED(hr) || !hp->heap) {
+    *error = FAILED(hr) ? hr : E_FAIL;
     free(hp);
     return NULL;
   }
@@ -749,14 +752,16 @@ void *BackendHeapGetCpuPtr(BackendHeap *hp) {
   if (!hp || !hp->heap) return NULL;
   return vkd3d_wddm_heap_get_cpu_address(hp->heap);
 }
-BackendResource *BackendResCreateCommitted(BackendDevice *dev, const HeapDesc *hpDesc, const ResourceDesc *resDesc, const ClearValue *clearVal) {
+BackendResource *BackendResCreateCommitted(BackendDevice *dev, const HeapDesc *hpDesc, const ResourceDesc *resDesc, const ClearValue *clearVal, int32_t *error) {
   BackendResource *r;
   D3D12_HEAP_PROPERTIES props;
   D3D12_RESOURCE_DESC rd;
   D3D12_CLEAR_VALUE cv;
   const D3D12_CLEAR_VALUE *pCv = NULL;
   HRESULT hr;
+  *error = E_INVALIDARG;
   if (!dev || !dev->d3d || !hpDesc || !resDesc) return NULL;
+  *error = E_OUTOFMEMORY;
   r = (BackendResource *)calloc(1, sizeof(*r));
   if (!r) return NULL;
   r->dev = dev;
@@ -774,19 +779,22 @@ BackendResource *BackendResCreateCommitted(BackendDevice *dev, const HeapDesc *h
   hr = ID3D12Device_CreateCommittedResource(dev->d3d, &props, D3D12_HEAP_FLAG_NONE, &rd, (D3D12_RESOURCE_STATES)resDesc->initialState, pCv,
                                             &IID_ID3D12Resource, (void **)&r->res);
   if (FAILED(hr) || !r->res) {
+    *error = FAILED(hr) ? hr : E_FAIL;
     free(r);
     return NULL;
   }
   return r;
 }
 BackendResource *BackendResCreatePlaced(BackendDevice *dev, BackendHeap *hp, uint64_t heapOffset, const ResourceDesc *resDesc,
-                                        const ClearValue *clearVal) {
+                                        const ClearValue *clearVal, int32_t *error) {
   BackendResource *r;
   D3D12_RESOURCE_DESC rd;
   D3D12_CLEAR_VALUE cv;
   const D3D12_CLEAR_VALUE *pCv = NULL;
   HRESULT hr;
+  *error = E_INVALIDARG;
   if (!dev || !dev->d3d || !hp || !hp->heap || !resDesc) return NULL;
+  *error = E_OUTOFMEMORY;
   r = (BackendResource *)calloc(1, sizeof(*r));
   if (!r) return NULL;
   r->dev = dev;
@@ -803,18 +811,21 @@ BackendResource *BackendResCreatePlaced(BackendDevice *dev, BackendHeap *hp, uin
   hr = ID3D12Device_CreatePlacedResource(dev->d3d, hp->heap, heapOffset, &rd, (D3D12_RESOURCE_STATES)resDesc->initialState, pCv,
                                          &IID_ID3D12Resource, (void **)&r->res);
   if (FAILED(hr) || !r->res) {
+    *error = FAILED(hr) ? hr : E_FAIL;
     free(r);
     return NULL;
   }
   return r;
 }
-BackendResource *BackendResCreateReserved(BackendDevice *dev, const ResourceDesc *resDesc, const ClearValue *clearVal) {
+BackendResource *BackendResCreateReserved(BackendDevice *dev, const ResourceDesc *resDesc, const ClearValue *clearVal, int32_t *error) {
   BackendResource *r;
   D3D12_RESOURCE_DESC rd;
   D3D12_CLEAR_VALUE cv;
   const D3D12_CLEAR_VALUE *pCv = NULL;
   HRESULT hr;
+  *error = E_INVALIDARG;
   if (!dev || !dev->d3d || !resDesc) return NULL;
+  *error = E_OUTOFMEMORY;
   r = (BackendResource *)calloc(1, sizeof(*r));
   if (!r) return NULL;
   r->dev = dev;
@@ -827,6 +838,7 @@ BackendResource *BackendResCreateReserved(BackendDevice *dev, const ResourceDesc
   }
   hr = ID3D12Device_CreateReservedResource(dev->d3d, &rd, (D3D12_RESOURCE_STATES)resDesc->initialState, pCv, &IID_ID3D12Resource, (void **)&r->res);
   if (FAILED(hr) || !r->res) {
+    *error = FAILED(hr) ? hr : E_FAIL;
     free(r);
     return NULL;
   }
@@ -917,7 +929,8 @@ BackendResource *ImportImage(BackendDevice *dev, const ResourceDesc *resDesc, ui
   ici.arrayLayers = 1u;
   ici.samples = VK_SAMPLE_COUNT_1_BIT;
   ici.tiling = VK_IMAGE_TILING_LINEAR;
-  ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  ici.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  if (rd.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ici.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
   if ((rd.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) && !isSrgb) ici.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
   ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1090,7 +1103,7 @@ uint32_t BackendGetDescIncrement(BackendDevice *dev, uint32_t type) {
   return ID3D12Device_GetDescriptorHandleIncrementSize(dev->d3d, (D3D12_DESCRIPTOR_HEAP_TYPE)type);
 }
 BackendDescHeap *BackendDescHeapCreate(BackendDevice *dev, uint32_t type, uint32_t numDescs, uint32_t shaderVisible, uint64_t *outCpuStart,
-                                       uint64_t *outGpuStart) {
+                                       uint64_t *outGpuStart, int32_t *error) {
   BackendDescHeap *dh;
   D3D12_DESCRIPTOR_HEAP_DESC d;
   D3D12_CPU_DESCRIPTOR_HANDLE cpuH;
@@ -1098,7 +1111,9 @@ BackendDescHeap *BackendDescHeapCreate(BackendDevice *dev, uint32_t type, uint32
   HRESULT hr;
   if (outCpuStart) *outCpuStart = 0ULL;
   if (outGpuStart) *outGpuStart = 0ULL;
+  *error = E_INVALIDARG;
   if (!dev || !dev->d3d) return NULL;
+  *error = E_OUTOFMEMORY;
   dh = (BackendDescHeap *)calloc(1, sizeof(*dh));
   if (!dh) return NULL;
   dh->dev = dev;
@@ -1109,6 +1124,7 @@ BackendDescHeap *BackendDescHeapCreate(BackendDevice *dev, uint32_t type, uint32
   d.NodeMask = 1;
   hr = ID3D12Device_CreateDescriptorHeap(dev->d3d, &d, &IID_ID3D12DescriptorHeap, (void **)&dh->heap);
   if (FAILED(hr) || !dh->heap) {
+    *error = FAILED(hr) ? hr : E_FAIL;
     free(dh);
     return NULL;
   }

@@ -57,12 +57,15 @@ public sealed partial class MainWindow
         if (!SaveAppSettings()) { _settings.DialKeyTones = previous; DialKeyTonesToggle.IsOn = previous; }
         if (!_settings.DialKeyTones) _dialKeyTonePlayer.Stop();
     }
-    private async void OnSetDefaultSim1Click(object sender, RoutedEventArgs e) => await SetDefaultSimAsync(0);
-    private async void OnSetDefaultSim2Click(object sender, RoutedEventArgs e) => await SetDefaultSimAsync(1);
-    private async Task SetDefaultSimAsync(int slot)
+    private bool _switchingSim;
+    private async void OnSetDefaultSimClick(object sender, RoutedEventArgs e)
     {
-        var result = await _ctrl.SwitchSlotAsync(slot);
-        SettingsError.Text = result.Ok ? "" : "设置默认卡失败：" + CallErrorText(result.Error);
+        if (_switchingSim) return;
+        _switchingSim = true;
+        RefreshModemUi();
+        var result = await _ctrl.SwitchSlotAsync((Button)sender == DefaultSim1Button ? 0 : 1);
+        _switchingSim = false;
+        SettingsError.Text = result.Ok ? "" : "设置主卡失败：" + CallErrorText(result.Error);
         SettingsError.Visibility = result.Ok ? Visibility.Collapsed : Visibility.Visible;
         RefreshModemUi();
     }
@@ -87,11 +90,11 @@ public sealed partial class MainWindow
         {
             if (!_ctrl.Modem.IsConnected) return compact ? "离线" : "未连接";
             if (sim?.Present != true) return compact ? "无卡" : "未插卡";
-            if (!sim.Ready && !sim.Active) return "初始化";
+            if (!sim.Ready) return "初始化";
             if (sim.Rat == "NoService") return "无服务";
-            if (compact) return !sim.Active ? "待机" : string.IsNullOrWhiteSpace(sim.Rat) ? "就绪" : sim.Rat;
+            if (compact) return string.IsNullOrWhiteSpace(sim.Rat) ? "就绪" : sim.Rat;
             string carrier = string.IsNullOrWhiteSpace(sim.Carrier) ? "就绪" : sim.Carrier;
-            return sim.Active ? $"{carrier} {sim.Rat}".TrimEnd() : $"{carrier} 待机";
+            return  $"{carrier} {sim.Rat}".TrimEnd();
         }
     }
     private void PlayDialKeyTone(char key)

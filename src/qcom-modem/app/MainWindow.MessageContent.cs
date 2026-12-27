@@ -93,7 +93,7 @@ public sealed partial class MainWindow
         {
             "sending" when message.IsOutgoing => " · 发送中",
             "failed" when message.IsOutgoing => " · 发送失败",
-            "receiving" when !message.IsOutgoing => $" · 接收中 {message.ReceivedParts}/{message.TotalParts} 段",
+            "incomplete" when !message.IsOutgoing => $" · 内容不完整，已收 {message.ReceivedParts}/{message.TotalParts} 段",
             _ => "",
         };
         var footer = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 2, 0, 0) };

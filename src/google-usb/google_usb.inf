@@ -1,0 +1,44 @@
+[Version]
+Signature="$Windows NT$"
+Class=USBDevice
+ClassGuid={88BAE032-5A81-49F0-BC3D-A4FF138216D6}
+Provider=%Provider%
+DriverVer=12/27/2026,1.0.0.0
+CatalogFile=google_usb.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=Android,NTarm64
+
+[Android.NTarm64]
+%ADB%=USB,USB\VID_18D1&PID_4EE2&MI_01
+%ADB%=USB,USB\VID_18D1&PID_4EE7
+%ADB%=USB,USB\VID_2A70&PID_4EE7
+%Fastboot%=USB,USB\VID_18D1&PID_4EE0
+%Fastboot%=USB,USB\VID_2A70&PID_F003
+%Fastboot%=USB,USB\VID_2717&PID_0368
+%Fastboot%=USB,USB\VID_0E8D&PID_2008
+%Fastboot%=USB,USB\VID_12D1&PID_1057
+%Fastboot%=USB,USB\VID_19D2&PID_FFE0
+%Fastboot%=USB,USB\VID_18D1&PID_D00D
+
+[USB.NT]
+Include=winusb.inf
+Needs=WINUSB.NT
+
+[USB.NT.HW]
+Include=winusb.inf
+Needs=WINUSB.NT.HW
+AddReg=Interface
+
+[USB.NT.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+
+[Interface]
+HKR,,DeviceInterfaceGUIDs,0x10000,"{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}"
+
+[Strings]
+Provider="AnyLaySys"
+ADB="Android ADB Interface"
+Fastboot="Android Bootloader Interface"

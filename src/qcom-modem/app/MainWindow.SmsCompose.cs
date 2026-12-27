@@ -162,7 +162,7 @@ public sealed partial class MainWindow
         if (_composingSms && !CommitSmsRecipientInput()) return;
         string[] recipients = _composingSms ? _smsRecipients.ToArray() : _selectedPeer is { } peer && ValidSmsRecipient(peer) ? [PhoneDatabase.NormalizePhoneNumber(peer)] : [];
         if (recipients.Length == 0) { ShowSmsComposerError("请添加收件人"); return; }
-        if (_ctrl.GetSim(slot) is not { Present: true, Ready: true }) { ShowSmsComposerError($"SIM {slot + 1} 尚未就绪"); return; }
+        if (!IsSmsSlotReady(slot)) { ShowSmsComposerError($"SIM {slot + 1} 尚未就绪"); return; }
         string text = SmsInputBox.Text;
         int version = _smsViewVersion;
         bool composing = _composingSms;

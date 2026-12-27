@@ -1,5 +1,4 @@
 static NTSTATUS AuVoiceControls(PSIA_DEVICE Dev, PSIA_AUDIO Au, ULONG Request) {
-    /* The graph asset initializes Playback; only Receiver needs overrides. */
     static const USHORT Receiver[][2] = {
         {0x14, 0x9ba8}, {0x18, 0x1681}, {0x19, 0x2428}, {0x1b, 0x8366},
         {0x1c, 0x8ac0}, {0x20, 0x8321}, {0x2d, 0x12fc}, {0x2e, 0x635f}
@@ -27,7 +26,6 @@ static NTSTATUS AuVoiceControls(PSIA_DEVICE Dev, PSIA_AUDIO Au, ULONG Request) {
     return STATUS_SUCCESS;
 }
 
-/* Keep WaveRT positions moving while the DSP hardware belongs to the call. */
 static VOID AuVoiceSilent(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
     LONGLONG Now = AuNowMs(), Frames = (Now - Au->SilentAt) * 48;
     if (Frames <= 0) return;
@@ -99,7 +97,6 @@ static BOOLEAN AuVoiceStep(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
         if (!NT_SUCCESS(Status)) {
             AuStopFlow(Dev, Au);
             Au->Voice = FALSE;
-            /* Retry on the worker, without blocking GLINK or sensor traffic. */
             Dev->VoiceRetryAt = AuNowMs() + 1000;
         } else InterlockedExchange(&Dev->VoiceApplied, (LONG)Request);
         KeSetEvent(&Dev->VoiceDone, IO_NO_INCREMENT, FALSE);

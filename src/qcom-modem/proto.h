@@ -22,6 +22,7 @@
 #define QCOM_QMI_SVC_RMTFS              0x0Eu
 #define QCOM_QMI_SVC_WDA                0x1Au
 #define QCOM_QMI_SVC_IMSA               0x21u
+#define QCOM_QMI_SVC_DSD                0x2Au
 #define QCOM_QMI_SVC_DPM                0x2Fu
 #define QCOM_QMI_SVC_IPA                0x31u
 #define QCOM_QMI_SVC_SERVREG_LOC        0x40u
@@ -38,7 +39,9 @@
 #define QCOM_MODEM_PORT_IPA_CLIENT      0x4014u
 #define QCOM_MODEM_PORT_MINK            0x4015u
 #define QCOM_MODEM_PORT_QTEELS          0x4016u
+#define QCOM_MODEM_PORT_IMSDCM_SECONDARY 0x4019u
 #define QCOM_MODEM_PORT_IMSDCM          0x4018u
+#define QCOM_MODEM_SECONDARY_OFFSET    0x10u
 #define QCOM_MODEM_PORT_MBIM_CLI        0x4028u
 #define QCOM_MODEM_PORT_IMS_WDS         0x4029u
 #define QCOM_MODEM_PORT_WMS_CLI         0x402Au
@@ -69,7 +72,6 @@
 #define QCOM_DMS_SET_OP_MODE            0x002Eu
 #define QCOM_UIM_READ_TRANSPARENT       0x0020u
 #define QCOM_UIM_GET_CARD_STATUS        0x002Fu
-#define QCOM_UIM_SWITCH_SLOT            0x0047u
 #define QCOM_NAS_GET_SERVING_SYSTEM     0x0024u
 #define QCOM_NAS_GET_HOME_NETWORK       0x0025u
 #define QCOM_NAS_GET_SIGNAL_INFO        0x004Fu
@@ -83,7 +85,6 @@
 #define QCOM_DPM_OPEN_PORT              0x0020u
 #define QCOM_WDA_EP_TYPE_EMBEDDED       4u
 #define QCOM_WDA_LINK_RAW_IP            2u
-#define QCOM_WDA_AGGR_QMAPV5            9u
 
 #define QCOM_WDS_START_NET              0x0020u
 #define QCOM_WDS_STOP_NET               0x0021u
@@ -93,10 +94,6 @@
 #define QCOM_WDS_BIND_SUBSCRIPTION      0x00AFu
 #define QCOM_WDS_BIND_MUX_DATA_PORT     0x00A2u
 
-#define QCOM_QMAP_FLAG_PAD_MASK         0x3Fu
-#define QCOM_QMAP_FLAG_NEXT_HDR         0x40u
-#define QCOM_QMAP_FLAG_CMD              0x80u
-#define QCOM_QMAPV5_HDR_TYPE_CSUM       0x04u
 
 #define QCOM_TFTP_OP_RRQ                1u
 #define QCOM_TFTP_OP_WRQ                2u
@@ -142,6 +139,8 @@ int QcomQrtrUnpack(const dm_u8 *raw, dm_u32 len, QCOM_QRTR_PACKET *pkt);
 int QcomQmiDecode(const dm_u8 *buf, dm_u32 len, QCOM_QMI_MSG *msg);
 dm_u32 QcomQmiBegin(dm_u8 *buf, dm_u32 cap, dm_u8 flags, dm_u16 txn_id, dm_u16 msg_id);
 dm_u32 QcomQmiAddTlv(dm_u8 *buf, dm_u32 cap, dm_u32 pos, dm_u8 type, const void *val, dm_u16 len);
+int QcomQmiDecodeResponse(const dm_u8 *buf, dm_u32 len, dm_u16 id, QCOM_QMI_MSG *msg);
+dm_u16 QcomQmiResponseError(const dm_u8 *buf, dm_u32 len);
 dm_u32 QcomQmiAddResult(dm_u8 *buf, dm_u32 cap, dm_u32 pos, dm_u16 result, dm_u16 error);
 void QcomQmiFinish(dm_u8 *buf, dm_u32 total_len);
 int QcomQmiTlvNext(const dm_u8 *tlvs, dm_u32 tlv_len, dm_u32 *cursor, QCOM_QMI_TLV *out);
@@ -269,6 +268,9 @@ typedef struct {
     dm_u8 UpinState[2];
     dm_u8 AppCount[2];
     dm_u8 PrimaryAppType[2];
+    dm_u16 GwIndex[2];
+    dm_u8 AidLen[2];
+    dm_u8 Aid[2][32];
 } QCOM_UIM_CARD_STATUS;
 
 typedef struct {
@@ -362,18 +364,7 @@ typedef struct {
     dm_u8 HasIpv6;
     dm_u8 Ipv6Addr[16];
     dm_u8 Ipv6Prefix;
-    dm_u8 HasPcscf;
 } QCOM_WDS_SETTINGS;
-
-typedef struct {
-    dm_u8 MuxId;
-    dm_u8 IsCmd;
-    dm_u8 HasNextHdr;
-    dm_u8 PadLen;
-    dm_u32 PayloadOff;
-    dm_u32 PayloadLen;
-    dm_u32 FrameBytes;
-} QCOM_QMAP_FRAME;
 
 void QcomIpaQmiServerInit(QCOM_IPA_QMI_SERVER *srv);
 dm_u32 QcomIpaBuildInitDriverReq(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 mem_offset, dm_u8 skip_uc_load);
@@ -402,11 +393,6 @@ int QcomWdsDecodeSettings(const dm_u8 *buf, dm_u32 len, QCOM_WDS_SETTINGS *out);
 int QcomWdsDecodePktSrvcStatus(const dm_u8 *buf, dm_u32 len, dm_u8 *conn_status_out);
 dm_u32 QcomWdsBuildStopNet(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 pdh);
 
-dm_u32 QcomQmapV1Pack(dm_u8 *out, dm_u32 cap, dm_u8 mux_id, const dm_u8 *ip_pkt, dm_u32 ip_len);
-dm_u32 QcomQmapV5Pack(dm_u8 *out, dm_u32 cap, dm_u8 mux_id, const dm_u8 *ip_pkt, dm_u32 ip_len);
-int QcomQmapNextFrame(const dm_u8 *buf, dm_u32 len, dm_u32 *cursor, QCOM_QMAP_FRAME *out);
-
-dm_u16 QcomInetChecksum(const dm_u8 *data, dm_u32 len);
 
 void QcomWwanComputeSubnet(dm_u32 ip_host, dm_u32 *mask_out, dm_u32 *gw_out, dm_u8 *prefix_out);
 
@@ -418,6 +404,5 @@ int QcomUimDecodeReadTransparent(const dm_u8 *buf, dm_u32 len,
                                  dm_u8 *data_out, dm_u32 cap, dm_u32 *len_out);
 void QcomUimDecodeIccidBcd(const dm_u8 *bcd, dm_u32 bcd_len, char *out, dm_u32 cap);
 void QcomUimDecodeImsiBcd(const dm_u8 *bcd, dm_u32 bcd_len, char *out, dm_u32 cap);
-dm_u32 QcomUimBuildSwitchSlot(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 logical_slot, dm_u32 physical_slot);
 
 #endif

@@ -5,7 +5,11 @@
 #include <net/virtualaddress.h>
 #include <mbbcx.h>
 #include "wwan_abi.h"
-#include "../qcom-modem/proto.h"
+
+#define QCOM_QMAP_FLAG_PAD_MASK         0x3Fu
+#define QCOM_QMAP_FLAG_NEXT_HDR         0x40u
+#define QCOM_QMAP_FLAG_CMD              0x80u
+#define QCOM_QMAPV5_HDR_TYPE_CSUM       0x04u
 
 #define WWAN_TAG             'WdaD'
 #define WWAN_TX_SLOTS        512u
@@ -408,17 +412,28 @@ static VOID WwanEnqueueRxBatch(WWAN_STATE *s, const UCHAR *qmap_buf, ULONG qmap_
     KeAcquireSpinLock(&s->Lock, &irql);
     if (s->LinkUp) {
         dm_u32 cur = 0u;
-        QCOM_QMAP_FRAME f;
-        while (QcomQmapNextFrame(qmap_buf, qmap_len, &cur, &f)) {
-            if (f.IsCmd || f.PayloadLen < 20u || f.PayloadLen > WWAN_MAX_IP_FRAME) continue;
-            const UCHAR *ip = qmap_buf + f.PayloadOff;
+        while (cur + 4u <= qmap_len) {
+            UCHAR flags = qmap_buf[cur], pad = flags & QCOM_QMAP_FLAG_PAD_MASK;
+            ULONG size = ((ULONG)qmap_buf[cur + 2] << 8) | qmap_buf[cur + 3];
+            cur += 4;
+            if (flags & QCOM_QMAP_FLAG_NEXT_HDR) {
+                for (ULONG hop = 0; hop < 8 && cur + 4 <= qmap_len; ++hop) {
+                    cur += 4;
+                    if (!(qmap_buf[cur - 4] & 1)) break;
+                }
+            }
+            if (size < pad || size > qmap_len - cur) break;
+            const UCHAR *ip = qmap_buf + cur;
+            cur += size;
+            size -= pad;
+            if ((flags & QCOM_QMAP_FLAG_CMD) || size < 20 || size > WWAN_MAX_IP_FRAME) continue;
             UCHAR ver = (UCHAR)(ip[0] >> 4);
             if (ver != 4u && ver != 6u) continue;
             ULONG next = (s->RxHead + 1u) % WWAN_RX_SLOTS;
             if (next != s->RxTail) {
                 WWAN_FRAME *slot = &s->RxRing[s->RxHead];
-                RtlCopyMemory(slot->Bytes, ip, f.PayloadLen);
-                slot->Length = f.PayloadLen;
+                RtlCopyMemory(slot->Bytes, ip, size);
+                slot->Length = size;
                 s->RxHead = next;
                 delivered++;
             } else {
@@ -441,28 +456,45 @@ static VOID WwanEnqueueRxBatch(WWAN_STATE *s, const UCHAR *qmap_buf, ULONG qmap_
     if (dropped > 0u) InterlockedExchangeAdd64(&s->RxDropped, (LONG64)dropped);
 }
 
-static NTSTATUS WwanOpenModemHandle(HANDLE *out_handle) {
-    *out_handle = NULL;
+static BOOLEAN WwanOpenModemHandle(WWAN_STATE *s, HANDLE *out_handle) {
+    if (*out_handle) return TRUE;
     UNICODE_STRING name;
     RtlInitUnicodeString(&name, L"\\Device\\QcomModem");
     OBJECT_ATTRIBUTES oa;
     InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
     IO_STATUS_BLOCK iosb;
     RtlZeroMemory(&iosb, sizeof(iosb));
-    return ZwCreateFile(out_handle, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &oa, &iosb, NULL,
+    NTSTATUS status = ZwCreateFile(out_handle, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &oa, &iosb, NULL,
                         FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN,
                         FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
+    if (!NT_SUCCESS(status)) *out_handle = NULL;
+    InterlockedExchange(&s->LastModemStatus, status);
+    InterlockedExchange(&s->ModemConnected, NT_SUCCESS(status));
+    return NT_SUCCESS(status);
+}
+
+C_ASSERT(WWAN_MAX_IP_FRAME + 8 <= QCOM_MODEM_MAX_IPA_TX);
+
+static ULONG WwanPackFrame(UCHAR *out, const WWAN_FRAME *frame, ULONG mux, ULONG aggr) {
+    ULONG size = frame->Length, header = aggr == 5 ? 4 : 8;
+    if (size < 20 || size > WWAN_MAX_IP_FRAME) return 0;
+    out[0] = header == 4 ? 0 : QCOM_QMAP_FLAG_NEXT_HDR;
+    out[1] = (UCHAR)(mux ? mux : 1);
+    out[2] = (UCHAR)(size >> 8);
+    out[3] = (UCHAR)size;
+    if (header == 8) {
+        out[4] = QCOM_QMAPV5_HDR_TYPE_CSUM;
+        out[5] = out[6] = out[7] = 0;
+    }
+    RtlCopyMemory(out + header, frame->Bytes, size);
+    return header + size;
 }
 
 static VOID WwanTxThreadFn(PVOID ctx) {
     WWAN_STATE *s = (WWAN_STATE *)ctx;
     UCHAR *qmap_buf = (UCHAR *)ExAllocatePool2(POOL_FLAG_NON_PAGED, QCOM_MODEM_MAX_IPA_TX, WWAN_TAG);
-    UCHAR *ip_copy = (UCHAR *)ExAllocatePool2(POOL_FLAG_NON_PAGED, WWAN_MAX_IP_FRAME, WWAN_TAG);
     HANDLE hmod = NULL;
-
-    if (!qmap_buf || !ip_copy) {
-        if (qmap_buf) ExFreePoolWithTag(qmap_buf, WWAN_TAG);
-        if (ip_copy) ExFreePoolWithTag(ip_copy, WWAN_TAG);
+    if (!qmap_buf) {
         PsTerminateSystemThread(STATUS_INSUFFICIENT_RESOURCES);
         return;
     }
@@ -470,26 +502,16 @@ static VOID WwanTxThreadFn(PVOID ctx) {
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
 
     while (!InterlockedCompareExchange(&s->Stopping, 0, 0)) {
-        ULONG ip_len = 0;
-        ULONG mux_id = 1u, aggr = QCOM_WDA_AGGR_QMAPV5;
-        BOOLEAN have_pkt = FALSE;
-
+        ULONG qlen = 0;
         KIRQL irql;
         KeAcquireSpinLock(&s->Lock, &irql);
         if (s->TxRing && s->TxTail != s->TxHead) {
-            WWAN_FRAME *slot = &s->TxRing[s->TxTail];
-            ip_len = slot->Length;
-            if (ip_len >= 20u && ip_len <= WWAN_MAX_IP_FRAME) {
-                RtlCopyMemory(ip_copy, slot->Bytes, ip_len);
-                have_pkt = TRUE;
-            }
+            qlen = WwanPackFrame(qmap_buf, &s->TxRing[s->TxTail], s->MuxId, s->AggrProto);
             s->TxTail = (s->TxTail + 1u) % WWAN_TX_SLOTS;
-            mux_id = s->MuxId ? s->MuxId : 1u;
-            aggr = s->AggrProto ? s->AggrProto : QCOM_WDA_AGGR_QMAPV5;
         }
         KeReleaseSpinLock(&s->Lock, irql);
 
-        if (!have_pkt) {
+        if (!qlen) {
             LARGE_INTEGER to;
             to.QuadPart = -10000LL * 50LL;
             KeWaitForSingleObject(&s->TxEvent, Executive, KernelMode, FALSE, &to);
@@ -499,20 +521,7 @@ static VOID WwanTxThreadFn(PVOID ctx) {
         WwanNotifyTx(s);
         InterlockedIncrement64(&s->TxEthFrames);
 
-        dm_u32 qlen = (aggr == 5u)
-            ? QcomQmapV1Pack(qmap_buf, QCOM_MODEM_MAX_IPA_TX, (dm_u8)mux_id, ip_copy, ip_len)
-            : QcomQmapV5Pack(qmap_buf, QCOM_MODEM_MAX_IPA_TX, (dm_u8)mux_id, ip_copy, ip_len);
-        if (qlen == 0u) {
-            InterlockedIncrement64(&s->TxDropped);
-            continue;
-        }
-
-        if (!hmod) {
-            NTSTATUS ost = WwanOpenModemHandle(&hmod);
-            InterlockedExchange(&s->LastModemStatus, (LONG)ost);
-            InterlockedExchange(&s->ModemConnected, NT_SUCCESS(ost) ? 1 : 0);
-        }
-        if (hmod) {
+        if (WwanOpenModemHandle(s, &hmod)) {
             NTSTATUS st = STATUS_DEVICE_BUSY;
             for (ULONG attempt = 0; attempt < 20u; attempt++) {
                 IO_STATUS_BLOCK iosb;
@@ -542,7 +551,6 @@ static VOID WwanTxThreadFn(PVOID ctx) {
 
     if (hmod) ZwClose(hmod);
     ExFreePoolWithTag(qmap_buf, WWAN_TAG);
-    ExFreePoolWithTag(ip_copy, WWAN_TAG);
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
@@ -559,16 +567,10 @@ static VOID WwanRxThreadFn(PVOID ctx) {
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
 
     while (!InterlockedCompareExchange(&s->Stopping, 0, 0)) {
-        if (!hmod) {
-            NTSTATUS ost = WwanOpenModemHandle(&hmod);
-            InterlockedExchange(&s->LastModemStatus, (LONG)ost);
-            InterlockedExchange(&s->ModemConnected, NT_SUCCESS(ost) ? 1 : 0);
-            if (!NT_SUCCESS(ost)) {
-                WwanSleepMs(200);
-                continue;
-            }
+        if (!WwanOpenModemHandle(s, &hmod)) {
+            WwanSleepMs(200);
+            continue;
         }
-
         QCOM_MODEM_RX_REQ req;
         req.TimeoutMs = 100u;
         req.Reserved = 0u;

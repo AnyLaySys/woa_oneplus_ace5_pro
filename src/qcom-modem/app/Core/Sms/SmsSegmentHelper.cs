@@ -1,9 +1,10 @@
 using Modem.Core.Models;
 namespace Modem.Core.Sms;
-public sealed record SmsSegmentMetrics(bool IsUcs2, int CharCount, int SegmentCount, int RemainingInSegment);
+public readonly record struct SmsSegmentMetrics(int SegmentCount, int RemainingInSegment);
 public static class SmsSegmentHelper
 {
-    public static bool IsPureGsm7(string text)
+    public const int MaxSegments = byte.MaxValue;
+    private static bool IsPureGsm7(string text)
     {
         foreach (char c in text)
         {
@@ -17,26 +18,27 @@ public static class SmsSegmentHelper
     public static SmsSegmentMetrics Measure(string text)
     {
         if (string.IsNullOrEmpty(text))
-            return new SmsSegmentMetrics(false, 0, 1, 160);
+            return new SmsSegmentMetrics(1, 160);
         bool ucs2 = !IsPureGsm7(text);
         int len = text.Length;
         int singleCap = ucs2 ? 70 : 160;
         int multiCap = ucs2 ? 67 : 153;
         if (len <= singleCap)
-            return new SmsSegmentMetrics(ucs2, len, 1, singleCap - len);
-        int segs = (len + multiCap - 1) / multiCap;
-        int rem = segs * multiCap - len;
-        return new SmsSegmentMetrics(ucs2, len, segs, rem);
+            return new SmsSegmentMetrics(1, singleCap - len);
+        int segs = 1, rem = multiCap;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (rem < rune.Utf16SequenceLength)
+            {
+                segs++;
+                rem = multiCap;
+            }
+            rem -= rune.Utf16SequenceLength;
+        }
+        return new SmsSegmentMetrics(segs, rem);
     }
-}
-public sealed class MultipartSmsAssembler
-{
-    private readonly Modem.Core.Storage.PhoneDatabase _database;
-    public MultipartSmsAssembler(Modem.Core.Storage.PhoneDatabase database) => _database = database;
-    public SmsReceiveResult? Add(IncomingSmsEvent ev, string carrier = "") =>
-        _database.StoreIncomingSms(ev, carrier);
     public static bool IsMultipart(IncomingSmsEvent ev) =>
-        ev.ConcatRef is >= 0 and <= 65535 && ev.ConcatTotal is > 1 and <= 255 &&
+        ev.ConcatRef is >= 0 and <= 65535 && ev.ConcatTotal is > 1 and <= MaxSegments &&
         ev.ConcatSeq > 0 && ev.ConcatSeq <= ev.ConcatTotal;
     public static DateTimeOffset GetMessageTime(string timestamp, DateTimeOffset receivedAt)
     {

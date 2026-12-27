@@ -33,18 +33,9 @@
 
 typedef struct _BAT_SNAPSHOT
 {
-    BOOLEAN Valid;
+    QCB_POWER Power;
+    ULONG DesignMah,CycleCount;
     BOOLEAN Online;
-    ULONGLONG SampleTimeMs;
-    ULONG   Soc;
-    ULONG   VoltageMv;
-    ULONG   RemainingMah;
-    ULONG   FullMah;
-    ULONG   DesignMah;
-    ULONG   CycleCount;
-    ULONG   TempDeciK;
-    LONG    CurrentMa;
-    ULONG CellValid,Cell1Mv,Cell2Mv,BatteryStatus,ChargingVoltageMv,ChargingCurrentMa;
 } BAT_SNAPSHOT;
 
 typedef struct _BAT_DEVICE
@@ -77,41 +68,16 @@ typedef struct _BAT_DEVICE
 
 static __forceinline BOOLEAN BatSourceOnline(const QCB_SOURCE *Source,ULONGLONG Now)
 {
-    return Source->Valid && Source->Online && Source->TimeMs <= Now &&
+    return Source->Valid==1 && Source->Online==1 && Source->TimeMs <= Now &&
            Now - Source->TimeMs <= QCB_SOURCE_MAX_AGE_MS;
 }
 
-VOID
-BatSnapshotGet (
-    _In_ PBAT_DEVICE Dev,
-    _Out_ BAT_SNAPSHOT *Snapshot
-    );
-
-BOOLEAN
-BatGaugeSample (
-    _In_ PBAT_DEVICE Dev
-    );
-
-NTSTATUS
-BatI2cInit (
-    _In_ PBAT_DEVICE Dev
-    );
-
+VOID BatSnapshotGet(PBAT_DEVICE Dev,BAT_SNAPSHOT *Snapshot);
+BOOLEAN BatGaugeSample(PBAT_DEVICE Dev);
+NTSTATUS BatI2cInit(PBAT_DEVICE Dev);
+BOOLEAN BatI2cRead(PBAT_DEVICE Dev,UCHAR Reg,UCHAR *Data,ULONG Length);
 VOID BatPublishDisplay(PBAT_DEVICE Dev);
 VOID BatI2cStop(PBAT_DEVICE Dev);
-NTSTATUS BatI2cTransfer(PBAT_DEVICE Dev,ULONG Opcode,ULONG Tx,UCHAR *Data,ULONG Length,BOOLEAN Stop);
-
-NTSTATUS
-BatMiniportInit (
-    _In_ PBAT_DEVICE Dev
-    );
-
-VOID
-BatMiniportStop (
-    _In_ PBAT_DEVICE Dev
-    );
-
-VOID
-BatPollThread (
-    _In_ PVOID Context
-    );
+NTSTATUS BatMiniportInit(PBAT_DEVICE Dev);
+VOID BatMiniportStop(PBAT_DEVICE Dev);
+VOID BatPollThread(PVOID Context);

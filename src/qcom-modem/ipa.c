@@ -224,7 +224,6 @@ static struct {
     ULONG SmmuDomain;
     IPA_DMA_MAP DmaMap;
     BOOLEAN Quarantined;
-    ULONG Ip0Vote;
     ULONG MemOffset;
     ULONG MemSize;
     ULONGLONG Smem497Phys;
@@ -917,7 +916,7 @@ NTSTATUS QcomIpaStart(QCOM_MODEM_IPA_STATUS *status_out) {
     }
     st = EnsureIpaSmmuMapped();
     if (!NT_SUCCESS(st)) goto fail;
-    st = QcomPasVoteIpaPower(TRUE, &gIpa.Ip0Vote);
+    st = QcomPasVoteIpaPower();
     if (!NT_SUCCESS(st)) goto fail;
     PHYSICAL_ADDRESS pa;
     pa.QuadPart = (LONGLONG)QCOM_IPA_REG_PHYS;

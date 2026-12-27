@@ -343,39 +343,9 @@ int QcomQteeSvcInvokePfm(
         return 0;
     }
 
-    QCOM_MODEM_QTEE_INVOKE_REQ *req = (QCOM_MODEM_QTEE_INVOKE_REQ *)
-        VirtualAlloc(NULL, sizeof(*req) + sizeof(QCOM_MODEM_QTEE_INVOKE_REP), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!req) {
-        QcomQteeSvcReleaseObj(svc, pfm_obj);
-        return 0;
-    }
-    QCOM_MODEM_QTEE_INVOKE_REP *rep = (QCOM_MODEM_QTEE_INVOKE_REP *)(req + 1);
-    req->ObjId = pfm_obj;
-    req->Op = op;
-    if (in_data && in_len > 0) {
-        req->NumIb = 1u;
-        req->IbLen[0] = in_len;
-        memcpy(req->Data, in_data, in_len);
-    }
-    if (out_data && out_cap > 0) {
-        req->NumOb = 1u;
-        req->ObMaxLen[0] = out_cap;
-    }
-
-    int ok = qs_invoke(svc, req, rep);
-    dm_i32 qr = rep->QteeResult;
-    dm_u32 ob0 = rep->ObLen[0];
-
-    if (ok && qr == 0 && out_data && ob0 > 0) {
-        if (ob0 > out_cap) ob0 = out_cap;
-        memcpy(out_data, rep->Data, ob0);
-    }
-    VirtualFree(req, 0, MEM_RELEASE);
+    int ok = QcomQteeSvcInvokeObj(svc, pfm_obj, op, in_data, in_len, out_data, out_cap, out_len, qtee_res);
     QcomQteeSvcReleaseObj(svc, pfm_obj);
-
-    if (qtee_res) *qtee_res = qr;
-    if (out_len) *out_len = (ok && qr == 0) ? ob0 : 0u;
-    return (ok && qr == 0) ? 1 : 0;
+    return ok;
 }
 
 static dm_u32 qs_register_one_listener(QCOM_QTEE_SVC *svc, dm_u32 reg_obj, dm_u32 listener_id, dm_u32 shm_size) {

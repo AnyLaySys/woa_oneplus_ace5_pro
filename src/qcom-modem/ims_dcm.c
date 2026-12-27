@@ -1,21 +1,7 @@
+#include "wire.h"
 #include <string.h>
 #include "ims_dcm.h"
 #include "proto.h"
-
-static dm_u16 rd16(const dm_u8 *p) {
-    return (dm_u16)((dm_u16)p[0] | ((dm_u16)p[1] << 8));
-}
-
-static dm_u32 rd32(const dm_u8 *p) {
-    return (dm_u32)p[0] | ((dm_u32)p[1] << 8) | ((dm_u32)p[2] << 16) | ((dm_u32)p[3] << 24);
-}
-
-static void wr32(dm_u8 *p, dm_u32 v) {
-    p[0] = (dm_u8)(v & 0xFFu);
-    p[1] = (dm_u8)((v >> 8) & 0xFFu);
-    p[2] = (dm_u8)((v >> 16) & 0xFFu);
-    p[3] = (dm_u8)((v >> 24) & 0xFFu);
-}
 
 static int ascii_eq_ci(const char *a, const char *b) {
     while (*a && *b) {
@@ -129,28 +115,31 @@ int QcomImsDcmParseActivate(const dm_u8 *qmi, dm_u32 len, dm_u16 *txn_out, QCOM_
             memcpy(out->Apn, tlv.Val + 1u, apn_len);
             out->Apn[apn_len] = '\0';
             const dm_u8 *p = tlv.Val + 1u + apn_len;
-            out->ApnType = rd32(p + 0u);
-            out->Rat = rd32(p + 4u);
-            out->Family = rd32(p + 8u);
-            out->Profile = rd16(p + 12u);
-            out->Profile3gpp2 = rd16(p + 14u);
+            out->ApnType = rd32_le(p + 0u);
+            out->Rat = rd32_le(p + 4u);
+            out->Family = rd32_le(p + 8u);
+            out->Profile = rd16_le(p + 12u);
+            out->Profile3gpp2 = rd16_le(p + 14u);
             has_t1 = 1;
         } else if (tlv.Type == 0x10u && tlv.Len == 4u) {
-            out->Sequence = rd32(tlv.Val); has_seq = 1;
+            out->Sequence = rd32_le(tlv.Val); has_seq = 1;
         } else if (tlv.Type == 0x11u && tlv.Len == 4u) {
-            out->Subscription = rd32(tlv.Val); has_sub = 1;
+            out->Subscription = rd32_le(tlv.Val); has_sub = 1;
         } else if (tlv.Type == 0x12u && tlv.Len == 4u) {
-            out->Slot = rd32(tlv.Val); has_slot = 1;
+            out->Slot = rd32_le(tlv.Val); has_slot = 1;
         } else if (tlv.Type == 0x13u && tlv.Len == 4u) {
-            out->Instance = rd32(tlv.Val); has_inst = 1;
+            out->Instance = rd32_le(tlv.Val); has_inst = 1;
         }
     }
 
-    if (!has_t1 || !has_seq || !has_sub || !has_slot || !has_inst) return 0;
+    if (!has_t1 || !has_sub) return 0;
+    if (!has_slot) out->Slot = out->Subscription + 1u;
+    if (!has_inst) out->Instance = out->Subscription + 1u;
+    if (!has_seq) out->Sequence = 0;
     if (!ascii_eq_ci(out->Apn, "ims")) return 0;
     if (out->ApnType != 0u || out->Rat != 2u || out->Family > 1u) return 0;
     if (out->Profile < 1u || out->Profile > 255u || out->Profile3gpp2 != 0xFFFFu) return 0;
-    if (out->Slot < 1u || out->Slot > 2u || out->Subscription != out->Slot - 1u) return 0;
+    if (out->Slot < 1u || out->Slot > 2u || out->Subscription > 1u) return 0;
 
     if (txn_out) *txn_out = m.TxnId;
     return 1;
@@ -173,9 +162,9 @@ dm_u32 QcomImsDcmBuildActivateResp(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id,
     pos = QcomQmiAddResult(buf, cap, pos, 0u, 0u);
     pos = QcomQmiAddTlv(buf, cap, pos, 0x10u, &pdp_id, 1u);
     dm_u8 u[4];
-    wr32(u, req->Sequence);
+    wr32_le(u, req->Sequence);
     pos = QcomQmiAddTlv(buf, cap, pos, 0x11u, u, 4u);
-    wr32(u, req->Instance);
+    wr32_le(u, req->Instance);
     pos = QcomQmiAddTlv(buf, cap, pos, 0x12u, u, 4u);
     if (!pos) return 0u;
     QcomQmiFinish(buf, pos);
@@ -191,16 +180,16 @@ dm_u32 QcomImsDcmBuildActivateInd(dm_u8 *buf, dm_u32 cap, dm_u16 ind_txn,
     pos = QcomQmiAddResult(buf, cap, pos, qmi_error ? 1u : 0u, qmi_error);
     pos = QcomQmiAddTlv(buf, cap, pos, 0x01u, &pdp_id, 1u);
     dm_u8 u[4];
-    wr32(u, req->Sequence);
+    wr32_le(u, req->Sequence);
     pos = QcomQmiAddTlv(buf, cap, pos, 0x10u, u, 4u);
-    wr32(u, req->Instance);
+    wr32_le(u, req->Instance);
     pos = QcomQmiAddTlv(buf, cap, pos, 0x12u, u, 4u);
     if (qmi_error == 0u) {
         if (!ip_ascii || !ip_ascii[0]) return 0u;
         size_t alen = strlen(ip_ascii);
         if (alen == 0u || alen > 64u) return 0u;
         dm_u8 addr_tlv[5 + 64];
-        wr32(addr_tlv + 0u, req->Family);
+        wr32_le(addr_tlv + 0u, req->Family);
         addr_tlv[4] = (dm_u8)alen;
         memcpy(addr_tlv + 5u, ip_ascii, alen);
         pos = QcomQmiAddTlv(buf, cap, pos, 0x11u, addr_tlv, (dm_u16)(5u + alen));
@@ -210,12 +199,12 @@ dm_u32 QcomImsDcmBuildActivateInd(dm_u8 *buf, dm_u32 cap, dm_u16 ind_txn,
     return pos;
 }
 
-dm_u32 QcomImsDcmBuildDeactivateResp(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u16 msg_id,
+dm_u32 QcomImsDcmBuildPdpResp(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u16 msg_id,
                                      dm_u8 pdp_id, const dm_u8 *opt_tlv10, dm_u16 opt_tlv10_len) {
     dm_u32 pos = QcomQmiBegin(buf, cap, QCOM_QMI_RESPONSE, txn_id, msg_id);
     if (!pos) return 0u;
     pos = QcomQmiAddResult(buf, cap, pos, 0u, 0u);
-    if (msg_id == QCOM_IMSDCM_PDP_DEACTIVATE) {
+    if (msg_id == QCOM_IMSDCM_PDP_DEACTIVATE || msg_id == QCOM_IMSDCM_GET_IP) {
         pos = QcomQmiAddTlv(buf, cap, pos, 0x10u, &pdp_id, 1u);
         if (opt_tlv10 && opt_tlv10_len > 0u) {
             pos = QcomQmiAddTlv(buf, cap, pos, 0x11u, opt_tlv10, opt_tlv10_len);
@@ -230,7 +219,7 @@ dm_u32 QcomImsaBuildBindSub(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 sub_id
     dm_u32 pos = QcomQmiBegin(buf, cap, QCOM_QMI_REQUEST, txn_id, QCOM_IMSA_BIND_SUBSCRIPTION);
     if (!pos) return 0u;
     dm_u8 v[4];
-    wr32(v, sub_id);
+    wr32_le(v, sub_id);
     pos = QcomQmiAddTlv(buf, cap, pos, 0x10u, v, 4u);
     if (!pos) return 0u;
     QcomQmiFinish(buf, pos);
@@ -239,21 +228,19 @@ dm_u32 QcomImsaBuildBindSub(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 sub_id
 
 int QcomImsaDecodeRegStatus(const dm_u8 *buf, dm_u32 len, QCOM_IMSA_REG_STATUS *out) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_IMSA_GET_REG_STATUS) {
-        return 0;
-    }
+    if (!out || !QcomQmiDecodeResponse(buf, len, QCOM_IMSA_GET_REG_STATUS, &q)) return 0;
     memset(out, 0, sizeof(*out));
     dm_u32 cur = 0;
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2u);
+            out->QmiResult = rd16_le(tlv.Val);
+            out->QmiError = rd16_le(tlv.Val + 2u);
         } else if (tlv.Type == 0x10u && tlv.Len >= 1u) {
             out->HasLegacyReg = 1u;
             out->LegacyReg = tlv.Val[0];
         } else if (tlv.Type == 0x11u && tlv.Len >= 2u) {
-            out->RegError = rd16(tlv.Val);
+            out->RegError = rd16_le(tlv.Val);
         } else if (tlv.Type == 0x12u && tlv.Len >= 1u) {
             out->HasRegStatus = 1u;
             out->RegStatus = tlv.Val[0];
@@ -264,25 +251,23 @@ int QcomImsaDecodeRegStatus(const dm_u8 *buf, dm_u32 len, QCOM_IMSA_REG_STATUS *
 
 int QcomImsaDecodeServices(const dm_u8 *buf, dm_u32 len, QCOM_IMSA_SERVICES *out) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_IMSA_GET_SERVICES_STATUS) {
-        return 0;
-    }
+    if (!out || !QcomQmiDecodeResponse(buf, len, QCOM_IMSA_GET_SERVICES_STATUS, &q)) return 0;
     memset(out, 0, sizeof(*out));
     dm_u32 cur = 0;
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2u);
+            out->QmiResult = rd16_le(tlv.Val);
+            out->QmiError = rd16_le(tlv.Val + 2u);
         } else if (tlv.Type == 0x10u && tlv.Len == 4u) {
             out->HasSms = 1u;
-            out->SmsStatus = rd32(tlv.Val);
+            out->SmsStatus = rd32_le(tlv.Val);
         } else if (tlv.Type == 0x11u && tlv.Len == 4u) {
             out->HasVoip = 1u;
-            out->VoipStatus = rd32(tlv.Val);
+            out->VoipStatus = rd32_le(tlv.Val);
         } else if (tlv.Type == 0x12u && tlv.Len == 4u) {
             out->HasVt = 1u;
-            out->VtStatus = rd32(tlv.Val);
+            out->VtStatus = rd32_le(tlv.Val);
         }
     }
     return 1;

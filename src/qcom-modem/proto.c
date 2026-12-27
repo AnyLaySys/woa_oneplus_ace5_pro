@@ -1,33 +1,6 @@
+#include "wire.h"
 #include "proto.h"
 #include <string.h>
-
-static dm_u16 rd16(const dm_u8 *p) {
-    return (dm_u16)((dm_u16)p[0] | ((dm_u16)p[1] << 8));
-}
-static dm_u32 rd32(const dm_u8 *p) {
-    return (dm_u32)p[0] | ((dm_u32)p[1] << 8) | ((dm_u32)p[2] << 16) | ((dm_u32)p[3] << 24);
-}
-static void wr16(dm_u8 *p, dm_u16 v) {
-    p[0] = (dm_u8)(v & 0xFFu);
-    p[1] = (dm_u8)((v >> 8) & 0xFFu);
-}
-static void wr32(dm_u8 *p, dm_u32 v) {
-    p[0] = (dm_u8)(v & 0xFFu);
-    p[1] = (dm_u8)((v >> 8) & 0xFFu);
-    p[2] = (dm_u8)((v >> 16) & 0xFFu);
-    p[3] = (dm_u8)((v >> 24) & 0xFFu);
-}
-static void wr64(dm_u8 *p, dm_u64 v) {
-    wr32(p, (dm_u32)(v & 0xFFFFFFFFu));
-    wr32(p + 4, (dm_u32)(v >> 32));
-}
-static dm_u16 rd16be(const dm_u8 *p) {
-    return (dm_u16)(((dm_u16)p[0] << 8) | (dm_u16)p[1]);
-}
-static void wr16be(dm_u8 *p, dm_u16 v) {
-    p[0] = (dm_u8)((v >> 8) & 0xFFu);
-    p[1] = (dm_u8)(v & 0xFFu);
-}
 
 static size_t p_strnlen(const char *s, size_t cap) {
     size_t n = 0;
@@ -79,14 +52,14 @@ dm_u32 QcomQrtrPackV1(dm_u8 *out, dm_u32 cap, dm_u32 type, dm_u32 src_node, dm_u
     if (!out || cap < 32u || payload_len > cap - 32u) return 0;
     dm_u32 padded = (payload_len + 3u) & ~3u;
     if (32u + padded > cap) padded = payload_len;
-    wr32(out + 0, QCOM_QRTR_VER_1);
-    wr32(out + 4, type);
-    wr32(out + 8, src_node);
-    wr32(out + 12, src_port);
-    wr32(out + 16, 0u);
-    wr32(out + 20, payload_len);
-    wr32(out + 24, dst_node);
-    wr32(out + 28, dst_port);
+    wr32_le(out + 0, QCOM_QRTR_VER_1);
+    wr32_le(out + 4, type);
+    wr32_le(out + 8, src_node);
+    wr32_le(out + 12, src_port);
+    wr32_le(out + 16, 0u);
+    wr32_le(out + 20, payload_len);
+    wr32_le(out + 24, dst_node);
+    wr32_le(out + 28, dst_port);
     if (payload && payload_len > 0) memcpy(out + 32, payload, payload_len);
     if (padded > payload_len) memset(out + 32 + payload_len, 0, padded - payload_len);
     return 32u + padded;
@@ -95,11 +68,11 @@ dm_u32 QcomQrtrPackV1(dm_u8 *out, dm_u32 cap, dm_u32 type, dm_u32 src_node, dm_u
 dm_u32 QcomQrtrPackNewServer(dm_u8 *out, dm_u32 cap, dm_u32 service, dm_u32 instance,
                              dm_u32 node, dm_u32 port, dm_u32 dst_node) {
     dm_u8 ctrl[20];
-    wr32(ctrl + 0, QCOM_QRTR_TYPE_NEW_SERVER);
-    wr32(ctrl + 4, service);
-    wr32(ctrl + 8, instance);
-    wr32(ctrl + 12, node);
-    wr32(ctrl + 16, port);
+    wr32_le(ctrl + 0, QCOM_QRTR_TYPE_NEW_SERVER);
+    wr32_le(ctrl + 4, service);
+    wr32_le(ctrl + 8, instance);
+    wr32_le(ctrl + 12, node);
+    wr32_le(ctrl + 16, port);
     return QcomQrtrPackV1(out, cap, QCOM_QRTR_TYPE_NEW_SERVER, node, QCOM_QRTR_PORT_CTRL,
                           dst_node, QCOM_QRTR_PORT_CTRL, ctrl, sizeof(ctrl));
 }
@@ -107,11 +80,11 @@ dm_u32 QcomQrtrPackNewServer(dm_u8 *out, dm_u32 cap, dm_u32 service, dm_u32 inst
 dm_u32 QcomQrtrPackDelServer(dm_u8 *out, dm_u32 cap, dm_u32 service, dm_u32 instance,
                              dm_u32 node, dm_u32 port, dm_u32 dst_node) {
     dm_u8 ctrl[20];
-    wr32(ctrl + 0, QCOM_QRTR_TYPE_DEL_SERVER);
-    wr32(ctrl + 4, service);
-    wr32(ctrl + 8, instance);
-    wr32(ctrl + 12, node);
-    wr32(ctrl + 16, port);
+    wr32_le(ctrl + 0, QCOM_QRTR_TYPE_DEL_SERVER);
+    wr32_le(ctrl + 4, service);
+    wr32_le(ctrl + 8, instance);
+    wr32_le(ctrl + 12, node);
+    wr32_le(ctrl + 16, port);
     return QcomQrtrPackV1(out, cap, QCOM_QRTR_TYPE_DEL_SERVER, node, QCOM_QRTR_PORT_CTRL,
                           dst_node, QCOM_QRTR_PORT_CTRL, ctrl, sizeof(ctrl));
 }
@@ -119,35 +92,35 @@ dm_u32 QcomQrtrPackDelServer(dm_u8 *out, dm_u32 cap, dm_u32 service, dm_u32 inst
 int QcomQrtrUnpack(const dm_u8 *raw, dm_u32 len, QCOM_QRTR_PACKET *pkt) {
     if (!raw || !pkt || len < 16u) return 0;
     memset(pkt, 0, sizeof(*pkt));
-    dm_u32 v1 = rd32(raw);
+    dm_u32 v1 = rd32_le(raw);
     if (v1 == QCOM_QRTR_VER_1) {
         if (len < 32u) return 0;
-        dm_u32 sz = rd32(raw + 20);
+        dm_u32 sz = rd32_le(raw + 20);
         if (sz > len - 32u) return 0;
         pkt->Version = QCOM_QRTR_VER_1;
-        pkt->Type = rd32(raw + 4);
-        pkt->SrcNode = rd32(raw + 8);
-        pkt->SrcPort = rd32(raw + 12);
-        pkt->ConfirmRx = rd32(raw + 16);
+        pkt->Type = rd32_le(raw + 4);
+        pkt->SrcNode = rd32_le(raw + 8);
+        pkt->SrcPort = rd32_le(raw + 12);
+        pkt->ConfirmRx = rd32_le(raw + 16);
         pkt->Size = sz;
-        pkt->DstNode = rd32(raw + 24);
-        pkt->DstPort = rd32(raw + 28);
+        pkt->DstNode = rd32_le(raw + 24);
+        pkt->DstPort = rd32_le(raw + 28);
         pkt->Payload = raw + 32;
         return 1;
     }
     if (raw[0] == QCOM_QRTR_VER_2) {
         dm_u32 opt_len = raw[3];
         if (16u + opt_len > len) return 0;
-        dm_u32 sz = rd32(raw + 4);
+        dm_u32 sz = rd32_le(raw + 4);
         if (sz > len - 16u - opt_len) return 0;
         pkt->Version = QCOM_QRTR_VER_2;
         pkt->Type = raw[1];
         pkt->ConfirmRx = (raw[2] & 1u) ? 1u : 0u;
         pkt->Size = sz;
-        pkt->SrcNode = rd16(raw + 8);
-        pkt->SrcPort = rd16(raw + 10);
-        pkt->DstNode = rd16(raw + 12);
-        pkt->DstPort = rd16(raw + 14);
+        pkt->SrcNode = rd16_le(raw + 8);
+        pkt->SrcPort = rd16_le(raw + 10);
+        pkt->DstNode = rd16_le(raw + 12);
+        pkt->DstPort = rd16_le(raw + 14);
         if (pkt->SrcPort == 0xFFFFu) pkt->SrcPort = QCOM_QRTR_PORT_CTRL;
         if (pkt->DstPort == 0xFFFFu) pkt->DstPort = QCOM_QRTR_PORT_CTRL;
         pkt->Payload = raw + 16 + opt_len;
@@ -158,11 +131,11 @@ int QcomQrtrUnpack(const dm_u8 *raw, dm_u32 len, QCOM_QRTR_PACKET *pkt) {
 
 int QcomQmiDecode(const dm_u8 *buf, dm_u32 len, QCOM_QMI_MSG *msg) {
     if (!buf || !msg || len < 7u) return 0;
-    dm_u16 tlv_len = rd16(buf + 5);
+    dm_u16 tlv_len = rd16_le(buf + 5);
     if ((dm_u32)tlv_len > len - 7u) return 0;
     msg->Flags = buf[0];
-    msg->TxnId = rd16(buf + 1);
-    msg->MsgId = rd16(buf + 3);
+    msg->TxnId = rd16_le(buf + 1);
+    msg->MsgId = rd16_le(buf + 3);
     msg->TlvLen = tlv_len;
     msg->Tlvs = buf + 7;
     return 1;
@@ -171,37 +144,54 @@ int QcomQmiDecode(const dm_u8 *buf, dm_u32 len, QCOM_QMI_MSG *msg) {
 dm_u32 QcomQmiBegin(dm_u8 *buf, dm_u32 cap, dm_u8 flags, dm_u16 txn_id, dm_u16 msg_id) {
     if (!buf || cap < 7u) return 0;
     buf[0] = flags;
-    wr16(buf + 1, txn_id);
-    wr16(buf + 3, msg_id);
-    wr16(buf + 5, 0u);
+    wr16_le(buf + 1, txn_id);
+    wr16_le(buf + 3, msg_id);
+    wr16_le(buf + 5, 0u);
     return 7u;
 }
 
 dm_u32 QcomQmiAddTlv(dm_u8 *buf, dm_u32 cap, dm_u32 pos, dm_u8 type, const void *val, dm_u16 len) {
     if (!buf || pos < 7u || pos + 3u > cap || (dm_u32)len > cap - pos - 3u) return 0;
     buf[pos] = type;
-    wr16(buf + pos + 1, len);
+    wr16_le(buf + pos + 1, len);
     if (len > 0 && val) memcpy(buf + pos + 3, val, len);
     return pos + 3u + len;
 }
 
+int QcomQmiDecodeResponse(const dm_u8 *buf, dm_u32 len, dm_u16 id, QCOM_QMI_MSG *msg) {
+    return QcomQmiDecode(buf, len, msg) && msg->Flags == QCOM_QMI_RESPONSE && msg->MsgId == id;
+}
+
+dm_u16 QcomQmiResponseError(const dm_u8 *buf, dm_u32 len) {
+    QCOM_QMI_MSG msg;
+    if (!QcomQmiDecode(buf, len, &msg) || msg.Flags != QCOM_QMI_RESPONSE) return 0xffffu;
+    QCOM_QMI_TLV tlv;
+    dm_u32 cur = 0;
+    while (QcomQmiTlvNext(msg.Tlvs, msg.TlvLen, &cur, &tlv)) {
+        if (tlv.Type != 2 || tlv.Len != 4) continue;
+        dm_u16 error = rd16_le(tlv.Val + 2);
+        return !error && rd16_le(tlv.Val) ? 0xffffu : error;
+    }
+    return 0xffffu;
+}
+
 dm_u32 QcomQmiAddResult(dm_u8 *buf, dm_u32 cap, dm_u32 pos, dm_u16 result, dm_u16 error) {
     dm_u8 v[4];
-    wr16(v, result);
-    wr16(v + 2, error);
+    wr16_le(v, result);
+    wr16_le(v + 2, error);
     return QcomQmiAddTlv(buf, cap, pos, 0x02u, v, 4u);
 }
 
 void QcomQmiFinish(dm_u8 *buf, dm_u32 total_len) {
     if (buf && total_len >= 7u) {
-        wr16(buf + 5, (dm_u16)(total_len - 7u));
+        wr16_le(buf + 5, (dm_u16)(total_len - 7u));
     }
 }
 
 int QcomQmiTlvNext(const dm_u8 *tlvs, dm_u32 tlv_len, dm_u32 *cursor, QCOM_QMI_TLV *out) {
     if (!tlvs || !cursor || !out || *cursor + 3u > tlv_len) return 0;
     dm_u8 type = tlvs[*cursor];
-    dm_u16 len = rd16(tlvs + *cursor + 1u);
+    dm_u16 len = rd16_le(tlvs + *cursor + 1u);
     if ((dm_u32)len > tlv_len - *cursor - 3u) return 0;
     out->Type = type;
     out->Len = len;
@@ -283,7 +273,7 @@ dm_u32 QcomRmtfsHandleQmi(QCOM_RMTFS_SERVER *srv, const dm_u8 *req, dm_u32 req_l
         srv->OpenCount++;
 
         dm_u8 cid_le[4];
-        wr32(cid_le, slot->CallerId);
+        wr32_le(cid_le, slot->CallerId);
         pos = QcomQmiAddResult(resp, resp_cap, pos, 0u, 0u);
         pos = QcomQmiAddTlv(resp, resp_cap, pos, 0x10u, cid_le, 4u);
         QcomQmiFinish(resp, pos);
@@ -295,7 +285,7 @@ dm_u32 QcomRmtfsHandleQmi(QCOM_RMTFS_SERVER *srv, const dm_u8 *req, dm_u32 req_l
         dm_u32 cur = 0;
         QCOM_QMI_TLV tlv;
         while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
-            if (tlv.Type == 0x01u && tlv.Len == 4u) caller_id = rd32(tlv.Val);
+            if (tlv.Type == 0x01u && tlv.Len == 4u) caller_id = rd32_le(tlv.Val);
         }
         QCOM_RMTFS_HANDLE *h = rmtfs_find(srv, caller_id);
         if (!h) {
@@ -313,13 +303,13 @@ dm_u32 QcomRmtfsHandleQmi(QCOM_RMTFS_SERVER *srv, const dm_u8 *req, dm_u32 req_l
         dm_u32 cur = 0;
         QCOM_QMI_TLV tlv;
         while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
-            if (tlv.Type == 0x02u && tlv.Len == 4u) ask_size = rd32(tlv.Val);
+            if (tlv.Type == 0x02u && tlv.Len == 4u) ask_size = rd32_le(tlv.Val);
         }
         if (srv->ShmemPhys == 0 || ask_size == 0 || ask_size > srv->ShmemSize) {
             pos = QcomQmiAddResult(resp, resp_cap, pos, 1u, 0x001Cu);
         } else {
             dm_u8 addr_le[8];
-            wr64(addr_le, srv->ShmemPhys);
+            wr64_le(addr_le, srv->ShmemPhys);
             pos = QcomQmiAddResult(resp, resp_cap, pos, 0u, 0u);
             pos = QcomQmiAddTlv(resp, resp_cap, pos, 0x10u, addr_le, 8u);
         }
@@ -340,7 +330,7 @@ dm_u32 QcomRmtfsHandleQmi(QCOM_RMTFS_SERVER *srv, const dm_u8 *req, dm_u32 req_l
         dm_u32 cur = 0;
         QCOM_QMI_TLV tlv;
         while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
-            if (tlv.Type == 0x01u && tlv.Len >= 4u) caller_id = rd32(tlv.Val);
+            if (tlv.Type == 0x01u && tlv.Len >= 4u) caller_id = rd32_le(tlv.Val);
         }
         QCOM_RMTFS_HANDLE *h = rmtfs_find(srv, caller_id);
         if (h && srv->Ops && srv->Ops->SyncPartition) {
@@ -361,7 +351,7 @@ dm_u32 QcomRmtfsHandleQmi(QCOM_RMTFS_SERVER *srv, const dm_u8 *req, dm_u32 req_l
         dm_u32 cur = 0;
         QCOM_QMI_TLV tlv;
         while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
-            if (tlv.Type == 0x01u && tlv.Len == 4u) caller_id = rd32(tlv.Val);
+            if (tlv.Type == 0x01u && tlv.Len == 4u) caller_id = rd32_le(tlv.Val);
             else if (tlv.Type == 0x02u && tlv.Len == 1u) direction = tlv.Val[0];
             else if (tlv.Type == 0x03u && tlv.Len >= 1u) { iov_tlv = tlv.Val; iov_len = tlv.Len; }
             else if (tlv.Type == 0x04u && tlv.Len == 1u) force_sync = tlv.Val[0];
@@ -384,9 +374,9 @@ dm_u32 QcomRmtfsHandleQmi(QCOM_RMTFS_SERVER *srv, const dm_u8 *req, dm_u32 req_l
         dm_u8 chunk[4096];
         for (dm_u32 i = 0; i < count && ok; i++) {
             const dm_u8 *e = iov_tlv + 1u + i * 12u;
-            dm_u32 sector_addr = rd32(e + 0);
-            dm_u32 raw_addr = rd32(e + 4);
-            dm_u32 num_sector = rd32(e + 8);
+            dm_u32 sector_addr = rd32_le(e + 0);
+            dm_u32 raw_addr = rd32_le(e + 4);
+            dm_u32 num_sector = rd32_le(e + 8);
             if (num_sector == 0) continue;
             if (num_sector > srv->ShmemSize / QCOM_RMTFS_SECTOR_SIZE) { ok = 0; break; }
             dm_u32 bytes = num_sector * QCOM_RMTFS_SECTOR_SIZE;
@@ -635,9 +625,9 @@ dm_u32 QcomPdMapHandleQmi(const QCOM_PDMAP_DB *db, const dm_u8 *req, dm_u32 req_
 
         pos = QcomQmiAddResult(resp, resp_cap, pos, 0u, 0u);
         dm_u8 u16_le[2];
-        wr16(u16_le, (dm_u16)match_count);
+        wr16_le(u16_le, (dm_u16)match_count);
         pos = QcomQmiAddTlv(resp, resp_cap, pos, 0x10u, u16_le, 2u);
-        wr16(u16_le, db->DbRevCount);
+        wr16_le(u16_le, db->DbRevCount);
         pos = QcomQmiAddTlv(resp, resp_cap, pos, 0x11u, u16_le, 2u);
 
         dm_u8 list_buf[1024];
@@ -650,9 +640,9 @@ dm_u32 QcomPdMapHandleQmi(const QCOM_PDMAP_DB *db, const dm_u8 *req, dm_u32 req_
             list_buf[lp++] = (dm_u8)nlen;
             memcpy(list_buf + lp, d->Name, nlen);
             lp += nlen;
-            wr32(list_buf + lp, d->Instance); lp += 4u;
+            wr32_le(list_buf + lp, d->Instance); lp += 4u;
             list_buf[lp++] = d->ServiceDataValid;
-            wr32(list_buf + lp, d->ServiceData); lp += 4u;
+            wr32_le(list_buf + lp, d->ServiceData); lp += 4u;
             emitted++;
         }
         list_buf[0] = emitted;
@@ -722,8 +712,8 @@ int QcomTqftpResolvePath(const char *tftp_path, int is_write, QCOM_TQFTP_PATH *o
 static dm_u32 tftp_error(dm_u8 *resp, dm_u32 cap, dm_u16 code, const char *msg) {
     size_t ml = p_strnlen(msg, 64u);
     if (cap < 5u + ml) return 0;
-    wr16be(resp, QCOM_TFTP_OP_ERROR);
-    wr16be(resp + 2, code);
+    wr16_be(resp, QCOM_TFTP_OP_ERROR);
+    wr16_be(resp + 2, code);
     memcpy(resp + 4, msg, ml);
     resp[4 + ml] = '\0';
     return (dm_u32)(5u + ml);
@@ -760,8 +750,8 @@ static dm_u32 tftp_send_block(QCOM_TQFTP_SESSION *sess, const QCOM_TQFTP_OPS *op
         }
         if (got > want) got = want;
     }
-    wr16be(resp, QCOM_TFTP_OP_DATA);
-    wr16be(resp + 2, block);
+    wr16_be(resp, QCOM_TFTP_OP_DATA);
+    wr16_be(resp + 2, block);
     if (got < sess->BlkSize) sess->Finished = 1;
     return 4u + got;
 }
@@ -774,13 +764,14 @@ dm_u32 QcomTqftpHandlePacket(QCOM_TQFTP_SESSION *sess, const QCOM_TQFTP_OPS *ops
                              dm_u32 src_node, dm_u32 src_port,
                              const dm_u8 *req, dm_u32 req_len, dm_u8 *resp, dm_u32 resp_cap) {
     if (!sess || !req || req_len < 4u || !resp || resp_cap < 16u) return 0;
-    dm_u16 op = rd16be(req);
+    dm_u16 op = rd16_be(req);
 
-    if (op == QCOM_TFTP_OP_RRQ) {
+    if (op == QCOM_TFTP_OP_RRQ || op == QCOM_TFTP_OP_WRQ) {
+        int write = op == QCOM_TFTP_OP_WRQ;
         const char *p = (const char *)(req + 2);
         const char *end = (const char *)(req + req_len);
         const char *z = (const char *)memchr(p, '\0', (size_t)(end - p));
-        if (!z) return tftp_error(resp, resp_cap, 4u, "bad rrq");
+        if (!z) return tftp_error(resp, resp_cap, 4u, write ? "bad wrq" : "bad rrq");
         const char *fname = p;
         p = z + 1;
         z = (const char *)memchr(p, '\0', (size_t)(end - p));
@@ -788,135 +779,17 @@ dm_u32 QcomTqftpHandlePacket(QCOM_TQFTP_SESSION *sess, const QCOM_TQFTP_OPS *ops
         p = z + 1;
 
         QCOM_TQFTP_PATH resolved;
-        if (!QcomTqftpResolvePath(fname, 0, &resolved)) {
+        if (!QcomTqftpResolvePath(fname, write, &resolved) || (write && resolved.Domain != QCOM_TQFTP_DOMAIN_RW))
             return tftp_error(resp, resp_cap, 2u, "access violation");
-        }
         dm_u32 fsize = 0;
-        if (!ops || !ops->StatFile || !ops->StatFile(ops_ctx, &resolved, &fsize)) {
+        if (write) {
+            if (!ops || !ops->WriteFileAt) return tftp_error(resp, resp_cap, 2u, "read-only tqftp");
+        } else if (!ops || !ops->StatFile || !ops->StatFile(ops_ctx, &resolved, &fsize)) {
             return tftp_error(resp, resp_cap, 1u, "file not found");
         }
-
-        dm_u32 blksize = 512u;
-        dm_u32 seek = 0u;
-        dm_u32 rsize = 0u;
-        dm_u32 timeout_s = 0u;
-        dm_u32 timeout_ms = 0u;
-        int has_opts = 0, want_blksize = 0, want_tsize = 0, want_seek = 0;
-        int want_rsize = 0, want_wsize = 0, want_timeout = 0, want_timeoutms = 0;
-        while (p < end) {
-            const char *kz = (const char *)memchr(p, '\0', (size_t)(end - p));
-            if (!kz) break;
-            const char *key = p;
-            p = kz + 1;
-            if (p >= end) break;
-            const char *vz = (const char *)memchr(p, '\0', (size_t)(end - p));
-            if (!vz) break;
-            const char *val = p;
-            p = vz + 1;
-
-            dm_u32 num = 0;
-            if (p_streq_ci(key, "blksize") && parse_u32_dec(val, &num)) {
-                if (num < 8u) num = 8u;
-                if (num > 8192u) num = 8192u;
-                blksize = num;
-                want_blksize = 1;
-                has_opts = 1;
-            } else if (p_streq_ci(key, "tsize")) {
-                want_tsize = 1;
-                has_opts = 1;
-            } else if (p_streq_ci(key, "seek") && parse_u32_dec(val, &num)) {
-                seek = num;
-                want_seek = 1;
-                has_opts = 1;
-            } else if (p_streq_ci(key, "rsize") && parse_u32_dec(val, &num)) {
-                rsize = num;
-                want_rsize = 1;
-                has_opts = 1;
-            } else if (p_streq_ci(key, "wsize") && parse_u32_dec(val, &num)) {
-                want_wsize = 1;
-                has_opts = 1;
-            } else if (p_streq_ci(key, "timeoutms") && parse_u32_dec(val, &num)) {
-                timeout_ms = num ? num : 1000u;
-                want_timeoutms = 1;
-                has_opts = 1;
-            } else if (p_streq_ci(key, "timeout") && parse_u32_dec(val, &num)) {
-                timeout_s = num ? num : 1u;
-                want_timeout = 1;
-                has_opts = 1;
-            }
-        }
-
-        dm_u32 avail = (seek < fsize) ? (fsize - seek) : 0u;
-        dm_u32 rsize_eff = want_rsize ? (rsize < avail ? rsize : avail) : avail;
-
-        dm_u32 saved_seq = sess->LastSeq;
-        memset(sess, 0, sizeof(*sess));
-        sess->Active = 1;
-        sess->Path = resolved;
-        sess->FileSize = fsize;
-        sess->SeekOffset = seek;
-        sess->EndOffset = seek + rsize_eff;
-        sess->BlkSize = blksize;
-        sess->NextBlock = 1u;
-        sess->RemoteNode = src_node;
-        sess->RemotePort = src_port;
-        sess->LastSeq = saved_seq;
-
-        if (has_opts) {
-            wr16be(resp, QCOM_TFTP_OP_OACK);
-            dm_u32 pos = 2u;
-            if (want_blksize) pos = tftp_append_opt(resp, resp_cap, pos, "blksize", blksize);
-            if (want_tsize) pos = tftp_append_opt(resp, resp_cap, pos, "tsize", fsize);
-            if (want_seek) pos = tftp_append_opt(resp, resp_cap, pos, "seek", seek);
-            if (want_rsize) pos = tftp_append_opt(resp, resp_cap, pos, "rsize", rsize_eff);
-            if (want_wsize) pos = tftp_append_opt(resp, resp_cap, pos, "wsize", 1u);
-            if (want_timeoutms) pos = tftp_append_opt(resp, resp_cap, pos, "timeoutms", timeout_ms);
-            if (want_timeout) pos = tftp_append_opt(resp, resp_cap, pos, "timeout", timeout_s);
-            return pos;
-        }
-        return tftp_send_block(sess, ops, ops_ctx, 1u, resp, resp_cap);
-    }
-
-    if (op == QCOM_TFTP_OP_ACK) {
-        if (!sess->Active || sess->IsWrite || sess->RemoteNode != src_node || sess->RemotePort != src_port) return 0;
-        if (sess->Finished) {
-            sess->Active = 0;
-            sess->Finished = 0;
-            return 0;
-        }
-        dm_u16 ack_blk = rd16be(req + 2);
-        dm_u16 next_blk = (dm_u16)(ack_blk + 1u);
-        sess->NextBlock = next_blk;
-        return tftp_send_block(sess, ops, ops_ctx, next_blk, resp, resp_cap);
-    }
-
-    if (op == QCOM_TFTP_OP_WRQ) {
-        const char *p = (const char *)(req + 2);
-        const char *end = (const char *)(req + req_len);
-        const char *z = (const char *)memchr(p, '\0', (size_t)(end - p));
-        if (!z) return tftp_error(resp, resp_cap, 4u, "bad wrq");
-        const char *fname = p;
-        p = z + 1;
-        z = (const char *)memchr(p, '\0', (size_t)(end - p));
-        if (!z) return tftp_error(resp, resp_cap, 4u, "bad mode");
-        p = z + 1;
-
-        QCOM_TQFTP_PATH resolved;
-        if (!QcomTqftpResolvePath(fname, 1, &resolved) || resolved.Domain != QCOM_TQFTP_DOMAIN_RW) {
-            return tftp_error(resp, resp_cap, 2u, "access violation");
-        }
-        if (!ops || !ops->WriteFileAt) {
-            return tftp_error(resp, resp_cap, 2u, "read-only tqftp");
-        }
-
-        dm_u32 blksize = 512u;
-        dm_u32 seek = 0u;
-        dm_u32 tsize = 0u;
-        dm_u32 timeout_s = 0u;
-        dm_u32 timeout_ms = 0u;
-        dm_u32 append_val = 0u;
-        dm_u32 unlink_val = 0u;
-        int has_opts = 0, want_blksize = 0, want_seek = 0, want_tsize = 0;
+        dm_u32 blksize = 512u, seek = 0, rsize = 0, tsize = fsize, timeout_s = 0, timeout_ms = 0;
+        dm_u32 append_val = 0, unlink_val = 0;
+        int want_blksize = 0, want_tsize = 0, want_seek = 0, want_rsize = 0;
         int want_wsize = 0, want_timeout = 0, want_timeoutms = 0, want_append = 0, want_unlink = 0;
         while (p < end) {
             const char *kz = (const char *)memchr(p, '\0', (size_t)(end - p));
@@ -935,97 +808,90 @@ dm_u32 QcomTqftpHandlePacket(QCOM_TQFTP_SESSION *sess, const QCOM_TQFTP_OPS *ops
                 if (num > 8192u) num = 8192u;
                 blksize = num;
                 want_blksize = 1;
-                has_opts = 1;
+            } else if (p_streq_ci(key, "tsize") && (!write || parse_u32_dec(val, &tsize))) {
+                want_tsize = 1;
             } else if (p_streq_ci(key, "seek") && parse_u32_dec(val, &num)) {
                 seek = num;
                 want_seek = 1;
-                has_opts = 1;
-            } else if (p_streq_ci(key, "tsize") && parse_u32_dec(val, &num)) {
-                tsize = num;
-                want_tsize = 1;
-                has_opts = 1;
+            } else if (!write && p_streq_ci(key, "rsize") && parse_u32_dec(val, &num)) {
+                rsize = num;
+                want_rsize = 1;
             } else if (p_streq_ci(key, "wsize") && parse_u32_dec(val, &num)) {
                 want_wsize = 1;
-                has_opts = 1;
             } else if (p_streq_ci(key, "timeoutms") && parse_u32_dec(val, &num)) {
                 timeout_ms = num ? num : 1000u;
                 want_timeoutms = 1;
-                has_opts = 1;
             } else if (p_streq_ci(key, "timeout") && parse_u32_dec(val, &num)) {
                 timeout_s = num ? num : 1u;
                 want_timeout = 1;
-                has_opts = 1;
-            } else if (p_streq_ci(key, "append") && parse_u32_dec(val, &num)) {
+            } else if (write && p_streq_ci(key, "append") && parse_u32_dec(val, &num)) {
                 append_val = num;
                 want_append = 1;
-                has_opts = 1;
-            } else if ((p_streq_ci(key, "do_unlink") || p_streq_ci(key, "unlink")) && parse_u32_dec(val, &num)) {
+            } else if (write && (p_streq_ci(key, "do_unlink") || p_streq_ci(key, "unlink")) && parse_u32_dec(val, &num)) {
                 unlink_val = p_streq_ci(key, "unlink") ? 1u : num;
                 want_unlink = 1;
-                has_opts = 1;
             }
         }
 
-        if (want_unlink && unlink_val != 0u) {
-            if (ops->DeleteFile && !ops->DeleteFile(ops_ctx, &resolved)) {
+        if (want_unlink && unlink_val) {
+            if (ops->DeleteFile && !ops->DeleteFile(ops_ctx, &resolved))
                 return tftp_error(resp, resp_cap, 2u, "unlink failed");
-            }
             sess->Active = 0;
-            if (has_opts) {
-                wr16be(resp, QCOM_TFTP_OP_OACK);
-                dm_u32 pos = 2u;
-                pos = tftp_append_opt(resp, resp_cap, pos, "unlink", 0u);
-                return pos;
-            }
-            wr16be(resp, QCOM_TFTP_OP_ACK);
-            wr16be(resp + 2, 0u);
-            return 4u;
+            wr16_be(resp, QCOM_TFTP_OP_OACK);
+            return tftp_append_opt(resp, resp_cap, 2u, "unlink", 0u);
         }
-
-        int truncate = 1;
-        if (want_append && append_val != 0u) {
-            dm_u32 cur_sz = 0u;
-            if (ops->StatFile && ops->StatFile(ops_ctx, &resolved, &cur_sz)) {
-                seek = cur_sz;
-            } else {
-                seek = 0u;
-            }
-            truncate = 0;
-        } else if (want_seek) {
-            truncate = 0;
+        if (write) {
+            if (append_val && (!ops->StatFile || !ops->StatFile(ops_ctx, &resolved, &seek))) seek = 0;
+            if (!ops->WriteFileAt(ops_ctx, &resolved, seek, NULL, 0u, !append_val && !want_seek))
+                return tftp_error(resp, resp_cap, 2u, "open write failed");
         }
-
-        if (!ops->WriteFileAt(ops_ctx, &resolved, seek, NULL, 0u, truncate)) {
-            return tftp_error(resp, resp_cap, 2u, "open write failed");
-        }
+        dm_u32 avail = (seek < fsize) ? (fsize - seek) : 0u;
+        dm_u32 rsize_eff = want_rsize ? (rsize < avail ? rsize : avail) : avail;
 
         dm_u32 saved_seq = sess->LastSeq;
         memset(sess, 0, sizeof(*sess));
         sess->Active = 1;
-        sess->IsWrite = 1;
+        sess->IsWrite = write;
         sess->Path = resolved;
-        sess->BlkSize = blksize;
+        sess->FileSize = fsize;
         sess->SeekOffset = seek;
+        sess->EndOffset = write ? 0 : seek + rsize_eff;
+        sess->BlkSize = blksize;
         sess->NextBlock = 1u;
         sess->RemoteNode = src_node;
         sess->RemotePort = src_port;
         sess->LastSeq = saved_seq;
 
-        if (has_opts) {
-            wr16be(resp, QCOM_TFTP_OP_OACK);
+        if (want_blksize || want_tsize || want_seek || want_rsize || want_wsize || want_timeoutms || want_timeout || want_append || want_unlink) {
+            wr16_be(resp, QCOM_TFTP_OP_OACK);
             dm_u32 pos = 2u;
             if (want_blksize) pos = tftp_append_opt(resp, resp_cap, pos, "blksize", blksize);
             if (want_tsize) pos = tftp_append_opt(resp, resp_cap, pos, "tsize", tsize);
             if (want_seek) pos = tftp_append_opt(resp, resp_cap, pos, "seek", seek);
+            if (want_rsize) pos = tftp_append_opt(resp, resp_cap, pos, "rsize", rsize_eff);
             if (want_wsize) pos = tftp_append_opt(resp, resp_cap, pos, "wsize", 1u);
             if (want_timeoutms) pos = tftp_append_opt(resp, resp_cap, pos, "timeoutms", timeout_ms);
             if (want_timeout) pos = tftp_append_opt(resp, resp_cap, pos, "timeout", timeout_s);
             if (want_append) pos = tftp_append_opt(resp, resp_cap, pos, "append", append_val ? 1u : 0u);
             return pos;
         }
-        wr16be(resp, QCOM_TFTP_OP_ACK);
-        wr16be(resp + 2, 0u);
+        if (!write) return tftp_send_block(sess, ops, ops_ctx, 1u, resp, resp_cap);
+        wr16_be(resp, QCOM_TFTP_OP_ACK);
+        wr16_be(resp + 2, 0u);
         return 4u;
+    }
+
+    if (op == QCOM_TFTP_OP_ACK) {
+        if (!sess->Active || sess->IsWrite || sess->RemoteNode != src_node || sess->RemotePort != src_port) return 0;
+        if (sess->Finished) {
+            sess->Active = 0;
+            sess->Finished = 0;
+            return 0;
+        }
+        dm_u16 ack_blk = rd16_be(req + 2);
+        dm_u16 next_blk = (dm_u16)(ack_blk + 1u);
+        sess->NextBlock = next_blk;
+        return tftp_send_block(sess, ops, ops_ctx, next_blk, resp, resp_cap);
     }
 
     if (op == QCOM_TFTP_OP_DATA) {
@@ -1035,7 +901,7 @@ dm_u32 QcomTqftpHandlePacket(QCOM_TQFTP_SESSION *sess, const QCOM_TQFTP_OPS *ops
         if (!ops || !ops->WriteFileAt) {
             return tftp_error(resp, resp_cap, 0u, "io error");
         }
-        dm_u16 blk = rd16be(req + 2);
+        dm_u16 blk = rd16_be(req + 2);
         dm_u32 dlen = req_len - 4u;
         if (blk == 0u || dlen > sess->BlkSize) {
             return tftp_error(resp, resp_cap, 4u, "bad data block");
@@ -1045,8 +911,8 @@ dm_u32 QcomTqftpHandlePacket(QCOM_TQFTP_SESSION *sess, const QCOM_TQFTP_OPS *ops
             return tftp_error(resp, resp_cap, 3u, "write failed");
         }
         if (dlen < sess->BlkSize) sess->Active = 0;
-        wr16be(resp, QCOM_TFTP_OP_ACK);
-        wr16be(resp + 2, blk);
+        wr16_be(resp, QCOM_TFTP_OP_ACK);
+        wr16_be(resp + 2, blk);
         return 4u;
     }
 
@@ -1064,7 +930,7 @@ dm_u32 QcomTqftpServerHandlePacket(QCOM_TQFTP_SERVER *srv, const QCOM_TQFTP_OPS 
                                    dm_u32 src_node, dm_u32 src_port,
                                    const dm_u8 *req, dm_u32 req_len, dm_u8 *resp, dm_u32 resp_cap) {
     if (!srv || !req || req_len < 4u || !resp || resp_cap < 16u) return 0;
-    dm_u16 op = rd16be(req);
+    dm_u16 op = rd16_be(req);
     QCOM_TQFTP_SESSION *slot = NULL;
 
     for (dm_u32 i = 0; i < QCOM_TQFTP_MAX_SESSIONS; i++) {
@@ -1120,16 +986,14 @@ dm_u32 QcomDmsBuildSetOpMode(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 mode) 
 
 int QcomDmsDecodeStringResp(const dm_u8 *buf, dm_u32 len, dm_u16 expected_msg_id, QCOM_DMS_INFO *out) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != expected_msg_id) {
-        return 0;
-    }
+    if (!out || !QcomQmiDecodeResponse(buf, len, expected_msg_id, &q)) return 0;
     memset(out, 0, sizeof(*out));
     dm_u32 cur = 0;
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2);
+            out->QmiResult = rd16_le(tlv.Val);
+            out->QmiError = rd16_le(tlv.Val + 2);
         } else if (tlv.Type == 0x01u && tlv.Len > 0) {
             dm_u32 n = tlv.Len < sizeof(out->Text) - 1u ? tlv.Len : (dm_u32)(sizeof(out->Text) - 1u);
             memcpy(out->Text, tlv.Val, n);
@@ -1141,16 +1005,14 @@ int QcomDmsDecodeStringResp(const dm_u8 *buf, dm_u32 len, dm_u16 expected_msg_id
 
 int QcomDmsDecodeOpModeResp(const dm_u8 *buf, dm_u32 len, QCOM_DMS_INFO *out) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_DMS_GET_OP_MODE) {
-        return 0;
-    }
+    if (!out || !QcomQmiDecodeResponse(buf, len, QCOM_DMS_GET_OP_MODE, &q)) return 0;
     memset(out, 0, sizeof(*out));
     dm_u32 cur = 0;
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2);
+            out->QmiResult = rd16_le(tlv.Val);
+            out->QmiError = rd16_le(tlv.Val + 2);
         } else if (tlv.Type == 0x01u && tlv.Len >= 1u) {
             out->OperatingMode = tlv.Val[0];
             out->HasOperatingMode = 1u;
@@ -1161,22 +1023,23 @@ int QcomDmsDecodeOpModeResp(const dm_u8 *buf, dm_u32 len, QCOM_DMS_INFO *out) {
 
 int QcomUimDecodeCardStatus(const dm_u8 *buf, dm_u32 len, QCOM_UIM_CARD_STATUS *out) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_UIM_GET_CARD_STATUS) {
-        return 0;
-    }
+    if (!out || !QcomQmiDecodeResponse(buf, len, QCOM_UIM_GET_CARD_STATUS, &q)) return 0;
     memset(out, 0, sizeof(*out));
     dm_u32 cur = 0;
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2);
+            out->QmiResult = rd16_le(tlv.Val);
+            out->QmiError = rd16_le(tlv.Val + 2);
         } else if (tlv.Type == 0x10u && tlv.Len >= 9u) {
             const dm_u8 *p = tlv.Val + 8u;
             const dm_u8 *end = tlv.Val + tlv.Len;
+            out->GwIndex[0] = rd16_le(tlv.Val);
+            out->GwIndex[1] = rd16_le(tlv.Val + 4);
             dm_u8 slots = *p++;
             out->SlotCount = slots;
-            for (dm_u8 s = 0; s < slots && p + 6u <= end; s++) {
+            for (dm_u8 s = 0; s < slots; s++) {
+                if (end - p < 6) return 0;
                 dm_u8 card_state = p[0];
                 dm_u8 upin_state = p[1];
                 dm_u8 num_app = p[5];
@@ -1186,13 +1049,18 @@ int QcomUimDecodeCardStatus(const dm_u8 *buf, dm_u32 len, QCOM_UIM_CARD_STATUS *
                     out->UpinState[s] = upin_state;
                     out->AppCount[s] = num_app;
                 }
-                for (dm_u8 a = 0; a < num_app && p + 3u <= end; a++) {
+                for (dm_u8 a = 0; a < num_app; a++) {
+                    if (end - p < 7) return 0;
                     dm_u8 app_type = p[0];
-                    if (p + 7u > end) { p = end; break; }
                     dm_u8 aid_len = p[6];
                     if (s < 2u && a == 0u) out->PrimaryAppType[s] = app_type;
                     dm_u32 entry_len = 7u + aid_len + 7u;
-                    if ((dm_u32)(end - p) < entry_len) { p = end; break; }
+                    if ((dm_u32)(end - p) < entry_len) return 0;
+                    if (s < 2u && aid_len && aid_len <= sizeof(out->Aid[s]) &&
+                        (app_type == 2u || (app_type == 1u && !out->AidLen[s]))) {
+                        out->AidLen[s] = aid_len;
+                        memcpy(out->Aid[s], p + 7, aid_len);
+                    }
                     p += entry_len;
                 }
             }
@@ -1206,10 +1074,10 @@ static int nas_name_codepoint(const dm_u8 *p, dm_u32 len, int utf16,
     if (!len) return 0;
     if (utf16) {
         if (len < 2u) return 0;
-        *cp = rd16(p); *used = 2u;
+        *cp = rd16_le(p); *used = 2u;
         if (*cp >= 0xD800u && *cp <= 0xDBFFu) {
             if (len < 4u) return 0;
-            dm_u32 low = rd16(p + 2u);
+            dm_u32 low = rd16_le(p + 2u);
             if (low < 0xDC00u || low > 0xDFFFu) return 0;
             *cp = 0x10000u + ((*cp - 0xD800u) << 10) + low - 0xDC00u;
             *used = 4u;
@@ -1233,9 +1101,6 @@ static int nas_name_codepoint(const dm_u8 *p, dm_u32 len, int utf16,
     return *cp >= 0x20u && !(*cp >= 0x7Fu && *cp <= 0x9Fu);
 }
 
-/* Some firmware returns UCS-2LE in this nominal QMI string. Keep printable
- * UTF-8 as supplied; otherwise validate and convert the complete UTF-16LE
- * string before exposing it to MBIM/JSON. Never publish undecoded raw bytes. */
 static void nas_decode_operator_name(const dm_u8 *p, dm_u32 len, char *out, dm_u32 cap) {
     if (!cap) return;
     out[0] = '\0';
@@ -1243,8 +1108,8 @@ static void nas_decode_operator_name(const dm_u8 *p, dm_u32 len, char *out, dm_u
         dm_u32 n = len, start = 0u, pos, cp, used;
         if (utf16) {
             if (n & 1u) continue;
-            while (n >= 2u && rd16(p + n - 2u) == 0u) n -= 2u;
-            if (n >= 2u && rd16(p) == 0xFEFFu) start = 2u;
+            while (n >= 2u && rd16_le(p + n - 2u) == 0u) n -= 2u;
+            if (n >= 2u && rd16_le(p) == 0xFEFFu) start = 2u;
         } else {
             while (n && p[n - 1u] == 0u) n--;
             if (n >= 3u && p[0] == 0xEFu && p[1] == 0xBBu && p[2] == 0xBFu) start = 3u;
@@ -1271,14 +1136,14 @@ static void nas_decode_operator_name(const dm_u8 *p, dm_u32 len, char *out, dm_u
 
 int QcomNasDecodeHomeNetwork(const dm_u8 *buf, dm_u32 len, QCOM_NAS_HOME_NETWORK *out) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_NAS_GET_HOME_NETWORK) return 0;
+    if (!out || !QcomQmiDecodeResponse(buf, len, QCOM_NAS_GET_HOME_NETWORK, &q)) return 0;
     memset(out, 0, sizeof(*out));
     dm_u32 cur = 0;
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x01u && tlv.Len >= 5u) {
-            out->Mcc = rd16(tlv.Val);
-            out->Mnc = rd16(tlv.Val + 2u);
+            out->Mcc = rd16_le(tlv.Val);
+            out->Mnc = rd16_le(tlv.Val + 2u);
             out->HasPlmn = 1u;
             dm_u32 n = tlv.Val[4];
             if (n <= tlv.Len - 5u) nas_decode_operator_name(tlv.Val + 5u, n, out->OperatorName, sizeof(out->OperatorName));
@@ -1291,16 +1156,14 @@ int QcomNasDecodeHomeNetwork(const dm_u8 *buf, dm_u32 len, QCOM_NAS_HOME_NETWORK
 
 int QcomNasDecodeServingSystem(const dm_u8 *buf, dm_u32 len, QCOM_NAS_SERVING_SYSTEM *out) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_NAS_GET_SERVING_SYSTEM) {
-        return 0;
-    }
+    if (!out || !QcomQmiDecodeResponse(buf, len, QCOM_NAS_GET_SERVING_SYSTEM, &q)) return 0;
     memset(out, 0, sizeof(*out));
     dm_u32 cur = 0;
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2);
+            out->QmiResult = rd16_le(tlv.Val);
+            out->QmiError = rd16_le(tlv.Val + 2);
         } else if (tlv.Type == 0x01u && tlv.Len >= 5u) {
             out->RegState = tlv.Val[0];
             out->CsAttach = tlv.Val[1];
@@ -1312,8 +1175,8 @@ int QcomNasDecodeServingSystem(const dm_u8 *buf, dm_u32 len, QCOM_NAS_SERVING_SY
             out->RadioIfCount = n;
             memcpy(out->RadioIf, tlv.Val + 5u, n);
         } else if (tlv.Type == 0x12u && tlv.Len >= 5u) {
-            out->Mcc = rd16(tlv.Val + 0);
-            out->Mnc = rd16(tlv.Val + 2);
+            out->Mcc = rd16_le(tlv.Val + 0);
+            out->Mnc = rd16_le(tlv.Val + 2);
             out->HasPlmn = 1u;
             dm_u32 dlen = tlv.Val[4];
             if (dlen <= tlv.Len - 5u) nas_decode_operator_name(tlv.Val + 5u, dlen, out->OperatorName, sizeof(out->OperatorName));
@@ -1324,27 +1187,25 @@ int QcomNasDecodeServingSystem(const dm_u8 *buf, dm_u32 len, QCOM_NAS_SERVING_SY
 
 int QcomNasDecodeSignalInfo(const dm_u8 *buf, dm_u32 len, QCOM_NAS_SIGNAL_INFO *out) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_NAS_GET_SIGNAL_INFO) {
-        return 0;
-    }
+    if (!out || !QcomQmiDecodeResponse(buf, len, QCOM_NAS_GET_SIGNAL_INFO, &q)) return 0;
     memset(out, 0, sizeof(*out));
     dm_u32 cur = 0;
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2);
+            out->QmiResult = rd16_le(tlv.Val);
+            out->QmiError = rd16_le(tlv.Val + 2);
         } else if (tlv.Type == 0x14u && tlv.Len >= 6u) {
             out->HasLte = 1u;
             out->LteRssi = (dm_i32)(signed char)tlv.Val[0];
             out->LteRsrq = (dm_i32)(signed char)tlv.Val[1];
-            out->LteRsrp = (dm_i32)(signed short)rd16(tlv.Val + 2);
-            out->LteSnr  = (dm_i32)(signed short)rd16(tlv.Val + 4);
+            out->LteRsrp = (dm_i32)(signed short)rd16_le(tlv.Val + 2);
+            out->LteSnr  = (dm_i32)(signed short)rd16_le(tlv.Val + 4);
         } else if (tlv.Type == 0x17u && tlv.Len >= 4u) {
             out->HasNr5g = 1u;
-            out->Nr5gRsrp = (dm_i32)(signed short)rd16(tlv.Val + 0);
-            out->Nr5gSnr  = (dm_i32)(signed short)rd16(tlv.Val + 2);
-            if (tlv.Len >= 6u) out->Nr5gRsrq = (dm_i32)(signed short)rd16(tlv.Val + 4);
+            out->Nr5gRsrp = (dm_i32)(signed short)rd16_le(tlv.Val + 0);
+            out->Nr5gSnr  = (dm_i32)(signed short)rd16_le(tlv.Val + 2);
+            if (tlv.Len >= 6u) out->Nr5gRsrq = (dm_i32)(signed short)rd16_le(tlv.Val + 4);
         }
     }
     return 1;
@@ -1358,14 +1219,14 @@ void QcomIpaQmiServerInit(QCOM_IPA_QMI_SERVER *srv) {
 
 static dm_u32 add_tlv_u32(dm_u8 *buf, dm_u32 cap, dm_u32 pos, dm_u8 type, dm_u32 v) {
     dm_u8 tmp[4];
-    wr32(tmp, v);
+    wr32_le(tmp, v);
     return QcomQmiAddTlv(buf, cap, pos, type, tmp, 4u);
 }
 
 static dm_u32 add_tlv_pair32(dm_u8 *buf, dm_u32 cap, dm_u32 pos, dm_u8 type, dm_u32 a, dm_u32 b) {
     dm_u8 tmp[8];
-    wr32(tmp, a);
-    wr32(tmp + 4u, b);
+    wr32_le(tmp, a);
+    wr32_le(tmp + 4u, b);
     return QcomQmiAddTlv(buf, cap, pos, type, tmp, 8u);
 }
 
@@ -1394,8 +1255,8 @@ dm_u32 QcomIpaBuildInitDriverReq(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 m
     pos = add_tlv_u32(buf, cap, pos, 0x22u, 0x0020u);
     {
         dm_u8 fstats[10];
-        wr32(fstats, 0x2CD0u);
-        wr32(fstats + 4u, 68u * 16u);
+        wr32_le(fstats, 0x2CD0u);
+        wr32_le(fstats + 4u, 68u * 16u);
         fstats[8] = 128u;
         fstats[9] = 195u;
         pos = QcomQmiAddTlv(buf, cap, pos, 0x23u, fstats, sizeof(fstats));
@@ -1427,33 +1288,16 @@ dm_u32 QcomIpaHandleServerQmi(QCOM_IPA_QMI_SERVER *srv, dm_u32 src_node, dm_u32 
         srv->ModemClientNode = src_node;
         srv->ModemClientPort = src_port;
         srv->IndRegistered = 1;
-        if (srv->ModemReady && srv->UcReady && !srv->InitCompleteSent && should_send_ind_out) {
-            *should_send_ind_out = 1;
-        }
-        dm_u32 pos = QcomQmiBegin(resp, resp_cap, QCOM_QMI_RESPONSE, q.TxnId, q.MsgId);
-        pos = QcomQmiAddResult(resp, resp_cap, pos, 0u, 0u);
-        if (!pos) return 0u;
-        QcomQmiFinish(resp, pos);
-        return pos;
-    }
-    if (q.MsgId == QCOM_IPA_QMI_DRIVER_INIT_DONE) {
+    } else if (q.MsgId == QCOM_IPA_QMI_DRIVER_INIT_DONE) {
         srv->UcReady = 1;
-        if (srv->ModemReady && srv->IndRegistered && !srv->InitCompleteSent && should_send_ind_out) {
-            *should_send_ind_out = 1;
-        }
-        dm_u32 pos = QcomQmiBegin(resp, resp_cap, QCOM_QMI_RESPONSE, q.TxnId, q.MsgId);
-        pos = QcomQmiAddResult(resp, resp_cap, pos, 0u, 0u);
-        if (!pos) return 0u;
-        QcomQmiFinish(resp, pos);
-        return pos;
     }
-    {
-        dm_u32 pos = QcomQmiBegin(resp, resp_cap, QCOM_QMI_RESPONSE, q.TxnId, q.MsgId);
-        pos = QcomQmiAddResult(resp, resp_cap, pos, 0u, 0u);
-        if (!pos) return 0u;
-        QcomQmiFinish(resp, pos);
-        return pos;
-    }
+    if ((q.MsgId == QCOM_IPA_QMI_IND_REGISTER || q.MsgId == QCOM_IPA_QMI_DRIVER_INIT_DONE) &&
+        srv->ModemReady && srv->IndRegistered && srv->UcReady && !srv->InitCompleteSent && should_send_ind_out)
+        *should_send_ind_out = 1;
+    dm_u32 pos = QcomQmiBegin(resp, resp_cap, QCOM_QMI_RESPONSE, q.TxnId, q.MsgId);
+    pos = QcomQmiAddResult(resp, resp_cap, pos, 0u, 0u);
+    if (pos) QcomQmiFinish(resp, pos);
+    return pos;
 }
 
 int QcomIpaHandleClientResp(QCOM_IPA_QMI_SERVER *srv, const dm_u8 *resp, dm_u32 resp_len,
@@ -1462,7 +1306,7 @@ int QcomIpaHandleClientResp(QCOM_IPA_QMI_SERVER *srv, const dm_u8 *resp, dm_u32 
     if (qmi_err_out) *qmi_err_out = 0xFFFFu;
     if (should_send_ind_out) *should_send_ind_out = 0;
     QCOM_QMI_MSG q;
-    if (!srv || !QcomQmiDecode(resp, resp_len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_IPA_QMI_INIT_DRIVER) {
+    if (!srv || !QcomQmiDecodeResponse(resp, resp_len, QCOM_IPA_QMI_INIT_DRIVER, &q)) {
         return 0;
     }
     dm_u16 res = 0xFFFFu, err = 0xFFFFu;
@@ -1470,8 +1314,8 @@ int QcomIpaHandleClientResp(QCOM_IPA_QMI_SERVER *srv, const dm_u8 *resp, dm_u32 
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            res = rd16(tlv.Val);
-            err = rd16(tlv.Val + 2u);
+            res = rd16_le(tlv.Val);
+            err = rd16_le(tlv.Val + 2u);
         }
     }
     if (qmi_res_out) *qmi_res_out = res;
@@ -1491,10 +1335,10 @@ dm_u32 QcomDpmBuildOpenPort(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id,
     if (!pos) return 0u;
     dm_u8 hw[17];
     hw[0] = 1u;
-    wr32(hw + 1u, ep_type);
-    wr32(hw + 5u, iface_id);
-    wr32(hw + 9u, rx_id);
-    wr32(hw + 13u, tx_id);
+    wr32_le(hw + 1u, ep_type);
+    wr32_le(hw + 5u, iface_id);
+    wr32_le(hw + 9u, rx_id);
+    wr32_le(hw + 13u, tx_id);
     pos = QcomQmiAddTlv(buf, cap, pos, 0x11u, hw, sizeof(hw));
     if (!pos) return 0u;
     QcomQmiFinish(buf, pos);
@@ -1544,7 +1388,7 @@ dm_u32 QcomWdsBuildSetIpFamily(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 fami
     return pos;
 }
 
-dm_u32 QcomWdsBuildStartNet(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const char *apn, dm_u8 ip_family) {
+static dm_u32 wds_start_fields(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const char *apn, dm_u8 ip_family) {
     dm_u32 pos = QcomQmiBegin(buf, cap, QCOM_QMI_REQUEST, txn_id, QCOM_WDS_START_NET);
     if (!pos) return 0u;
     if (apn && apn[0]) {
@@ -1554,6 +1398,11 @@ dm_u32 QcomWdsBuildStartNet(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const char *a
     if (ip_family) {
         pos = QcomQmiAddTlv(buf, cap, pos, 0x19u, &ip_family, 1u);
     }
+    return pos;
+}
+
+dm_u32 QcomWdsBuildStartNet(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const char *apn, dm_u8 ip_family) {
+    dm_u32 pos = wds_start_fields(buf, cap, txn_id, apn, ip_family);
     if (!pos) return 0u;
     QcomQmiFinish(buf, pos);
     return pos;
@@ -1561,19 +1410,12 @@ dm_u32 QcomWdsBuildStartNet(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const char *a
 
 dm_u32 QcomWdsBuildStartNetIms(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const char *apn,
                                dm_u8 ip_family, dm_u8 profile_3gpp, dm_u8 call_type) {
-    dm_u32 pos = QcomQmiBegin(buf, cap, QCOM_QMI_REQUEST, txn_id, QCOM_WDS_START_NET);
-    if (!pos) return 0u;
-    if (apn && apn[0]) {
-        dm_u16 alen = (dm_u16)strlen(apn);
-        pos = QcomQmiAddTlv(buf, cap, pos, 0x14u, apn, alen);
-    }
-    if (ip_family) {
-        pos = QcomQmiAddTlv(buf, cap, pos, 0x19u, &ip_family, 1u);
-    }
+    dm_u32 pos = wds_start_fields(buf, cap, txn_id, apn, ip_family);
     if (profile_3gpp) {
         pos = QcomQmiAddTlv(buf, cap, pos, 0x31u, &profile_3gpp, 1u);
     }
     pos = QcomQmiAddTlv(buf, cap, pos, 0x35u, &call_type, 1u);
+    pos = add_tlv_u32(buf, cap, pos, 0x38u, 2u);
     if (!pos) return 0u;
     QcomQmiFinish(buf, pos);
     return pos;
@@ -1581,23 +1423,21 @@ dm_u32 QcomWdsBuildStartNetIms(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const char
 
 int QcomWdsDecodeStartNet(const dm_u8 *buf, dm_u32 len, QCOM_WDS_START_RESP *out) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_WDS_START_NET) {
-        return 0;
-    }
+    if (!out || !QcomQmiDecodeResponse(buf, len, QCOM_WDS_START_NET, &q)) return 0;
     memset(out, 0, sizeof(*out));
     dm_u32 cur = 0;
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2u);
+            out->QmiResult = rd16_le(tlv.Val);
+            out->QmiError = rd16_le(tlv.Val + 2u);
         } else if (tlv.Type == 0x01u && tlv.Len == 4u) {
-            out->PacketDataHandle = rd32(tlv.Val);
+            out->PacketDataHandle = rd32_le(tlv.Val);
         } else if (tlv.Type == 0x10u && tlv.Len == 2u) {
-            out->CallEndReason = rd16(tlv.Val);
+            out->CallEndReason = rd16_le(tlv.Val);
         } else if (tlv.Type == 0x11u && tlv.Len == 4u) {
-            out->VerboseType = rd16(tlv.Val);
-            out->VerboseReason = rd16(tlv.Val + 2u);
+            out->VerboseType = rd16_le(tlv.Val);
+            out->VerboseReason = rd16_le(tlv.Val + 2u);
         }
     }
     return 1;
@@ -1618,28 +1458,25 @@ dm_u32 QcomWdsBuildGetSettings(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id) {
 
 int QcomWdsDecodeSettings(const dm_u8 *buf, dm_u32 len, QCOM_WDS_SETTINGS *out) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_WDS_GET_SETTINGS) {
-        return 0;
-    }
+    if (!out || !QcomQmiDecodeResponse(buf, len, QCOM_WDS_GET_SETTINGS, &q)) return 0;
     memset(out, 0, sizeof(*out));
     dm_u32 cur = 0;
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2u);
-        } else if (tlv.Type == 0x15u && tlv.Len == 4u) out->Dns1 = rd32(tlv.Val);
-        else if (tlv.Type == 0x16u && tlv.Len == 4u) out->Dns2 = rd32(tlv.Val);
-        else if (tlv.Type == 0x1Eu && tlv.Len == 4u) { out->Ipv4Addr = rd32(tlv.Val); out->HasIpv4 = 1u; }
-        else if (tlv.Type == 0x20u && tlv.Len == 4u) out->Gateway = rd32(tlv.Val);
-        else if (tlv.Type == 0x21u && tlv.Len == 4u) out->SubnetMask = rd32(tlv.Val);
-        else if (tlv.Type == 0x23u || tlv.Type == 0x24u || tlv.Type == 0x2Cu) out->HasPcscf = 1u;
+            out->QmiResult = rd16_le(tlv.Val);
+            out->QmiError = rd16_le(tlv.Val + 2u);
+        } else if (tlv.Type == 0x15u && tlv.Len == 4u) out->Dns1 = rd32_le(tlv.Val);
+        else if (tlv.Type == 0x16u && tlv.Len == 4u) out->Dns2 = rd32_le(tlv.Val);
+        else if (tlv.Type == 0x1Eu && tlv.Len == 4u) { out->Ipv4Addr = rd32_le(tlv.Val); out->HasIpv4 = 1u; }
+        else if (tlv.Type == 0x20u && tlv.Len == 4u) out->Gateway = rd32_le(tlv.Val);
+        else if (tlv.Type == 0x21u && tlv.Len == 4u) out->SubnetMask = rd32_le(tlv.Val);
         else if (tlv.Type == 0x25u && tlv.Len == 17u) {
             memcpy(out->Ipv6Addr, tlv.Val, 16u);
             out->Ipv6Prefix = tlv.Val[16];
             out->HasIpv6 = 1u;
         }
-        else if (tlv.Type == 0x29u && tlv.Len == 4u) out->Mtu = rd32(tlv.Val);
+        else if (tlv.Type == 0x29u && tlv.Len == 4u) out->Mtu = rd32_le(tlv.Val);
         else if (tlv.Type == 0x2Bu && tlv.Len == 1u) out->IpFamily = tlv.Val[0];
     }
     return 1;
@@ -1647,8 +1484,7 @@ int QcomWdsDecodeSettings(const dm_u8 *buf, dm_u32 len, QCOM_WDS_SETTINGS *out) 
 
 int QcomWdsDecodePktSrvcStatus(const dm_u8 *buf, dm_u32 len, dm_u8 *conn_status_out) {
     QCOM_QMI_MSG q;
-    if (!conn_status_out || !QcomQmiDecode(buf, len, &q) ||
-        q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_WDS_GET_PKT_SRVC_STATUS) {
+    if (!conn_status_out || !QcomQmiDecodeResponse(buf, len, QCOM_WDS_GET_PKT_SRVC_STATUS, &q)) {
         return 0;
     }
     *conn_status_out = 0u;
@@ -1658,7 +1494,7 @@ int QcomWdsDecodePktSrvcStatus(const dm_u8 *buf, dm_u32 len, dm_u8 *conn_status_
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            res = rd16(tlv.Val);
+            res = rd16_le(tlv.Val);
         } else if (tlv.Type == 0x01u && tlv.Len >= 1u) {
             *conn_status_out = tlv.Val[0];
             got_status = 1;
@@ -1674,74 +1510,6 @@ dm_u32 QcomWdsBuildStopNet(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 pdh) {
     if (!pos) return 0u;
     QcomQmiFinish(buf, pos);
     return pos;
-}
-
-dm_u32 QcomQmapV1Pack(dm_u8 *out, dm_u32 cap, dm_u8 mux_id, const dm_u8 *ip_pkt, dm_u32 ip_len) {
-    if (!out || !ip_pkt || ip_len == 0u || ip_len > 0xFFFFu) return 0u;
-    if (4u + ip_len > cap) return 0u;
-    out[0] = 0u;
-    out[1] = mux_id;
-    out[2] = (dm_u8)(ip_len >> 8);
-    out[3] = (dm_u8)(ip_len & 0xFFu);
-    memcpy(out + 4u, ip_pkt, ip_len);
-    return 4u + ip_len;
-}
-
-dm_u32 QcomQmapV5Pack(dm_u8 *out, dm_u32 cap, dm_u8 mux_id, const dm_u8 *ip_pkt, dm_u32 ip_len) {
-    if (!out || !ip_pkt || ip_len == 0u || ip_len > 0xFFFFu) return 0u;
-    if (8u + ip_len > cap) return 0u;
-    out[0] = QCOM_QMAP_FLAG_NEXT_HDR;
-    out[1] = mux_id;
-    out[2] = (dm_u8)(ip_len >> 8);
-    out[3] = (dm_u8)(ip_len & 0xFFu);
-    out[4] = QCOM_QMAPV5_HDR_TYPE_CSUM;
-    out[5] = 0u;
-    out[6] = 0u;
-    out[7] = 0u;
-    memcpy(out + 8u, ip_pkt, ip_len);
-    return 8u + ip_len;
-}
-
-int QcomQmapNextFrame(const dm_u8 *buf, dm_u32 len, dm_u32 *cursor, QCOM_QMAP_FRAME *out) {
-    if (!buf || !cursor || !out || *cursor + 4u > len) return 0;
-    dm_u32 start = *cursor;
-    dm_u8 flags = buf[start + 0u];
-    dm_u8 mux_id = buf[start + 1u];
-    dm_u16 pkt_len = (dm_u16)(((dm_u16)buf[start + 2u] << 8) | buf[start + 3u]);
-    dm_u8 pad = flags & QCOM_QMAP_FLAG_PAD_MASK;
-    dm_u8 is_cmd = (flags & QCOM_QMAP_FLAG_CMD) ? 1u : 0u;
-    dm_u8 has_next = (flags & QCOM_QMAP_FLAG_NEXT_HDR) ? 1u : 0u;
-
-    dm_u32 off = start + 4u;
-    if (has_next) {
-        for (dm_u32 hop = 0; hop < 8u; hop++) {
-            if (off + 4u > len) return 0;
-            dm_u8 hinfo = buf[off];
-            off += 4u;
-            if ((hinfo & 1u) == 0u) break;
-        }
-    }
-    if (pkt_len < pad || off + pkt_len > len) return 0;
-
-    out->MuxId = mux_id;
-    out->IsCmd = is_cmd;
-    out->HasNextHdr = has_next;
-    out->PadLen = pad;
-    out->PayloadOff = off;
-    out->PayloadLen = (dm_u32)(pkt_len - pad);
-    out->FrameBytes = (off - start) + pkt_len;
-    *cursor = off + pkt_len;
-    return 1;
-}
-
-dm_u16 QcomInetChecksum(const dm_u8 *data, dm_u32 len) {
-    dm_u32 sum = 0u;
-    for (dm_u32 i = 0; i + 1u < len; i += 2u) {
-        sum += ((dm_u32)data[i] << 8) | data[i + 1u];
-    }
-    if (len & 1u) sum += (dm_u32)data[len - 1u] << 8;
-    while (sum >> 16) sum = (sum & 0xFFFFu) + (sum >> 16);
-    return (dm_u16)(~sum & 0xFFFFu);
 }
 
 void QcomWwanComputeSubnet(dm_u32 ip_host, dm_u32 *mask_out, dm_u32 *gw_out, dm_u8 *prefix_out) {
@@ -1771,7 +1539,7 @@ int QcomDmsDecodeImei(const dm_u8 *buf, dm_u32 len, char *imei_out, dm_u32 cap) 
     QCOM_QMI_MSG q;
     if (!imei_out || cap == 0u) return 0;
     imei_out[0] = '\0';
-    if (!QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_DMS_GET_IDS) {
+    if (!QcomQmiDecodeResponse(buf, len, QCOM_DMS_GET_IDS, &q)) {
         return 0;
     }
     dm_u32 cur = 0;
@@ -1812,8 +1580,7 @@ int QcomUimDecodeReadTransparent(const dm_u8 *buf, dm_u32 len,
                                  dm_u8 *data_out, dm_u32 cap, dm_u32 *len_out) {
     QCOM_QMI_MSG q;
     if (len_out) *len_out = 0u;
-    if (!data_out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE ||
-        q.MsgId != QCOM_UIM_READ_TRANSPARENT) {
+    if (!data_out || !QcomQmiDecodeResponse(buf, len, QCOM_UIM_READ_TRANSPARENT, &q)) {
         return 0;
     }
     dm_u16 qres = 1u;
@@ -1822,9 +1589,9 @@ int QcomUimDecodeReadTransparent(const dm_u8 *buf, dm_u32 len,
     int got = 0;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            qres = rd16(tlv.Val);
+            qres = rd16_le(tlv.Val);
         } else if (tlv.Type == 0x11u && tlv.Len >= 2u) {
-            dm_u16 dlen = rd16(tlv.Val);
+            dm_u16 dlen = rd16_le(tlv.Val);
             if ((dm_u32)dlen + 2u <= tlv.Len) {
                 dm_u32 n = dlen <= cap ? (dm_u32)dlen : cap;
                 memcpy(data_out, tlv.Val + 2u, n);
@@ -1836,46 +1603,21 @@ int QcomUimDecodeReadTransparent(const dm_u8 *buf, dm_u32 len,
     return (qres == 0u && got) ? 1 : 0;
 }
 
-void QcomUimDecodeIccidBcd(const dm_u8 *bcd, dm_u32 bcd_len, char *out, dm_u32 cap) {
-    if (!out || cap == 0u) return;
+static void decode_bcd(const dm_u8 *bcd, dm_u32 bytes, dm_u32 first, char *out, dm_u32 cap) {
+    if (!out || !cap) return;
     dm_u32 k = 0;
-    for (dm_u32 i = 0; i < bcd_len && k + 1u < cap; i++) {
-        dm_u8 lo = (dm_u8)(bcd[i] & 0x0Fu);
-        dm_u8 hi = (dm_u8)((bcd[i] >> 4) & 0x0Fu);
-        if (lo <= 9u && k + 1u < cap) out[k++] = (char)('0' + lo);
-        if (hi <= 9u && k + 1u < cap) out[k++] = (char)('0' + hi);
+    for (dm_u32 i = first; bcd && i / 2 < bytes && k + 1 < cap; ++i) {
+        dm_u8 digit = (bcd[i / 2] >> (4 * (i & 1))) & 15;
+        if (digit <= 9) out[k++] = (char)('0' + digit);
     }
-    out[k] = '\0';
+    out[k] = 0;
 }
 
-void QcomUimDecodeImsiBcd(const dm_u8 *bcd, dm_u32 bcd_len, char *out, dm_u32 cap) {
-    if (!out || cap == 0u) return;
-    out[0] = '\0';
-    if (!bcd || bcd_len < 2u) return;
-    dm_u32 nbytes = bcd[0];
-    if (nbytes + 1u > bcd_len) nbytes = bcd_len - 1u;
-    dm_u32 k = 0;
-    dm_u8 d0 = (dm_u8)((bcd[1] >> 4) & 0x0Fu);
-    if (d0 <= 9u && k + 1u < cap) out[k++] = (char)('0' + d0);
-    for (dm_u32 i = 2u; i <= nbytes && k + 1u < cap; i++) {
-        dm_u8 lo = (dm_u8)(bcd[i] & 0x0Fu);
-        dm_u8 hi = (dm_u8)((bcd[i] >> 4) & 0x0Fu);
-        if (lo <= 9u && k + 1u < cap) out[k++] = (char)('0' + lo);
-        if (hi <= 9u && k + 1u < cap) out[k++] = (char)('0' + hi);
-    }
-    out[k] = '\0';
+void QcomUimDecodeIccidBcd(const dm_u8 *bcd, dm_u32 len, char *out, dm_u32 cap) {
+    decode_bcd(bcd, len, 0, out, cap);
 }
 
-dm_u32 QcomUimBuildSwitchSlot(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 logical_slot, dm_u32 physical_slot) {
-    dm_u8 p_le[4] = {
-        (dm_u8)(physical_slot & 0xFFu),
-        (dm_u8)((physical_slot >> 8) & 0xFFu),
-        (dm_u8)((physical_slot >> 16) & 0xFFu),
-        (dm_u8)((physical_slot >> 24) & 0xFFu)
-    };
-    dm_u32 pos = QcomQmiBegin(buf, cap, QCOM_QMI_REQUEST, txn_id, QCOM_UIM_SWITCH_SLOT);
-    pos = QcomQmiAddTlv(buf, cap, pos, 0x01u, &logical_slot, 1u);
-    pos = QcomQmiAddTlv(buf, cap, pos, 0x02u, p_le, 4u);
-    if (pos) QcomQmiFinish(buf, pos);
-    return pos;
+void QcomUimDecodeImsiBcd(const dm_u8 *bcd, dm_u32 len, char *out, dm_u32 cap) {
+    if (bcd && len >= 2 && bcd[0] + 1u < len) len = bcd[0] ? bcd[0] + 1u : 2u;
+    decode_bcd(bcd, len, 3, out, cap);
 }

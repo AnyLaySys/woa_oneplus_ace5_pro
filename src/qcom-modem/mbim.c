@@ -1,3 +1,4 @@
+#include "wire.h"
 #include "mbim.h"
 #include <stddef.h>
 
@@ -22,38 +23,6 @@ const dm_u8 QCOM_MBIM_UUID_CONTEXT_INTERNET[16] = {
     0x73, 0x6B, 0x65, 0x6E, 0x7E, 0x5E, 0x2A, 0x7E
 };
 
-static dm_u16 rd16_le(const dm_u8 *p) {
-    return (dm_u16)((dm_u16)p[0] | ((dm_u16)p[1] << 8));
-}
-
-static dm_u32 rd32_le(const dm_u8 *p) {
-    return (dm_u32)p[0] | ((dm_u32)p[1] << 8) | ((dm_u32)p[2] << 16) | ((dm_u32)p[3] << 24);
-}
-
-static void wr16_le(dm_u8 *p, dm_u16 v) {
-    p[0] = (dm_u8)(v & 0xFFu);
-    p[1] = (dm_u8)((v >> 8) & 0xFFu);
-}
-
-static void wr32_le(dm_u8 *p, dm_u32 v) {
-    p[0] = (dm_u8)(v & 0xFFu);
-    p[1] = (dm_u8)((v >> 8) & 0xFFu);
-    p[2] = (dm_u8)((v >> 16) & 0xFFu);
-    p[3] = (dm_u8)((v >> 24) & 0xFFu);
-}
-
-static void wr64_le(dm_u8 *p, dm_u64 v) {
-    wr32_le(p, (dm_u32)(v & 0xFFFFFFFFu));
-    wr32_le(p + 4u, (dm_u32)(v >> 32));
-}
-
-static void wr32_be(dm_u8 *p, dm_u32 host_v) {
-    p[0] = (dm_u8)((host_v >> 24) & 0xFFu);
-    p[1] = (dm_u8)((host_v >> 16) & 0xFFu);
-    p[2] = (dm_u8)((host_v >> 8) & 0xFFu);
-    p[3] = (dm_u8)(host_v & 0xFFu);
-}
-
 static dm_u32 align4(dm_u32 v) {
     return (v + 3u) & ~3u;
 }
@@ -70,7 +39,6 @@ static void str_copy(char *dst, dm_u32 cap, const char *src) {
     dst[i] = '\0';
 }
 
-/* Internal strings are UTF-8; MBIM strings are UTF-16LE without a terminator. */
 static dm_u32 utf8_next(const unsigned char **text) {
     const unsigned char *s = *text;
     dm_u32 cp = *s++, count, minimum;
@@ -303,27 +271,29 @@ static dm_u32 encode_pin_list(dm_u8 *info, dm_u32 cap) {
     return 160u;
 }
 
-static dm_u32 encode_provider_fields(const QCOM_MBIM_STATE *st, const char *id, const char *name,
+static dm_u32 encode_provider_fields(const QCOM_MBIM_STATE *st, const char *id, const char *name, int home,
                                      dm_u8 *info, dm_u32 cap) {
     if (cap < 32u) return 0u;
     memset(info, 0, 32u);
-    dm_u32 pstate = (st->RegisterState == QCOM_MBIM_REG_HOME) ? (0x02u | 0x10u) : 0x02u;
+    int registered = st->RegisterState == QCOM_MBIM_REG_HOME || st->RegisterState == QCOM_MBIM_REG_ROAMING ||
+                     st->RegisterState == QCOM_MBIM_REG_PARTNER;
+    dm_u32 pstate = home || st->RegisterState == QCOM_MBIM_REG_HOME ? 0x01u : 0u;
+    if (registered && (!home || st->RegisterState == QCOM_MBIM_REG_HOME)) pstate |= 0x08u | 0x10u;
     wr32_le(info + 8u, pstate);
     wr32_le(info + 20u, 1u);
     wr32_le(info + 24u, st->Rssi);
     wr32_le(info + 28u, st->ErrorRate);
     dm_u32 pos = 32u;
     dm_u32 off = 0, sz = 0;
-    const char *pname = name[0] ? name : id;
     mbim_append_utf16_max(info, cap, &pos, id, 6u, &off, &sz);
     wr32_le(info + 0u, off); wr32_le(info + 4u, sz);
-    mbim_append_utf16_max(info, cap, &pos, pname, 20u, &off, &sz);
+    mbim_append_utf16_max(info, cap, &pos, name, 20u, &off, &sz);
     wr32_le(info + 12u, off); wr32_le(info + 16u, sz);
     return pos;
 }
 
 static dm_u32 encode_provider(const QCOM_MBIM_STATE *st, dm_u8 *info, dm_u32 cap) {
-    return encode_provider_fields(st, st->ProviderId, st->ProviderName, info, cap);
+    return encode_provider_fields(st, st->ProviderId, st->ProviderName, 0, info, cap);
 }
 
 static dm_u32 encode_provider_list(const QCOM_MBIM_STATE *st, dm_u8 *info, dm_u32 cap) {
@@ -364,10 +334,9 @@ static dm_u32 encode_register_state(const QCOM_MBIM_STATE *st, dm_u8 *info, dm_u
     }
     dm_u32 pos = hdr;
     dm_u32 off = 0, sz = 0;
-    const char *pname = st->ProviderName[0] ? st->ProviderName : st->ProviderId;
     mbim_append_utf16_max(info, cap, &pos, st->ProviderId, 6u, &off, &sz);
     wr32_le(info + 20u, off); wr32_le(info + 24u, sz);
-    mbim_append_utf16_max(info, cap, &pos, pname, 20u, &off, &sz);
+    mbim_append_utf16_max(info, cap, &pos, st->ProviderName, 20u, &off, &sz);
     wr32_le(info + 28u, off); wr32_le(info + 32u, sz);
     return pos;
 }
@@ -763,7 +732,7 @@ dm_u32 QcomMbimHandleMessage(
             break;
         case QCOM_MBIM_CID_HOME_PROVIDER:
             if (st->HomeProviderId[0]) {
-                out_len = encode_provider_fields(st, st->HomeProviderId, st->HomeProviderName, out_info, out_cap);
+                out_len = encode_provider_fields(st, st->HomeProviderId, st->HomeProviderName, 1, out_info, out_cap);
                 status = QCOM_MBIM_STATUS_SUCCESS;
             } else {
                 status = QCOM_MBIM_STATUS_NOT_INIT;
@@ -885,7 +854,10 @@ dm_u32 QcomMbimHandleMessage(
                     dm_u32 target_slot = rd32_le(in_buf + moff);
                     if (target_slot < st->SlotCount) {
                         if (ops && ops->OnSwitchSlot) {
-                            (void)ops->OnSwitchSlot(ops_ctx, target_slot, st);
+                            if (!ops->OnSwitchSlot(ops_ctx, target_slot, st)) {
+                                status = QCOM_MBIM_STATUS_FAILURE;
+                                break;
+                            }
                         } else {
                             st->ActiveSlot = target_slot;
                         }
@@ -1045,6 +1017,14 @@ dm_u32 QcomMbimBuildIndSubscriberReady(const QCOM_MBIM_STATE *st, dm_u8 *out, dm
     if (!st || !out || cap < 128u) return 0u;
     dm_u32 ilen = encode_subscriber_ready(st, out + 44u, cap - 44u);
     return ilen ? QcomMbimBuildIndicate(out, cap, QCOM_MBIM_UUID_BASIC_CONNECT, QCOM_MBIM_CID_SUBSCRIBER_READY, NULL, ilen) : 0u;
+}
+
+dm_u32 QcomMbimBuildIndData(const QCOM_MBIM_STATE *st, dm_u32 cid, dm_u8 *out, dm_u32 cap) {
+    if (!st || !out || cap < 144u) return 0;
+    dm_u32 n = 0;
+    if (cid == QCOM_MBIM_CID_CONNECT) n = encode_connect(st, 0, out + 44, cap - 44);
+    if (cid == QCOM_MBIM_CID_IP_CONFIGURATION) n = encode_ip_config(st, 0, out + 44, cap - 44);
+    return n ? QcomMbimBuildIndicate(out, cap, QCOM_MBIM_UUID_BASIC_CONNECT, cid, NULL, n) : 0;
 }
 
 dm_u32 QcomMbimBuildIndRadioState(const QCOM_MBIM_STATE *st, dm_u8 *out, dm_u32 cap) {

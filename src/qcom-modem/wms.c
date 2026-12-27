@@ -1,26 +1,7 @@
+#include "wire.h"
 #include <string.h>
 #include "wms.h"
 #include "proto.h"
-
-static dm_u16 rd16(const dm_u8 *p) {
-    return (dm_u16)((dm_u16)p[0] | ((dm_u16)p[1] << 8));
-}
-
-static dm_u32 rd32(const dm_u8 *p) {
-    return (dm_u32)p[0] | ((dm_u32)p[1] << 8) | ((dm_u32)p[2] << 16) | ((dm_u32)p[3] << 24);
-}
-
-static void wr16(dm_u8 *p, dm_u16 v) {
-    p[0] = (dm_u8)(v & 0xFFu);
-    p[1] = (dm_u8)((v >> 8) & 0xFFu);
-}
-
-static void wr32(dm_u8 *p, dm_u32 v) {
-    p[0] = (dm_u8)(v & 0xFFu);
-    p[1] = (dm_u8)((v >> 8) & 0xFFu);
-    p[2] = (dm_u8)((v >> 16) & 0xFFu);
-    p[3] = (dm_u8)((v >> 24) & 0xFFu);
-}
 
 dm_u32 QcomWmsBuildBindSub(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 sub_id) {
     dm_u32 pos = QcomQmiBegin(buf, cap, QCOM_QMI_REQUEST, txn_id, QCOM_WMS_BIND_SUBSCRIPTION);
@@ -40,56 +21,55 @@ dm_u32 QcomWmsBuildSetEventReport(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 e
     return pos;
 }
 
-dm_u32 QcomWmsBuildSendAck(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 ind_txn_id, dm_u8 proto, dm_u8 success) {
+dm_u32 QcomWmsBuildSendAck(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 ind_txn_id, dm_u8 proto, dm_u8 success, dm_u8 ims) {
     dm_u32 pos = QcomQmiBegin(buf, cap, QCOM_QMI_REQUEST, txn_id, QCOM_WMS_SEND_ACK);
     if (!pos) return 0u;
     dm_u8 ack[6];
-    wr32(ack + 0u, ind_txn_id);
+    wr32_le(ack + 0u, ind_txn_id);
     ack[4] = proto;
     ack[5] = success ? 1u : 0u;
     pos = QcomQmiAddTlv(buf, cap, pos, 0x01u, ack, 6u);
+    if (pos && ims) pos = QcomQmiAddTlv(buf, cap, pos, 0x12u, &ims, 1u);
     if (!pos) return 0u;
     QcomQmiFinish(buf, pos);
     return pos;
 }
 
-dm_u32 QcomWmsBuildRawSend(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const dm_u8 *pdu, dm_u16 pdu_len) {
+dm_u32 QcomWmsBuildRawSend(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const dm_u8 *pdu, dm_u16 pdu_len, dm_u8 ims, dm_u8 more) {
     if (!pdu || pdu_len == 0u || pdu_len > QCOM_SMS_MAX_PDU_BYTES) return 0u;
     dm_u32 pos = QcomQmiBegin(buf, cap, QCOM_QMI_REQUEST, txn_id, QCOM_WMS_RAW_SEND);
     if (!pos) return 0u;
     dm_u8 val[3 + QCOM_SMS_MAX_PDU_BYTES];
     val[0] = QCOM_WMS_FORMAT_GW_PP;
-    wr16(val + 1u, pdu_len);
+    wr16_le(val + 1u, pdu_len);
     memcpy(val + 3u, pdu, pdu_len);
     pos = QcomQmiAddTlv(buf, cap, pos, 0x01u, val, (dm_u16)(3u + pdu_len));
+    dm_u8 seconds = 5;
+    if (pos && more && !ims) pos = QcomQmiAddTlv(buf, cap, pos, 0x12u, &seconds, 1u);
+    if (pos && ims) pos = QcomQmiAddTlv(buf, cap, pos, 0x13u, &ims, 1u);
     if (!pos) return 0u;
     QcomQmiFinish(buf, pos);
     return pos;
 }
 
-int QcomWmsDecodeRawSend(const dm_u8 *buf, dm_u32 len, QCOM_WMS_SEND_RESP *out) {
+static int wms_response(const dm_u8 *buf, dm_u32 len, dm_u16 id, QCOM_QMI_TLV *data) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_WMS_RAW_SEND) {
-        return 0;
-    }
-    memset(out, 0, sizeof(*out));
+    if (!QcomQmiDecodeResponse(buf, len, id, &q)) return 0;
     dm_u32 cur = 0;
-    QCOM_QMI_TLV tlv;
-    while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
-        if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2u);
-        } else if (tlv.Type == 0x01u && tlv.Len == 2u) {
-            out->MessageId = rd16(tlv.Val);
-        } else if (tlv.Type == 0x12u && tlv.Len >= 3u) {
-            out->HasRpCause = 1u;
-            out->RpCause = rd16(tlv.Val + 0u);
-            out->HasTpCause = 1u;
-            out->TpCause = tlv.Val[2];
-        } else if (tlv.Type == 0x14u && tlv.Len >= 1u) {
-            out->SmsOnIms = tlv.Val[0];
-        }
+    QCOM_QMI_TLV t;
+    int ok = 0;
+    data->Len = 0;
+    while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &t)) {
+        if (t.Type == 2 && t.Len == 4) ok = rd16_le(t.Val) == 0;
+        if (t.Type == 1) *data = t;
     }
+    return ok;
+}
+
+int QcomWmsDecodeRawSend(const dm_u8 *buf, dm_u32 len, dm_u32 *ref) {
+    QCOM_QMI_TLV t;
+    if (!wms_response(buf, len, QCOM_WMS_RAW_SEND, &t)) return 0;
+    if (ref) *ref = t.Len == 2 ? rd16_le(t.Val) : 0;
     return 1;
 }
 
@@ -105,30 +85,12 @@ dm_u32 QcomWmsBuildListMessages(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 sto
 }
 
 int QcomWmsDecodeListMessages(const dm_u8 *buf, dm_u32 len, QCOM_WMS_LIST_RESP *out) {
-    QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_WMS_LIST_MESSAGES) {
-        return 0;
-    }
-    memset(out, 0, sizeof(*out));
-    dm_u32 cur = 0;
-    QCOM_QMI_TLV tlv;
-    while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
-        if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2u);
-        } else if (tlv.Type == 0x01u && tlv.Len >= 4u) {
-            dm_u32 cnt = rd32(tlv.Val);
-            dm_u32 avail = (tlv.Len - 4u) / 5u;
-            if (cnt > avail) cnt = avail;
-            if (cnt > QCOM_WMS_LIST_MAX) cnt = QCOM_WMS_LIST_MAX;
-            out->Count = cnt;
-            for (dm_u32 i = 0; i < cnt; i++) {
-                const dm_u8 *e = tlv.Val + 4u + i * 5u;
-                out->Items[i].MemoryIndex = rd32(e);
-                out->Items[i].Tag = e[4];
-            }
-        }
-    }
+    QCOM_QMI_TLV t;
+    if (!out || !wms_response(buf, len, QCOM_WMS_LIST_MESSAGES, &t) || t.Len < 4) return 0;
+    dm_u32 count = rd32_le(t.Val), available = (t.Len - 4u) / 5u;
+    if (count > available) count = available;
+    out->Count = count < QCOM_WMS_LIST_MAX ? count : QCOM_WMS_LIST_MAX;
+    for (dm_u32 i = 0; i < out->Count; ++i) out->Index[i] = rd32_le(t.Val + 4 + i * 5);
     return 1;
 }
 
@@ -137,7 +99,7 @@ dm_u32 QcomWmsBuildRawRead(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 storage_
     if (!pos) return 0u;
     dm_u8 id[5];
     id[0] = storage_type;
-    wr32(id + 1u, index);
+    wr32_le(id + 1u, index);
     dm_u8 mode = QCOM_WMS_MODE_GW;
     pos = QcomQmiAddTlv(buf, cap, pos, 0x01u, id, 5u);
     pos = QcomQmiAddTlv(buf, cap, pos, 0x10u, &mode, 1u);
@@ -147,27 +109,13 @@ dm_u32 QcomWmsBuildRawRead(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 storage_
 }
 
 int QcomWmsDecodeRawRead(const dm_u8 *buf, dm_u32 len, QCOM_WMS_READ_RESP *out) {
-    QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_WMS_RAW_READ) {
-        return 0;
-    }
-    memset(out, 0, sizeof(*out));
-    dm_u32 cur = 0;
-    QCOM_QMI_TLV tlv;
-    while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
-        if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2u);
-        } else if (tlv.Type == 0x01u && tlv.Len >= 4u) {
-            out->Tag = tlv.Val[0];
-            out->Format = tlv.Val[1];
-            dm_u16 plen = rd16(tlv.Val + 2u);
-            if ((dm_u32)4u + plen <= tlv.Len && plen <= QCOM_SMS_MAX_PDU_BYTES) {
-                out->PduLen = plen;
-                memcpy(out->Pdu, tlv.Val + 4u, plen);
-            }
-        }
-    }
+    QCOM_QMI_TLV t;
+    if (!out || !wms_response(buf, len, QCOM_WMS_RAW_READ, &t) || t.Len < 4) return 0;
+    dm_u16 size = rd16_le(t.Val + 2);
+    if (!size || size > sizeof(out->Pdu) || size + 4u > t.Len) return 0;
+    out->Tag = t.Val[0];
+    out->PduLen = size;
+    memcpy(out->Pdu, t.Val + 4, size);
     return 1;
 }
 
@@ -178,7 +126,7 @@ dm_u32 QcomWmsBuildDelete(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 storage_t
     pos = QcomQmiAddTlv(buf, cap, pos, 0x01u, &storage_type, 1u);
     if (has_index) {
         dm_u8 idx_le[4];
-        wr32(idx_le, index);
+        wr32_le(idx_le, index);
         pos = QcomQmiAddTlv(buf, cap, pos, 0x10u, idx_le, 4u);
     }
     if (has_tag) {
@@ -191,29 +139,14 @@ dm_u32 QcomWmsBuildDelete(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 storage_t
     return pos;
 }
 
-int QcomWmsDecodeSmsc(const dm_u8 *buf, dm_u32 len, QCOM_WMS_SMSC_RESP *out) {
-    QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != QCOM_WMS_GET_SMSC_ADDRESS) {
-        return 0;
-    }
-    memset(out, 0, sizeof(*out));
-    dm_u32 cur = 0;
-    QCOM_QMI_TLV tlv;
-    while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
-        if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2u);
-        } else if (tlv.Type == 0x01u && tlv.Len >= 4u) {
-            memcpy(out->Type, tlv.Val, 3u);
-            out->Type[3] = '\0';
-            dm_u8 dlen = tlv.Val[3];
-            if ((dm_u32)4u + dlen <= tlv.Len) {
-                dm_u32 copy = dlen < sizeof(out->Digits) - 1u ? dlen : (dm_u32)(sizeof(out->Digits) - 1u);
-                memcpy(out->Digits, tlv.Val + 4u, copy);
-                out->Digits[copy] = '\0';
-            }
-        }
-    }
+int QcomWmsDecodeSmsc(const dm_u8 *buf, dm_u32 len, char *digits, dm_u32 cap) {
+    QCOM_QMI_TLV t;
+    if (!digits || cap < 2 || !wms_response(buf, len, QCOM_WMS_GET_SMSC_ADDRESS, &t) || t.Len < 4) return 0;
+    dm_u32 size = t.Val[3];
+    if (!size || size + 4 > t.Len || !t.Val[4]) return 0;
+    if (size >= cap) size = cap - 1;
+    memcpy(digits, t.Val + 4, size);
+    digits[size] = 0;
     return 1;
 }
 
@@ -229,18 +162,18 @@ int QcomWmsDecodeEventInd(const dm_u8 *buf, dm_u32 len, QCOM_WMS_EVENT_IND *out)
         if (tlv.Type == 0x10u && tlv.Len >= 5u) {
             out->Kind = 1u;
             out->StorageType = tlv.Val[0];
-            out->MemoryIndex = rd32(tlv.Val + 1u);
+            out->MemoryIndex = rd32_le(tlv.Val + 1u);
         } else if (tlv.Type == 0x11u && tlv.Len >= 8u) {
-            dm_u16 plen = rd16(tlv.Val + 6u);
+            dm_u16 plen = rd16_le(tlv.Val + 6u);
             if ((dm_u32)8u + plen <= tlv.Len && plen <= QCOM_SMS_MAX_PDU_BYTES) {
                 out->Kind = 2u;
                 out->AckRequired = (tlv.Val[0] == 0u) ? 1u : 0u;
-                out->TransactionId = rd32(tlv.Val + 1u);
+                out->TransactionId = rd32_le(tlv.Val + 1u);
                 out->Format = tlv.Val[5];
                 out->PduLen = plen;
                 memcpy(out->Pdu, tlv.Val + 8u, plen);
             }
-        } else if (tlv.Type == 0x19u && tlv.Len >= 1u) {
+        } else if (tlv.Type == 0x16u && tlv.Len >= 1u) {
             out->SmsOnIms = tlv.Val[0];
         }
     }
@@ -295,8 +228,26 @@ static void utf8_append_cp(char *out, dm_u32 cap, dm_u32 *pos, dm_u32 cp) {
             out[(*pos)++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
             out[(*pos)++] = (char)(0x80u | (cp & 0x3Fu));
         }
+    } else if (cp <= 0x10FFFFu && *pos + 4u < cap) {
+        out[(*pos)++] = (char)(0xF0u | (cp >> 18));
+        out[(*pos)++] = (char)(0x80u | ((cp >> 12) & 63u));
+        out[(*pos)++] = (char)(0x80u | ((cp >> 6) & 63u));
+        out[(*pos)++] = (char)(0x80u | (cp & 63u));
     }
     if (*pos < cap) out[*pos] = '\0';
+}
+
+static dm_u32 write_utf16be(dm_u8 *out, dm_u32 cp) {
+    dm_u32 n = 0;
+    if (cp > 0xFFFFu) {
+        cp -= 0x10000u;
+        out[n++] = (dm_u8)(0xD8u | (cp >> 18));
+        out[n++] = (dm_u8)(cp >> 10);
+        cp = 0xDC00u | (cp & 0x3FFu);
+    }
+    out[n++] = (dm_u8)(cp >> 8);
+    out[n++] = (dm_u8)cp;
+    return n;
 }
 
 static int ascii_to_gsm7(dm_u32 cp, dm_u8 *out) {
@@ -323,88 +274,6 @@ static dm_u32 gsm7_to_cp(dm_u8 g) {
     return '?';
 }
 
-int QcomSmsEncodeSubmitPdu(const char *recipient, const char *utf8_text,
-                           dm_u8 *pdu_out, dm_u32 cap, dm_u16 *len_out) {
-    if (!recipient || !utf8_text || !pdu_out || !len_out || cap < 32u) return 0;
-
-    dm_u8 toa = 0x81u;
-    const char *p = recipient;
-    if (*p == '+') { toa = 0x91u; p++; }
-
-    char digits[24];
-    dm_u32 dcnt = 0;
-    while (*p && dcnt < 20u) {
-        if (*p >= '0' && *p <= '9') digits[dcnt++] = *p;
-        else if (*p != ' ' && *p != '-') return 0;
-        p++;
-    }
-    if (dcnt == 0u) return 0;
-
-    int use_ucs2 = 0;
-    dm_u8 septets[160];
-    dm_u32 scnt = 0;
-    dm_u32 upos = 0, cp = 0;
-    while (utf8_next_cp(utf8_text, &upos, &cp)) {
-        dm_u8 g = 0;
-        if (!use_ucs2 && scnt < 160u && ascii_to_gsm7(cp, &g)) {
-            septets[scnt++] = g;
-        } else {
-            use_ucs2 = 1;
-            break;
-        }
-    }
-
-    dm_u32 pos = 0;
-    pdu_out[pos++] = 0x00u;
-    pdu_out[pos++] = 0x11u;
-    pdu_out[pos++] = 0x00u;
-    pdu_out[pos++] = (dm_u8)dcnt;
-    pdu_out[pos++] = toa;
-    for (dm_u32 i = 0; i < dcnt; i += 2u) {
-        dm_u8 lo = (dm_u8)(digits[i] - '0');
-        dm_u8 hi = (i + 1u < dcnt) ? (dm_u8)(digits[i + 1u] - '0') : 0x0Fu;
-        if (pos >= cap) return 0;
-        pdu_out[pos++] = (dm_u8)(lo | (hi << 4));
-    }
-
-    if (pos + 4u >= cap) return 0;
-    pdu_out[pos++] = 0x00u;
-    pdu_out[pos++] = use_ucs2 ? 0x08u : 0x00u;
-    pdu_out[pos++] = 0xAAu;
-
-    if (!use_ucs2) {
-        pdu_out[pos++] = (dm_u8)scnt;
-        dm_u32 out_bytes = (scnt * 7u + 7u) / 8u;
-        if (pos + out_bytes > cap) return 0;
-        memset(pdu_out + pos, 0, out_bytes);
-        for (dm_u32 i = 0; i < scnt; i++) {
-            dm_u32 bit = i * 7u;
-            dm_u32 byte_idx = bit / 8u;
-            dm_u32 shift = bit % 8u;
-            pdu_out[pos + byte_idx] |= (dm_u8)((septets[i] & 0x7Fu) << shift);
-            if (shift > 1u && byte_idx + 1u < out_bytes) {
-                pdu_out[pos + byte_idx + 1u] |= (dm_u8)((septets[i] & 0x7Fu) >> (8u - shift));
-            }
-        }
-        pos += out_bytes;
-    } else {
-        dm_u32 udl_pos = pos++;
-        dm_u32 ubytes = 0;
-        upos = 0;
-        while (utf8_next_cp(utf8_text, &upos, &cp)) {
-            if (cp > 0xFFFFu) cp = '?';
-            if (ubytes + 2u > 140u || pos + 2u > cap) break;
-            pdu_out[pos++] = (dm_u8)((cp >> 8) & 0xFFu);
-            pdu_out[pos++] = (dm_u8)(cp & 0xFFu);
-            ubytes += 2u;
-        }
-        pdu_out[udl_pos] = (dm_u8)ubytes;
-    }
-
-    *len_out = (dm_u16)pos;
-    return 1;
-}
-
 int QcomSmsEncodeSubmitMultipart(const char *recipient, const char *utf8_text, dm_u8 concat_ref,
                                  dm_u8 (*pdus_out)[QCOM_SMS_MAX_PDU_BYTES], dm_u16 *lens_out,
                                  dm_u32 max_parts, dm_u32 *part_count_out) {
@@ -421,7 +290,7 @@ int QcomSmsEncodeSubmitMultipart(const char *recipient, const char *utf8_text, d
         else if (*p != ' ' && *p != '-') return 0;
         p++;
     }
-    if (dcnt == 0u) return 0;
+    if (*p || dcnt == 0u) return 0;
 
     int use_ucs2 = 0;
     dm_u32 total_cp = 0;
@@ -429,28 +298,30 @@ int QcomSmsEncodeSubmitMultipart(const char *recipient, const char *utf8_text, d
     while (utf8_next_cp(utf8_text, &upos, &cp)) {
         dm_u8 g = 0;
         if (!use_ucs2 && !ascii_to_gsm7(cp, &g)) use_ucs2 = 1;
-        total_cp++;
+        total_cp += cp > 0xFFFFu ? 2u : 1u;
     }
 
-    if ((!use_ucs2 && total_cp <= 160u) || (use_ucs2 && total_cp <= 70u)) {
-        if (!QcomSmsEncodeSubmitPdu(recipient, utf8_text, pdus_out[0], QCOM_SMS_MAX_PDU_BYTES, &lens_out[0])) {
-            return 0;
+    int multi = total_cp > (use_ucs2 ? 70u : 160u);
+    dm_u32 per_part = use_ucs2 ? (multi ? 67u : 70u) : (multi ? 153u : 160u);
+    dm_u32 parts = 1;
+    if (multi && !use_ucs2) parts = (total_cp + per_part - 1u) / per_part;
+    if (multi && use_ucs2) {
+        dm_u32 used = 0;
+        upos = 0;
+        while (utf8_next_cp(utf8_text, &upos, &cp)) {
+            dm_u32 units = cp > 0xFFFFu ? 2u : 1u;
+            if (used + units > per_part) { ++parts; used = 0; }
+            used += units;
         }
-        *part_count_out = 1u;
-        return 1;
     }
-
-    dm_u32 per_part = use_ucs2 ? 67u : 153u;
-    dm_u32 parts = (total_cp + per_part - 1u) / per_part;
-    if (parts > max_parts) parts = max_parts;
-    if (parts > 255u) parts = 255u;
+    if (parts > max_parts || parts > 255u) return 0;
 
     upos = 0;
     for (dm_u32 seq = 1u; seq <= parts; seq++) {
         dm_u8 *pdu = pdus_out[seq - 1u];
         dm_u32 pos = 0;
         pdu[pos++] = 0x00u;
-        pdu[pos++] = 0x51u;
+        pdu[pos++] = multi ? 0x51u : 0x11u;
         pdu[pos++] = 0x00u;
         pdu[pos++] = (dm_u8)dcnt;
         pdu[pos++] = toa;
@@ -464,28 +335,29 @@ int QcomSmsEncodeSubmitMultipart(const char *recipient, const char *utf8_text, d
         pdu[pos++] = 0xAAu;
 
         dm_u32 udl_pos = pos++;
-        pdu[pos++] = 0x05u;
-        pdu[pos++] = 0x00u;
-        pdu[pos++] = 0x03u;
-        pdu[pos++] = concat_ref;
-        pdu[pos++] = (dm_u8)parts;
-        pdu[pos++] = (dm_u8)seq;
-
+        if (multi) {
+            pdu[pos++] = 0x05u;
+            pdu[pos++] = 0x00u;
+            pdu[pos++] = 0x03u;
+            pdu[pos++] = concat_ref;
+            pdu[pos++] = (dm_u8)parts;
+            pdu[pos++] = (dm_u8)seq;
+        }
         if (!use_ucs2) {
-            dm_u8 septets[153];
+            dm_u8 septets[160];
             dm_u32 scnt = 0;
-            while (scnt < 153u && utf8_next_cp(utf8_text, &upos, &cp)) {
+            while (scnt < per_part && utf8_next_cp(utf8_text, &upos, &cp)) {
                 dm_u8 g = '?';
                 (void)ascii_to_gsm7(cp, &g);
                 septets[scnt++] = g;
             }
-            dm_u32 total_septets = 7u + scnt;
+            dm_u32 total_septets = (multi ? 7u : 0u) + scnt;
             pdu[udl_pos] = (dm_u8)total_septets;
-            dm_u32 text_bytes = ((scnt * 7u + 1u) + 7u) / 8u;
+            dm_u32 text_bytes = (scnt * 7u + (multi ? 1u : 0u) + 7u) / 8u;
             if (pos + text_bytes > QCOM_SMS_MAX_PDU_BYTES) return 0;
             memset(pdu + pos, 0, text_bytes);
             for (dm_u32 i = 0; i < scnt; i++) {
-                dm_u32 bit = 1u + i * 7u;
+                dm_u32 bit = (multi ? 1u : 0u) + i * 7u;
                 dm_u32 bidx = bit / 8u;
                 dm_u32 sh = bit % 8u;
                 pdu[pos + bidx] |= (dm_u8)((septets[i] & 0x7Fu) << sh);
@@ -495,15 +367,15 @@ int QcomSmsEncodeSubmitMultipart(const char *recipient, const char *utf8_text, d
             }
             pos += text_bytes;
         } else {
-            dm_u32 ubytes = 6u;
-            dm_u32 ucnt = 0;
-            while (ucnt < 67u && utf8_next_cp(utf8_text, &upos, &cp)) {
-                if (cp > 0xFFFFu) cp = '?';
-                if (pos + 2u > QCOM_SMS_MAX_PDU_BYTES) break;
-                pdu[pos++] = (dm_u8)((cp >> 8) & 0xFFu);
-                pdu[pos++] = (dm_u8)(cp & 0xFFu);
-                ubytes += 2u;
-                ucnt++;
+            dm_u32 ubytes = multi ? 6u : 0u;
+            while (ubytes < 140u) {
+                dm_u32 start = upos;
+                if (!utf8_next_cp(utf8_text, &upos, &cp)) break;
+                dm_u32 need = cp > 0xFFFFu ? 4u : 2u;
+                if (ubytes + need > 140u) { upos = start; break; }
+                if (pos + need > QCOM_SMS_MAX_PDU_BYTES) return 0;
+                pos += write_utf16be(pdu + pos, cp);
+                ubytes += need;
             }
             pdu[udl_pos] = (dm_u8)ubytes;
         }
@@ -681,6 +553,14 @@ int QcomSmsDecodeDeliverPdu(const dm_u8 *pdu, dm_u32 pdu_len, QCOM_SMS_DECODED *
         dm_u32 opos = 0;
         for (dm_u32 i = udh_bytes; i + 1u < total; i += 2u) {
             dm_u32 cp = ((dm_u32)ud[i] << 8) | ud[i + 1u];
+            if (cp >= 0xD800u && cp <= 0xDBFFu && i + 3u < total) {
+                dm_u32 low = ((dm_u32)ud[i + 2u] << 8) | ud[i + 3u];
+                if (low >= 0xDC00u && low <= 0xDFFFu) {
+                    cp = 0x10000u + ((cp - 0xD800u) << 10) + low - 0xDC00u;
+                    i += 2u;
+                }
+            }
+            if (!cp || (cp >= 0xD800u && cp <= 0xDFFFu)) cp = 0xFFFDu;
             utf8_append_cp(out->Text, sizeof(out->Text), &opos, cp);
         }
     } else if (alphabet == 0u) {

@@ -8,8 +8,6 @@ public sealed class PhoneAppController : IAsyncDisposable
 {
     private sealed class TrackedCall
     {
-        public int Slot { get; set; }
-        public int CallId { get; set; }
         public string Number { get; set; } = "";
         public string Direction { get; set; } = "outgoing";
         public string Mode { get; set; } = "Voice";
@@ -22,7 +20,6 @@ public sealed class PhoneAppController : IAsyncDisposable
     private readonly ConcurrentDictionary<(int Slot, int Id), TrackedCall> _trackedCalls = new();
     public PipeModemClient Modem { get; }
     public PhoneDatabase Db { get; }
-    public MultipartSmsAssembler SmsAssembler { get; }
     private NotificationService Notifications { get; }
     public ModemStateSnapshot? CurrentState => Modem.LatestState;
     public IReadOnlyList<CallSession> ActiveCalls { get; private set; } = Array.Empty<CallSession>();
@@ -39,7 +36,6 @@ public sealed class PhoneAppController : IAsyncDisposable
             "Telephony", "data.db");
         Db = new PhoneDatabase(dbPath);
         Modem = new PipeModemClient("Telephony");
-        SmsAssembler = new MultipartSmsAssembler(Db);
         Notifications = new NotificationService();
         Modem.ConnectionChanged += connected =>
         {
@@ -78,11 +74,12 @@ public sealed class PhoneAppController : IAsyncDisposable
     public void Start()
     {
         Notifications.Initialize();
+        _pendingLoop = PublishPendingAsync(_pendingStop.Token);
         Modem.Start();
     }
     public SimSlotInfo? GetSim(int slot) =>
         CurrentState?.Sims.FirstOrDefault(s => s.Slot == slot);
-    public int GetDefaultSlot() => CurrentState?.ActiveSlot ?? 0;
+    public int GetDefaultSlot(ContactEntry? contact = null) => contact is { PreferredSlot: >= 0 } ? contact.PreferredSlot : CurrentState?.ActiveSlot ?? 0;
     public DateTimeOffset? GetCallStartedTime(int slot, int callId) =>
         _trackedCalls.TryGetValue((slot, callId), out var tc) ? tc.StartedAt : null;
     public DateTimeOffset? GetCallConnectedTime(int slot, int callId) =>
@@ -101,16 +98,10 @@ public sealed class PhoneAppController : IAsyncDisposable
             return new PipeCommandResult { Ok = false, Error = "empty_number" };
         return await CommandAsync(() => Modem.DialAsync(slot, number.Trim()));
     }
-    public async Task<PipeCommandResult> AnswerAsync(int slot, int callId = 0)
-    {
-        Notifications.ClearIncomingCallToasts();
-        return await CommandAsync(() => Modem.AnswerAsync(slot, callId));
-    }
-    public async Task<PipeCommandResult> HangupAsync(int slot, int callId = 0)
-    {
-        Notifications.ClearIncomingCallToasts();
-        return await CommandAsync(() => Modem.HangupAsync(slot, callId));
-    }
+    public Task<PipeCommandResult> AnswerAsync(int slot, int callId = 0) =>
+        CommandAsync(() => Modem.AnswerAsync(slot, callId));
+    public Task<PipeCommandResult> HangupAsync(int slot, int callId = 0) =>
+        CommandAsync(() => Modem.HangupAsync(slot, callId));
     public Task<PipeCommandResult> SendDtmfAsync(int slot, int callId, string digit) =>
         CommandAsync(() => Modem.SendDtmfAsync(slot, callId, digit));
     public Task<PipeCommandResult> SetAudioAsync(string? route = null, bool? mute = null) =>
@@ -121,8 +112,11 @@ public sealed class PhoneAppController : IAsyncDisposable
     {
         if (string.IsNullOrWhiteSpace(peerNumber) || string.IsNullOrWhiteSpace(text))
             return new PipeCommandResult { Ok = false, Error = "请输入收件人和短信内容" };
-        if (System.Text.Encoding.UTF8.GetByteCount(text) > 1023 || peerNumber.Trim().Length > 31)
-            return new PipeCommandResult { Ok = false, Error = "短信内容或收件人号码超出基带接口长度限制" };
+        if (peerNumber.Trim().Length > 31)
+            return new PipeCommandResult { Ok = false, Error = "收件人号码过长" };
+        int parts = SmsSegmentHelper.Measure(text).SegmentCount;
+        if (parts > SmsSegmentHelper.MaxSegments)
+            return new PipeCommandResult { Ok = false, Error = $"短信超过 {SmsSegmentHelper.MaxSegments} 段，请分开发送" };
         var sim = GetSim(slot);
         var rec = new SmsMessageRecord
         {
@@ -140,7 +134,7 @@ public sealed class PhoneAppController : IAsyncDisposable
         MessagesUpdated?.Invoke(rec.PeerNumber);
         try
         {
-            var res = await Modem.SendSmsAsync(slot, rec.PeerNumber, text);
+            var res = await Modem.SendSmsAsync(slot, rec.PeerNumber, text, parts);
             Db.UpdateSmsStatus(rec.Id, res.Ok ? "sent" : "failed");
             MessagesUpdated?.Invoke(rec.PeerNumber);
             return res;
@@ -166,8 +160,6 @@ public sealed class PhoneAppController : IAsyncDisposable
                 if (c.IsEnded) continue;
                 tc = new TrackedCall
                 {
-                    Slot = slot,
-                    CallId = c.CallId,
                     Number = c.Number,
                     Direction = c.Direction == "incoming" ? "incoming" : "outgoing",
                     Mode = c.Mode,
@@ -195,7 +187,7 @@ public sealed class PhoneAppController : IAsyncDisposable
             if (c.IsActive && tc.ConnectedAt is null)
             {
                 tc.ConnectedAt = DateTimeOffset.Now;
-                Notifications.ClearIncomingCallToasts();
+                Notifications.ClearIncomingCallToast(slot, c.CallId);
             }
             if (c.IsIncoming)
             {
@@ -210,6 +202,7 @@ public sealed class PhoneAppController : IAsyncDisposable
             }
             if (c.IsEnded)
             {
+                if (tc.NotifiedIncoming) Notifications.ClearIncomingCallToast(slot, c.CallId);
                 _trackedCalls.TryRemove((slot, c.CallId), out _);
                 int dur = tc.ConnectedAt.HasValue
                     ? Math.Max(1, (int)(DateTimeOffset.Now - tc.ConnectedAt.Value).TotalSeconds)
@@ -218,9 +211,9 @@ public sealed class PhoneAppController : IAsyncDisposable
                 Db.AddCallLog(new CallLogEntry
                 {
                     Number = string.IsNullOrWhiteSpace(tc.Number) ? "未知号码" : tc.Number,
-                    SlotId = tc.Slot,
+                    SlotId = slot,
                     Iccid = sim?.Iccid ?? "",
-                    Carrier = sim?.Carrier ?? $"SIM {tc.Slot + 1}",
+                    Carrier = sim?.Carrier ?? $"SIM {slot + 1}",
                     Direction = dir,
                     Mode = tc.Mode,
                     StartedAt = tc.StartedAt,
@@ -230,19 +223,30 @@ public sealed class PhoneAppController : IAsyncDisposable
                 CallLogsUpdated?.Invoke();
             }
         }
-        ActiveCalls = visibleCalls;
-        if (!ActiveCalls.Any(c => c.IsIncoming))
-        {
-            Notifications.ClearIncomingCallToasts();
-        }
+        ActiveCalls = visibleCalls.OrderBy(c => c.IsIncoming ? 0 : c.IsActive ? 1 : 2)
+            .ThenBy(c => GetCallStartedTime(c.Slot, c.CallId)).ThenBy(c => c.Slot).ThenBy(c => c.CallId).ToArray();
         CallsUpdated?.Invoke();
+    }
+    private readonly CancellationTokenSource _pendingStop = new();
+    private Task _pendingLoop = Task.CompletedTask;
+    private async Task PublishPendingAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        try
+        {
+            do
+            {
+                foreach (var peer in Db.PublishIncompleteSms().Distinct()) MessagesUpdated?.Invoke(peer);
+            } while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
     private void OnSmsFragmentReceived(IncomingSmsEvent ev)
     {
         var sim = GetSim(ev.Slot);
         if (string.IsNullOrWhiteSpace(ev.Iccid)) ev.Iccid = sim?.Iccid ?? "";
-        var result = SmsAssembler.Add(ev, sim?.Carrier ?? $"SIM {ev.Slot + 1}");
-        if (result is null) return;
+        var result = Db.StoreIncomingSms(ev, sim?.Carrier ?? $"SIM {ev.Slot + 1}");
+        if (result is null || result.Message.DeliveryStatus == "receiving") return;
         var rec = result.Message;
         MessagesUpdated?.Invoke(rec.PeerNumber);
         if (result.ShouldNotify)
@@ -257,6 +261,9 @@ public sealed class PhoneAppController : IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
+        _pendingStop.Cancel();
+        await _pendingLoop;
+        _pendingStop.Dispose();
         Notifications.Dispose();
         await Modem.DisposeAsync();
         Db.Dispose();

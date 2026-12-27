@@ -1,10 +1,5 @@
-/* AudioReach push endpoints never back-pressure the voice graph. TX is tapped
-   before the encoder; RX is tapped after the decoder, before volume/mute. */
 #define RECORD_SG 0xb000f001u
 #define RECORD_CONTAINER 0xe000f001u
-/* The push sink lends complete frames directly to its upstream MFC. A ring
-   must contain a whole number of frames: 0x20000 left 32 bytes at the end of
-   the first lap, so the next 480-byte frame could not be returned safely. */
 #define RECORD_FRAME_US 5000u
 #define RECORD_FRAME_BYTES 480u
 #define RECORD_RING (RECORD_FRAME_BYTES * 256u)
@@ -15,19 +10,6 @@ C_ASSERT(RECORD_RING % RECORD_FRAME_BYTES == 0);
 C_ASSERT(RECORD_FRAME_BYTES == SIA_RECORD_RATE * 2u * RECORD_FRAME_US / 1000000u);
 C_ASSERT(RECORD_TX + RECORD_RING <= RECORD_RX);
 C_ASSERT(RECORD_RX + RECORD_RING <= SHM_SIZE);
-
-static VOID AuRecordResult(PSIA_DEVICE Dev, ULONG Command, ULONG DspStatus, NTSTATUS Status) {
-    KIRQL Irql; KeAcquireSpinLock(&Dev->RecordLock, &Irql);
-    Dev->RecordDiagnostics.Command = Command;
-    Dev->RecordDiagnostics.DspStatus = DspStatus;
-    Dev->RecordDiagnostics.Status = Status;
-    if (!NT_SUCCESS(Status) && NT_SUCCESS(Dev->RecordDiagnostics.FailureStatus)) {
-        Dev->RecordDiagnostics.FailureCommand = Command;
-        Dev->RecordDiagnostics.FailureDspStatus = DspStatus;
-        Dev->RecordDiagnostics.FailureStatus = Status;
-    }
-    KeReleaseSpinLock(&Dev->RecordLock, Irql);
-}
 
 static NTSTATUS AuRecordCommand(PSIA_DEVICE Dev, PSIA_AUDIO Au, ULONG Opcode, const ULONG *Data, ULONG Bytes) {
     UCHAR Packet[40] = {0};
@@ -42,7 +24,6 @@ static NTSTATUS AuRecordCommand(PSIA_DEVICE Dev, PSIA_AUDIO Au, ULONG Opcode, co
     NTSTATUS Status = AuTransact(Dev, Au, Packet, sizeof(Packet), 0, 2000, &DspStatus, NULL);
     if (!NT_SUCCESS(Status)) Au->Retain = TRUE;
     else if (DspStatus) Status = STATUS_DEVICE_CONFIGURATION_ERROR;
-    AuRecordResult(Dev, Opcode, DspStatus, Status);
     return Status;
 }
 
@@ -53,14 +34,10 @@ static NTSTATUS AuRecordGraphState(PSIA_DEVICE Dev, PSIA_AUDIO Au, ULONG Opcode)
 
 static NTSTATUS AuRecordOpen(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
     static const ULONG Graph[] = {
-        /* A normal audio recording subgraph avoids changing voice session ownership. */
         1, 0x08001001u, 48, 0, 1, RECORD_SG, 3,
         0x0800100eu, 4, 2, 0x0800100fu, 4, 2, 0x08001010u, 4, 2,
-        /* Use the firmware's default frame length. The newer FRAME_SIZE
-           property is not supported by all OEM AudioReach firmware. The ring
-           fits complete 5, 10, 20 and 40 ms frames without that property. */
         1, 0x08001000u, 64, 0, 1, RECORD_CONTAINER, 4,
-        0x08001011u, 8, 1, 0x0b001000u, /* generic container */
+        0x08001011u, 8, 1, 0x0b001000u,
         0x08001013u, 4, 16384, 0x08001014u, 4, 2, 0x08001012u, 4, 1,
         1, 0x08001002u, 48, 0, 1, RECORD_SG, RECORD_CONTAINER, 4,
         0x07001015u, 0x7e01u, 0x07001007u, 0x7e02u,
@@ -74,7 +51,6 @@ static NTSTATUS AuRecordOpen(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
         0x4286u, 5, 0x7e01u, 2, 0x7e01u, 1, 0x7e02u, 2,
         0x4561u, 3, 0x7e03u, 2, 0x7e03u, 1, 0x7e04u, 2, 0
     };
-    /* Open first, so even a rejected config can be closed safely. */
     NTSTATUS Status = AuRecordCommand(Dev, Au, 0x01001000u, Graph, sizeof(Graph));
     if (!NT_SUCCESS(Status)) return Status;
     Au->RecordOpened = TRUE;
@@ -180,7 +156,6 @@ static VOID AuRecordStep(PSIA_DEVICE Dev, PSIA_AUDIO Au) {
     }
     NTSTATUS Status = AuRecordPoll(Dev, Au);
     if (!NT_SUCCESS(Status)) {
-        AuRecordResult(Dev, 0, 0, Status);
         Dev->RecordStatus = Status; AuRecordStop(Dev, Au);
     }
 }

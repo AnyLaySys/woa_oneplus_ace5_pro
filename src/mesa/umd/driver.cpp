@@ -1,6 +1,7 @@
 #include "umd.h"
 #include "../dxgi-overlay.h"
 #include "rotation.h"
+#include "batch-trace.h"
 
 void APIENTRY DestroyDevice(D3D10DDI_HDEVICE h){Device *d=dev(h);destroy(d);d->~Device();}
 template<class T> static void device_functions(T *f) {
@@ -157,9 +158,10 @@ static void APIENTRY ResourceLayout(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UIN
    subresources[i]={result.offset,{},result.rowPitch,result.depthPitch};
  }
 }
-static void resource_token(Device *d,HANDLE token,PFND3DDDI_SYNCTOKENCB cb) {
+static void resource_token(Device *d,HANDLE token,PFND3DDDI_SYNCTOKENCB cb,bool acquire) {
  if(!token || !cb)return;
- if(!flush(d,true))return;
+ BatchTrace trace(acquire?L"acquire":L"release");
+ if(!flush(d,d->synchronous_handoff) || !wddm_sync(d))return;
  D3DDDICB_SYNCTOKEN data{token,1,&d->context};
  HRESULT hr=cb(d->runtime,&data);
  if(FAILED(hr))error(d,hr);
@@ -206,8 +208,8 @@ static void APIENTRY RelocateModernDeviceFuncs(D3D10DDI_HDEVICE,D3DWDDM2_2DDI_DE
    D3D10DDIARG_CREATEQUERY desc{p->Query,p->MiscFlags};CreateQuery(h,&desc,q,rt);
  };
  f->pfnGetResourceLayout=ResourceLayout;
- f->pfnAcquireResource=[](D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE,HANDLE token){auto *d=dev(h);resource_token(d,token,d->callbacks.pfnAcquireResourceCb);};
- f->pfnReleaseResource=[](D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE,HANDLE token){auto *d=dev(h);resource_token(d,token,d->callbacks.pfnReleaseResourceCb);};
+ f->pfnAcquireResource=[](D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE,HANDLE token){auto *d=dev(h);resource_token(d,token,d->callbacks.pfnAcquireResourceCb,true);};
+ f->pfnReleaseResource=[](D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE,HANDLE token){auto *d=dev(h);resource_token(d,token,d->callbacks.pfnReleaseResourceCb,false);};
 }
 HRESULT APIENTRY CreateDevice(D3D10DDI_HADAPTER ha,D3D10DDIARG_CREATEDEVICE *p) {
  const bool modern=p->Interface==D3DWDDM2_2_DDI_INTERFACE_VERSION &&
@@ -302,7 +304,11 @@ HRESULT APIENTRY _Present(DXGI_DDI_ARG_PRESENT *p) {
  Device *d=dev(p->hDevice);Resource *r=res(p->hSurfaceToPresent);if(!r || !r->allocation)return E_INVALIDARG;
  Resource *dst=p->hDstResource?res(p->hDstResource):nullptr;
  if(!make_resident(d,r) || (dst && !make_resident(d,dst)))return FAILED(d->failure)?d->failure:E_FAIL;
- if(!flush(d) || !wddm_sync(d))return FAILED(d->failure)?d->failure:E_FAIL;
+
+ d->present_write=r->allocation;
+ bool flushed=flush(d);
+ d->present_write=0;
+ if(!flushed || !wddm_sync(d))return FAILED(d->failure)?d->failure:E_FAIL;
  DXGIDDICB_PRESENT present{};present.hSrcAllocation=r->allocation;if(dst)present.hDstAllocation=dst->allocation;present.hContext=d->context;present.pDXGIContext=p->pDXGIContext;
  EnterCriticalSection(&d->lock);HRESULT hr=d->present->pfnPresentCb(d->runtime,&present);LeaveCriticalSection(&d->lock);
  if(SUCCEEDED(hr))sync_display_rotation(d);
@@ -350,7 +356,17 @@ static HRESULT APIENTRY _PresentOverlay(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY *p
  LeaveCriticalSection(&d->lock);
  return hr;
 }
-HRESULT APIENTRY _ResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *p){Device *d=dev(p->hDevice);return flush(d,true)?S_OK:d->failure;}
+HRESULT APIENTRY _ResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *p){
+ Device *d=dev(p->hDevice);Resource *r=res(p->hResource);
+ BatchTrace trace(L"resolve");
+ if(d->synchronous_handoff || !r || !r->allocation || !r->storage.external || !r->storage.address)
+   return flush(d,true)?S_OK:d->failure;
+ if(!flush(d))return d->failure;
+ auto shared=d->shared_access.find(r->storage.address);
+ if(shared==d->shared_access.end())return flush(d,true)?S_OK:d->failure;
+ uint64_t serial=std::max(r->storage.used,shared->second.used);
+ return wait_for(d,serial,true)?S_OK:d->failure;
+}
 HRESULT APIENTRY _SetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *p) {
  Device *d=dev(p->hDevice);Resource *r=res(p->hResource);
  if(!r || !r->allocation || p->SubResourceIndex)return E_INVALIDARG;

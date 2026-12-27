@@ -1,3 +1,4 @@
+#include "wire.h"
 #include "qtee_proto.h"
 #include "proto.h"
 
@@ -15,34 +16,6 @@ void *memmove(void *dst, const void *src, size_t n);
 #define qp_memset(p, n) memset((p), 0, (n))
 #define qp_memmove memmove
 #endif
-
-static dm_u16 rd16_be(const dm_u8 *p) {
-    return (dm_u16)(((dm_u16)p[0] << 8) | (dm_u16)p[1]);
-}
-
-static dm_u16 rd16_le(const dm_u8 *p) {
-    return (dm_u16)((dm_u16)p[0] | ((dm_u16)p[1] << 8));
-}
-static dm_u32 rd32_le(const dm_u8 *p) {
-    return ((dm_u32)p[0]) | ((dm_u32)p[1] << 8) | ((dm_u32)p[2] << 16) | ((dm_u32)p[3] << 24);
-}
-static dm_u64 rd64_le(const dm_u8 *p) {
-    return (dm_u64)rd32_le(p) | ((dm_u64)rd32_le(p + 4) << 32);
-}
-static void wr16_le(dm_u8 *p, dm_u16 v) {
-    p[0] = (dm_u8)(v & 0xFFu);
-    p[1] = (dm_u8)((v >> 8) & 0xFFu);
-}
-static void wr32_le(dm_u8 *p, dm_u32 v) {
-    p[0] = (dm_u8)(v & 0xFFu);
-    p[1] = (dm_u8)((v >> 8) & 0xFFu);
-    p[2] = (dm_u8)((v >> 16) & 0xFFu);
-    p[3] = (dm_u8)((v >> 24) & 0xFFu);
-}
-static void wr64_le(dm_u8 *p, dm_u64 v) {
-    wr32_le(p, (dm_u32)(v & 0xFFFFFFFFu));
-    wr32_le(p + 4, (dm_u32)(v >> 32));
-}
 
 static dm_u32 qp_strnlen(const char *s, dm_u32 max_len) {
     dm_u32 n = 0;
@@ -76,6 +49,15 @@ int QcomRpmbFrameIsReadOnly(const dm_u8 *frame512) {
     return (req_type == QCOM_RPMB_REQ_READ_WR_COUNTER ||
             req_type == QCOM_RPMB_REQ_AUTH_READ ||
             req_type == QCOM_RPMB_REQ_READ_RESULT) ? 1 : 0;
+}
+
+static int rpmb_error(dm_u8 *buf, dm_u32 cmd_id, dm_u32 version) {
+    wr32_le(buf, cmd_id);
+    wr32_le(buf + 4u, (dm_u32)-1);
+    wr32_le(buf + 8u, 0u);
+    wr32_le(buf + 12u, 20u);
+    wr32_le(buf + 16u, version);
+    return 0;
 }
 
 int QcomRpmbDispatch(
@@ -118,12 +100,7 @@ int QcomRpmbDispatch(
 
     if (cmd_id == QCOM_RPMB_CMD_WRITE) {
         dm_u32 version = rd32_le(buf + 16u);
-        wr32_le(buf + 0u, cmd_id);
-        wr32_le(buf + 4u, (dm_u32)-1);
-        wr32_le(buf + 8u, 0u);
-        wr32_le(buf + 12u, 20u);
-        wr32_le(buf + 16u, version);
-        return 0;
+        return rpmb_error(buf, cmd_id, version);
     }
 
     if (cmd_id == QCOM_RPMB_CMD_PARTITION) {
@@ -136,45 +113,27 @@ int QcomRpmbDispatch(
 
     if (cmd_id == QCOM_RPMB_CMD_READ) {
         dm_u32 num_sectors = rd32_le(buf + 4u);
-        dm_u32 req_buff_len = rd32_le(buf + 8u);
         dm_u32 req_buff_offset = rd32_le(buf + 12u);
         dm_u32 version = rd32_le(buf + 16u);
-        (void)req_buff_len;
-
 
         dm_u32 rel = info->RelWrCount ? info->RelWrCount : 32u;
         dm_u32 max_resp_frames = (buf_len - 20u) / QCOM_RPMB_FRAME_SIZE;
         if (!io_fn || num_sectors == 0 || num_sectors > max_resp_frames) {
-            wr32_le(buf + 0u, cmd_id);
-            wr32_le(buf + 4u, (dm_u32)-1);
-            wr32_le(buf + 8u, 0u);
-            wr32_le(buf + 12u, 20u);
-            wr32_le(buf + 16u, version);
-            return 0;
+            return rpmb_error(buf, cmd_id, version);
         }
 
         dm_u32 num_trans = (num_sectors + rel - 1u) / rel;
         if (num_trans == 0 || num_trans > 8u ||
             req_buff_offset > buf_len ||
             num_trans * QCOM_RPMB_FRAME_SIZE > buf_len - req_buff_offset) {
-            wr32_le(buf + 0u, cmd_id);
-            wr32_le(buf + 4u, (dm_u32)-1);
-            wr32_le(buf + 8u, 0u);
-            wr32_le(buf + 12u, 20u);
-            wr32_le(buf + 16u, version);
-            return 0;
+            return rpmb_error(buf, cmd_id, version);
         }
 
         dm_u8 req_copy[8u * QCOM_RPMB_FRAME_SIZE];
         qp_memcpy(req_copy, buf + req_buff_offset, num_trans * QCOM_RPMB_FRAME_SIZE);
         for (dm_u32 t = 0; t < num_trans; t++) {
             if (!QcomRpmbFrameIsReadOnly(req_copy + t * QCOM_RPMB_FRAME_SIZE)) {
-                wr32_le(buf + 0u, cmd_id);
-                wr32_le(buf + 4u, (dm_u32)-1);
-                wr32_le(buf + 8u, 0u);
-                wr32_le(buf + 12u, 20u);
-                wr32_le(buf + 16u, version);
-                return 0;
+                return rpmb_error(buf, cmd_id, version);
             }
         }
 
@@ -189,19 +148,12 @@ int QcomRpmbDispatch(
             rem -= chunk;
         }
 
-        if (io_rc != 0) {
-            wr32_le(buf + 0u, cmd_id);
-            wr32_le(buf + 4u, (dm_u32)-1);
-            wr32_le(buf + 8u, 0u);
-            wr32_le(buf + 12u, 20u);
-            wr32_le(buf + 16u, version);
-        } else {
-            wr32_le(buf + 0u, cmd_id);
-            wr32_le(buf + 4u, 0u);
-            wr32_le(buf + 8u, num_sectors * QCOM_RPMB_FRAME_SIZE);
-            wr32_le(buf + 12u, 20u);
-            wr32_le(buf + 16u, version);
-        }
+        if (io_rc) return rpmb_error(buf, cmd_id, version);
+        wr32_le(buf, cmd_id);
+        wr32_le(buf + 4u, 0u);
+        wr32_le(buf + 8u, num_sectors * QCOM_RPMB_FRAME_SIZE);
+        wr32_le(buf + 12u, 20u);
+        wr32_le(buf + 16u, version);
         return 0;
     }
 

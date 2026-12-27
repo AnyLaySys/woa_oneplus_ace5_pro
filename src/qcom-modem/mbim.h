@@ -130,9 +130,9 @@ typedef struct {
     dm_u64 UplinkSpeed;
     dm_u64 DownlinkSpeed;
     char ProviderId[16];
-    char ProviderName[64];     /* UTF-8, same capacity as NAS OperatorName. */
+    char ProviderName[64];
     char HomeProviderId[16];
-    char HomeProviderName[64]; /* NAS home network, independent of roaming registration. */
+    char HomeProviderName[64];
 
     dm_u32 Rssi;
     dm_u32 ErrorRate;
@@ -207,6 +207,7 @@ dm_u32 QcomMbimBuildIndicate(
     dm_u32 info_len);
 
 dm_u32 QcomMbimBuildIndSubscriberReady(const QCOM_MBIM_STATE *st, dm_u8 *out, dm_u32 cap);
+dm_u32 QcomMbimBuildIndData(const QCOM_MBIM_STATE *st, dm_u32 cid, dm_u8 *out, dm_u32 cap);
 dm_u32 QcomMbimBuildIndRadioState(const QCOM_MBIM_STATE *st, dm_u8 *out, dm_u32 cap);
 dm_u32 QcomMbimBuildIndRegisterState(const QCOM_MBIM_STATE *st, dm_u8 *out, dm_u32 cap);
 dm_u32 QcomMbimBuildIndPacketService(const QCOM_MBIM_STATE *st, dm_u8 *out, dm_u32 cap);

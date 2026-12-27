@@ -249,8 +249,6 @@ static NTSTATUS Dispatch(PDEVICE_OBJECT Device,PIRP Irp)
         case QCOM_RPC_READY:if(!Input && !Output)Status=QcomRpcReady(S->FileObject);break;
         case QCOM_RPC_CANCEL:if(!Input && !Output){QcomRpcDetach(S->FileObject);Status=STATUS_SUCCESS;}break;
         case SIA_VOICE_IOCTL:Status=SiaVoiceControl(Irp,&Bytes);break;
-        case 0x002260dcu:Status=SiaDspDiagnostics(Irp,&Bytes);break;
-        case SIA_RECORD_DIAGNOSTICS_IOCTL:Status=SiaRecordDiagnostics(Irp,&Bytes);break;
         }
     }
     Irp->IoStatus.Status=Status;Irp->IoStatus.Information=Bytes;IoCompleteRequest(Irp,IO_NO_INCREMENT);return Status;

@@ -120,6 +120,7 @@ static int parse_json_string(const char *s, dm_u32 len, dm_u32 *pos, char *out, 
     while (*pos < len) {
         char c = s[(*pos)++];
         if (c == '"') return 1;
+        if (out && opos + 1u >= out_cap) return 0;
         if (c == '\\') {
             if (*pos >= len) return 0;
             char e = s[(*pos)++];
@@ -149,7 +150,12 @@ static int parse_json_string(const char *s, dm_u32 len, dm_u32 *pos, char *out, 
                         }
                     }
                 }
-                if (out && out_cap > 0u) append_utf8_cp(out, out_cap, &opos, cp);
+                if (out) {
+                    dm_u32 before = opos;
+                    if (!cp || (cp >= 0xD800u && cp <= 0xDFFFu)) return 0;
+                    append_utf8_cp(out, out_cap, &opos, cp);
+                    if (opos == before) return 0;
+                }
             } else {
                 return 0;
             }
@@ -247,11 +253,16 @@ int TelephonyParseReq(const char *line, dm_u32 len, TELEPHONY_REQ *out) {
             else if (strcmp(cmd, "send_sms") == 0) out->Cmd = TELEPHONY_CMD_SEND_SMS;
             else if (strcmp(cmd, "switch_slot") == 0) out->Cmd = TELEPHONY_CMD_SWITCH_SLOT;
             else if (strcmp(cmd, "set_audio") == 0) out->Cmd = TELEPHONY_CMD_SET_AUDIO;
+            else if (strcmp(cmd, "sms_sync") == 0) out->Cmd = TELEPHONY_CMD_SMS_SYNC;
+            else if (strcmp(cmd, "sms_ack") == 0) out->Cmd = TELEPHONY_CMD_SMS_ACK;
             else if (strcmp(cmd, "refresh_calls") == 0) out->Cmd = TELEPHONY_CMD_REFRESH_CALLS;
+        } else if (strcmp(key, "receipt") == 0) {
+            if (!parse_json_u32(line, len, &pos, &out->Receipt)) return 0;
         } else if (strcmp(key, "slot") == 0) {
             dm_u32 v = 0;
             if (!parse_json_u32(line, len, &pos, &v)) return 0;
-            out->Slot = (dm_u8)(v & 0xFFu);
+            if (v >= TELEPHONY_MAX_SIMS) return 0;
+            out->Slot = (dm_u8)v;
         } else if (strcmp(key, "call_id") == 0) {
             dm_u32 v = 0;
             if (!parse_json_u32(line, len, &pos, &v)) return 0;
@@ -329,6 +340,8 @@ dm_u32 TelephonyFormatState(char *out, dm_u32 cap, int is_event, dm_u32 req_id,
         jb_raw(&j, ",\"ok\":true");
     }
     jb_raw(&j, ",\"active_slot\":"); jb_u32(&j, st->ActiveSlot);
+    jb_raw(&j, ",\"data_subscription\":"); jb_u32(&j, st->DataSubscription);
+    jb_raw(&j, ",\"data_connected\":"); jb_bool(&j, st->DataConnected != 0);
     jb_raw(&j, ",\"voice_ready\":"); jb_bool(&j, st->VoiceReady != 0u);
     jb_raw(&j, ",\"sms_ready\":"); jb_bool(&j, st->SmsReady != 0u);
     jb_raw(&j, ",\"audio\":{\"route\":"); jb_str(&j, st->AudioRoute[0] ? st->AudioRoute : "earpiece");
@@ -342,21 +355,25 @@ dm_u32 TelephonyFormatState(char *out, dm_u32 cap, int is_event, dm_u32 req_id,
         jb_raw(&j, ",\"active\":"); jb_bool(&j, s->Active != 0u);
         jb_raw(&j, ",\"present\":"); jb_bool(&j, s->Present != 0u);
         jb_raw(&j, ",\"ready\":"); jb_bool(&j, s->Ready != 0u);
+        jb_raw(&j, ",\"registered\":"); jb_bool(&j, s->Registered != 0u);
+        jb_raw(&j, ",\"voice_ready\":"); jb_bool(&j, s->VoiceReady != 0u);
+        jb_raw(&j, ",\"sms_ready\":"); jb_bool(&j, s->SmsReady != 0u);
+        if (s->Ready) { jb_raw(&j, ",\"subscription\":"); jb_u32(&j, s->Subscription); }
         jb_raw(&j, ",\"iccid\":"); jb_str(&j, s->Iccid);
-        jb_raw(&j, ",\"imsi\":"); jb_str(&j, s->Imsi);
         jb_raw(&j, ",\"plmn\":"); jb_str(&j, s->Plmn);
         jb_raw(&j, ",\"carrier\":"); jb_str(&j, s->Carrier);
+        jb_raw(&j, ",\"home_carrier\":"); jb_str(&j, s->HomeCarrier);
+        jb_raw(&j, ",\"home_plmn\":"); jb_str(&j, s->HomePlmn);
         jb_raw(&j, ",\"rat\":"); jb_str(&j, s->Rat);
         jb_raw(&j, ",\"signal_pct\":"); jb_u32(&j, s->SignalPct);
         jb_raw(&j, ",\"rsrp_dbm\":"); jb_i32(&j, s->RsrpDbm);
         jb_raw(&j, ",\"ims_reg\":"); jb_u32(&j, s->ImsReg);
         jb_raw(&j, ",\"ims_sms\":"); jb_u32(&j, s->ImsSms);
         jb_raw(&j, ",\"ims_voip\":"); jb_u32(&j, s->ImsVoip);
-        jb_raw(&j, ",\"smsc\":"); jb_str(&j, s->Smsc);
         jb_ch(&j, '}');
     }
     jb_raw(&j, "],\"calls\":[");
-    for (dm_u32 i = 0; i < st->CallCount && i < QCOM_VOICE_MAX_CALLS; i++) {
+    for (dm_u32 i = 0; i < st->CallCount && i < TELEPHONY_MAX_SIMS * QCOM_VOICE_MAX_CALLS; i++) {
         if (i > 0u) jb_ch(&j, ',');
         jb_call_obj(&j, st->CallSlot[i], &st->Calls[i]);
     }
@@ -381,7 +398,7 @@ dm_u32 TelephonyFormatCallEvent(char *out, dm_u32 cap, dm_u8 slot,
 
 dm_u32 TelephonyFormatSmsEvent(char *out, dm_u32 cap, dm_u8 slot, const char *iccid,
                                const char *from, const char *text, const char *timestamp,
-                               int on_ims, dm_u16 concat_ref, dm_u8 concat_seq, dm_u8 concat_total) {
+                               int on_ims, dm_u16 concat_ref, dm_u8 concat_seq, dm_u8 concat_total, dm_u32 receipt) {
     if (!out || cap < 64u) return 0;
     JBUF j = { out, cap, 0 };
     jb_raw(&j, "{\"type\":\"event\",\"event\":\"sms_received\",\"slot\":"); jb_u32(&j, slot);
@@ -393,6 +410,7 @@ dm_u32 TelephonyFormatSmsEvent(char *out, dm_u32 cap, dm_u8 slot, const char *ic
     jb_raw(&j, ",\"concat_ref\":"); jb_u32(&j, concat_ref);
     jb_raw(&j, ",\"concat_seq\":"); jb_u32(&j, concat_seq);
     jb_raw(&j, ",\"concat_total\":"); jb_u32(&j, concat_total);
+    jb_raw(&j, ",\"receipt\":"); jb_u32(&j, receipt);
     jb_raw(&j, "}\n");
     return j.Len;
 }

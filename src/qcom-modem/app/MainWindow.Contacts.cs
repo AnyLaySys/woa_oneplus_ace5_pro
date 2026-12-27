@@ -33,13 +33,13 @@ public sealed partial class MainWindow
     private void OnContactCallClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: ContactEntry contact } button) return;
-        int slot = contact.PreferredSlot >= 0 ? contact.PreferredSlot : _ctrl.GetDefaultSlot();
+        int slot = _ctrl.GetDefaultSlot(contact);
         UseContactNumber(button, contact, async number => await DialWithSlotAsync(slot, number));
     }
     private void OnContactSmsClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: ContactEntry contact } button) return;
-        int slot = contact.PreferredSlot >= 0 ? contact.PreferredSlot : _ctrl.GetDefaultSlot();
+        int slot = _ctrl.GetDefaultSlot(contact);
         UseContactNumber(button, contact, number => OpenSmsWithPeer(number, slot));
     }
     private static void UseContactNumber(Button button, ContactEntry contact, Action<string> action)

@@ -10,7 +10,7 @@
   <PropertyGroup><TargetName>qcom_modem</TargetName><KmdfVersion>1.33</KmdfVersion><Inf2CatUseLocalTime>true</Inf2CatUseLocalTime></PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile><InlineFunctionExpansion>Disabled</InlineFunctionExpansion><PreprocessorDefinitions>_UNICODE;UNICODE;POOL_NX_OPTIN=1;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level3</WarningLevel></ClCompile>
-    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/08/2026</DateStamp><TimeStamp>26.12.8.0</TimeStamp></Inf>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/27/2026</DateStamp><TimeStamp>26.12.27.1</TimeStamp></Inf>
   </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="..\driver.c" /><ClCompile Include="..\transport.c" /><ClCompile Include="..\mpss_pas.c" /><ClCompile Include="..\ipa.c" /><ClCompile Include="..\qtee.c" /><MARMASM Include="..\smc.asm" /><Inf Include="qcom_modem.inx" /><FilesToPackage Include="$(TargetPath)" /><FilesToPackage Include="$(OutDir)qcom_modem_service.exe" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

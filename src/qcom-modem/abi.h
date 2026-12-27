@@ -45,6 +45,7 @@ typedef int64_t dm_i64;
 #define QCOM_MODEM_QTEE_SHM_READ_IOCTL  0x80022058u
 #define QCOM_MODEM_QTEE_SHM_WRITE_IOCTL 0x8002205Cu
 
+#define QCOM_WDA_AGGR_QMAPV5            9u
 #define QCOM_MODEM_MAX_IPA_TX           4096u
 #define QCOM_MODEM_MAX_IPA_RX           8192u
 #define QCOM_MODEM_QTEE_MAX_ARGS        4u

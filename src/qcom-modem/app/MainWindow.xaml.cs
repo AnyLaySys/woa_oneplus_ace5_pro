@@ -292,39 +292,38 @@ public sealed partial class MainWindow : Window
         var st = conn ? _ctrl.CurrentState : null;
         var sim1 = st?.Sims.FirstOrDefault(s => s.Slot == 0);
         var sim2 = st?.Sims.FirstOrDefault(s => s.Slot == 1);
-        UpdateSimStatus(sim1, conn, Sim1Status, Sim1StatusText, Sim1Signal, DialSim1Btn, Sim1CardCarrier, Sim1CardDetails, 0);
-        UpdateSimStatus(sim2, conn, Sim2Status, Sim2StatusText, Sim2Signal, DialSim2Btn, Sim2CardCarrier, Sim2CardDetails, 1);
-        bool canSwitch = conn && sim1 is { Present: true, Ready: true } && sim2 is { Present: true, Ready: true };
-        DefaultSim1Button.IsEnabled = canSwitch && sim1!.Active == false;
-        DefaultSim2Button.IsEnabled = canSwitch && sim2!.Active == false;
+        UpdateSimStatus(sim1, conn, Sim1Status, Sim1Signal, DialSim1Btn, DefaultSim1Button, Sim1CardCarrier, Sim1CardDetails, 0);
+        UpdateSimStatus(sim2, conn, Sim2Status, Sim2Signal, DialSim2Btn, DefaultSim2Button, Sim2CardCarrier, Sim2CardDetails, 1);
         UpdateHeaderLayout();
         UpdateSmsComposer();
-        string tip = sim1 is { Present: true }
-            ? $"通信 · {sim1.Carrier} {sim1.Rat} ({sim1.SignalPct}%)"
+        var selected = st?.ActiveSlot == 1 ? sim2 : sim1;
+        string tip = selected is { Present: true }
+            ? $"通信 · {selected.Carrier} {selected.Rat} ({selected.SignalPct}%)"
             : "通信";
         _tray.UpdateTooltip(tip);
     }
     private void UpdateSimStatus(
-        SimSlotInfo? sim, bool connected, Border status, TextBlock pillText, FontIcon signal, Button dialBtn,
+        SimSlotInfo? sim, bool connected, Border status, FontIcon signal, Button dialBtn, Button defaultBtn,
         TextBlock cardCarrier, TextBlock cardDetails, int slotIdx)
     {
         bool present = connected && sim?.Present == true;
         string carrier = string.IsNullOrWhiteSpace(sim?.Carrier) ? "就绪" : sim.Carrier;
         string rat = sim?.Rat == "NoService" ? "无服务" : sim?.Rat ?? "";
-        pillText.Text = !connected ? "未连接" : !present ? "未插卡" : !sim!.Ready && !sim.Active ? "初始化"
-            : sim.Active ? $"{carrier} {rat}".TrimEnd() : $"{carrier} 待机";
-        signal.Visibility = present && (sim!.Ready || sim.Active) ? Visibility.Visible : Visibility.Collapsed;
-        signal.Glyph = !present ? "\uE871" : !sim!.Ready && !sim.Active ? "\uE895" : !sim.Active ? "\uE73E"
-            : char.ConvertFromUtf32(sim.SignalPct <= 0 || sim.Rat == "NoService" ? 0xE871 : 0xE86C + Math.Clamp((sim.SignalPct - 1) / 20, 0, 4));
+        bool ready = present && sim!.Ready;
+        defaultBtn.IsEnabled = ready && !sim!.Active && !_switchingSim && _ctrl.ActiveCalls.Count == 0;
+        defaultBtn.Content = sim?.Active == true ? "主卡" : "设为主卡";
+        signal.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        if (ready) signal.Glyph = char.ConvertFromUtf32(sim!.SignalPct <= 0 || sim.Rat == "NoService" ? 0xE871 : 0xE86C + Math.Clamp((sim.SignalPct - 1) / 20, 0, 4));
         string details = !connected ? "未连接" : !present ? "未插卡"
-            : $"{carrier} · {(sim!.Active ? "默认卡" : "备用卡")} · {rat} · 信号 {sim.SignalPct}% · IMS {(sim.IsImsRegistered ? "已注册" : "未注册")}";
-        ToolTipService.SetToolTip(status, $"SIM {slotIdx + 1} · {details}");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(status, $"SIM {slotIdx + 1} · {details}");
-        dialBtn.IsEnabled = present && (sim!.Ready || sim.Active);
+            : $"{carrier} · {(sim!.Active ? "主卡" : "副卡")} · {rat} · 信号 {sim.SignalPct}% · IMS {(sim.IsImsRegistered ? "已注册" : "未注册")}";
+        string label = $"SIM {slotIdx + 1} · {details}";
+        ToolTipService.SetToolTip(status, label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(status, label);
+        dialBtn.IsEnabled = ready;
         ToolTipService.SetToolTip(dialBtn, details);
         cardCarrier.Text = !connected ? "未连接" : !present ? "未插卡" : carrier;
         cardDetails.Text = !connected ? "" : !present ? "插入 SIM 卡后即可使用"
-            : $"{(sim!.Active ? "默认卡" : "备用卡")} · {(sim.Ready ? "已就绪" : "初始化中")}\n" +
+            : $"{(sim!.Active ? "主卡" : "副卡")} · {(sim.Ready ? "已就绪" : "初始化中")}\n" +
               $"{rat} · {sim.SignalPct}%\nIMS {(sim.IsImsRegistered ? "已注册" : "未注册")}";
     }
     private void OnCallPageSizeChanged(object sender, SizeChangedEventArgs e)
@@ -816,7 +815,7 @@ public sealed partial class MainWindow : Window
     }
     private void OnDialQuickSmsClick(object sender, RoutedEventArgs e)
     {
-        var call = _ctrl.ActiveCalls.FirstOrDefault();
+        var call = DisplayedCall();
         string num = (call?.Number ?? DialNumberBox.Text).Trim();
         OpenSmsWithPeer(num, call?.Slot ?? _ctrl.GetDefaultSlot());
     }

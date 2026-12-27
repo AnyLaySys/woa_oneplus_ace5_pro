@@ -317,6 +317,8 @@ static void APIENTRY ClearView(D3D10DDI_HDEVICE h,D3D11DDI_HANDLETYPE type,void 
  }
  if(areas.empty() || !view_create(d,v) || !begin(d))return;
  if(!v->image){error(d,DXGI_ERROR_UNSUPPORTED);return;}
+ if(r->storage.clear_pending)flush_pending_clear(d,r->storage);
+ if(FAILED(d->failure))return;
  std::array<VkImageView,1> views{v->image};std::array<VkFormat,9> formats{};formats[0]=format(v->format);
  VkRenderPass pass=render_pass(d,formats,1,r->samples);if(!pass)return;
  if(!std::equal(d->pass_views.begin(),d->pass_views.end(),views.begin(),views.end()) || d->pass_formats!=formats || d->pass_targets!=1)end_pass(d);

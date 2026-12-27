@@ -16,6 +16,7 @@ public sealed partial class PhoneDatabase : IDisposable
         InitSchema();
         MigrateSmsPeers();
         MigrateRecordSchema();
+        PrepareSmsInbox();
     }
     public static string NormalizePhoneNumber(string raw)
     {
@@ -172,7 +173,7 @@ public sealed partial class PhoneDatabase : IDisposable
         lock (_lock)
         {
             using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "UPDATE sms_messages SET is_read = 1 WHERE norm_peer = $norm AND is_read = 0 AND is_blocked = $blocked;";
+            cmd.CommandText = "UPDATE sms_messages SET is_read = 1 WHERE delivery_status <> 'receiving' AND norm_peer = $norm AND is_read = 0 AND is_blocked = $blocked;";
             cmd.Parameters.AddWithValue("$norm", norm);
             cmd.Parameters.AddWithValue("$blocked", blocked);
             cmd.ExecuteNonQuery();
@@ -185,7 +186,7 @@ public sealed partial class PhoneDatabase : IDisposable
             using var cmd = _conn.CreateCommand();
             cmd.CommandText = calls
                 ? "SELECT COUNT(*) FROM call_logs WHERE is_read = 0 AND direction = 'missed' AND is_blocked = 0;"
-                : "SELECT COUNT(*) FROM sms_messages WHERE is_read = 0 AND is_outgoing = 0 AND is_blocked = 0;";
+                : "SELECT COUNT(*) FROM sms_inbox WHERE is_read = 0 AND is_outgoing = 0 AND is_blocked = 0;";
             return Convert.ToInt32(cmd.ExecuteScalar());
         }
     }
@@ -201,20 +202,20 @@ public sealed partial class PhoneDatabase : IDisposable
             cmd.CommandText = """
                 SELECT m.peer_number,
                        m.norm_peer,
-                       COALESCE((SELECT hit.body FROM sms_messages hit WHERE hit.norm_peer = m.norm_peer AND hit.is_blocked = $blocked
+                       COALESCE((SELECT hit.body FROM sms_inbox hit WHERE hit.norm_peer = m.norm_peer AND hit.is_blocked = $blocked
                                  AND $filter IS NOT NULL AND instr(lower(hit.body), lower($filter)) > 0
                                  ORDER BY julianday(hit.created_at) DESC, hit.id DESC LIMIT 1), m.body),
                        m.created_at,
                        m.slot_id,
                        m.carrier,
-                       COALESCE((SELECT COUNT(*) FROM sms_messages u WHERE u.norm_peer = m.norm_peer AND u.is_read = 0 AND u.is_outgoing = 0 AND u.is_blocked = $blocked), 0) AS unread,
+                       COALESCE((SELECT COUNT(*) FROM sms_inbox u WHERE u.norm_peer = m.norm_peer AND u.is_read = 0 AND u.is_outgoing = 0 AND u.is_blocked = $blocked), 0) AS unread,
                        COALESCE((SELECT p.is_pinned FROM conversation_prefs p WHERE p.norm_peer = m.norm_peer), 0) AS pinned,
                        COALESCE(c.name, '') AS cname, COALESCE(c.id, 0)
-                FROM sms_messages m
+                FROM sms_inbox m
                 LEFT JOIN contacts c ON c.id = (SELECT MIN(n.contact_id) FROM contact_phone_numbers n
                                                 WHERE n.norm_number = m.norm_peer)
                 WHERE m.is_blocked = $blocked AND ($peer IS NULL OR m.norm_peer = $peer)
-                  AND m.id = (SELECT latest.id FROM sms_messages latest WHERE latest.norm_peer = m.norm_peer AND latest.is_blocked = $blocked
+                  AND m.id = (SELECT latest.id FROM sms_inbox latest WHERE latest.norm_peer = m.norm_peer AND latest.is_blocked = $blocked
                               ORDER BY julianday(latest.created_at) DESC, latest.id DESC LIMIT 1)
                 ORDER BY pinned DESC, julianday(m.created_at) DESC, m.id DESC;
                 """;
@@ -262,7 +263,7 @@ public sealed partial class PhoneDatabase : IDisposable
                        m.created_at, m.is_read, m.delivery_status,
                        COALESCE(g.total, 1),
                        COALESCE((SELECT COUNT(*) FROM sms_receive_parts p WHERE p.group_id = g.id), 1), m.is_blocked
-                FROM (SELECT * FROM sms_messages WHERE norm_peer = $norm AND is_blocked = $blocked
+                FROM (SELECT * FROM sms_inbox WHERE norm_peer = $norm AND is_blocked = $blocked
                       ORDER BY julianday(created_at) DESC, id DESC LIMIT $lim) m
                 LEFT JOIN sms_receive_groups g ON g.message_id = m.id
                 ORDER BY julianday(m.created_at) ASC, m.id ASC;

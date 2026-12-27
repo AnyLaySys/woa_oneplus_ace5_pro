@@ -21,7 +21,16 @@ typedef struct {
     volatile LONG Active;
 } TELEPHONY_CLIENT;
 
+#define TELEPHONY_PENDING_SMS 512u
+typedef struct {
+    dm_u32 Receipt;
+    dm_u32 Length;
+    char Data[2048];
+} TELEPHONY_SMS_ITEM;
+
 struct TELEPHONY_IPC {
+    volatile LONG NextReceipt;
+    TELEPHONY_SMS_ITEM Pending[TELEPHONY_PENDING_SMS];
     HANDLE StopEvent;
     HANDLE AcceptThread;
     CRITICAL_SECTION ClientsLock;
@@ -33,6 +42,7 @@ struct TELEPHONY_IPC {
 
 int TelephonyIpcStart(TELEPHONY_IPC *ipc, HANDLE stop_event,
                       TELEPHONY_REQ_FN on_req, void *on_req_ctx);
+void TelephonyIpcSms(TELEPHONY_IPC *ipc, const char *data, dm_u32 len, dm_u32 receipt);
 void TelephonyIpcBroadcast(TELEPHONY_IPC *ipc, const char *data, dm_u32 len);
 void TelephonyIpcStop(TELEPHONY_IPC *ipc);
 

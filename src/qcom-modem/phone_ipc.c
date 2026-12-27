@@ -39,10 +39,44 @@ static int pipe_write_all(TELEPHONY_CLIENT *cli, const char *data, dm_u32 len) {
     return ok;
 }
 
+void TelephonyIpcSms(TELEPHONY_IPC *ipc, const char *data, dm_u32 len, dm_u32 receipt) {
+    if (!len || len > sizeof(ipc->Pending[0].Data)) return;
+    EnterCriticalSection(&ipc->ClientsLock);
+    TELEPHONY_SMS_ITEM *item = ipc->Pending;
+    for (dm_u32 i = 0; i < TELEPHONY_PENDING_SMS; ++i) {
+        if (ipc->Pending[i].Receipt < item->Receipt) item = &ipc->Pending[i];
+        if (!item->Receipt) break;
+    }
+    item->Receipt = receipt;
+    item->Length = len;
+    memcpy(item->Data, data, len);
+    LeaveCriticalSection(&ipc->ClientsLock);
+    TelephonyIpcBroadcast(ipc, data, len);
+}
+
+static int sms_sync(TELEPHONY_CLIENT *cli, dm_u32 receipt) {
+    TELEPHONY_IPC *ipc = cli->Owner;
+    for (dm_u32 i = 0; i < TELEPHONY_PENDING_SMS; ++i) {
+        TELEPHONY_SMS_ITEM copy;
+        EnterCriticalSection(&ipc->ClientsLock);
+        TELEPHONY_SMS_ITEM *item = &ipc->Pending[i];
+        if (receipt && item->Receipt == receipt) {
+            SecureZeroMemory(item, sizeof(*item));
+            LeaveCriticalSection(&ipc->ClientsLock);
+            return 1;
+        }
+        dm_u32 send = receipt ? 0u : item->Length;
+        if (send) copy = *item;
+        LeaveCriticalSection(&ipc->ClientsLock);
+        if (send && !pipe_write_all(cli, copy.Data, send)) return 0;
+    }
+    return 1;
+}
+
 static DWORD WINAPI client_thread_fn(LPVOID param) {
     TELEPHONY_CLIENT *cli = (TELEPHONY_CLIENT *)param;
     TELEPHONY_IPC *ipc = cli->Owner;
-    char *line = (char *)VirtualAlloc(NULL, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    char *line = (char *)VirtualAlloc(NULL, TELEPHONY_LINE_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     char *resp = (char *)VirtualAlloc(NULL, 8192u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     char chunk[512];
     dm_u32 line_len = 0;
@@ -76,7 +110,11 @@ static DWORD WINAPI client_thread_fn(LPVOID param) {
                         TELEPHONY_REQ req;
                         dm_u32 rlen = 0;
                         if (TelephonyParseReq(line, line_len, &req)) {
-                            if (ipc->OnReq) {
+                            if (req.Cmd == TELEPHONY_CMD_SMS_SYNC || req.Cmd == TELEPHONY_CMD_SMS_ACK) {
+                                int ok = req.Cmd == TELEPHONY_CMD_SMS_SYNC ? sms_sync(cli, 0u) :
+                                    (req.Receipt && sms_sync(cli, req.Receipt));
+                                rlen = TelephonyFormatResp(resp, 8192u, req.Id, ok, ok ? NULL : "sms_sync_failed", 0u, 0u, 0u);
+                            } else if (ipc->OnReq) {
                                 rlen = ipc->OnReq(ipc->OnReqCtx, &req, resp, 8192u);
                             } else {
                                 rlen = TelephonyFormatResp(resp, 8192u, req.Id, 0, "no_handler", 0u, 0u, 0u);
@@ -93,7 +131,7 @@ static DWORD WINAPI client_thread_fn(LPVOID param) {
                     }
                     line_len = 0u;
                 } else if (c != '\r') {
-                    if (line_len + 1u < 4096u) line[line_len++] = c;
+                    if (line_len + 1u < TELEPHONY_LINE_BYTES) line[line_len++] = c;
                 }
             }
         }

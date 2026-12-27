@@ -1,4 +1,5 @@
 #pragma once
+#define GMU_TABLE_BYTES (3u*1024*1024)
 #define GPU_TABLE_BYTES ((ULONG)((1+GPU_VA_END/0x40000000+GPU_VA_END/0x200000)*4096))
 static __forceinline PULONGLONG L2Entry(GPU_VM *vm,ULONGLONG address,BOOLEAN create) {
     PULONGLONG table=(PULONGLONG)vm->Tables.Cpu;

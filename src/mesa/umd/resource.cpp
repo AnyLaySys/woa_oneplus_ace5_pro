@@ -1,4 +1,5 @@
 #include "umd.h"
+#include "video-trace.h"
 
 static void update_subresource(Device *,Resource *,UINT,const D3D10_DDI_BOX *,const void *,UINT,UINT);
 
@@ -291,10 +292,6 @@ void APIENTRY DestroyResource(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr) {
  }
  if(batch){batch->temporary.push_back(std::move(r->mapping.staging));batch->temporary.push_back(std::move(r->storage));if(r->so_counter.buffer)batch->temporary.push_back(std::move(r->so_counter));r->mapping.staging={};r->storage={};r->so_counter={};}
  else {storage_recycle(d,r->mapping.staging);storage_recycle(d,r->storage);if(r->so_counter.buffer)storage_recycle(d,r->so_counter);}
- if(r->resident && r->allocation && d->callbacks.pfnEvictCb) {
-   D3DDDICB_EVICT ev{};ev.NumAllocations=1;ev.AllocationList=&r->allocation;
-   d->callbacks.pfnEvictCb(d->runtime,&ev);r->resident=false;
- }
  if(r->allocation) {
    const UINT count=r->runtime?0:1;
    const D3DKMT_HANDLE *handles=r->runtime?nullptr:&r->allocation;
@@ -357,6 +354,7 @@ void APIENTRY ResourceUnmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UINT) {
  if(m.mode!=D3D10_DDI_MAP_READ) {
    if(!sync_memory(d,m.staging,false))return;
    UINT level=m.sub%r->levels;access(d,m.staging,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);access(d,r->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,false,level,1,m.sub/r->levels,1);VkBufferImageCopy copies[2]{};UINT count=image_copies(r,m.sub,0,0,0,std::max(1u,r->width>>level),std::max(1u,r->height>>level),std::max(1u,r->depth>>level),copies);
+   if(planar(r->format))VideoTrace(L"upload",r->format,r->width,r->height,m.slice);
    d->vk.CmdCopyBufferToImage(d->cmd,m.staging.buffer,r->storage.image,VK_IMAGE_LAYOUT_GENERAL,count,copies);d->temporary.push_back(std::move(m.staging));m.staging={};
  } else buffer_recycle(d,m.staging);
 }

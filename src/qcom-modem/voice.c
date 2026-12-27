@@ -1,13 +1,10 @@
+#include "wire.h"
 #include "voice.h"
 #include "proto.h"
 
 void *memcpy(void *dst, const void *src, size_t n);
 void *memset(void *dst, int v, size_t n);
 size_t strlen(const char *s);
-
-static dm_u16 rd16(const dm_u8 *p) {
-    return (dm_u16)((dm_u16)p[0] | ((dm_u16)p[1] << 8));
-}
 
 const char *QcomVoiceStateName(dm_u8 state) {
     switch (state) {
@@ -168,17 +165,15 @@ dm_u32 QcomVoiceBuildStopDtmf(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 call_
 
 int QcomVoiceDecodeCallResp(const dm_u8 *buf, dm_u32 len, dm_u16 expected_msg_id, QCOM_VOICE_CALL_RESP *out) {
     QCOM_QMI_MSG q;
-    if (!out || !QcomQmiDecode(buf, len, &q) || q.Flags != QCOM_QMI_RESPONSE || q.MsgId != expected_msg_id) {
-        return 0;
-    }
+    if (!out || !QcomQmiDecodeResponse(buf, len, expected_msg_id, &q)) return 0;
     memset(out, 0, sizeof(*out));
     out->QmiResult = 1u;
     dm_u32 cur = 0;
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2u);
+            out->QmiResult = rd16_le(tlv.Val);
+            out->QmiError = rd16_le(tlv.Val + 2u);
         } else if (tlv.Type == 0x10u && tlv.Len >= 1u) {
             out->HasCallId = 1u;
             out->CallId = tlv.Val[0];
@@ -213,8 +208,8 @@ int QcomVoiceDecodeAllCallStatus(const dm_u8 *buf, dm_u32 len, QCOM_VOICE_ALL_CA
     QCOM_QMI_TLV tlv;
     while (QcomQmiTlvNext(q.Tlvs, q.TlvLen, &cur, &tlv)) {
         if (is_rsp && tlv.Type == 0x02u && tlv.Len == 4u) {
-            out->QmiResult = rd16(tlv.Val);
-            out->QmiError = rd16(tlv.Val + 2u);
+            out->QmiResult = rd16_le(tlv.Val);
+            out->QmiError = rd16_le(tlv.Val + 2u);
         } else if (tlv.Type == info_tlv && tlv.Len >= 1u) {
             dm_u8 cnt = tlv.Val[0];
             dm_u32 off = 1u;
@@ -264,7 +259,7 @@ int QcomVoiceDecodeAllCallStatus(const dm_u8 *buf, dm_u32 len, QCOM_VOICE_ALL_CA
             dm_u32 off = 1u;
             for (dm_u8 i = 0; i < cnt && off + 3u <= tlv.Len; i++, off += 3u) {
                 QCOM_VOICE_CALL_INFO *c = find_call_slot(out, tlv.Val[off]);
-                if (c) c->EndReason = rd16(tlv.Val + off + 1u);
+                if (c) c->EndReason = rd16_le(tlv.Val + off + 1u);
             }
         }
     }

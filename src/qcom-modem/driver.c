@@ -104,7 +104,7 @@ static VOID ModemIoControl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, s
             } else {
                 status = WdfRequestRetrieveOutputBuffer(request, rmtfs_len, (PVOID *)&out_buf, NULL);
                 if (NT_SUCCESS(status)) {
-                    status = QcomMpssRmtfsRead(rmtfs_off, out_buf, rmtfs_len);
+                    status = QcomMpssRmtfs(rmtfs_off, out_buf, rmtfs_len, FALSE);
                     if (NT_SUCCESS(status)) info = rmtfs_len;
                 }
             }
@@ -124,7 +124,7 @@ static VOID ModemIoControl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, s
                 in_len - hdr_off < req->Length) {
                 status = STATUS_INVALID_PARAMETER;
             } else {
-                status = QcomMpssRmtfsWrite(req->Offset, req->Data, req->Length);
+                status = QcomMpssRmtfs(req->Offset, req->Data, req->Length, TRUE);
                 if (NT_SUCCESS(status)) info = req->Length;
             }
         }
@@ -275,7 +275,7 @@ static VOID ModemIoControl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, s
             } else {
                 status = WdfRequestRetrieveOutputBuffer(request, len, (PVOID *)&out_buf, NULL);
                 if (NT_SUCCESS(status)) {
-                    status = QcomQteeShmRead(slot, off, out_buf, len);
+                    status = QcomQteeShm(slot, off, out_buf, len, FALSE);
                     if (NT_SUCCESS(status)) info = len;
                 }
             }
@@ -295,7 +295,7 @@ static VOID ModemIoControl(WDFQUEUE queue, WDFREQUEST request, size_t out_len, s
                 in_len - hdr_off < req->Length) {
                 status = STATUS_INVALID_PARAMETER;
             } else {
-                status = QcomQteeShmWrite(req->ShmSlot, req->Offset, req->Data, req->Length);
+                status = QcomQteeShm(req->ShmSlot, req->Offset, req->Data, req->Length, TRUE);
                 if (NT_SUCCESS(status)) info = req->Length;
             }
         }

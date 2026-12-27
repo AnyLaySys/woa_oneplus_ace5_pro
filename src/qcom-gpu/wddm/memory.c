@@ -84,6 +84,7 @@ NTSTATUS APIENTRY A830CreateAllocation(HANDLE adapter,DXGKARG_CREATEALLOCATION *
         if((r.Flags&A830_RESOURCE_UBWC) && !A830UbwcLayout(&r))break;
         if(r.Flags&A830_RESOURCE_OWNED) {
             ULONG bytes=A830PixelBytes(r.Format);
+            if(r.Format==D3DDDIFMT_A32B32G32R32F && r.Flags==A830_RESOURCE_OWNED)bytes=16;
             if(!bytes || !r.Width || !r.Height || r.Width>MAXULONG/bytes ||
                r.Pitch<r.Width*bytes || r.Height>r.Size/r.Pitch)break;
             if((r.Format==A830_FORMAT_NV12 || r.Format==A830_FORMAT_P010) && (((r.Width|r.Height|r.Pitch)&1) ||

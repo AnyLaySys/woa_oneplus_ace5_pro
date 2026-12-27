@@ -251,7 +251,7 @@
                 </Border>
             </Grid>
         </Grid>
-        <Grid x:Name="MainPagesHost" Grid.Row="2">
+        <Grid Grid.Row="2">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -351,7 +351,7 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Border x:Name="CallHistoryPane" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                             CornerRadius="16">
                         <Grid>
@@ -465,7 +465,7 @@
                                 </Grid>
                                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
                                     HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Center">
-                                    <StackPanel x:Name="CallPeerPanel" Spacing="4">
+                                    <StackPanel Spacing="4">
                                         <ContentControl x:Name="CallPeerAvatar" Width="64" Height="64" HorizontalAlignment="Center" IsTabStop="False" />
                                         <TextBlock x:Name="CallPeerTitle" FontSize="26" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
                                         <TextBlock x:Name="CallPeerNumber" FontSize="14" TextAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -566,7 +566,7 @@
                                         <ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                 </Grid>
-                                <Grid x:Name="DialActions" Grid.Row="2" ColumnSpacing="6">
+                                <Grid Grid.Row="2" ColumnSpacing="6">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="2*" />
@@ -765,7 +765,7 @@
                                 <Button x:Name="SmsNewButton" Grid.Column="1" Click="OnNewSmsClick" Style="{StaticResource AccentButtonStyle}"
                                         Width="40" MinHeight="36" Padding="0" CornerRadius="8" ToolTipService.ToolTip="新建信息"
                                         AutomationProperties.Name="新建信息">
-                                    <SymbolIcon x:Name="SmsNewIcon" Symbol="Add" />
+                                    <SymbolIcon Symbol="Add" />
                                 </Button>
                                 <Button x:Name="SmsListActionButton" Grid.Column="2" Click="OnSmsListActionClick"
                                         Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="骚扰拦截"
@@ -865,7 +865,7 @@
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
                             </ListView>
-                            <StackPanel x:Name="SmsComposerPanel" Grid.Row="2" Spacing="6">
+                            <StackPanel Grid.Row="2" Spacing="6">
                                 <TextBlock x:Name="SmsComposerFeedback" Visibility="Collapsed" FontSize="12" TextWrapping="Wrap"
                                            Foreground="{StaticResource CallEndBrush}" AutomationProperties.LiveSetting="Polite" />
                                 <Border CornerRadius="26" Padding="6" Background="{ThemeResource ControlFillColorDefaultBrush}"
@@ -912,7 +912,7 @@
                             <Grid Margin="8,6,8,0" ColumnSpacing="6">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <TextBox x:Name="ContactSearchBox" PlaceholderText="搜索姓名或号码" Style="{StaticResource RecordSearchStyle}" TextChanged="OnContactSearchChanged" />
-                                <Button x:Name="ContactAddButton" Grid.Column="1" Click="OnAddContactClick" Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="新建联系人" ToolTipService.ToolTip="新建联系人"><SymbolIcon Symbol="Add" /></Button>
+                                <Button Grid.Column="1" Click="OnAddContactClick" Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="新建联系人" ToolTipService.ToolTip="新建联系人"><SymbolIcon Symbol="Add" /></Button>
                                 <Button Grid.Column="2" Click="OnBeginContactBatchClick" Style="{StaticResource RecordEditButtonStyle}" AutomationProperties.Name="编辑联系人" ToolTipService.ToolTip="编辑联系人"><SymbolIcon Symbol="Edit" /></Button>
                             </Grid>
                             <ListView x:Name="ContactsList" Grid.Row="1" Padding="8" SelectionMode="None" IsSwipeEnabled="False" IsItemClickEnabled="True"
@@ -994,7 +994,8 @@
                                   HorizontalContentAlignment="Stretch" HorizontalScrollBarVisibility="Disabled">
                         <StackPanel Spacing="14" HorizontalAlignment="Stretch">
                             <TextBlock Text="双卡管理" FontSize="20" FontWeight="SemiBold" />
-                            <Grid x:Name="SimCards" ColumnSpacing="12">
+                            <TextBlock Text="主卡用于默认拨号、短信和移动数据。移动数据开关由 Windows 管理，主卡不可用时不会改用副卡上网。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                 <Border x:Name="Sim1Card" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
                                     <Grid RowSpacing="8">
@@ -1005,7 +1006,7 @@
                                             <TextBlock x:Name="Sim1CardCarrier" Grid.Column="1" Text="检测中" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
                                         </Grid>
                                         <TextBlock x:Name="Sim1CardDetails" Grid.Row="1" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                                        <Button x:Name="DefaultSim1Button" Grid.Row="2" Content="默认" Click="OnSetDefaultSim1Click" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinWidth="0" Padding="8,6" CornerRadius="8" />
+                                        <Button x:Name="DefaultSim1Button" Grid.Row="2" Content="设为主卡" Click="OnSetDefaultSimClick" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinWidth="0" Padding="8,6" CornerRadius="8" />
                                     </Grid>
                                 </Border>
                                 <Border x:Name="Sim2Card" Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12" Padding="12">
@@ -1017,7 +1018,7 @@
                                             <TextBlock x:Name="Sim2CardCarrier" Grid.Column="1" Text="未插卡" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
                                         </Grid>
                                         <TextBlock x:Name="Sim2CardDetails" Grid.Row="1" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                                        <Button x:Name="DefaultSim2Button" Grid.Row="2" Content="默认" Click="OnSetDefaultSim2Click" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinWidth="0" Padding="8,6" CornerRadius="8" />
+                                        <Button x:Name="DefaultSim2Button" Grid.Row="2" Content="设为主卡" Click="OnSetDefaultSimClick" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinWidth="0" Padding="8,6" CornerRadius="8" />
                                     </Grid>
                                 </Border>
                             </Grid>
@@ -1046,7 +1047,7 @@
                                 </StackPanel>
                             </Border>
                             <TextBlock Text="隐私" FontSize="20" FontWeight="SemiBold" />
-                            <Button x:Name="BlacklistSettingsButton" Click="OnManageBlacklistClick" HorizontalAlignment="Stretch"
+                            <Button Click="OnManageBlacklistClick" HorizontalAlignment="Stretch"
                                     HorizontalContentAlignment="Stretch" CornerRadius="12" Padding="16"
                                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
                                 <Grid ColumnSpacing="12">

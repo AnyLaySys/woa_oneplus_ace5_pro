@@ -12,10 +12,11 @@ extern "C" {
 
 #define QCOM_IMSDCM_PDP_ACTIVATE        0x0020u
 #define QCOM_IMSDCM_PDP_DEACTIVATE      0x0021u
-#define QCOM_IMSDCM_RAT_PREF            0x0023u
-#define QCOM_IMSDCM_LINK_LOCAL          0x002Eu
-#define QCOM_IMSDCM_WIFI_DISCONNECT     0x0033u
-#define QCOM_IMSDCM_MODEM_LINK_ADD      0x0034u
+#define QCOM_IMSDCM_GET_IP              0x0022u
+#define QCOM_IMSDCM_LINK_ADDR            0x0023u
+#define QCOM_IMSDCM_REGISTER_APP_STATE          0x002Eu
+#define QCOM_IMSDCM_DESTROY_INSTANCE     0x0033u
+#define QCOM_IMSDCM_SERVICE_ENABLE      0x0034u
 
 #define QCOM_IMSA_GET_REG_STATUS        0x0020u
 #define QCOM_IMSA_GET_SERVICES_STATUS   0x0021u
@@ -65,7 +66,7 @@ dm_u32 QcomImsDcmBuildActivateResp(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id,
 dm_u32 QcomImsDcmBuildActivateInd(dm_u8 *buf, dm_u32 cap, dm_u16 ind_txn,
                                   const QCOM_IMSDCM_ACTIVATE_REQ *req, dm_u8 pdp_id,
                                   const char *ip_ascii, dm_u16 qmi_error);
-dm_u32 QcomImsDcmBuildDeactivateResp(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u16 msg_id,
+dm_u32 QcomImsDcmBuildPdpResp(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u16 msg_id,
                                      dm_u8 pdp_id, const dm_u8 *opt_tlv10, dm_u16 opt_tlv10_len);
 
 dm_u32 QcomImsaBuildBindSub(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 sub_id);

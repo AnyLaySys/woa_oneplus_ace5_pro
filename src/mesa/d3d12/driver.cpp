@@ -284,6 +284,15 @@ static uint32_t TranslateResFlags(D3D12DDI_RESOURCE_FLAGS_0003 f, D3D12DDI_RESOU
   if ((UINT)f & 0x8000u) out |= 0x400u;
   return out;
 }
+static DXGI_FORMAT TextureStorageFormat(DXGI_FORMAT format) {
+  switch (format) {
+  case DXGI_FORMAT_R32G32B32_TYPELESS: return DXGI_FORMAT_R32G32B32A32_TYPELESS;
+  case DXGI_FORMAT_R32G32B32_FLOAT: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+  case DXGI_FORMAT_R32G32B32_UINT: return DXGI_FORMAT_R32G32B32A32_UINT;
+  case DXGI_FORMAT_R32G32B32_SINT: return DXGI_FORMAT_R32G32B32A32_SINT;
+  default: return format;
+  }
+}
 static void FillResDesc(ResourceDesc *out, const D3D12DDIARG_CREATERESOURCE_0003 *r) {
   memset(out, 0, sizeof(*out));
   if (!r) return;
@@ -298,6 +307,8 @@ static void FillResDesc(ResourceDesc *out, const D3D12DDIARG_CREATERESOURCE_0003
   out->sampleQuality = (r->ResourceType == D3D12DDI_RT_BUFFER) ? 0u : r->SampleDesc.Quality;
   out->layout = (r->ResourceType == D3D12DDI_RT_BUFFER) ? 1u : (uint32_t)r->Layout;
   out->d3d12Flags = TranslateResFlags(r->Flags, r->ResourceType);
+  if (r->ResourceType != D3D12DDI_RT_BUFFER && !(out->d3d12Flags & 0x12U))
+    out->format = TextureStorageFormat(r->Format);
   out->initialState = (uint32_t)r->InitialResourceState;
 }
 static bool IsDepthFormat(DXGI_FORMAT fmt) {
@@ -315,7 +326,7 @@ static void FillClearValue(ClearValue *out, const D3D12DDI_CLEAR_VALUES *cv) {
   memset(out, 0, sizeof(*out));
   if (!cv || cv->Format == DXGI_FORMAT_UNKNOWN) return;
   out->valid = 1u;
-  out->format = (uint32_t)cv->Format;
+  out->format = TextureStorageFormat(cv->Format);
   out->isDepth = IsDepthFormat(cv->Format) ? 1u : 0u;
   if (out->isDepth) {
     out->depth = cv->DepthStencil.Depth;
@@ -395,6 +406,11 @@ static uint32_t D3dFormat(DXGI_FORMAT fmt) {
   case DXGI_FORMAT_R16G16B16A16_FLOAT:
   case DXGI_FORMAT_R16G16B16A16_TYPELESS:
     return 113;
+  case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+  case DXGI_FORMAT_R32G32B32A32_FLOAT:
+  case DXGI_FORMAT_R32G32B32A32_UINT:
+  case DXGI_FORMAT_R32G32B32A32_SINT:
+    return D3DDDIFMT_A32B32G32R32F;
   default:
     return 21;
   }
@@ -485,15 +501,24 @@ static bool IsLinearExternalFormat(DXGI_FORMAT fmt) {
     return false;
   }
 }
+struct SharedTextureInfo {
+  A830_RESOURCE allocation;
+  UINT tag;
+  DXGI_FORMAT format;
+  UINT flags;
+};
+static constexpr UINT SharedTextureTag = 0x32314441u;
+static bool IsExternalStorage(DXGI_FORMAT fmt) {
+  return IsLinearExternalFormat(fmt) || (fmt >= DXGI_FORMAT_R32G32B32A32_TYPELESS && fmt <= DXGI_FORMAT_R32G32B32A32_SINT);
+}
 static bool IsShareableTexture(const D3D12DDIARG_CREATEHEAP_0001 *pHeapArgs, const ResourceDesc *rd) {
   if (!pHeapArgs || !rd) return false;
   if (pHeapArgs->CPUPageProperty != D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE) return false;
   if (rd->dimension != 3u) return false;
   if (rd->width == 0ULL || rd->height == 0u) return false;
   if (rd->depthOrArray != 1u || rd->mipLevels != 1u || rd->sampleCount != 1u) return false;
-  if ((rd->d3d12Flags & 0x01u) == 0u) return false;
-  if ((rd->d3d12Flags & 0x04u) != 0u) return false;
-  return IsLinearExternalFormat((DXGI_FORMAT)rd->format);
+  if (rd->d3d12Flags & ~0x25u) return false;
+  return IsExternalStorage((DXGI_FORMAT)rd->format);
 }
 static BackendResource *Import(Device *dev, UINT alloc, const ResourceDesc *rd, bool opened, UINT *pitch, uint64_t *size) {
   A830_ALLOCATION_ADDRESS addr = {A830_ABI_VERSION, alloc};
@@ -515,7 +540,7 @@ static void TrackResident(Device *d, Resource *r) {
 static HRESULT CreateLinearExternalRes(Device *dev, Resource *res, HANDLE hRTRes, const ResourceDesc *rd, bool isPrimary) {
   if (!dev || !dev->vk || !res || !rd) return E_INVALIDARG;
   if (rd->dimension != 3u || rd->width == 0ULL || rd->height == 0u || rd->depthOrArray != 1u || rd->sampleCount != 1u ||
-      !IsLinearExternalFormat((DXGI_FORMAT)rd->format))
+      !IsExternalStorage((DXGI_FORMAT)rd->format))
     return E_INVALIDARG;
   if (!dev->hasUmCallbacks0022 || !dev->umCallbacks0022.pfnAllocateCb) return E_FAIL;
   UINT pitch = 0;
@@ -535,7 +560,9 @@ static HRESULT CreateLinearExternalRes(Device *dev, Resource *res, HANDLE hRTRes
   info.PrivateDriverDataSize = sizeof(data);
   if (dev->adapter->planes>1 && (isPrimary || (rd->d3d12Flags & 0x20u)) && A830ScanoutFormat(data.Format)) data.Flags|=A830_RESOURCE_OVERLAY;
   if (isPrimary) info.Flags = D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY;
-  D3D12DDICB_ALLOCATE_0022 al{&data, sizeof(data), hRTRes, 0, 1, &info};
+  SharedTextureInfo meta{data, SharedTextureTag, res->format, rd->d3d12Flags};
+  bool extended = !isPrimary && (!IsLinearExternalFormat((DXGI_FORMAT)rd->format) || (rd->d3d12Flags & 5u) != 1u);
+  D3D12DDICB_ALLOCATE_0022 al{&meta, extended ? (UINT)sizeof(meta) : (UINT)sizeof(data), hRTRes, 0, 1, &info};
   HRESULT hr = dev->umCallbacks0022.pfnAllocateCb(dev->hRTDevice, &al);
   if (FAILED(hr)) return hr;
   hr = MakeResident(dev, info.hAllocation);
@@ -1177,7 +1204,7 @@ static VOID APIENTRY D12ResolveSubresource(D3D12DDI_HCOMMANDLIST hCl, D3D12DDI_H
   Resource *src = (Resource *)hSrc.pDrvPrivate;
   if (cl && cl->vkCl && dst && dst->vkRes && src && src->vkRes) {
     NoteGpuTextureWrite(dst);
-    BackendCmdResolveSubresource(cl->vkCl, dst->vkRes, DstSub, src->vkRes, SrcSub, (uint32_t)fmt);
+    BackendCmdResolveSubresource(cl->vkCl, dst->vkRes, DstSub, src->vkRes, SrcSub, TextureStorageFormat(fmt));
   }
 }
 static VOID APIENTRY D12ResolveSubresourceRegion_0027(D3D12DDI_HCOMMANDLIST hCl, D3D12DDI_HRESOURCE hDst, UINT DstSub, UINT DstX, UINT DstY,
@@ -1188,7 +1215,7 @@ static VOID APIENTRY D12ResolveSubresourceRegion_0027(D3D12DDI_HCOMMANDLIST hCl,
   Resource *src = (Resource *)hSrc.pDrvPrivate;
   if (cl && cl->vkCl && dst && dst->vkRes && src && src->vkRes) {
     NoteGpuTextureWrite(dst);
-    BackendCmdResolveSubresourceRegion(cl->vkCl, dst->vkRes, DstSub, DstX, DstY, src->vkRes, SrcSub, (const Rect *)pSrcRect, (uint32_t)fmt,
+    BackendCmdResolveSubresourceRegion(cl->vkCl, dst->vkRes, DstSub, DstX, DstY, src->vkRes, SrcSub, (const Rect *)pSrcRect, TextureStorageFormat(fmt),
                                        (uint32_t)mode);
   }
 }
@@ -1290,7 +1317,7 @@ static HRESULT Blt(BackendCmdList *cl, const D3D12DDIARG_BLT &p) {
     if (p.SrcLeft || p.SrcTop || p.DstLeft || p.DstTop ||
         p.SrcRight != src->width || p.SrcBottom != src->height || dst->width != src->width || dst->height != src->height)
       return DXGI_ERROR_UNSUPPORTED;
-    BackendCmdResolveSubresource(cl,dst->vkRes,p.DstSubresource,src->vkRes,p.SrcSubresource,dst->format);
+    BackendCmdResolveSubresource(cl,dst->vkRes,p.DstSubresource,src->vkRes,p.SrcSubresource,TextureStorageFormat(dst->format));
   } else {
     TexCopyLoc d{dst->vkRes,1,p.DstSubresource}, s{src->vkRes,1,p.SrcSubresource};
     Box box{p.SrcLeft,p.SrcTop,0,p.SrcRight,p.SrcBottom,1};
@@ -1758,8 +1785,17 @@ static VOID APIENTRY D12CheckFormatSupport(D3D12DDI_HDEVICE hDev, DXGI_FORMAT fm
   UINT flags = 0U;
   if (dev && dev->vk) {
     if (BackendCheckFormatSupport(dev->vk, (uint32_t)fmt, &s1, &s2) == 0) flags = MapVkd3dFormatSupport(s1, s2) & DepthPlaneSupportMask(fmt, s1);
+    if (TextureStorageFormat(fmt) != fmt) {
+      uint32_t storage1 = 0, storage2 = 0;
+      if (BackendCheckFormatSupport(dev->vk, TextureStorageFormat(fmt), &storage1, &storage2) == 0) {
+        const UINT textureMask = D3D12DDI_FORMAT_SUPPORT_SHADER_SAMPLE | D3D12DDI_FORMAT_SUPPORT_SHADER_GATHER |
+            D3D12DDI_FORMAT_SUPPORT_RENDERTARGET | D3D12DDI_FORMAT_SUPPORT_BLENDABLE |
+            D3D12DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET | D3D12DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD;
+        flags |= MapVkd3dFormatSupport(storage1, storage2) & textureMask;
+      }
+    }
     if (mpo_format(fmt,dev->adapter->planes)) flags |= D3D12DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY;
-    DXGI_FORMAT canon = CanonicalTypedFormat(fmt);
+    DXGI_FORMAT canon = TextureStorageFormat(CanonicalTypedFormat(fmt));
     if (canon != fmt) {
       uint32_t cs1 = 0u, cs2 = 0u;
       if (BackendCheckFormatSupport(dev->vk, (uint32_t)canon, &cs1, &cs2) == 0) {
@@ -1769,6 +1805,8 @@ static VOID APIENTRY D12CheckFormatSupport(D3D12DDI_HDEVICE hDev, DXGI_FORMAT fm
         flags |= (extra & DepthPlaneSupportMask(fmt, cs1));
       }
     }
+    if (TextureStorageFormat(fmt) != fmt)
+      flags &= ~(UINT)(D3D12DDI_FORMAT_SUPPORT_UAV_WRITES | D3D12DDI_FORMAT_SUPPORT_UAV_READS | D3D12DDI_FORMAT_SUPPORT_TILED);
     if ((fmt == DXGI_FORMAT_B8G8R8X8_UNORM || fmt == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB) && (flags & D3D12DDI_FORMAT_SUPPORT_RENDERTARGET)) {
       flags |= D3D12DDI_FORMAT_SUPPORT_DISPLAY;
     }
@@ -1783,7 +1821,7 @@ static VOID APIENTRY D12CheckMultisampleQualityLevels(D3D12DDI_HDEVICE hDev, DXG
   if ((DepthPlaneSupportMask(fmt, 0u) & D3D12DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET) == 0U) return;
   Device *dev = (Device *)hDev.pDrvPrivate;
   if (!dev || !dev->vk) return;
-  DXGI_FORMAT queryFmt = CanonicalTypedFormat(fmt);
+  DXGI_FORMAT queryFmt = TextureStorageFormat(CanonicalTypedFormat(fmt));
   if (fmt == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM) {
     uint32_t s1 = 0u, s2 = 0u;
     if (BackendCheckFormatSupport(dev->vk, (uint32_t)fmt, &s1, &s2) != 0 || (s1 == 0u && s2 == 0u)) {
@@ -2353,7 +2391,7 @@ static HRESULT APIENTRY D12CreatePso_0033(D3D12DDI_HDEVICE hDev, const D3D12DDIA
   g.primitiveTopologyType = (uint32_t)pArgs->PrimitiveTopologyType;
   g.numRenderTargets = pArgs->NumRenderTargets;
   for (int i = 0; i < 8; i++)
-    g.rtvFormats[i] = (uint32_t)pArgs->RTVFormats[i];
+    g.rtvFormats[i] = TextureStorageFormat(pArgs->RTVFormats[i]);
   g.dsvFormat = (uint32_t)pArgs->DSVFormat;
   g.sampleCount = pArgs->SampleDesc.Count ? pArgs->SampleDesc.Count : 1u;
   g.sampleQuality = pArgs->SampleDesc.Quality;
@@ -2675,6 +2713,7 @@ static VOID APIENTRY D12DestroyFence(D3D12DDI_HDEVICE, D3D12DDI_HFENCE hFence) {
 static SIZE_T APIENTRY D12CalcDescHeapSize(D3D12DDI_HDEVICE, const D3D12DDIARG_CREATE_DESCRIPTOR_HEAP_0001 *) { return sizeof(DescriptorHeap); }
 static HRESULT APIENTRY D12CreateDescHeap(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREATE_DESCRIPTOR_HEAP_0001 *pArgs,
                                           D3D12DDI_HDESCRIPTORHEAP hHeap) {
+  int32_t error = E_FAIL;
   Device *dev = (Device *)hDev.pDrvPrivate;
   DescriptorHeap *dh = (DescriptorHeap *)hHeap.pDrvPrivate;
   if (!dev || !dev->vk || !dh || !pArgs) return E_INVALIDARG;
@@ -2683,11 +2722,11 @@ static HRESULT APIENTRY D12CreateDescHeap(D3D12DDI_HDEVICE hDev, const D3D12DDIA
   dh->type = pArgs->Type;
   dh->numDescriptors = pArgs->NumDescriptors;
   uint32_t shaderVis = (pArgs->Flags & D3D12DDI_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) ? 1u : 0u;
-  dh->vkHeap = BackendDescHeapCreate(dev->vk, (uint32_t)pArgs->Type, dh->numDescriptors, shaderVis, &dh->cpuStart, &dh->gpuStart);
+  dh->vkHeap = BackendDescHeapCreate(dev->vk, (uint32_t)pArgs->Type, dh->numDescriptors, shaderVis, &dh->cpuStart, &dh->gpuStart, &error);
   if (dh->vkHeap && !shaderVis && dh->gpuStart == 0ULL) {
     dh->gpuStart = (1ULL << 62) | dh->cpuStart;
   }
-  return dh->vkHeap ? S_OK : E_OUTOFMEMORY;
+  return dh->vkHeap ? S_OK : error;
 }
 static VOID APIENTRY D12DestroyDescHeap(D3D12DDI_HDEVICE, D3D12DDI_HDESCRIPTORHEAP hHeap) {
   DescriptorHeap *dh = (DescriptorHeap *)hHeap.pDrvPrivate;
@@ -2745,6 +2784,13 @@ static VOID APIENTRY D12CreateSrv(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREAT
   d.format = (uint32_t)pArgs->Format;
   d.ddiDim = (uint32_t)pArgs->ResourceDimension;
   d.shader4Mapping = pArgs->Shader4ComponentMapping;
+  if (pArgs->ResourceDimension != D3D12DDI_RD_BUFFER && TextureStorageFormat(pArgs->Format) != pArgs->Format) {
+    d.format = TextureStorageFormat(pArgs->Format);
+    for (UINT shift = 0; shift < 12; shift += 3) {
+      if (((d.shader4Mapping >> shift) & 7U) == 3U)
+        d.shader4Mapping = (d.shader4Mapping & ~(7U << shift)) | (5U << shift);
+    }
+  }
   d.isMultisample = (r && r->sampleCount > 1u) ? 1u : 0u;
   switch (pArgs->ResourceDimension) {
   case D3D12DDI_RD_BUFFER:
@@ -2793,7 +2839,7 @@ static VOID APIENTRY D12CreateUav(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREAT
   Resource *r = (Resource *)pArgs->hDrvResource.pDrvPrivate;
   UavDesc d;
   memset(&d, 0, sizeof(d));
-  d.format = (uint32_t)pArgs->Format;
+  d.format = pArgs->ResourceDimension == D3D12DDI_RD_BUFFER ? pArgs->Format : TextureStorageFormat(pArgs->Format);
   d.ddiDim = (uint32_t)pArgs->ResourceDimension;
   switch (pArgs->ResourceDimension) {
   case D3D12DDI_RD_BUFFER: {
@@ -2835,7 +2881,7 @@ static VOID APIENTRY D12CreateRtv(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREAT
   Resource *r = (Resource *)pArgs->hDrvResource.pDrvPrivate;
   RtvDesc d;
   memset(&d, 0, sizeof(d));
-  d.format = (uint32_t)pArgs->Format;
+  d.format = pArgs->ResourceDimension == D3D12DDI_RD_BUFFER ? pArgs->Format : TextureStorageFormat(pArgs->Format);
   d.ddiDim = (uint32_t)pArgs->ResourceDimension;
   d.isMultisample = (r && r->sampleCount > 1u) ? 1u : 0u;
   switch (pArgs->ResourceDimension) {
@@ -2964,6 +3010,7 @@ static VOID APIENTRY D12CopyDescriptorsSimple(D3D12DDI_HDEVICE hDev, UINT NumDes
   }
 }
 static HRESULT APIENTRY D12MapHeap(D3D12DDI_HDEVICE hDev, D3D12DDI_HHEAP hHeap, VOID **ppData) {
+  int32_t error = E_FAIL;
   Device *dev = (Device *)hDev.pDrvPrivate;
   Heap *hp = (Heap *)hHeap.pDrvPrivate;
   if (!dev || !dev->vk || !hp || !ppData) return E_INVALIDARG;
@@ -2981,14 +3028,14 @@ static HRESULT APIENTRY D12MapHeap(D3D12DDI_HDEVICE hDev, D3D12DDI_HHEAP hHeap, 
     if (hp->cpuProp == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE) bd.initialState = D12_STATE_GENERIC_READ;
     else if (hp->cpuProp == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK) bd.initialState = D12_STATE_COPY_DEST;
     else bd.initialState = D12_STATE_COMMON;
-    hp->spanBuf = BackendResCreatePlaced(dev->vk, hp->vkHeap, 0ULL, &bd, NULL);
+    hp->spanBuf = BackendResCreatePlaced(dev->vk, hp->vkHeap, 0ULL, &bd, NULL, &error);
     if (!hp->spanBuf) {
       void *hPtr = BackendHeapGetCpuPtr(hp->vkHeap);
       if (hPtr) {
         *ppData = hPtr;
         return S_OK;
       }
-      return E_OUTOFMEMORY;
+      return error;
     }
   }
   if (hp->committedRes && hp->committedRes->vkRes && hp->committedRes->type != D3D12DDI_RT_BUFFER && !hp->spanBuf) {
@@ -3054,6 +3101,7 @@ static HRESULT APIENTRY D12CreateHeapAndResource_0030(D3D12DDI_HDEVICE hDev, con
                                                       D3D12DDI_HRTRESOURCE hRTRes, const D3D12DDIARG_CREATERESOURCE_0003 *pResArgs,
                                                       const D3D12DDI_CLEAR_VALUES *pClear, D3D12DDI_HPROTECTEDRESOURCESESSION_0030 hProt,
                                                       D3D12DDI_HRESOURCE hRes) {
+  int32_t error = E_FAIL;
   Device *dev = (Device *)hDev.pDrvPrivate;
   Heap *hp = (Heap *)hHeap.pDrvPrivate;
   Resource *res = (Resource *)hRes.pDrvPrivate;
@@ -3093,10 +3141,10 @@ static HRESULT APIENTRY D12CreateHeapAndResource_0030(D3D12DDI_HDEVICE hDev, con
   if (pHeapArgs && !pResArgs) {
     HeapDesc hd;
     FillHeapDesc(&hd, pHeapArgs, hp->byteSize);
-    hp->vkHeap = BackendHeapCreate(dev->vk, &hd);
+    hp->vkHeap = BackendHeapCreate(dev->vk, &hd, &error);
     if (!hp->vkHeap) {
       memset(hp, 0, sizeof(*hp));
-      return E_OUTOFMEMORY;
+      return error;
     }
     if (hp->cpuProp == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK) InterlockedIncrement(&dev->readbackHeapCount);
     return S_OK;
@@ -3105,7 +3153,7 @@ static HRESULT APIENTRY D12CreateHeapAndResource_0030(D3D12DDI_HDEVICE hDev, con
     bool isPrimary = (pHeapArgs->Flags & D3D12DDI_HEAP_FLAG_PRIMARY) != 0;
     res->heap = hp;
     hp->committedRes = res;
-    if (isPrimary || IsShareableTexture(pHeapArgs, &rd)) return CreateLinearExternalRes(dev, res, hRTRes.handle, &rd, isPrimary);
+    if (isPrimary || (hRTRes.handle && IsShareableTexture(pHeapArgs, &rd))) return CreateLinearExternalRes(dev, res, hRTRes.handle, &rd, isPrimary);
     HeapDesc hd;
     FillHeapDesc(&hd, pHeapArgs, hp->byteSize);
     if (pResArgs->ResourceType == D3D12DDI_RT_BUFFER) {
@@ -3129,16 +3177,16 @@ static HRESULT APIENTRY D12CreateHeapAndResource_0030(D3D12DDI_HDEVICE hDev, con
       HeapDesc hhd;
       FillHeapDesc(&hhd, pHeapArgs, alignedSz);
       if (heapAlign > hhd.alignment) hhd.alignment = heapAlign;
-      hp->vkHeap = BackendHeapCreate(dev->vk, &hhd);
+      hp->vkHeap = BackendHeapCreate(dev->vk, &hhd, &error);
       if (hp->vkHeap) {
-        res->vkRes = BackendResCreatePlaced(dev->vk, hp->vkHeap, 0ULL, &rd, NULL);
+        res->vkRes = BackendResCreatePlaced(dev->vk, hp->vkHeap, 0ULL, &rd, NULL, &error);
         if (!res->vkRes) {
           BackendHeapDestroy(hp->vkHeap);
           hp->vkHeap = NULL;
         }
       }
     } else {
-      res->vkRes = BackendResCreateCommitted(dev->vk, &hd, &rd, &cv);
+      res->vkRes = BackendResCreateCommitted(dev->vk, &hd, &rd, &cv, &error);
     }
     if (!res->vkRes) {
       if (hp->vkHeap) {
@@ -3147,7 +3195,7 @@ static HRESULT APIENTRY D12CreateHeapAndResource_0030(D3D12DDI_HDEVICE hDev, con
       }
       memset(hp, 0, sizeof(*hp));
       memset(res, 0, sizeof(*res));
-      return E_OUTOFMEMORY;
+      return error;
     }
     if (pResArgs->ResourceType != D3D12DDI_RT_BUFFER && (pHeapArgs->CPUPageProperty == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE ||
                                                          pHeapArgs->CPUPageProperty == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_BACK)) {
@@ -3178,20 +3226,20 @@ static HRESULT APIENTRY D12CreateHeapAndResource_0030(D3D12DDI_HDEVICE hDev, con
           }
         }
       }
-      res->vkRes = BackendResCreatePlaced(dev->vk, existingHp->vkHeap, heapOff, &rd, &cv);
+      res->vkRes = BackendResCreatePlaced(dev->vk, existingHp->vkHeap, heapOff, &rd, &cv, &error);
       if (!res->vkRes) {
         memset(res, 0, sizeof(*res));
-        return E_OUTOFMEMORY;
+        return error;
       }
       return S_OK;
     } else if (existingHp || parent) {
       memset(res, 0, sizeof(*res));
       return E_INVALIDARG;
     } else {
-      res->vkRes = BackendResCreateReserved(dev->vk, &rd, &cv);
+      res->vkRes = BackendResCreateReserved(dev->vk, &rd, &cv, &error);
       if (!res->vkRes) {
         memset(res, 0, sizeof(*res));
-        return E_OUTOFMEMORY;
+        return error;
       }
       return S_OK;
     }
@@ -3412,6 +3460,8 @@ static DXGI_FORMAT DxgiFormatFromAlloc(const A830_RESOURCE *priv) {
     return DXGI_FORMAT_R8G8B8A8_UNORM;
   case 113:
     return DXGI_FORMAT_R16G16B16A16_FLOAT;
+  case D3DDDIFMT_A32B32G32R32F:
+    return DXGI_FORMAT_R32G32B32A32_FLOAT;
   default:
     return DXGI_FORMAT_B8G8R8A8_UNORM;
   }
@@ -3454,6 +3504,16 @@ static HRESULT APIENTRY D12OpenHeapAndResource(D3D12DDI_HDEVICE hDev, const D3D1
     return S_OK;
   }
   DXGI_FORMAT dxgiFmt = DxgiFormatFromAlloc(priv);
+  UINT resourceFlags = 0x21u;
+  if (pOpen->pPrivateDriverData && pOpen->PrivateDriverDataSize == sizeof(SharedTextureInfo)) {
+    SharedTextureInfo meta;
+    memcpy(&meta, pOpen->pPrivateDriverData, sizeof(meta));
+    DXGI_FORMAT storage = TextureStorageFormat(meta.format);
+    if (meta.tag != SharedTextureTag || !IsExternalStorage(storage) || D3dFormat(storage) != priv->Format ||
+        memcmp(&meta.allocation, priv, sizeof(*priv)) || (meta.flags & ~0x25u)) return E_INVALIDARG;
+    dxgiFmt = meta.format;
+    resourceFlags = meta.flags;
+  }
   ResourceDesc rd;
   memset(&rd, 0, sizeof(rd));
   rd.dimension = 3u;
@@ -3461,9 +3521,9 @@ static HRESULT APIENTRY D12OpenHeapAndResource(D3D12DDI_HDEVICE hDev, const D3D1
   rd.height = priv->Height;
   rd.depthOrArray = 1u;
   rd.mipLevels = 1u;
-  rd.format = (uint32_t)dxgiFmt;
+  rd.format = TextureStorageFormat(dxgiFmt);
   rd.sampleCount = 1u;
-  rd.d3d12Flags = 0x21;
+  rd.d3d12Flags = resourceFlags;
   rd.initialState = (uint32_t)pOpen->InitialResourceState;
   uint32_t outPitch;
   uint64_t outSize;

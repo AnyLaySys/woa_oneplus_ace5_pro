@@ -104,12 +104,17 @@ NTSTATUS QcomScmCall4(
     ULONGLONG *res_a3);
 NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply);
 NTSTATUS QcomMpssShutdownFromWindows(QCOM_MODEM_BOOT_REPLY *reply);
-NTSTATUS QcomPasVoteIpaPower(BOOLEAN enable, ULONG *ip0_vote_out);
+NTSTATUS QcomPasVoteIpaPower(VOID);
 NTSTATUS QcomPasBootIpaFws(QCOM_MODEM_BOOT_REPLY *reply);
 VOID QcomMpssGetRmtfsInfo(QCOM_MODEM_RMTFS_INFO *info);
 BOOLEAN QcomMpssIsBooted(VOID);
-NTSTATUS QcomMpssRmtfsRead(ULONG offset, UCHAR *dst, ULONG len);
-NTSTATUS QcomMpssRmtfsWrite(ULONG offset, const UCHAR *src, ULONG len);
+static inline VOID QcomCopyShared(UCHAR *shared, UCHAR *buffer, ULONG len, BOOLEAN write) {
+    if (write) RtlCopyMemory(shared, buffer, len);
+    KeMemoryBarrier();
+    if (!write) RtlCopyMemory(buffer, shared, len);
+}
+
+NTSTATUS QcomMpssRmtfs(ULONG offset, UCHAR *buffer, ULONG len, BOOLEAN write);
 VOID QcomMpssCleanup(VOID);
 
 NTSTATUS QcomQteeInit(QCOM_MODEM_QTEE_INFO *info_out);
@@ -117,8 +122,7 @@ NTSTATUS QcomQteeInvoke(const QCOM_MODEM_QTEE_INVOKE_REQ *req, QCOM_MODEM_QTEE_I
 NTSTATUS QcomQteeListenerCreate(const QCOM_MODEM_QTEE_LISTENER_REQ *req, QCOM_MODEM_QTEE_LISTENER_REP *rep);
 NTSTATUS QcomQteeCbWait(ULONG timeout_ms, QCOM_MODEM_QTEE_CB_EVENT *ev_out);
 NTSTATUS QcomQteeCbReply(const QCOM_MODEM_QTEE_CB_REPLY *rep);
-NTSTATUS QcomQteeShmRead(ULONG slot, ULONG offset, UCHAR *dst, ULONG len);
-NTSTATUS QcomQteeShmWrite(ULONG slot, ULONG offset, const UCHAR *src, ULONG len);
+NTSTATUS QcomQteeShm(ULONG slot, ULONG offset, UCHAR *buffer, ULONG len, BOOLEAN write);
 VOID QcomQteeCleanup(VOID);
 
 VOID QcomIpaSetDevice(WDFDEVICE device);

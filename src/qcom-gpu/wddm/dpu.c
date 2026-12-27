@@ -159,6 +159,8 @@ static const DPU_PIPE_DESCRIPTION PipeDescriptions[]={
 typedef struct {ULONG Saved[11],Linear[11];ULONG WhiteLevel;BOOLEAN Hdr,Fp16,Blend;} DPU_COLOR;
 typedef struct { ULONG Base,OriginalAddress,OriginalStride,Row,Column,OffsetPitch,Offset,OriginalFormat,OriginalUnpack,OriginalSrcXy,OriginalOpMode,OriginalUbwcCtrl,OriginalFetchConfig,Format;DPU_COLOR Color; } DPU_PIPE;
 typedef struct { ULONG Base,Mask; } DPU_CTL;
+#define DPU_DMA1_BASE 0x26000u
+#define DPU_DMA1_FLUSH (1u<<12)
 #define DPU_DMA0_BASE 0x24000u
 #define DPU_VIG2_BASE 0x8000u
 #define DPU_VIG2_ACTIVE (1u<<18)
@@ -191,11 +193,14 @@ typedef struct {
     DPU_OVERLAY_HALF OverlayHalves[2];
     A830_OVERLAY PendingOverlay,TransactionOverlay,ActiveOverlay;
     A830_OVERLAY PendingScaled,TransactionScaled,ActiveScaled;
-    ULONG SplitOriginal[2][RTL_NUMBER_OF(SplitSizes)],SplitHeight;
+    ULONG SplitOriginal[2][RTL_NUMBER_OF(SplitSizes)],SplitHeight,SplitOrigin[2];
+    A830_OVERLAY SplitLayout;
     BOOLEAN SplitAvailable;
     ULONG OverlayMask,OverlayFlush;
     BOOLEAN ScaledPrimaryProgrammed;
-    DPU_COLOR VigColor,DmaColor;
+    DPU_COLOR VigColor,DmaColor,Dma1Color;
+    ULONG Dma1Original[RTL_NUMBER_OF(OverlayRegisters)],DmaPair;
+    BOOLEAN DmaSplitAvailable;
     ULONG DmaOriginal[RTL_NUMBER_OF(OverlayRegisters)],VigOriginal[RTL_NUMBER_OF(OverlayRegisters)];
     ULONG ScalerOriginal[RTL_NUMBER_OF(ScalerRegisters)];
     BOOLEAN ActiveHdr;
@@ -216,6 +221,7 @@ typedef struct {
     ULONG TransactionPitch,TransactionFrame,TransactionState,TransactionSync,TransactionAuto,PpMask,TransactionFormat;
     BOOLEAN TransactionHdr;
     BOOLEAN TransactionGated;
+    ULONGLONG TraceStart;ULONG TraceIndex;
     volatile LONG Kick;
     volatile LONG WakeNeeded;
     ULONG Line;
@@ -473,6 +479,9 @@ static BOOLEAN FindOverlayHalves(A830_DPU *d,ULONG active,ULONG mixers) {
             if((low==0x40 && high==0x41) || (low==0x41 && high==0x40)){
                 if(sourcePair)return FALSE;
                 sourcePair=selector;
+                ULONG pair=low==0x40?0x0100u:0x0001u;
+                if(i && d->DmaPair!=pair)split=FALSE;
+                d->DmaPair=pair;
                 half->BaseSelector=offset;
                 half->OriginalBaseSelector=value;
             }else if(low!=0xc0 || high!=0xc0)return FALSE;
@@ -482,6 +491,7 @@ static BOOLEAN FindOverlayHalves(A830_DPU *d,ULONG active,ULONG mixers) {
         for(ULONG j=0;j<2;j++){
             DPU_PIPE *p=d->Pipes+j;
             if(Read(d,p->Base+0xc)!=size || Read(d,p->Base+0x10)!=origin)continue;
+            d->SplitOrigin[j]=origin;
             for(ULONG k=0;k<RTL_NUMBER_OF(SplitSizes);k++)
                 d->SplitOriginal[j][k]=Read(d,p->Base+SplitSizes[k]);
             if(d->SplitOriginal[j][0]!=size || p->Row || p->OriginalSrcXy>origin ||
@@ -499,17 +509,33 @@ static BOOLEAN FindOverlayHalves(A830_DPU *d,ULONG active,ULONG mixers) {
 }
 
 static BOOLEAN SplitPrimary(const A830_DPU *d,const A830_OVERLAY *p) {
-    return d->SplitAvailable && p->Physical && !A830UsesVig(p) && !p->SourceX && !p->SourceY && !p->X && !p->Y &&
-        p->Width==d->Adapter->DisplayInfo.Width && p->Height && p->Height<d->Adapter->DisplayInfo.Height;
+    if(!d->SplitAvailable || !p->Physical || A830UsesVig(p) || !p->Height || p->Blend)return FALSE;
+    ULONG boundary=max(d->SplitOrigin[0],d->SplitOrigin[1]);
+    return p->X<boundary && p->X+p->Width>boundary && p->X+p->Width<=d->Adapter->DisplayInfo.Width &&
+        p->Y+p->Height<=d->Adapter->DisplayInfo.Height && p->SourceX+p->Width<=2048 &&
+        p->SourceY+p->Height<=4096;
 }
-static VOID SetSplitHeight(A830_DPU *d,ULONG height) {
-    if(height==d->SplitHeight)return;
+static VOID SetSplitLayout(A830_DPU *d,const A830_OVERLAY *p) {
+    if(!p && !d->SplitHeight)return;
+    if(p && d->SplitHeight && p->X==d->SplitLayout.X && p->Y==d->SplitLayout.Y &&
+       p->Width==d->SplitLayout.Width && p->Height==d->SplitLayout.Height &&
+       p->SourceX==d->SplitLayout.SourceX && p->SourceY==d->SplitLayout.SourceY)return;
     for(ULONG i=0;i<2;i++){
-        ULONG size=(height<<16)|(d->SplitOriginal[i][0]&0xffff);
+        DPU_PIPE *pipe=d->Pipes+i;
+        ULONG origin=d->SplitOrigin[i],src=pipe->OriginalSrcXy,dst=origin,size=0;
+        if(p){
+            ULONG left=max(origin,p->X),right=min(origin+(d->SplitOriginal[i][0]&0xffff),p->X+p->Width);
+            size=(p->Height<<16)|(right-left);
+            src=(p->SourceY<<16)|(p->SourceX+left-p->X);
+            dst=(p->Y<<16)|left;
+        }
+        Write(d,pipe->Base+8,src);
+        Write(d,pipe->Base+0x10,dst);
         for(ULONG j=0;j<RTL_NUMBER_OF(SplitSizes);j++)
-            Write(d,d->Pipes[i].Base+SplitSizes[j],height?size:d->SplitOriginal[i][j]);
+            Write(d,pipe->Base+SplitSizes[j],p?size:d->SplitOriginal[i][j]);
     }
-    d->SplitHeight=height;
+    d->SplitHeight=p?p->Height:0;
+    if(p)d->SplitLayout=*p;
 }
 
 static VOID SaveColor(A830_DPU *d,ULONG base,DPU_COLOR *color) {
@@ -657,15 +683,22 @@ static VOID ProgramOverlay(A830_DPU *d,const A830_OVERLAY *layer,const A830_OVER
     BOOLEAN scaledTop=layer->Physical && A830UsesVig(layer);
     BOOLEAN scaledPrimary=primary->Physical!=0;
     ULONG topBase=scaledTop?DPU_VIG2_BASE:DPU_DMA0_BASE;
-    ULONG topMask=layer->Physical?(scaledTop?DPU_VIG2_ACTIVE:1u):0u;
+    BOOLEAN split=d->DmaSplitAvailable && layer->Physical && !scaledTop && !layer->X &&
+        layer->Width==d->Adapter->DisplayInfo.Width && layer->Physical!=d->GuideLayer.Physical &&
+        (!d->GuideLayer.Physical || layer->Physical!=FillAddress(d));
+    ULONG topMask=layer->Physical?(scaledTop?DPU_VIG2_ACTIVE:split?3u:1u):0u;
     ULONG oldMask=d->OverlayMask|(d->ScaledPrimaryProgrammed?DPU_VIG2_ACTIVE:0u);
     ULONG newMask=topMask|(scaledPrimary?DPU_VIG2_ACTIVE:0u);
     if(!oldMask && !newMask)return;
-    if(d->TransactionHdr==d->ActiveHdr && d->TransactionAod==d->AodProgrammed &&
+    if(topMask==d->OverlayMask && d->TransactionHdr==d->ActiveHdr && d->TransactionAod==d->AodProgrammed &&
        SameLayout(layer,&d->ActiveOverlay) && SameLayout(primary,&d->ActiveScaled)){
         if(layer->Physical!=d->ActiveOverlay.Physical){
             PlaneAddress(d,topBase,layer);
             d->OverlayFlush=scaledTop?DPU_VIG2_FLUSH:1u<<11;
+            if(split){
+                PlaneAddress(d,DPU_DMA1_BASE,layer);
+                d->OverlayFlush|=DPU_DMA1_FLUSH;
+            }
         }
         if(primary->Physical!=d->ActiveScaled.Physical){
             PlaneAddress(d,DPU_VIG2_BASE,primary);
@@ -686,7 +719,22 @@ static VOID ProgramOverlay(A830_DPU *d,const A830_OVERLAY *layer,const A830_OVER
         for(ULONG i=0;i<RTL_NUMBER_OF(ScalerRegisters);i++)
             Write(d,DPU_VIG2_BASE+ScalerRegisters[i],d->ScalerOriginal[i]);
     }
-    if(topMask)ProgramPlane(d,topBase,layer,scaledTop);
+    if((oldMask|newMask)&2u)d->OverlayFlush|=DPU_DMA1_FLUSH;
+    if((oldMask&2u) && !split){
+        for(ULONG i=0;i<RTL_NUMBER_OF(OverlayRegisters);i++)
+            Write(d,DPU_DMA1_BASE+OverlayRegisters[i],d->Dma1Original[i]);
+        SetColor(d,DPU_DMA1_BASE,&d->Dma1Color,FALSE,0,0,FALSE);
+    }
+    if(split){
+        ULONG boundary=max(d->SplitOrigin[0],d->SplitOrigin[1]);
+        A830_OVERLAY half=*layer;
+        half.Width=half.SourceWidth=boundary;
+        ProgramPlane(d,DPU_DMA0_BASE,&half,FALSE);
+        half.X=boundary;half.SourceX+=boundary;
+        half.Width=half.SourceWidth=layer->Width-boundary;
+        ProgramPlane(d,DPU_DMA1_BASE,&half,FALSE);
+        SetColor(d,DPU_DMA1_BASE,&d->Dma1Color,d->TransactionHdr,layer->Format,layer->WhiteLevel,layer->Blend);
+    }else if(topMask)ProgramPlane(d,topBase,layer,scaledTop);
     const A830_OVERLAY *vig=scaledPrimary?primary:scaledTop?layer:NULL;
     if(d->Adapter->DisplayTopology.ScaleAvailable)
         SetColor(d,DPU_VIG2_BASE,&d->VigColor,vig && d->TransactionHdr,vig?vig->Format:0,
@@ -704,7 +752,7 @@ static VOID ProgramOverlay(A830_DPU *d,const A830_OVERLAY *layer,const A830_OVER
         if(topMask){
             Write(d,half->Mixer+0x228,DPU_FG_FULL_ALPHA);
             Write(d,half->Mixer+0x220,layer->Blend?(DPU_BLEND_PREMULTIPLIED|(layer->Format==D3DDDIFMT_A16B16G16R16F?2u:0u)):DPU_BLEND_OPAQUE);
-            Write(d,half->Mixer+0x224,scaledTop?DPU_VIG2_SOURCE:DPU_DMA0_SOURCE);
+            Write(d,half->Mixer+0x224,scaledTop?DPU_VIG2_SOURCE:split?d->DmaPair:DPU_DMA0_SOURCE);
         }else if(d->OverlayMask){
             for(ULONG j=0;j<3;j++)Write(d,half->Mixer+0x220+j*4,half->Stage[j]);
         }
@@ -995,10 +1043,35 @@ static VOID FailTransaction(A830_DPU *d,NTSTATUS status) {
     A830SetFailure(d->Adapter,status);InterlockedExchange(&d->WakeNeeded,1);
 }
 
+static BOOLEAN OverlayAddressOnly(A830_DPU *d) {
+    if(d->OverlayMask!=1 || d->CtlCount!=1 || !ReadAcquire64(&d->Applied) || d->AodPhysical ||
+       d->AodProgrammed || d->AodFramePending || d->GuideOn || d->SplitHeight || d->PendingHdr!=d->ActiveHdr ||
+       d->PendingPitch!=d->TransactionPitch || d->PendingFormat!=d->TransactionFormat ||
+       (ULONG)d->Adapter->RequestedBaseLayer!=d->Adapter->LatchedBaseLayer ||
+       !d->PendingOverlay.Physical || !SameLayout(&d->PendingOverlay,&d->ActiveOverlay) ||
+       !SameLayout(&d->PendingScaled,&d->ActiveScaled))return FALSE;
+    if(d->PendingScaled.Physical)
+        return d->ScaledPrimaryProgrammed && d->PendingScaled.Physical!=d->ActiveScaled.Physical &&
+            d->PendingOverlay.Physical==d->ActiveOverlay.Physical;
+    return ReadAcquire64(&d->PendingPhysical)==ReadAcquire64(&d->ActivePhysical) &&
+        d->PendingAddress==d->Adapter->ScanoutAddress && d->PendingPresentId==d->Adapter->ScanoutPresentId &&
+        d->PendingOverlay.Physical!=d->ActiveOverlay.Physical;
+}
+static VOID RecordDpu(A830_DPU *d,ULONG type) {
+    volatile ULONGLONG *v=(volatile ULONGLONG *)d->Adapter->Hardware.StatusBuffer.Cpu;
+    if(!v || d->TraceIndex>=12)return;
+    ULONG line=WriteLine(d);
+    ULONG state=type*10000000+d->TransactionState*1000000+d->TransactionGated*100000+(d->OverlayMask==3)*10000+min(line,9999u);
+    ULONG flags=(d->TxDoneSeen?1:0)|(d->PpDoneSeen?2:0)|(FlushComplete(d)?4:0)|(TxFrame(d)!=d->TransactionFrame?8:0);
+    ULONG idx=d->TraceIndex++;
+    v[4+2*idx]=GpuNow()-d->TraceStart;
+    v[5+2*idx]=(ULONGLONG)state*100+flags;
+}
 static BOOLEAN AdvanceTransaction(PVOID context) {
     A830_DPU *d=context;
     if(d->Stopping || d->Changing || !d->Enabled || d->TransactionState==4)return TRUE;
     if(d->TransactionState==2) {
+        RecordDpu(d,3);
         ULONG sync=Read(d,d->Intf+0x288),autorefresh=Read(d,d->Intf+0x2b4);
         if(!TimingValid(sync,autorefresh)) {
             RecoverTiming(d);return TRUE;
@@ -1012,35 +1085,42 @@ static BOOLEAN AdvanceTransaction(PVOID context) {
             UpdateDpuIrq(d);
             return TRUE;
         }
+        RecordDpu(d,4);
         CompleteTransaction(d);
     }
     LONG64 sequence=ReadAcquire64(&d->Queued);
     if(sequence&1)return TRUE;
     if(!d->TransactionState) {
         if(!d->AodFramePending && sequence<=ReadAcquire64(&d->Applied))return TRUE;
+        d->TraceIndex=0;d->TraceStart=d->LastEdge;RecordDpu(d,OverlayAddressOnly(d)?1:5);
         d->TransactionSync=Read(d,d->Intf+0x288);d->TransactionAuto=Read(d,d->Intf+0x2b4);
         if(!TimingValid(d->TransactionSync,d->TransactionAuto)) {
             RecoverTiming(d);return TRUE;
         }
         d->SavedSync=d->TransactionSync;d->SavedAuto=d->TransactionAuto;
-        d->TransactionGated=TRUE;
-
-        Write(d,d->Intf+0x288,d->TransactionSync&~(1u<<20));
-        Write(d,d->Intf+0x2b4,d->TransactionAuto&~(1u<<31));KeMemoryBarrier();
-        if((Read(d,d->Intf+0x288)&(1u<<20)) || (Read(d,d->Intf+0x2b4)&(1u<<31))) {
-            FailTransaction(d,STATUS_IO_DEVICE_ERROR);return TRUE;
-        }
         d->TransactionState=1;d->LineTime=0;d->TxDoneSeen=0;d->PpDoneSeen=0;
         UpdateDpuIrq(d);
     }
     ULONG line=WriteLine(d);
     BOOLEAN active=line>0 && line<d->Adapter->DisplayInfo.Height;
+    if(!d->TransactionGated && (!OverlayAddressOnly(d) || (active && (d->TxDoneSeen || d->PpDoneSeen)))) {
+        d->TransactionGated=TRUE;
+        Write(d,d->Intf+0x288,d->TransactionSync&~(1u<<20));
+        Write(d,d->Intf+0x2b4,d->TransactionAuto&~(1u<<31));KeMemoryBarrier();
+        if((Read(d,d->Intf+0x288)&(1u<<20)) || (Read(d,d->Intf+0x2b4)&(1u<<31))) {
+            FailTransaction(d,STATUS_IO_DEVICE_ERROR);return TRUE;
+        }
+        line=WriteLine(d);
+        active=line>0 && line<d->Adapter->DisplayInfo.Height;
+    }
+    BOOLEAN addressOnly=!d->TransactionGated;
     ULONGLONG now=GpuNow(),step=PollStep(d);d->TransactionWait=2000;
     if(active && d->LineTime && line>d->Line && now-d->LineTime<=d->Period) {
         ULONGLONG remaining=(d->Adapter->DisplayInfo.Height-line)*(now-d->LineTime)/(line-d->Line);
         d->TransactionWait=remaining>step*4?min(remaining/2,d->Period/8):step;
     }
     d->Line=line;d->LineTime=active?now:0;
+    RecordDpu(d,2);
     if(active)return TRUE;
     d->TransactionAod=d->AodPhysical!=0;
     InterlockedIncrement64(&d->OwnershipSequence);
@@ -1069,11 +1149,11 @@ static BOOLEAN AdvanceTransaction(PVOID context) {
     }
     ULONGLONG physical=d->TransactionAod?d->AodPhysical:(ULONGLONG)ReadAcquire64(&d->TransactionPhysical);
 
-    SetSplitHeight(d,d->TransactionAod || d->TransactionScaled.Physical?0:d->TransactionScaled.Height);
-    for(ULONG i=0;(d->TransactionAod || !d->TransactionScaled.Physical) && i<d->PipeCount;i++) {
+    if(!addressOnly)SetSplitLayout(d,!d->TransactionAod && !d->TransactionScaled.Physical && d->TransactionScaled.Height?&d->TransactionScaled:NULL);
+    for(ULONG i=0;!addressOnly && (d->TransactionAod || !d->TransactionScaled.Physical) && i<d->PipeCount;i++) {
         DPU_PIPE *p=d->Pipes+i;
         if(p->OffsetPitch!=d->Adapter->DisplayInfo.Pitch){p->OffsetPitch=d->Adapter->DisplayInfo.Pitch;p->Row=p->Offset/p->OffsetPitch;p->Column=p->Offset%p->OffsetPitch;}
-        Write(d,p->Base+0x14,(ULONG)physical+p->Row*d->TransactionPitch+p->Column*(d->TransactionFormat==D3DDDIFMT_A16B16G16R16F?2u:1u));
+        Write(d,p->Base+0x14,d->SplitHeight?(ULONG)physical:(ULONG)physical+p->Row*d->TransactionPitch+p->Column*(d->TransactionFormat==D3DDDIFMT_A16B16G16R16F?2u:1u));
         Write(d,p->Base+0x24,(p->OriginalStride&0xffff0000u)|d->TransactionPitch);
         if(p->Format!=d->TransactionFormat) {
             SetFormat(d,p->Base,d->TransactionFormat,FALSE,p);p->Format=d->TransactionFormat;
@@ -1087,7 +1167,7 @@ static BOOLEAN AdvanceTransaction(PVOID context) {
             d->TransactionAod?&disabled:&d->TransactionScaled);
     }
     KeMemoryBarrier();
-    for(ULONG i=0;i<d->CtlCount;i++)Write(d,d->Ctls[i].Base+0x18,d->Ctls[i].Mask|d->OverlayFlush);
+    for(ULONG i=0;i<d->CtlCount;i++)Write(d,d->Ctls[i].Base+0x18,(addressOnly?0u:d->Ctls[i].Mask)|d->OverlayFlush);
     d->TransactionFrame=TxFrame(d);RestoreTransaction(d);d->TransactionState=2;d->LineTime=0;
     UpdateDpuIrq(d);
     return TRUE;
@@ -1105,6 +1185,7 @@ BOOLEAN A830DpuInterrupt(PVOID context) {
     if(mdp)Write(d,0x18,mdp);
     if(tear&1u)d->TxDoneSeen|=1u;
     if(mdp&d->PpMask)d->PpDoneSeen|=mdp&d->PpMask;
+    if((tear&8u) && d->TransactionState)RecordDpu(d,6);
     if(HasDisplayWork(d,TRUE))
         AdvanceTransaction(d);
     if((tear&8u) && d->Vsync && !d->LtpoIdle && !d->Stopping) {
@@ -1314,6 +1395,13 @@ static NTSTATUS Start(A830_ADAPTER *a) {
     a->DisplayTopology.OverlayCapacity=FindOverlayHalves(d,active,mixers)?2u:1u;
     if(a->DisplayTopology.OverlayCapacity==2){
         SaveColor(d,DPU_DMA0_BASE,&d->DmaColor);
+        ULONG ctl=d->Ctls[0].Base;
+        if(d->SplitAvailable && !((Read(d,ctl+0xfc)|Read(d,ctl+0x12c))&2u)){
+            for(ULONG i=0;i<RTL_NUMBER_OF(OverlayRegisters);i++)
+                d->Dma1Original[i]=Read(d,DPU_DMA1_BASE+OverlayRegisters[i]);
+            SaveColor(d,DPU_DMA1_BASE,&d->Dma1Color);
+            d->DmaSplitAvailable=TRUE;
+        }
         DetectOverlayScaler(d);
     }
 
@@ -1498,7 +1586,7 @@ VOID A830DpuRestoreRegisters(PVOID context) {
     A830_DPU *d=((A830_ADAPTER *)context)->Dpu;
     if(!d || !d->Enabled || d->Restored)return;
     RestoreTransaction(d);
-    SetSplitHeight(d,0);
+    SetSplitLayout(d,NULL);
     for(ULONG i=0;i<d->PipeCount;i++) {
         Write(d,d->Pipes[i].Base+0x14,d->Pipes[i].OriginalAddress);
         Write(d,d->Pipes[i].Base+0x1c,0);

@@ -14,7 +14,7 @@ extern "C" {
 #define QCOM_WMS_DELETE                 0x0024u
 #define QCOM_WMS_LIST_MESSAGES          0x0031u
 #define QCOM_WMS_GET_SMSC_ADDRESS       0x0034u
-#define QCOM_WMS_SEND_ACK               0x0044u
+#define QCOM_WMS_SEND_ACK               0x0037u
 #define QCOM_WMS_BIND_SUBSCRIPTION      0x004Cu
 
 #define QCOM_WMS_STORAGE_UIM            0x00u
@@ -34,43 +34,15 @@ extern "C" {
 #define QCOM_WMS_LIST_MAX               32u
 
 typedef struct {
-    dm_u16 QmiResult;
-    dm_u16 QmiError;
-    dm_u16 MessageId;
-    dm_u8 HasRpCause;
-    dm_u16 RpCause;
-    dm_u8 HasTpCause;
-    dm_u8 TpCause;
-    dm_u8 SmsOnIms;
-} QCOM_WMS_SEND_RESP;
-
-typedef struct {
-    dm_u32 MemoryIndex;
-    dm_u8 Tag;
-} QCOM_WMS_LIST_ITEM;
-
-typedef struct {
-    dm_u16 QmiResult;
-    dm_u16 QmiError;
     dm_u32 Count;
-    QCOM_WMS_LIST_ITEM Items[QCOM_WMS_LIST_MAX];
+    dm_u32 Index[QCOM_WMS_LIST_MAX];
 } QCOM_WMS_LIST_RESP;
 
 typedef struct {
-    dm_u16 QmiResult;
-    dm_u16 QmiError;
     dm_u8 Tag;
-    dm_u8 Format;
     dm_u16 PduLen;
     dm_u8 Pdu[QCOM_SMS_MAX_PDU_BYTES];
 } QCOM_WMS_READ_RESP;
-
-typedef struct {
-    dm_u16 QmiResult;
-    dm_u16 QmiError;
-    char Type[4];
-    char Digits[32];
-} QCOM_WMS_SMSC_RESP;
 
 typedef struct {
     dm_u8 Kind;
@@ -97,22 +69,20 @@ typedef struct {
 
 dm_u32 QcomWmsBuildBindSub(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 sub_id);
 dm_u32 QcomWmsBuildSetEventReport(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 enable_mt);
-dm_u32 QcomWmsBuildSendAck(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 ind_txn_id, dm_u8 proto, dm_u8 success);
-dm_u32 QcomWmsBuildRawSend(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const dm_u8 *pdu, dm_u16 pdu_len);
-int QcomWmsDecodeRawSend(const dm_u8 *buf, dm_u32 len, QCOM_WMS_SEND_RESP *out);
+dm_u32 QcomWmsBuildSendAck(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u32 ind_txn_id, dm_u8 proto, dm_u8 success, dm_u8 ims);
+dm_u32 QcomWmsBuildRawSend(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, const dm_u8 *pdu, dm_u16 pdu_len, dm_u8 ims, dm_u8 more);
+int QcomWmsDecodeRawSend(const dm_u8 *buf, dm_u32 len, dm_u32 *ref);
 dm_u32 QcomWmsBuildListMessages(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 storage_type);
 int QcomWmsDecodeListMessages(const dm_u8 *buf, dm_u32 len, QCOM_WMS_LIST_RESP *out);
 dm_u32 QcomWmsBuildRawRead(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 storage_type, dm_u32 index);
 int QcomWmsDecodeRawRead(const dm_u8 *buf, dm_u32 len, QCOM_WMS_READ_RESP *out);
 dm_u32 QcomWmsBuildDelete(dm_u8 *buf, dm_u32 cap, dm_u16 txn_id, dm_u8 storage_type,
                           int has_index, dm_u32 index, int has_tag, dm_u8 tag);
-int QcomWmsDecodeSmsc(const dm_u8 *buf, dm_u32 len, QCOM_WMS_SMSC_RESP *out);
+int QcomWmsDecodeSmsc(const dm_u8 *buf, dm_u32 len, char *digits, dm_u32 cap);
 int QcomWmsDecodeEventInd(const dm_u8 *buf, dm_u32 len, QCOM_WMS_EVENT_IND *out);
 
 int QcomSmsNormalizeDeliverPdu(const dm_u8 *raw, dm_u16 raw_len,
                                dm_u8 *out, dm_u32 out_cap, dm_u16 *out_len);
-int QcomSmsEncodeSubmitPdu(const char *recipient, const char *utf8_text,
-                           dm_u8 *pdu_out, dm_u32 cap, dm_u16 *len_out);
 int QcomSmsEncodeSubmitMultipart(const char *recipient, const char *utf8_text, dm_u8 concat_ref,
                                  dm_u8 (*pdus_out)[QCOM_SMS_MAX_PDU_BYTES], dm_u16 *lens_out,
                                  dm_u32 max_parts, dm_u32 *part_count_out);

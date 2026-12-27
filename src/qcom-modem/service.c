@@ -495,7 +495,7 @@ static DWORD run_modem_loop(void) {
     static QCOM_IPA_QMI_SERVER ipaqmi;
     static QCOM_QTEE_SVC qtee_svc;
     static MINK_BRIDGE_STATE mink_bridge;
-    static QCOM_MBIM_BRIDGE mbim_bridge;
+    static QCOM_MBIM_BRIDGE mbim_bridge, secondary;
     static QCOM_IMSDCM_SVC ims_dcm;
     static QCOM_MODEM_QRTR_RX_REP rx_rep;
     static dm_u8 resp_qmi[12288];
@@ -581,7 +581,7 @@ static DWORD run_modem_loop(void) {
         }
 
         (void)QcomImsDcmSvcStart(&ims_dcm, gStopEvent);
-        if (!QcomMbimBridgeStart(&mbim_bridge, gDev, gStopEvent)) goto failed;
+        if (!QcomMbimBridgeStart(&mbim_bridge, &secondary, gDev, gStopEvent)) goto failed;
         QcomMbimBridgeSetImsDcm(&mbim_bridge, &ims_dcm);
 
         QCOM_MODEM_RMTFS_INFO rinfo;
@@ -688,16 +688,22 @@ static DWORD run_modem_loop(void) {
                                         pkt.Payload, pkt.Size, resp_qmi, sizeof(resp_qmi));
             } else if (pkt.DstPort == QCOM_MODEM_PORT_QTEELS) {
                 handle_qteels_1059(gDev, &qtee_svc, pkt.SrcNode, pkt.SrcPort, pkt.Payload, pkt.Size);
-            } else if (pkt.DstPort == QCOM_MODEM_PORT_IMSDCM) {
-                QcomImsDcmSvcDeliverDcm(&ims_dcm, pkt.SrcNode, pkt.SrcPort, pkt.Payload, pkt.Size);
-            } else if (pkt.DstPort == QCOM_MODEM_PORT_IMS_WDS) {
+            } else if (pkt.DstPort == QCOM_MODEM_PORT_IMSDCM || pkt.DstPort == QCOM_MODEM_PORT_IMSDCM_SECONDARY) {
+                QcomImsDcmSvcDeliverDcm(&ims_dcm, pkt.DstPort, pkt.SrcNode, pkt.SrcPort, pkt.Payload, pkt.Size);
+            } else if (pkt.DstPort == QCOM_MODEM_PORT_IMS_WDS || pkt.DstPort == QCOM_MODEM_PORT_IMS_WDS + QCOM_MODEM_SECONDARY_OFFSET) {
                 QcomImsDcmSvcDeliverWds(&ims_dcm, pkt.SrcNode, pkt.SrcPort, pkt.Payload, pkt.Size);
+            } else if (pkt.DstPort == QCOM_MODEM_PORT_MBIM_CLI + QCOM_MODEM_SECONDARY_OFFSET) {
+                QcomMbimBridgeDeliverQrtr(&secondary, pkt.Payload, pkt.Size);
             } else if (pkt.DstPort == QCOM_MODEM_PORT_MBIM_CLI) {
-                QcomMbimBridgeDeliverQrtr(&mbim_bridge, pkt.SrcNode, pkt.SrcPort, pkt.Payload, pkt.Size);
+                QcomMbimBridgeDeliverQrtr(&mbim_bridge, pkt.Payload, pkt.Size);
+            } else if (pkt.DstPort == QCOM_MODEM_PORT_WMS_CLI + QCOM_MODEM_SECONDARY_OFFSET) {
+                QcomMbimBridgeDeliverWms(&secondary, pkt.SrcNode, pkt.SrcPort, pkt.Payload, pkt.Size);
             } else if (pkt.DstPort == QCOM_MODEM_PORT_WMS_CLI) {
                 QcomMbimBridgeDeliverWms(&mbim_bridge, pkt.SrcNode, pkt.SrcPort, pkt.Payload, pkt.Size);
+            } else if (pkt.DstPort == QCOM_MODEM_PORT_VOICE_CLI + QCOM_MODEM_SECONDARY_OFFSET) {
+                QcomMbimBridgeDeliverVoice(&secondary, pkt.Payload, pkt.Size);
             } else if (pkt.DstPort == QCOM_MODEM_PORT_VOICE_CLI) {
-                QcomMbimBridgeDeliverVoice(&mbim_bridge, pkt.SrcNode, pkt.SrcPort, pkt.Payload, pkt.Size);
+                QcomMbimBridgeDeliverVoice(&mbim_bridge, pkt.Payload, pkt.Size);
             }
             if (rlen > 0) {
                 dm_u32 qlen = QcomQrtrPackV1(resp_qrtr, sizeof(resp_qrtr), QCOM_QRTR_TYPE_DATA,

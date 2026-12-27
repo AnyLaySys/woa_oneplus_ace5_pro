@@ -1,23 +1,3 @@
-/* The file handle owns recording; closing it stops capture even after an app crash. */
-NTSTATUS SiaRecordDiagnostics(PIRP Irp, PULONG Bytes) {
-    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
-    if (Stack->Parameters.DeviceIoControl.InputBufferLength) return STATUS_INVALID_PARAMETER;
-    if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(SIA_RECORD_DIAGNOSTICS)) return STATUS_BUFFER_TOO_SMALL;
-    KeWaitForSingleObject(&VoiceLock, Executive, KernelMode, FALSE, NULL);
-    PSIA_DEVICE Dev = VoiceDevice;
-    NTSTATUS Status = STATUS_DEVICE_NOT_READY;
-    if (Dev && !Dev->Stopping) {
-        KIRQL Irql; KeAcquireSpinLock(&Dev->RecordLock, &Irql);
-        SIA_RECORD_DIAGNOSTICS State = Dev->RecordDiagnostics;
-        KeReleaseSpinLock(&Dev->RecordLock, Irql);
-        State.Version = 1;
-        RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, &State, sizeof(State));
-        *Bytes = sizeof(State); Status = STATUS_SUCCESS;
-    }
-    KeReleaseMutex(&VoiceLock, FALSE);
-    return Status;
-}
-
 VOID SiaRecordDetach(PFILE_OBJECT File) {
     KeWaitForSingleObject(&VoiceLock, Executive, KernelMode, FALSE, NULL);
     PSIA_DEVICE Dev = VoiceDevice;
@@ -52,7 +32,6 @@ NTSTATUS SiaRecordControl(PIRP Irp, PULONG Bytes) {
         if (Request) {
             KIRQL Irql; KeAcquireSpinLock(&Dev->RecordLock, &Irql);
             Dev->RecordHead = Dev->RecordTail = Dev->RecordCount = 0;
-            RtlZeroMemory(&Dev->RecordDiagnostics, sizeof(Dev->RecordDiagnostics));
             KeReleaseSpinLock(&Dev->RecordLock, Irql);
             Dev->RecordOwner = Stack->FileObject;
         }

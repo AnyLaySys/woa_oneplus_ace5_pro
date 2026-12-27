@@ -1,27 +1,17 @@
 #include "battery.h"
 
-static BOOLEAN
-BatGaugeRead (
-    _In_ PBAT_DEVICE Dev,
-    _In_ UCHAR Reg,
-    _Out_ PULONG Value
-    )
+static BOOLEAN BatGaugeRead(PBAT_DEVICE Dev,UCHAR Reg,PULONG Value)
 {
     UCHAR Raw[2];
-    NTSTATUS Status = BatI2cTransfer(Dev,1,Reg,NULL,1,FALSE);
-    if(NT_SUCCESS(Status))Status=BatI2cTransfer(Dev,2,0,Raw,sizeof(Raw),TRUE);
-    *Value = NT_SUCCESS (Status) ? Raw[0]|((ULONG)Raw[1]<<8) : 0;
-    return NT_SUCCESS (Status);
+    if(!BatI2cRead(Dev,Reg,Raw,sizeof(Raw)))return FALSE;
+    *Value=Raw[0]|((ULONG)Raw[1]<<8);
+    return TRUE;
 }
 
-static BOOLEAN BatGaugeCells(PBAT_DEVICE Dev,BAT_SNAPSHOT *S)
+static BOOLEAN BatGaugeCells(PBAT_DEVICE Dev,QCB_POWER *S)
 {
-    UCHAR B[36];ULONG Sum=0;LARGE_INTEGER Wait;
-    if(!NT_SUCCESS(BatI2cTransfer(Dev,1,0x713e,NULL,3,TRUE)))return FALSE;
-    Wait.QuadPart=-10000;KeDelayExecutionThread(KernelMode,FALSE,&Wait);
-    if(!NT_SUCCESS(BatI2cTransfer(Dev,1,0x3e,NULL,1,FALSE)) ||
-       !NT_SUCCESS(BatI2cTransfer(Dev,2,0,B,sizeof(B),TRUE)) ||
-       B[0]!=0x71 || B[1] || B[35]<8 || B[35]>36)return FALSE;
+    UCHAR B[36];ULONG Sum=0;
+    if(!BatI2cRead(Dev,0x3e,B,sizeof(B)) || B[0]!=0x71 || B[1] || B[35]<8 || B[35]>36)return FALSE;
     for(ULONG I=0;I<(ULONG)B[35]-2;I++)Sum+=B[I];
     if(((Sum+B[34])&255)!=255)return FALSE;
     S->Cell1Mv=B[2]|((ULONG)B[3]<<8);S->Cell2Mv=B[4]|((ULONG)B[5]<<8);
@@ -31,44 +21,32 @@ static BOOLEAN BatGaugeCells(PBAT_DEVICE Dev,BAT_SNAPSHOT *S)
         BatGaugeRead(Dev,0x32,&S->ChargingCurrentMa);
 }
 
-BOOLEAN
-BatGaugeSample (
-    _In_ PBAT_DEVICE Dev
-    )
+BOOLEAN BatGaugeSample(PBAT_DEVICE Dev)
 {
-    BAT_SNAPSHOT S;
-    KIRQL OldIrql;
-    BOOLEAN Changed;
-
-    RtlZeroMemory (&S, sizeof (S));
-    if (!Dev->I2cReady || !BatGaugeRead (Dev, BQ_REG_VOLT, &S.VoltageMv)) {
-        goto Store;
-    }
-
+    BAT_SNAPSHOT Next={0};
+    QCB_POWER *S=&Next.Power;
     ULONG Current;
-    if (!BatGaugeRead(Dev,BQ_REG_TEMP,&S.TempDeciK) || !BatGaugeRead(Dev,BQ_REG_SOC,&S.Soc) ||
-        !BatGaugeRead(Dev,BQ_REG_REMAIN,&S.RemainingMah) || !BatGaugeRead(Dev,BQ_REG_FCC,&S.FullMah) ||
-        !BatGaugeRead(Dev,BQ_REG_CYCLES,&S.CycleCount) || !BatGaugeRead(Dev,BQ_REG_DESIGN,&S.DesignMah) ||
-        !BatGaugeRead(Dev,BQ_REG_CURRENT,&Current))goto Store;
-    S.CurrentMa = (LONG)(SHORT)Current;
+    if(!BatGaugeRead(Dev,BQ_REG_VOLT,&S->VoltageMv) || S->VoltageMv<5000 || S->VoltageMv>10000 ||
+       !BatGaugeRead(Dev,BQ_REG_TEMP,&S->TemperatureDeciK) || S->TemperatureDeciK<2332 || S->TemperatureDeciK>3532 ||
+       !BatGaugeRead(Dev,BQ_REG_SOC,&S->Soc) || S->Soc>100 ||
+       !BatGaugeRead(Dev,BQ_REG_REMAIN,&S->RemainingMah) ||
+       !BatGaugeRead(Dev,BQ_REG_FCC,&S->FullMah) || !S->FullMah ||
+       !BatGaugeRead(Dev,BQ_REG_CYCLES,&Next.CycleCount) ||
+       !BatGaugeRead(Dev,BQ_REG_DESIGN,&Next.DesignMah) ||
+       !BatGaugeRead(Dev,BQ_REG_CURRENT,&Current))return FALSE;
+    S->CurrentMa=(SHORT)Current;
+    S->Valid=TRUE;
+    S->SampleTimeMs=KeQueryInterruptTime()/10000;
+    S->CellValid=BatGaugeCells(Dev,S);
 
-    S.CellValid = BatGaugeCells(Dev,&S);
-
-    S.Valid = Dev->I2cReady && S.TempDeciK >= 2332 && S.TempDeciK <= 3532 &&
-              S.VoltageMv >= 5000 && S.VoltageMv <= 10000 && S.Soc <= 100 && S.FullMah != 0;
-    if (S.Valid) S.SampleTimeMs = KeQueryInterruptTime () / 10000;
-
-Store:
-    KeAcquireSpinLock (&Dev->Lock, &OldIrql);
-    ULONGLONG Now = KeQueryInterruptTime () / 10000;
-    S.Online = BatSourceOnline(&Dev->Source,Now);
-    Changed = (S.Online != Dev->Now.Online) || (S.Valid != Dev->Now.Valid) || (S.Soc != Dev->Now.Soc) ||
-              (S.VoltageMv != Dev->Now.VoltageMv) || (S.RemainingMah != Dev->Now.RemainingMah) ||
-              (S.FullMah != Dev->Now.FullMah) ||
-              (S.CurrentMa != Dev->Now.CurrentMa);
-    Dev->Now = S;
-    KeReleaseSpinLock (&Dev->Lock, OldIrql);
-
+    KIRQL Irql;
+    KeAcquireSpinLock(&Dev->Lock,&Irql);
+    Next.Online=BatSourceOnline(&Dev->Source,KeQueryInterruptTime()/10000);
+    const QCB_POWER *Old=&Dev->Now.Power;
+    BOOLEAN Changed=Next.Online!=Dev->Now.Online || S->Soc!=Old->Soc || S->VoltageMv!=Old->VoltageMv ||
+        S->RemainingMah!=Old->RemainingMah || S->FullMah!=Old->FullMah || S->CurrentMa!=Old->CurrentMa;
+    Dev->Now=Next;
+    KeReleaseSpinLock(&Dev->Lock,Irql);
     return Changed;
 }
 
@@ -86,7 +64,6 @@ BatPollThread (
             (VOID)BatteryClassStatusNotify (Dev->ClassData);
         }
         BatPublishDisplay(Dev);
-        if(!Dev->I2cReady)break;
     }
     PsTerminateSystemThread (STATUS_SUCCESS);
 }
@@ -99,8 +76,13 @@ BatQueryTag (
 {
     BAT_SNAPSHOT snapshot;
     BatSnapshotGet((PBAT_DEVICE)Context,&snapshot);
-    *BatteryTag=snapshot.Valid?BAT_BATTERY_TAG:0;
-    return snapshot.Valid?STATUS_SUCCESS:STATUS_NO_SUCH_DEVICE;
+    *BatteryTag=snapshot.Power.Valid?BAT_BATTERY_TAG:0;
+    return snapshot.Power.Valid?STATUS_SUCCESS:STATUS_NO_SUCH_DEVICE;
+}
+
+static ULONG BatEnergy(ULONG Mah)
+{
+    return Mah * BAT_NOMINAL_MV / 1000;
 }
 
 static NTSTATUS
@@ -118,21 +100,21 @@ BatQueryStatus (
     RtlZeroMemory (Status, sizeof (*Status));
     BatSnapshotGet (Dev, &S);
     Status->PowerState = S.Online ? BATTERY_POWER_ON_LINE : 0;
-    if (!S.Valid) {
+    if (!S.Power.Valid) {
         Status->Capacity = BATTERY_UNKNOWN_CAPACITY;
         Status->Rate = BATTERY_UNKNOWN_CURRENT;
         return STATUS_SUCCESS;
     }
 
-    if (S.CurrentMa < 0) Status->PowerState |= BATTERY_DISCHARGING;
-    if (S.CurrentMa > 0) Status->PowerState |= BATTERY_CHARGING;
-    if (S.Soc <= 5) {
+    if (S.Power.CurrentMa < 0) Status->PowerState |= BATTERY_DISCHARGING;
+    if (S.Power.CurrentMa > 0) Status->PowerState |= BATTERY_CHARGING;
+    if (S.Power.Soc <= 5) {
         Status->PowerState |= BATTERY_CRITICAL;
     }
 
-    Status->Capacity = (ULONG)((ULONGLONG)S.RemainingMah * BAT_NOMINAL_MV / 1000);
-    Status->Voltage = S.VoltageMv;
-    Status->Rate = (LONG)((LONGLONG)S.CurrentMa * S.VoltageMv / 1000);
+    Status->Capacity = BatEnergy(S.Power.RemainingMah);
+    Status->Voltage = S.Power.VoltageMv;
+    Status->Rate = (LONG)((LONGLONG)S.Power.CurrentMa * S.Power.VoltageMv / 1000);
 
     return STATUS_SUCCESS;
 }
@@ -162,7 +144,7 @@ BatQueryInformation (
 
     *ReturnedLength = 0;
     BatSnapshotGet (Dev, &S);
-    if(!S.Valid)return STATUS_NO_SUCH_DEVICE;
+    if(!S.Power.Valid)return STATUS_NO_SUCH_DEVICE;
 
     switch (Level) {
     case BatteryInformation:
@@ -173,12 +155,9 @@ BatQueryInformation (
         RtlZeroMemory (Info, sizeof (*Info));
         Info->Capabilities = BATTERY_SYSTEM_BATTERY;
         Info->Technology = 1;
-        Info->Chemistry[0] = 'L';
-        Info->Chemistry[1] = 'I';
-        Info->Chemistry[2] = 'O';
-        Info->Chemistry[3] = 'N';
-        Info->DesignedCapacity = (ULONG)((ULONGLONG)S.DesignMah * BAT_NOMINAL_MV / 1000);
-        Info->FullChargedCapacity = (ULONG)((ULONGLONG)S.FullMah * BAT_NOMINAL_MV / 1000);
+        RtlCopyMemory(Info->Chemistry,"LION",4);
+        Info->DesignedCapacity = BatEnergy(S.DesignMah);
+        Info->FullChargedCapacity = BatEnergy(S.Power.FullMah);
         Info->DefaultAlert1 = Info->DesignedCapacity / 10;
         Info->DefaultAlert2 = Info->DesignedCapacity / 20;
         Info->CycleCount = S.CycleCount;
@@ -192,7 +171,7 @@ BatQueryInformation (
         }
         Scale = (PBATTERY_REPORTING_SCALE)Buffer;
         Scale->Granularity = 1;
-        Scale->Capacity = (ULONG)((ULONGLONG)S.FullMah * BAT_NOMINAL_MV / 1000);
+        Scale->Capacity = BatEnergy(S.Power.FullMah);
         *ReturnedLength = sizeof (*Scale);
         return STATUS_SUCCESS;
 
@@ -201,7 +180,7 @@ BatQueryInformation (
         if (BufferLength < sizeof (ULONG)) {
             return STATUS_BUFFER_TOO_SMALL;
         }
-        *(PULONG)Buffer = Level == BatteryTemperature ? S.TempDeciK : BATTERY_UNKNOWN_TIME;
+        *(PULONG)Buffer = Level == BatteryTemperature ? S.Power.TemperatureDeciK : BATTERY_UNKNOWN_TIME;
         *ReturnedLength = sizeof (ULONG);
         return STATUS_SUCCESS;
 

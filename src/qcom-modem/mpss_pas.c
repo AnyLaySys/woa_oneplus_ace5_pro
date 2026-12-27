@@ -984,6 +984,46 @@ static NTSTATUS MpssShutdown(QCOM_MODEM_BOOT_REPLY *reply) {
     return st;
 }
 
+static const WCHAR *FirmwareDirectory(const WCHAR *file, const WCHAR *second) {
+    static const WCHAR *const kDirs[] = {
+        L"\\??\\C:\\ProgramData\\Qcom\\Modem\\ro\\firmware",
+        L"\\??\\C:\\ProgramData\\Qcom\\Modem\\firmware"
+    };
+    for (ULONG i = 0; i < RTL_NUMBER_OF(kDirs); i++) {
+        HANDLE h;
+        ULONGLONG size;
+        if (!NT_SUCCESS(OpenFirmwareFile(kDirs[i], file, &h, &size))) continue;
+        ZwClose(h);
+        if (second) {
+            if (!NT_SUCCESS(OpenFirmwareFile(kDirs[i], second, &h, &size))) continue;
+            ZwClose(h);
+        }
+        return kDirs[i];
+    }
+    return NULL;
+}
+
+static BOOLEAN MapMpssHardware(MPSS_HW_MAP *hw) {
+    PHYSICAL_ADDRESS pa;
+    pa.QuadPart = CMD_DB_PHYS;
+    hw->CmdDb = (PUCHAR)MmMapIoSpaceEx(pa, CMD_DB_SIZE, PAGE_READONLY | PAGE_NOCACHE);
+    pa.QuadPart = RSC_PHYS;
+    hw->Rsc = (PUCHAR)MmMapIoSpaceEx(pa, RSC_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    pa.QuadPart = QMP_PHYS;
+    hw->Qmp = (PUCHAR)MmMapIoSpaceEx(pa, QMP_MAP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    pa.QuadPart = QCOM_IPCC_PHYS;
+    hw->Ipcc = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+
+    return hw->CmdDb && hw->Rsc && hw->Qmp && hw->Ipcc;
+}
+
+static VOID UnmapMpssHardware(MPSS_HW_MAP *hw) {
+    if (hw->Ipcc) MmUnmapIoSpace(hw->Ipcc, PAGE_SIZE);
+    if (hw->Qmp) MmUnmapIoSpace(hw->Qmp, QMP_MAP_SIZE);
+    if (hw->Rsc) MmUnmapIoSpace(hw->Rsc, RSC_SIZE);
+    if (hw->CmdDb) MmUnmapIoSpace(hw->CmdDb, CMD_DB_SIZE);
+}
+
 NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     RtlZeroMemory(reply, sizeof(*reply));
 
@@ -1005,23 +1045,7 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
         return STATUS_DEVICE_BUSY;
     }
 
-    static const WCHAR *const kDirs[] = {
-        L"\\??\\C:\\ProgramData\\Qcom\\Modem\\ro\\firmware",
-        L"\\??\\C:\\ProgramData\\Qcom\\Modem\\firmware"
-    };
-    const WCHAR *chosen_dir = NULL;
-    for (ULONG i = 0; i < RTL_NUMBER_OF(kDirs); i++) {
-        HANDLE h = NULL;
-        ULONGLONG sz = 0;
-        if (NT_SUCCESS(OpenFirmwareFile(kDirs[i], L"modem.mdt", &h, &sz))) {
-            ZwClose(h);
-            if (NT_SUCCESS(OpenFirmwareFile(kDirs[i], L"modem_dtb.mdt", &h, &sz))) {
-                ZwClose(h);
-                chosen_dir = kDirs[i];
-                break;
-            }
-        }
-    }
+    const WCHAR *chosen_dir = FirmwareDirectory(L"modem.mdt", L"modem_dtb.mdt");
     if (!chosen_dir) {
         InterlockedExchange(&gMpssBusy, 0);
 
@@ -1032,21 +1056,9 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     PUCHAR dtb_meta = NULL, modem_meta = NULL;
     ULONG dtb_meta_sz = 0, modem_meta_sz = 0;
 
-    MPSS_HW_MAP hw;
-    RtlZeroMemory(&hw, sizeof(hw));
-    PHYSICAL_ADDRESS pa;
-    pa.QuadPart = CMD_DB_PHYS;
-    hw.CmdDb = (PUCHAR)MmMapIoSpaceEx(pa, CMD_DB_SIZE, PAGE_READONLY | PAGE_NOCACHE);
-    pa.QuadPart = RSC_PHYS;
-    hw.Rsc = (PUCHAR)MmMapIoSpaceEx(pa, RSC_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
-    pa.QuadPart = QMP_PHYS;
-    hw.Qmp = (PUCHAR)MmMapIoSpaceEx(pa, QMP_MAP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
-    pa.QuadPart = QCOM_IPCC_PHYS;
-    hw.Ipcc = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
-
-    NTSTATUS st = STATUS_SUCCESS;
-    if (!hw.CmdDb || !hw.Rsc || !hw.Qmp || !hw.Ipcc) {
-
+    MPSS_HW_MAP hw = {0};
+    NTSTATUS st;
+    if (!MapMpssHardware(&hw)) {
         st = STATUS_INSUFFICIENT_RESOURCES;
         goto cleanup;
     }
@@ -1109,10 +1121,7 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
 cleanup:
     if (modem_meta) MmFreeContiguousMemorySpecifyCache(modem_meta, modem_meta_sz, MmNonCached);
     if (dtb_meta) MmFreeContiguousMemorySpecifyCache(dtb_meta, dtb_meta_sz, MmNonCached);
-    if (hw.Ipcc) MmUnmapIoSpace(hw.Ipcc, PAGE_SIZE);
-    if (hw.Qmp) MmUnmapIoSpace(hw.Qmp, QMP_MAP_SIZE);
-    if (hw.Rsc) MmUnmapIoSpace(hw.Rsc, RSC_SIZE);
-    if (hw.CmdDb) MmUnmapIoSpace(hw.CmdDb, CMD_DB_SIZE);
+    UnmapMpssHardware(&hw);
     reply->NtStatus = (dm_i32)st;
     InterlockedExchange(&gMpssBusy, 0);
     return st;
@@ -1150,30 +1159,15 @@ BOOLEAN QcomMpssIsBooted(VOID) {
     return InterlockedCompareExchange(&gMpssBooted, 0, 0) != 0;
 }
 
-NTSTATUS QcomMpssRmtfsRead(ULONG offset, UCHAR *dst, ULONG len) {
+NTSTATUS QcomMpssRmtfs(ULONG offset, UCHAR *buffer, ULONG len, BOOLEAN write) {
     if (!gRmtfsBuf || !gRmtfsAssigned) return STATUS_DEVICE_NOT_READY;
-    if (!dst || len == 0 || len > QCOM_MODEM_MAX_RMTFS_IO || offset > MPSS_RMTFS_SIZE || len > MPSS_RMTFS_SIZE - offset) {
+    if (!buffer || len == 0 || len > QCOM_MODEM_MAX_RMTFS_IO || offset > MPSS_RMTFS_SIZE || len > MPSS_RMTFS_SIZE - offset) {
         return STATUS_INVALID_PARAMETER;
     }
     EnsureRmtfsLock();
     KIRQL irql;
     KeAcquireSpinLock(&gRmtfsLock, &irql);
-    KeMemoryBarrier();
-    RtlCopyMemory(dst, gRmtfsBuf + offset, len);
-    KeReleaseSpinLock(&gRmtfsLock, irql);
-    return STATUS_SUCCESS;
-}
-
-NTSTATUS QcomMpssRmtfsWrite(ULONG offset, const UCHAR *src, ULONG len) {
-    if (!gRmtfsBuf || !gRmtfsAssigned) return STATUS_DEVICE_NOT_READY;
-    if (!src || len == 0 || len > QCOM_MODEM_MAX_RMTFS_IO || offset > MPSS_RMTFS_SIZE || len > MPSS_RMTFS_SIZE - offset) {
-        return STATUS_INVALID_PARAMETER;
-    }
-    EnsureRmtfsLock();
-    KIRQL irql;
-    KeAcquireSpinLock(&gRmtfsLock, &irql);
-    RtlCopyMemory(gRmtfsBuf + offset, src, len);
-    KeMemoryBarrier();
+    QcomCopyShared(gRmtfsBuf + offset, buffer, len, write);
     KeReleaseSpinLock(&gRmtfsLock, irql);
     return STATUS_SUCCESS;
 }
@@ -1187,24 +1181,12 @@ VOID QcomMpssCleanup(VOID) {
     }
 }
 
-NTSTATUS QcomPasVoteIpaPower(BOOLEAN enable, ULONG *ip0_vote_out) {
-    if (ip0_vote_out) *ip0_vote_out = 0u;
+NTSTATUS QcomPasVoteIpaPower(VOID) {
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_LEVEL;
 
-    MPSS_HW_MAP hw;
-    RtlZeroMemory(&hw, sizeof(hw));
-    PHYSICAL_ADDRESS pa;
-    pa.QuadPart = CMD_DB_PHYS;
-    hw.CmdDb = (PUCHAR)MmMapIoSpaceEx(pa, CMD_DB_SIZE, PAGE_READONLY | PAGE_NOCACHE);
-    pa.QuadPart = RSC_PHYS;
-    hw.Rsc = (PUCHAR)MmMapIoSpaceEx(pa, RSC_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
-    pa.QuadPart = QMP_PHYS;
-    hw.Qmp = (PUCHAR)MmMapIoSpaceEx(pa, QMP_MAP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
-    pa.QuadPart = QCOM_IPCC_PHYS;
-    hw.Ipcc = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
-
-    NTSTATUS st = STATUS_SUCCESS;
-    if (!hw.CmdDb || !hw.Rsc || !hw.Qmp || !hw.Ipcc) {
+    MPSS_HW_MAP hw = {0};
+    NTSTATUS st;
+    if (!MapMpssHardware(&hw)) {
         st = STATUS_INSUFFICIENT_RESOURCES;
         goto cleanup;
     }
@@ -1214,42 +1196,26 @@ NTSTATUS QcomPasVoteIpaPower(BOOLEAN enable, ULONG *ip0_vote_out) {
         st = STATUS_NOT_FOUND;
         goto cleanup;
     }
-    ULONG vote = 0u;
-    if (enable) {
-        ULONG unit_khz = (ULONG)CmdDbAuxWord(hw.CmdDb, "IP0", 0u) |
-                         ((ULONG)CmdDbAuxWord(hw.CmdDb, "IP0", 1u) << 16);
-        if (unit_khz == 0u) unit_khz = 1000u;
-        ULONGLONG hz = (ULONGLONG)unit_khz * 1000ULL;
-        vote = (ULONG)(120000000ULL / hz);
-        if (vote == 0u) vote = 1u;
-        if (vote > 0x3FFFu) vote = 0x3FFFu;
-    }
-    if (ip0_vote_out) *ip0_vote_out = vote;
-    ULONG tcs_data = enable ? BCM_TCS_CMD(0u, vote) : (1u << 30);
-    st = RpmhWriteSingle(&hw, ip0_addr, tcs_data);
+    ULONG unit_khz = CmdDbAuxWord(hw.CmdDb, "IP0", 0u) | ((ULONG)CmdDbAuxWord(hw.CmdDb, "IP0", 1u) << 16);
+    ULONG vote = 120000u / (unit_khz ? unit_khz : 1000u);
+    vote = min(max(vote, 1u), 0x3FFFu);
+    st = RpmhWriteSingle(&hw, ip0_addr, BCM_TCS_CMD(0u, vote));
     if (!NT_SUCCESS(st)) goto cleanup;
 
-    if (enable) {
-        static const struct { const CHAR *Name; ULONG Val; } kIpaBcms[] = {
-            { "CN0", 1u }, { "SN0", 0x80u }, { "SH0", 0x80u }, { "MC0", 0x80u }
-        };
-        for (ULONG i = 0; i < RTL_NUMBER_OF(kIpaBcms); i++) {
-            ULONG addr = CmdDbAddr(hw.CmdDb, kIpaBcms[i].Name);
-            if (!addr) continue;
-            st = RpmhWriteSingle(&hw, addr, BCM_TCS_CMD(kIpaBcms[i].Val, kIpaBcms[i].Val));
-            if (!NT_SUCCESS(st)) goto cleanup;
-        }
+    static const struct { const CHAR *Name; ULONG Val; } kIpaBcms[] = {
+        { "CN0", 1u }, { "SN0", 0x80u }, { "SH0", 0x80u }, { "MC0", 0x80u }
+    };
+    for (ULONG i = 0; i < RTL_NUMBER_OF(kIpaBcms); i++) {
+        ULONG addr = CmdDbAddr(hw.CmdDb, kIpaBcms[i].Name);
+        if (!addr) continue;
+        st = RpmhWriteSingle(&hw, addr, BCM_TCS_CMD(kIpaBcms[i].Val, kIpaBcms[i].Val));
+        if (!NT_SUCCESS(st)) goto cleanup;
     }
 
-    st = QmpSendMessage(&hw, enable
-        ? "{class: bcm, res: ipa_pc, val: 0}"
-        : "{class: bcm, res: ipa_pc, val: 1}");
+    st = QmpSendMessage(&hw, "{class: bcm, res: ipa_pc, val: 0}");
 
 cleanup:
-    if (hw.Ipcc) MmUnmapIoSpace(hw.Ipcc, PAGE_SIZE);
-    if (hw.Qmp) MmUnmapIoSpace(hw.Qmp, QMP_MAP_SIZE);
-    if (hw.Rsc) MmUnmapIoSpace(hw.Rsc, RSC_SIZE);
-    if (hw.CmdDb) MmUnmapIoSpace(hw.CmdDb, CMD_DB_SIZE);
+    UnmapMpssHardware(&hw);
     return st;
 }
 
@@ -1261,20 +1227,7 @@ NTSTATUS QcomPasBootIpaFws(QCOM_MODEM_BOOT_REPLY *reply) {
         return STATUS_INVALID_LEVEL;
     }
 
-    static const WCHAR *const kDirs[] = {
-        L"\\??\\C:\\ProgramData\\Qcom\\Modem\\ro\\firmware",
-        L"\\??\\C:\\ProgramData\\Qcom\\Modem\\firmware"
-    };
-    const WCHAR *chosen_dir = NULL;
-    for (ULONG i = 0; i < RTL_NUMBER_OF(kDirs); i++) {
-        HANDLE h = NULL;
-        ULONGLONG sz = 0;
-        if (NT_SUCCESS(OpenFirmwareFile(kDirs[i], L"ipa_fws.mdt", &h, &sz))) {
-            ZwClose(h);
-            chosen_dir = kDirs[i];
-            break;
-        }
-    }
+    const WCHAR *chosen_dir = FirmwareDirectory(L"ipa_fws.mdt", NULL);
     if (!chosen_dir) {
 
         reply->NtStatus = (dm_i32)STATUS_OBJECT_NAME_NOT_FOUND;

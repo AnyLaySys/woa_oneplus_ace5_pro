@@ -1,0 +1,129 @@
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -11058,6 +11058,96 @@
+     VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dep_info));
+ }
+
++static bool wddm_rgb32_copy(const D3D12_TEXTURE_COPY_LOCATION *buffer, const struct vkd3d_format *image)
++{
++    DXGI_FORMAT fmt = buffer->PlacedFootprint.Footprint.Format;
++    return fmt >= DXGI_FORMAT_R32G32B32_TYPELESS && fmt <= DXGI_FORMAT_R32G32B32_SINT &&
++            image->byte_count == 16 && image->block_byte_count == 1;
++}
++
++static void wddm_rgb32_transfer_barrier(struct d3d12_command_list *list)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    VkMemoryBarrier2 barrier = {0};
++    VkDependencyInfo dep = {0};
++
++    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
++    barrier.srcStageMask = barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
++    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
++    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
++    dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
++    dep.memoryBarrierCount = 1;
++    dep.pMemoryBarriers = &barrier;
++    VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dep));
++}
++
++static bool wddm_rgb32_transfer(struct d3d12_command_list *list, const struct vkd3d_image_copy_info *info,
++        VkCopyImageToBufferInfo2 *readback, VkCopyBufferToImageInfo2 *upload, VkBufferImageCopy2 *region)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    const VkExtent3D extent = info->copy.buffer_image.imageExtent;
++    const D3D12_SUBRESOURCE_FOOTPRINT *fp = &(upload ? &info->src : &info->dst)->PlacedFootprint.Footprint;
++    VkDeviceSize bytes = (VkDeviceSize)extent.width * extent.height * extent.depth * 16;
++    VkDeviceSize packed, expanded, row;
++    struct vkd3d_scratch_allocation scratch;
++    VkBufferCopy2 spans[128];
++    VkCopyBufferInfo2 copy = {0};
++    unsigned int x, y, z;
++
++    if (!bytes || bytes > UINT32_MAX || !d3d12_command_allocator_allocate_scratch_memory(list->allocator,
++            VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE, bytes, 16, ~0u, &scratch))
++    {
++        d3d12_command_list_mark_as_invalid(list, "Cannot allocate RGB32 transfer buffer.");
++        return false;
++    }
++    *region = info->copy.buffer_image;
++    region->bufferOffset = scratch.offset;
++    region->bufferRowLength = region->bufferImageHeight = 0;
++    copy.sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2;
++    copy.pRegions = spans;
++    if (upload)
++    {
++        copy.srcBuffer = upload->srcBuffer;
++        copy.dstBuffer = upload->srcBuffer = scratch.buffer;
++    }
++    else
++    {
++        copy.dstBuffer = readback->dstBuffer;
++        copy.srcBuffer = readback->dstBuffer = scratch.buffer;
++        readback->pRegions = region;
++        VK_CALL(vkCmdCopyImageToBuffer2(list->cmd.vk_command_buffer, readback));
++        wddm_rgb32_transfer_barrier(list);
++    }
++    expanded = scratch.offset;
++    for (z = 0; z < extent.depth; ++z)
++    {
++        for (y = 0; y < extent.height; ++y)
++        {
++            row = (VkDeviceSize)z * fp->Height + y;
++            packed = info->copy.buffer_image.bufferOffset + row * fp->RowPitch;
++            for (x = 0; x < extent.width; ++x, packed += 12, expanded += 16)
++            {
++                VkBufferCopy2 *span = &spans[copy.regionCount++];
++                span->sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2;
++                span->pNext = NULL;
++                span->srcOffset = upload ? packed : expanded;
++                span->dstOffset = upload ? expanded : packed;
++                span->size = 12;
++                if (copy.regionCount == ARRAY_SIZE(spans))
++                {
++                    VK_CALL(vkCmdCopyBuffer2(list->cmd.vk_command_buffer, &copy));
++                    copy.regionCount = 0;
++                }
++            }
++        }
++    }
++    if (copy.regionCount)
++        VK_CALL(vkCmdCopyBuffer2(list->cmd.vk_command_buffer, &copy));
++    if (upload)
++        wddm_rgb32_transfer_barrier(list);
++    return true;
++}
++
+ static void d3d12_command_list_copy_texture_region(struct d3d12_command_list *list,
+         struct d3d12_command_list_barrier_batch *batch,
+         struct vkd3d_image_copy_info *info)
+@@ -11103,7 +11193,14 @@
+                     info->copy.buffer_image.bufferOffset, info->buffer_footprint_size,
+                     !!(dst_resource->flags & VKD3D_RESOURCE_RESERVED));
+
+-            VK_CALL(vkCmdCopyImageToBuffer2(list->cmd.vk_command_buffer, &copy_info));
++            if (wddm_rgb32_copy(&info->dst, info->src_format))
++            {
++                VkBufferImageCopy2 region;
++                if (!wddm_rgb32_transfer(list, info, &copy_info, NULL, &region))
++                    return;
++            }
++            else
++                VK_CALL(vkCmdCopyImageToBuffer2(list->cmd.vk_command_buffer, &copy_info));
+         }
+
+         if (!unified || info->needs_conversion)
+@@ -11136,7 +11233,12 @@
+
+         region = info->copy.buffer_image;
+
+-        if (info->needs_conversion)
++        if (wddm_rgb32_copy(&info->src, info->dst_format))
++        {
++            if (!wddm_rgb32_transfer(list, info, NULL, &copy_info, &region))
++                return;
++        }
++        else if (info->needs_conversion)
+         {
+             struct vkd3d_format_footprint footprint;
+             VkDeviceSize scratch_buffer_size;

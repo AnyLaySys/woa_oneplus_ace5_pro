@@ -1,5 +1,6 @@
 #include "umd.h"
 #include "module.h"
+#include "batch-trace.h"
 #include "a830_completion.h"
 
 #include <evntprov.h>
@@ -278,9 +279,12 @@ bool ready(Device *d,uint64_t serial) {
  for(auto &b:d->pending)if(!poll(b))return false;
  return serial<=d->completed;
 }
-static bool retire(Device *d,Batch &b) {
+static bool retire(Device *d,Batch &b,const wchar_t *reason=L"reuse") {
  if(!b.submitted)return true;
- if(b.submitted>d->completed && !check(d,d->native_completion(d->device,b.native_fence,10000000000ull)))return false;
+ if(b.submitted>d->completed) {
+   BatchTrace trace(reason);
+   if(!check(d,d->native_completion(d->device,b.native_fence,10000000000ull)))return false;
+ }
  d->completed=std::max(d->completed,b.submitted);b.submitted=0;b.native_fence=0;
  release_graphics_batch(d,b,false);
  for(auto f:b.retired_framebuffers)d->vk.DestroyFramebuffer(d->device,f,nullptr);b.retired_framebuffers.clear();
@@ -330,7 +334,11 @@ bool acquire_graphics_batch(Device *d) {
 bool begin(Device *d) {
  if(FAILED(d->failure) || (d->graphics_words && !submit_graphics_batch(d)))return false;
  if(d->recording)return true;
- for(auto &b:d->pending)if(b.submitted && ready(d,b.submitted) && !retire(d,b))return false;
+ if(any_submitted(d)) {
+   ready(d,latest_batch(d).submitted);
+   if(FAILED(d->failure))return false;
+   for(auto &b:d->pending)if(b.submitted && b.submitted<=d->completed && !retire(d,b))return false;
+ }
  if(!retire(d,*d))return false;
  d->bound_pipeline=VK_NULL_HANDLE;d->bound_sets={};d->bound_offsets={};d->bound={};
  VkCommandBufferBeginInfo ci{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};ci.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -399,7 +407,13 @@ bool flush(Device *d,bool wait) {
    advance_batch(d);
  }
  if(!wait)return true;
- for(int i=(int)Device::PendingBatches-1;i>=0;i--)if(!retire(d,d->pending[i]))return false;
+ Batch &last=latest_batch(d);
+ if(last.submitted>d->completed) {
+   BatchTrace trace(L"drain");
+   if(!check(d,d->native_completion(d->device,last.native_fence,10000000000ull)))return false;
+   d->completed=last.submitted;
+ }
+ for(int i=(int)d->pending.size()-1;i>=0;i--)if(!retire(d,d->pending[i]))return false;
  return retire(d,*d);
 }
 bool wddm_sync(Device *d) {
@@ -411,8 +425,8 @@ bool wait_for(Device *d,uint64_t serial,bool wait) {
  if(ready(d,serial))return true;
  if(FAILED(d->failure))return false;
  if(wait) {
-   if(d->submitted==serial)return retire(d,*d);
-   for(auto &b:d->pending)if(b.submitted==serial)return retire(d,b);
+   if(d->submitted==serial)return retire(d,*d,L"dependency");
+   for(auto &b:d->pending)if(b.submitted==serial)return retire(d,b,L"dependency");
  }
  d->errors.pfnSetErrorCb(d->core,DXGI_DDI_ERR_WASSTILLDRAWING);return false;
 }
@@ -624,6 +638,7 @@ static HRESULT WINAPI host_create(void *user,HANDLE event,HANDLE *context,void *
  Device *d=(Device *)user;A830_CONTEXT_DATA data={A830_ABI_VERSION,0,(GPU_U64)(uintptr_t)event,0};
  D3DDDICB_CREATECONTEXT c{};c.EngineAffinity=1;c.pPrivateDriverData=&data;c.PrivateDriverDataSize=sizeof(data);
  HRESULT hr=d->callbacks.pfnCreateContextCb(d->runtime,&c);if(FAILED(hr))return hr;
+ d->allocation_list=c.pAllocationList;d->allocation_capacity=c.AllocationListSize;
  d->context=c.hContext;*context=c.hContext;d->command_buffer=c.pCommandBuffer;d->command_buffer_size=c.CommandBufferSize;
  if(!data.CompletionPage) {
    A830_CONTEXT_QUERY q={A830_ABI_VERSION,0,0};D3DDDICB_ESCAPE e{};e.hDevice=d->runtime;e.hContext=d->context;e.pPrivateDriverData=&q;e.PrivateDriverDataSize=sizeof(q);
@@ -647,7 +662,17 @@ static HRESULT WINAPI host_end_render(void *user,UINT size) {
  Device *d=(Device *)user;
  if(!size){LeaveCriticalSection(&d->lock);return E_INVALIDARG;}
  D3DDDICB_RENDER r{};r.hContext=d->context;r.CommandLength=size;
- HRESULT hr=d->callbacks.pfnRenderCb(d->runtime,&r);d->command_buffer=r.pNewCommandBuffer;d->command_buffer_size=r.NewCommandBufferSize;
+ if(d->present_write) {
+   if(!d->allocation_list || !d->allocation_capacity){LeaveCriticalSection(&d->lock);return E_FAIL;}
+   auto &entry=d->allocation_list[0];
+   entry={};entry.hAllocation=d->present_write;entry.WriteOperation=1;
+   r.NumAllocations=1;
+ }
+ HRESULT hr=d->callbacks.pfnRenderCb(d->runtime,&r);
+ if(SUCCEEDED(hr)) {
+   d->allocation_list=r.pNewAllocationList;d->allocation_capacity=r.NewAllocationListSize;
+   d->command_buffer=r.pNewCommandBuffer;d->command_buffer_size=r.NewCommandBufferSize;
+ }
  LeaveCriticalSection(&d->lock);return hr;
 }
 static void WINAPI host_destroy(void *user) {
@@ -665,6 +690,8 @@ static HRESULT WINAPI host_synchronize(void *user,unsigned object,uint64_t value
  LeaveCriticalSection(&d->lock);return hr;
 }
 bool initialize(Device *d) {
+ WCHAR mode[2]{};
+ d->synchronous_handoff=GetEnvironmentVariableW(L"A830_D3D11_SYNC_HANDOFF",mode,2)==1 && mode[0]==L'1';
  HMODULE self=nullptr;WCHAR path[MAX_PATH];
  if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCWSTR)(uintptr_t)initialize,&self) || !GetModuleFileNameW(self,path,MAX_PATH))return false;
  WCHAR *tail=wcsrchr(path,L'\\');if(!tail)return false;tail[1]=0;wcscat(path,A830_MODULE(L"vulkan_freedreno"));
@@ -782,6 +809,10 @@ bool initialize(Device *d) {
    if(!check(d,d->vk.CreateDescriptorPool(d->device,&pool,nullptr,&b.descriptors)))return false;
    return true;
  };
+ WCHAR slots[2]{};
+ UINT batches=4;
+ if(GetEnvironmentVariableW(L"A830_D3D11_BATCHES",slots,2)==1 && slots[0]>=L'3' && slots[0]<=L'8')batches=(UINT)(slots[0]-L'0');
+ d->pending.resize(batches-1);
  if(!init_batch(*d))return false;
  for(auto &b:d->pending)if(!init_batch(b))return false;
  std::vector<uint8_t> cache_blob;

@@ -33,16 +33,21 @@ Include=ks.inf,KSCAPTUR.inf
 Needs=KS.Registration,KSCAPTUR.Registration.NT
 CopyFiles=DriverCopy
 
+[qcom_cam_video.NT.HW]
+AddReg=Name_video
+
 [qcom_cam_video.NT.Interfaces]
 AddInterface=%KSCATEGORY_CAPTURE%,%FilterReference%,Interface
 AddInterface=%KSCATEGORY_VIDEO%,%FilterReference%,Interface
 AddInterface=%KSCATEGORY_VIDEO_CAMERA%,%FilterReference%,Interface
 
-[Interface]
-AddReg=InterfaceReg
-
-[InterfaceReg]
+[InterfaceClass]
 HKR,,CLSID,,%Proxy.CLSID%
+
+[Interface]
+AddReg=InterfaceClass,Name_video
+
+[Name_video]
 HKR,,FriendlyName,,%DeviceDesc%
 
 [qcom_cam_video.NT.Services]
@@ -54,16 +59,18 @@ Needs=KS.Registration,KSCAPTUR.Registration.NT
 AddReg=Camera_wide
 CopyFiles=DriverCopy
 
+[qcom_cam_wide.NT.HW]
+AddReg=Name_wide
+
 [qcom_cam_wide.NT.Interfaces]
 AddInterface=%KSCATEGORY_CAPTURE%,%FilterReference%,Interface_wide
 AddInterface=%KSCATEGORY_VIDEO%,%FilterReference%,Interface_wide
 AddInterface=%KSCATEGORY_VIDEO_CAMERA%,%FilterReference%,Interface_wide
 
 [Interface_wide]
-AddReg=InterfaceReg_wide
+AddReg=InterfaceClass,Name_wide
 
-[InterfaceReg_wide]
-HKR,,CLSID,,%Proxy.CLSID%
+[Name_wide]
 HKR,,FriendlyName,,%WideDesc%
 
 [qcom_cam_wide.NT.Services]
@@ -78,16 +85,18 @@ Needs=KS.Registration,KSCAPTUR.Registration.NT
 AddReg=Camera_macro
 CopyFiles=DriverCopy
 
+[qcom_cam_macro.NT.HW]
+AddReg=Name_macro
+
 [qcom_cam_macro.NT.Interfaces]
 AddInterface=%KSCATEGORY_CAPTURE%,%FilterReference%,Interface_macro
 AddInterface=%KSCATEGORY_VIDEO%,%FilterReference%,Interface_macro
 AddInterface=%KSCATEGORY_VIDEO_CAMERA%,%FilterReference%,Interface_macro
 
 [Interface_macro]
-AddReg=InterfaceReg_macro
+AddReg=InterfaceClass,Name_macro
 
-[InterfaceReg_macro]
-HKR,,CLSID,,%Proxy.CLSID%
+[Name_macro]
 HKR,,FriendlyName,,%MacroDesc%
 
 [qcom_cam_macro.NT.Services]
@@ -102,6 +111,9 @@ Needs=KS.Registration,KSCAPTUR.Registration.NT
 AddReg=Camera_front
 CopyFiles=DriverCopy
 
+[qcom_cam_front.NT.HW]
+AddReg=Name_front
+
 [qcom_cam_front.NT.Interfaces]
 AddInterface=%KSCATEGORY_CAPTURE%,%FrontFilterReference%,Interface_front
 AddInterface=%KSCATEGORY_VIDEO%,%FrontFilterReference%,Interface_front
@@ -109,10 +121,9 @@ AddInterface=%KSCATEGORY_VIDEO_CAMERA%,%FrontFilterReference%,Interface_front
 AddInterface=%KSCATEGORY_SENSOR_CAMERA%,%FrontFilterReference%,Interface_front
 
 [Interface_front]
-AddReg=InterfaceReg_front
+AddReg=InterfaceClass,Name_front
 
-[InterfaceReg_front]
-HKR,,CLSID,,%Proxy.CLSID%
+[Name_front]
 HKR,,FriendlyName,,%FrontDesc%
 
 [qcom_cam_front.NT.Services]

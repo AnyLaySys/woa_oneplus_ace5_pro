@@ -289,7 +289,6 @@ AuDispatch (
                 *(const ULONG UNALIGNED *)(Payload + 12) != Au->Handle) return;
             Status = Word0;
             Bytes = *(const ULONG UNALIGNED *)(Payload + 16);
-            // This firmware's V2 response has a timestamp here, not a sample offset.
             if (!Status && (!Bytes || Bytes > Flow->Bytes || (Bytes % SIA_CAPTURE_FRAME))) Status = 1;
             if (!Status && Pcm->Pcm && (Dev->Running & (1u << Direction))) {
                 KeMemoryBarrier ();
@@ -593,7 +592,6 @@ static NTSTATUS AuLoadFlow(ULONG Direction, PSIA_FLOW Flow) {
     if (!NT_SUCCESS(Status)) return Status;
     Flow->Offset = 8;
     if (Direction == 2 || Direction == 3) {
-        /* Reserve a third TX splitter output for the independent recording tap. */
         for (ULONG I = 8; I + 24 <= Flow->BlobSize; I += 4) {
             ULONG UNALIGNED *Words = (ULONG UNALIGNED *)(Flow->Blob + I);
             if (Words[0] == 0x4286u && Words[1] == 1 && Words[2] == 0x08001015u &&
@@ -897,7 +895,7 @@ SiaAudioRun(PSIA_DEVICE Dev)
     Status=AuMap(Dev,Au);
     if(!NT_SUCCESS(Status)) goto done;
     BOOLEAN work = TRUE;
-    LARGE_INTEGER poll; poll.QuadPart = -10000; // GLINK RX has no interrupt resource.
+    LARGE_INTEGER poll; poll.QuadPart = -10000;
     while((Dev->Running || (Dev->VoiceRequested & SIA_VOICE_ACTIVE)) && !Dev->Stopping) {
         if (!AuVoiceStep(Dev, Au)) {
             if (Au->Retain) break;

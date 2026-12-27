@@ -37,7 +37,7 @@ public sealed partial class MainWindow
     {
         if (_recordingBusy) return;
         if (_callRecording.IsRecording) { StopCallRecording(); return; }
-        var call = _ctrl.ActiveCalls.FirstOrDefault();
+        var call = _ctrl.ActiveCalls.FirstOrDefault(c => c.IsActive);
         if (call?.IsActive != true || !_recordingReady) { CallRecordBtn.IsChecked = false; return; }
         await StartCallRecordingAsync(call);
     }

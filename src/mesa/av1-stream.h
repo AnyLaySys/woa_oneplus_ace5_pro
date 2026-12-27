@@ -76,8 +76,6 @@ struct State {
   unsigned maxWidth=4096/sb,maxArea=4096*2304/(sb*sb);
   unsigned minLog=0;
   while((maxWidth<<minLog)<cols || (maxArea<<minLog)<cols*rows)minLog++;
-  // Uniform AV1 grids have different height constraints from explicit tiles.
-  // Recover the spacing flag from the DXVA superblock extents.
   unsigned minCols=0;
   while((maxWidth<<minCols)<cols)minCols++;
   unsigned maxCols=std::bit_width(std::min(cols,64u)-1);
@@ -207,16 +205,11 @@ struct State {
    if(inter && golden!=slots[refs[3]].age){
     previousGolden=golden;golden=slots[refs[3]].age;
    }
-   // Observe whether the last displayed leaf was kept by the client.
-   // Some encoders refresh a reference even at the bottom of the pyramid.
    if(previousLeaf!=255){
     auto end=std::end(p.RefFrameMapTextureIndex);
     disposableLeaves=std::find(std::begin(p.RefFrameMapTextureIndex),end,previousLeaf)==end;
     previousLeaf=255;
    }
-   // DXVA omits refresh_frame_flags. In a hierarchical GOP prefer
-   // replacing the previous picture in the same temporal layer, rather
-   // than dropping the oldest long-term anchor.
    if(serial==1 && !p.format.show_frame && hints && std::has_single_bit(unsigned(p.order_hint)))
     anchorSpan=p.order_hint;
    int best=-10000;
@@ -249,8 +242,6 @@ struct State {
   if(inter)b.put(p.primary_ref_frame,3);
   bool keep=true;
   if(inter && hints && p.format.show_frame)for(auto r:refs)if(slots[r].hint==p.order_hint)keep=false;
-  // A displayed leaf between adjacent hidden references does not
-  // displace a long-term reference in a dyadic prediction pyramid.
   if(inter && anchorSpan>=4 && p.format.show_frame && (p.order_hint&1)){
    bool before=false,after=false;
    for(auto r:refs){

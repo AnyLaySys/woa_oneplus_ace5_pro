@@ -2,9 +2,6 @@
 #include "../uapi.h"
 #include "../regs.h"
 #include <wdmsec.h>
-#include <ntstrsafe.h>
-static REGHANDLE TraceHandle;
-static const GUID TraceProvider={0x78adc911,0xce89,0x4732,{0xaf,0x85,0x6a,0x9c,0x4d,0x23,0x9a,0x11}};
 #include "../deferred-free.h"
 #include "../iris.h"
 typedef struct A830_CLIENT A830_CLIENT;
@@ -85,7 +82,8 @@ typedef struct {
 } A830_BRIDGE;
 static BOOLEAN KernelRange(ULONGLONG address,SIZE_T bytes) {
     if(!bytes)return FALSE;
-    if(address>=A830_SEGMENT_ADDRESS && address<A830_COMMAND_ADDRESS+A830_COMMAND_BYTES)return bytes<=A830_COMMAND_ADDRESS+A830_COMMAND_BYTES-address;
+    if(address>=A830_COMMAND_ADDRESS && address<A830_SEGMENT_ADDRESS)return bytes<=A830_SEGMENT_ADDRESS-address;
+    if(address>=A830_SEGMENT_ADDRESS && address<A830_SEGMENT_ADDRESS+A830_SEGMENT_BYTES)return bytes<=A830_SEGMENT_ADDRESS+A830_SEGMENT_BYTES-address;
     return address>=A830_SHARED_ADDRESS && address<A830_SHARED_BASE && bytes<=A830_SHARED_BASE-address;
 }
 static A830_BRIDGE Bridge;
@@ -589,9 +587,6 @@ static ULONGLONG Address(A830_BRIDGE *g,ULONGLONG size,ULONGLONG requested,ULONG
     } else {
         const ULONG normal=(ULONG)(GPU_CLIENT_NORMAL_SIZE>>PAGE_SHIFT);
         const ULONG limits[]={0,normal/2,normal};
-        // Allocate decoder-sized arrays from the top band first. Do not
-        // advance the ordinary image cursor into that band. Both can still
-        // fall back to the whole bitmap under pressure.
         if(size>=0x20000000ULL && count<=pages-normal) {
             RTL_BITMAP large;
             RtlInitializeBitMap(&large,g->AddressBits+normal/32,pages-normal);
@@ -789,14 +784,10 @@ static NTSTATUS AllocateClientBuffer(A830_BRIDGE *g,A830_CLIENT *c,ULONG size,BO
     PVOID map=NULL;
     ObReferenceObject(owner);
     KeReleaseMutex(&c->ClientLock,FALSE);
-    PCWSTR stage=L"pages";
     NTSTATUS status=user?GpuPin(&buffer,user,size):GpuAllocateClient(&buffer,size,cached);
-    if(NT_SUCCESS(status) && !user && mapUser){
-        stage=L"userMap";status=MapUser(owner,buffer.Mdl,cached?MmCached:MmWriteCombined,0,&map);
-    }
+    if(NT_SUCCESS(status) && !user && mapUser)status=MapUser(owner,buffer.Mdl,cached?MmCached:MmWriteCombined,0,&map);
     KeWaitForSingleObject(&c->ClientLock,Executive,KernelMode,FALSE,NULL);
     if(NT_SUCCESS(status)) {
-        stage=L"slots";
         if(ReadAcquire8((volatile CHAR *)&c->Draining) || hardware!=g->Hardware || !hardware->Online)status=STATUS_DEVICE_NOT_READY;
         else {
             ULONG slot=RtlFindClearBitsAndSet(&c->BufferSlots,1,c->BufferHint);
@@ -807,7 +798,6 @@ static NTSTATUS AllocateClientBuffer(A830_BRIDGE *g,A830_CLIENT *c,ULONG size,BO
                     CollectClientDeferred(g,c,FALSE,1);
                     address=Address(g,buffer.Size,0,GpuHugePhase(&buffer));
                 }
-                stage=address?L"gpuMap":L"VA";
                 status=address?GpuMap(hardware,0,&buffer,address):STATUS_INSUFFICIENT_RESOURCES;
                 if(NT_SUCCESS(status)) {
                     KeEnterCriticalRegion();
@@ -826,14 +816,6 @@ static NTSTATUS AllocateClientBuffer(A830_BRIDGE *g,A830_CLIENT *c,ULONG size,BO
         }
     }
     if(!NT_SUCCESS(status)) {
-        if(TraceHandle && EtwProviderEnabled(TraceHandle,2,1)){
-            WCHAR message[200];ULONG freePages=0,largest=0,start=0;
-            ExAcquireFastMutex(&g->AddressLock);
-            if(g->AddressBits){freePages=RtlNumberOfClearBits(&g->Addresses);largest=RtlFindLongestRunClear(&g->Addresses,&start);}
-            ExReleaseFastMutex(&g->AddressLock);
-            RtlStringCchPrintfW(message,RTL_NUMBER_OF(message),L"KMD %ws nt=%08lx bytes=%lu slots=%lu pending=%u freePages=%lu largest=%lu",stage,(ULONG)status,size,RtlNumberOfSetBits(&c->BufferSlots),c->Deferred.Pending,freePages,largest);
-            EtwWriteString(TraceHandle,2,1,NULL,message);
-        }
         KeReleaseMutex(&c->ClientLock,FALSE);
         UnmapUser(owner,buffer.Mdl,map);
         GpuFree(&buffer);
@@ -1422,7 +1404,6 @@ NTSTATUS A830BridgeInitialize(PDRIVER_OBJECT object) {
     status=PsCreateSystemThread(&Bridge.GovernorThread,SYNCHRONIZE,&attributes,NULL,NULL,Governor,&Bridge);
     if(!NT_SUCCESS(status)){IoDeleteSymbolicLink(&link);IoDeleteDevice(Bridge.Device);Bridge.Device=NULL;return status;}
     ExInitializeNPagedLookasideList(&Bridge.PreparedPool,NULL,NULL,POOL_NX_ALLOCATION,PreparedBytes(A830_PREPARED_LOOKASIDE_COUNT),GPU_TAG,0);
-    EtwRegister(&TraceProvider,NULL,NULL,&TraceHandle);
     Bridge.Device->Flags&=~DO_DEVICE_INITIALIZING;return STATUS_SUCCESS;
 }
 VOID A830BridgeRemove(VOID) {
@@ -1434,7 +1415,6 @@ VOID A830BridgeRemove(VOID) {
 }
 VOID A830BridgeDestroy(VOID) {
     A830BridgeRemove();Bridge.Device=NULL;
-    if(TraceHandle){EtwUnregister(TraceHandle);TraceHandle=0;}
     ExDeleteNPagedLookasideList(&Bridge.PreparedPool);
     if(Bridge.AddressBits){ExFreePoolWithTag(Bridge.AddressBits,GPU_TAG);Bridge.AddressBits=NULL;}
 }

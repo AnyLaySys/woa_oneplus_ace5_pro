@@ -12,6 +12,10 @@ public sealed partial class MainWindow
     private bool _dialerOpenBeforeCall;
     private string _callDtmfDigits = "";
     private (string Number, string Name)? _callPeerIdentity;
+    private CallSession? _displayedCall;
+    private CallSession? DisplayedCall() => _displayedCall is { } shown
+        ? _ctrl.ActiveCalls.FirstOrDefault(c => (c.Slot, c.CallId) == (shown.Slot, shown.CallId))
+        : null;
     private void UpdateCallBanner()
     {
         var calls = _ctrl.ActiveCalls;
@@ -23,6 +27,7 @@ public sealed partial class MainWindow
         CallSpeakerBtn.IsChecked = audio?.Route == "speaker";
         if (calls.Count == 0)
         {
+            _displayedCall = null;
             UpdateCallRecordingState(null);
             SetCallScreenVisible(false);
             CallDtmfNumberText.Text = "";
@@ -33,6 +38,9 @@ public sealed partial class MainWindow
             return;
         }
         var c = calls[0];
+        if (_displayedCall?.Slot != c.Slot || _displayedCall.CallId != c.CallId)
+            _callDtmfDigits = "";
+        _displayedCall = c;
         if (!_callClockTimer.IsEnabled) _callClockTimer.Start();
         var sim = _ctrl.GetSim(c.Slot);
         CallSimBadge.Background = (SolidColorBrush)Application.Current.Resources[c.Slot == 1 ? "Sim2BadgeBrush" : "Sim1BadgeBrush"];
@@ -82,7 +90,7 @@ public sealed partial class MainWindow
             _callUiState = c.State;
             AnimateEntrance(CallStateSub, y: 4);
         }
-        UpdateCallRecordingState(c);
+        UpdateCallRecordingState(calls.FirstOrDefault(call => call.IsActive) ?? c);
     }
     private void SetCallScreenVisible(bool visible)
     {
@@ -166,15 +174,15 @@ public sealed partial class MainWindow
     }
     private async void OnAnswerCallClick(object sender, RoutedEventArgs e)
     {
-        var c = _ctrl.ActiveCalls.FirstOrDefault();
-        if (c == null) return;
+        var c = DisplayedCall();
+        if (c?.IsIncoming != true) return;
         CallAnswerBtn.IsEnabled = false;
         try { ShowCallResult(await _ctrl.AnswerAsync(c.Slot, c.CallId), "接听"); }
         finally { CallAnswerBtn.IsEnabled = true; }
     }
     private async void OnHangupCallClick(object sender, RoutedEventArgs e)
     {
-        var c = _ctrl.ActiveCalls.FirstOrDefault();
+        var c = DisplayedCall();
         if (c == null) return;
         CallHangupBtn.IsEnabled = false;
         try { ShowCallResult(await _ctrl.HangupAsync(c.Slot, c.CallId), "挂断"); }
@@ -188,7 +196,9 @@ public sealed partial class MainWindow
     {
         "radio_off" => "蜂窝无线电已关闭，请在 Windows 设置中打开手机网络并关闭飞行模式",
         "no_network" => "未找到可用语音网络，请检查蜂窝信号与 IMS 注册状态",
-        "inactive_slot" => "请先在设置中切换到所选 SIM",
+        "slot_busy" => "主卡正在切换，请稍后重试",
+        "data_switch_failed" => "无法确认数据订阅，主卡未更改",
+        "call_busy" => "请在通话结束后切换主卡",
         "dial_failed" => "基带拒绝拨号，请检查蜂窝网络状态",
         "hangup_failed" => "基带拒绝挂断，已重新同步通话状态，请重试",
         "answer_failed" => "基带拒绝接听，请检查通话是否已结束",
@@ -211,7 +221,7 @@ public sealed partial class MainWindow
     }
     private async Task SendCallDtmfAsync(string digit)
     {
-        var call = _ctrl.ActiveCalls.FirstOrDefault();
+        var call = DisplayedCall();
         if (call?.IsActive != true) return;
         if (digit.Length == 1) PlayDialKeyTone(digit[0]);
         var result = await _ctrl.SendDtmfAsync(call.Slot, call.CallId, digit);

@@ -31,9 +31,6 @@ BatSnapshotGet (
     *Snapshot = Dev->Now;
     ULONGLONG Now = KeQueryInterruptTime () / 10000;
     Snapshot->Online = BatSourceOnline(&Dev->Source,Now);
-    if (Snapshot->SampleTimeMs > Now || Now - Snapshot->SampleTimeMs > QCB_POWER_MAX_AGE_MS) {
-        Snapshot->Valid = FALSE;
-    }
     KeReleaseSpinLock (&Dev->Lock, OldIrql);
 }
 
@@ -44,11 +41,11 @@ BatPublishDisplay(PBAT_DEVICE Dev)
     BAT_SNAPSHOT Snapshot;
     BatSnapshotGet(Dev,&Snapshot);
     ULONG State=0;
-    if (!Dev->Stopping && Snapshot.Valid) {
-        State=QCB_DISPLAY_VALID|min(Snapshot.Soc,100u);
-        if (Snapshot.Online && Snapshot.CurrentMa>0) State|=QCB_DISPLAY_CHARGING;
+    if (!Dev->Stopping && Snapshot.Power.Valid) {
+        State=QCB_DISPLAY_VALID|Snapshot.Power.Soc;
+        if (Snapshot.Online && Snapshot.Power.CurrentMa>0) State|=QCB_DISPLAY_CHARGING;
     }
-    ULONGLONG sample=State?(Snapshot.SampleTimeMs<<16)|Snapshot.TempDeciK:0;
+    ULONGLONG sample=State?(Snapshot.Power.SampleTimeMs<<16)|Snapshot.Power.TemperatureDeciK:0;
     if (Dev->DisplayChannel) ExNotifyCallback(Dev->DisplayChannel,(PVOID)(ULONG_PTR)State,(PVOID)sample);
     ExReleaseFastMutex(&Dev->DisplayLock);
 }
@@ -59,14 +56,12 @@ DriverEntry (
     _In_ PUNICODE_STRING RegistryPath
     )
 {
-    ULONG Index;
-
     DriverPath.MaximumLength=RegistryPath->Length+sizeof(WCHAR);
     DriverPath.Buffer=ExAllocatePool2(POOL_FLAG_NON_PAGED,DriverPath.MaximumLength,'rtPB');
     if(!DriverPath.Buffer)return STATUS_INSUFFICIENT_RESOURCES;
     RtlCopyUnicodeString(&DriverPath,RegistryPath);
 
-    for (Index = 0; Index <= IRP_MJ_MAXIMUM_FUNCTION; Index++) {
+    for (ULONG Index = 0; Index <= IRP_MJ_MAXIMUM_FUNCTION; Index++) {
         DriverObject->MajorFunction[Index] = BatUnsupported;
     }
     DriverObject->MajorFunction[IRP_MJ_CREATE] = BatCreateClose;
@@ -153,7 +148,6 @@ BatHardwareStart (
     )
 {
     OBJECT_ATTRIBUTES Attributes;
-    HANDLE Thread = NULL;
     NTSTATUS Status;
 
     KeClearEvent (&Dev->StopEvent);
@@ -164,14 +158,12 @@ BatHardwareStart (
     }
 
     (VOID)BatGaugeSample(Dev);
-    if(!Dev->I2cReady)return STATUS_IO_DEVICE_ERROR;
     InitializeObjectAttributes (&Attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
-    Status = PsCreateSystemThread (&Thread, THREAD_ALL_ACCESS, &Attributes, NULL, NULL, BatPollThread, Dev);
+    Status = PsCreateSystemThread (&Dev->Thread, SYNCHRONIZE, &Attributes, NULL, NULL, BatPollThread, Dev);
     if (!NT_SUCCESS (Status)) {
         return Status;
     }
 
-    Dev->Thread = Thread;
     BatPublishDisplay(Dev);
 
     return STATUS_SUCCESS;
@@ -192,7 +184,7 @@ BatHardwareStop (
     BatI2cStop(Dev);
     KIRQL Irql;
     KeAcquireSpinLock (&Dev->Lock, &Irql);
-    Dev->Now.Valid = FALSE;
+    RtlZeroMemory(&Dev->Now,sizeof(Dev->Now));
     Dev->Source.Valid = 0;
     KeReleaseSpinLock (&Dev->Lock, Irql);
     BatPublishDisplay(Dev);
@@ -249,12 +241,8 @@ BatDeviceControl (
     PBAT_DEVICE Dev = (PBAT_DEVICE)DeviceObject->DeviceExtension;
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation (Irp);
     ULONG Code = Stack->Parameters.DeviceIoControl.IoControlCode;
-    NTSTATUS Status = STATUS_NOT_SUPPORTED;
-
     if ((Code >> 16) == FILE_DEVICE_BATTERY) {
-        if (Dev->ClassData != NULL) {
-            Status = BatteryClassIoctl (Dev->ClassData, Irp);
-        }
+        NTSTATUS Status = Dev->ClassData ? BatteryClassIoctl(Dev->ClassData,Irp) : STATUS_NOT_SUPPORTED;
         if (Status != STATUS_NOT_SUPPORTED) {
             return Status;
         }
@@ -279,33 +267,14 @@ BatPowerExchange (PDEVICE_OBJECT DeviceObject, PIRP Irp)
     QCB_SOURCE Source=*(QCB_SOURCE *)Irp->AssociatedIrp.SystemBuffer;
     QCB_POWER *Power=Irp->AssociatedIrp.SystemBuffer;
     ULONGLONG Now=KeQueryInterruptTime()/10000;
-    if(Source.Valid>1 || Source.Online>1 || Source.TimeMs>Now ||
-       Now-Source.TimeMs>QCB_SOURCE_MAX_AGE_MS)Source.Valid=0;
-    BOOLEAN Online=Source.Valid && Source.Online;
+    BOOLEAN Online=BatSourceOnline(&Source,Now);
     KIRQL Irql;
     KeAcquireSpinLock(&Dev->Lock,&Irql);
     BOOLEAN Changed=Dev->Now.Online!=Online;
     Dev->Source=Source;
     Dev->Now.Online=Online;
+    *Power=Dev->Now.Power;
     KeReleaseSpinLock(&Dev->Lock,Irql);
-
-    BAT_SNAPSHOT S;
-    BatSnapshotGet(Dev,&S);
-    RtlZeroMemory(Power,sizeof(*Power));
-    Power->SampleTimeMs=S.SampleTimeMs;
-    Power->Valid=S.Valid;
-    Power->Soc=S.Soc;
-    Power->TemperatureDeciK=S.TempDeciK;
-    Power->VoltageMv=S.VoltageMv;
-    Power->CurrentMa=S.CurrentMa;
-    Power->RemainingMah=S.RemainingMah;
-    Power->FullMah=S.FullMah;
-    Power->CellValid=S.CellValid;
-    Power->Cell1Mv=S.Cell1Mv;
-    Power->Cell2Mv=S.Cell2Mv;
-    Power->BatteryStatus=S.BatteryStatus;
-    Power->ChargingVoltageMv=S.ChargingVoltageMv;
-    Power->ChargingCurrentMa=S.ChargingCurrentMa;
     if(Changed) {
         BatPublishDisplay(Dev);
         if(Dev->ClassData)BatteryClassStatusNotify(Dev->ClassData);
@@ -377,9 +346,11 @@ BatPnp (
         BatHardwareStop (Dev);
         break;
 
+    case IRP_MN_SURPRISE_REMOVAL:
     case IRP_MN_REMOVE_DEVICE:
         BatHardwareStop (Dev);
         BatMiniportStop (Dev);
+        if(Stack->MinorFunction==IRP_MN_SURPRISE_REMOVAL)break;
         IoSkipCurrentIrpStackLocation (Irp);
         Status = IoCallDriver (Dev->Lower, Irp);
         IoDetachDevice (Dev->Lower);
@@ -392,11 +363,6 @@ BatPnp (
 
         IoDeleteDevice (DeviceObject);
         return Status;
-
-    case IRP_MN_SURPRISE_REMOVAL:
-        BatHardwareStop (Dev);
-        BatMiniportStop (Dev);
-        break;
 
     default:
         break;

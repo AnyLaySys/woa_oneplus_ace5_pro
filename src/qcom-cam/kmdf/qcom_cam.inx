@@ -58,6 +58,6 @@ qcom_cam_gpu.exe
 [Strings]
 ProviderString="AnyLaySys"
 ManufacturerString="Qualcomm"
-DeviceDesc="Qualcomm SM8750 Camera Controller"
+DeviceDesc="Qualcomm SM8750 Imaging Subsystem"
 ServiceDesc="Qualcomm SM8750 Camera Controller Driver"
 DiskDesc="AnyLaySys Camera Driver"

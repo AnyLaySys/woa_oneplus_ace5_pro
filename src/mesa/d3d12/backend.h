@@ -355,13 +355,13 @@ int BackendResidency(BackendHeap *heap, BackendResource *resource, int resident)
 int BackendPriority(BackendResource *resource, uint32_t priority);
 void BackendReapRetired(BackendDevice *dev, int forceDrain);
 void BackendDeviceWaitIdle(BackendDevice *dev);
-BackendHeap *BackendHeapCreate(BackendDevice *dev, const HeapDesc *desc);
+BackendHeap *BackendHeapCreate(BackendDevice *dev, const HeapDesc *desc, int32_t *error);
 void BackendHeapDestroy(BackendHeap *hp);
 void *BackendHeapGetCpuPtr(BackendHeap *hp);
-BackendResource *BackendResCreateCommitted(BackendDevice *dev, const HeapDesc *hpDesc, const ResourceDesc *resDesc, const ClearValue *clearVal);
+BackendResource *BackendResCreateCommitted(BackendDevice *dev, const HeapDesc *hpDesc, const ResourceDesc *resDesc, const ClearValue *clearVal, int32_t *error);
 BackendResource *BackendResCreatePlaced(BackendDevice *dev, BackendHeap *hp, uint64_t heapOffset, const ResourceDesc *resDesc,
-                                        const ClearValue *clearVal);
-BackendResource *BackendResCreateReserved(BackendDevice *dev, const ResourceDesc *resDesc, const ClearValue *clearVal);
+                                        const ClearValue *clearVal, int32_t *error);
+BackendResource *BackendResCreateReserved(BackendDevice *dev, const ResourceDesc *resDesc, const ClearValue *clearVal, int32_t *error);
 BackendResource *ImportImage(BackendDevice *dev, const ResourceDesc *resDesc, uint64_t address, uint32_t *pitch, uint64_t *size, int opened);
 void BackendResDestroy(BackendResource *res);
 uint64_t BackendResGetGpuVa(BackendResource *res);
@@ -374,7 +374,7 @@ int BackendResFlushCpuWrites(BackendResource *res);
 void BackendResGetMipPacking(BackendDevice *dev, BackendResource *res, uint32_t *outNumPackedMips, uint32_t *outNumTilesForPackedMips);
 uint32_t BackendGetDescIncrement(BackendDevice *dev, uint32_t type);
 BackendDescHeap *BackendDescHeapCreate(BackendDevice *dev, uint32_t type, uint32_t numDescs, uint32_t shaderVisible, uint64_t *outCpuStart,
-                                       uint64_t *outGpuStart);
+                                       uint64_t *outGpuStart, int32_t *error);
 void BackendDescHeapDestroy(BackendDescHeap *dh);
 void BackendCreateCbv(BackendDevice *dev, uint64_t gpuVa, uint32_t sizeBytes, uint64_t dstCpu);
 void BackendCreateSrv(BackendDevice *dev, BackendResource *res, const SrvDesc *desc, uint64_t dstCpu);
