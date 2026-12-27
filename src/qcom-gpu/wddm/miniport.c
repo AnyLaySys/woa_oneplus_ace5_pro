@@ -89,6 +89,10 @@ static NTSTATUS StopWorker(A830_ADAPTER *a,BOOLEAN reset) {
     }
     KeReleaseSpinLock(&a->ContextLock,old);KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);
     if(a->Thread){ZwWaitForSingleObject(a->Thread,FALSE,NULL);ZwClose(a->Thread);a->Thread=NULL;}
+    KeAcquireSpinLock(&a->QueueLock,&old);
+    PEX_TIMER timer=a->FenceTimer;a->FenceTimer=NULL;a->FenceArmed=FALSE;
+    KeReleaseSpinLock(&a->QueueLock,old);
+    if(timer)ExDeleteTimer(timer,TRUE,TRUE,NULL);
     if(!reset)GpuDetachThermal(&a->Hardware);
     if(!NT_SUCCESS(status))return status;
     if(a->BridgeAttached)A830BridgeStopHardware(a);
@@ -104,10 +108,30 @@ static NTSTATUS StopWorker(A830_ADAPTER *a,BOOLEAN reset) {
     }
     return STATUS_SUCCESS;
 }
+static VOID CheckFence(PEX_TIMER timer,PVOID context) {
+    A830_ADAPTER *a=context;
+    KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);
+    if(a->FenceTimer==timer){
+        a->FenceArmed=FALSE;
+        if(!a->Stopping && !a->Failed && a->IrqRead!=a->IrqWrite){
+            BOOLEAN result=FALSE;
+            NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,A830InterruptComplete,a,0,&result);
+            if(!NT_SUCCESS(status))KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);
+        }
+    }
+    KeReleaseSpinLock(&a->QueueLock,old);
+}
 static NTSTATUS StartWorker(A830_ADAPTER *a) {
     OBJECT_ATTRIBUTES attributes;InitializeObjectAttributes(&attributes,NULL,OBJ_KERNEL_HANDLE,NULL,NULL);
     InterlockedExchange(&a->Stopping,0);
-    return PsCreateSystemThread(&a->Thread,SYNCHRONIZE,&attributes,NULL,NULL,A830Worker,a);
+    NTSTATUS status=PsCreateSystemThread(&a->Thread,SYNCHRONIZE,&attributes,NULL,NULL,A830Worker,a);
+    if(NT_SUCCESS(status)){
+        PEX_TIMER timer=ExAllocateTimer(CheckFence,a,EX_TIMER_HIGH_RESOLUTION);
+        KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);
+        a->FenceTimer=timer;
+        KeReleaseSpinLock(&a->QueueLock,old);
+    }
+    return status;
 }
 NTSTATUS A830AdapterStop(PVOID context) {
     A830_ADAPTER *a=context;

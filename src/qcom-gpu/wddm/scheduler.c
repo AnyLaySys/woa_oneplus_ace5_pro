@@ -295,6 +295,9 @@ static NTSTATUS IssueJob(A830_ADAPTER *a,A830_JOB *job,PBOOLEAN wake) {
             A830SetFailure(a,notified);
             if(wake)*wake=TRUE;
         }
+    } else if(a->FenceTimer && !a->FenceArmed && a->VsyncEnabled && a->Dpu){
+        a->FenceArmed=TRUE;
+        ExSetTimer(a->FenceTimer,-18000,0,NULL);
     }
     return STATUS_SUCCESS;
 }

@@ -114,6 +114,8 @@ typedef struct {
     volatile ULONG IrqRead,IrqWrite,IrqNotified;
     KSPIN_LOCK CompletionNotifyLock;
     volatile LONG WorkerBusy;
+    PEX_TIMER FenceTimer;
+    BOOLEAN FenceArmed;
     ULONG CommandSlot,PresentInflight;
     A830_JOB Jobs[A830_QUEUE_DEPTH];
     volatile LONG Stopping,Failed,PreemptPending,SchedulerDpcPending,Generation,CpuBarriers;

@@ -5,8 +5,8 @@ ULONG A830RefreshRate(const A830_ADAPTER *a) {return (ULONG)ReadAcquire(&a->Refr
 D3DKMDT_VIDEO_SIGNAL_INFO A830SignalAtRate(const A830_ADAPTER *a,ULONG hz) {
     D3DKMDT_VIDEO_SIGNAL_INFO s={0};s.VideoStandard=D3DKMDT_VSS_OTHER;
     s.ActiveSize.cx=a->DisplayInfo.Width;s.ActiveSize.cy=a->DisplayInfo.Height;
-    s.TotalSize.cx=s.ActiveSize.cx+80;s.TotalSize.cy=s.ActiveSize.cy+20;
-    s.PixelRate=(UINT64)s.TotalSize.cx*s.TotalSize.cy*hz/10000*10000;
+    s.TotalSize.cx=s.ActiveSize.cx+86;s.TotalSize.cy=s.ActiveSize.cy+20;
+    s.PixelRate=(UINT64)s.TotalSize.cx*s.TotalSize.cy*hz;
     s.VSyncFreq.Numerator=(UINT)s.PixelRate;s.VSyncFreq.Denominator=s.TotalSize.cx*s.TotalSize.cy;
     s.HSyncFreq.Numerator=(UINT)s.PixelRate;s.HSyncFreq.Denominator=s.TotalSize.cx;s.ScanLineOrdering=D3DDDI_VSSLO_PROGRESSIVE;
 
@@ -36,7 +36,7 @@ ULONG A830Edid(const A830_ADAPTER *a,UCHAR e[256]) {
         D3DKMDT_VIDEO_SIGNAL_INFO signal=A830SignalAtRate(a,A830RefreshRates[i]);
         ULONG w=signal.ActiveSize.cx,h=signal.ActiveSize.cy,clock=(ULONG)(signal.PixelRate/10000);
         d[0]=(UCHAR)clock;d[1]=(UCHAR)(clock>>8);
-        d[2]=(UCHAR)w;d[3]=80;d[4]=(UCHAR)((w>>8)<<4);d[5]=(UCHAR)h;d[6]=20;d[7]=(UCHAR)((h>>8)<<4);
+        d[2]=(UCHAR)w;d[3]=(UCHAR)(signal.TotalSize.cx-w);d[4]=(UCHAR)((w>>8)<<4);d[5]=(UCHAR)h;d[6]=(UCHAR)(signal.TotalSize.cy-h);d[7]=(UCHAR)((h>>8)<<4);
         d[8]=8;d[9]=16;d[10]=0x22;d[12]=71;d[13]=157;d[17]=0x18;
     }
     for(ULONG block=0;block<size;block+=128)
