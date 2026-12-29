@@ -936,15 +936,6 @@ index de5f3966..35aadba2 100644
     mtx_init(&device->softfloat_mutex, mtx_plain);
  #ifdef HAVE_PERFETTO
     tu_perfetto_init_state(&device->perfetto);
-@@ -2958,7 +3007,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
-
-    u_rwlock_init(&device->dma_bo_lock);
-    u_rwlock_init(&device->vm_bind_fence_lock);
--   pthread_mutex_init(&device->submit_mutex, NULL);
-+   mtx_init(&device->submit_mutex, mtx_plain);
-    device->vm_bind_fence_fd = -1;
-
-    if (physical_device->has_set_iova) {
 @@ -2967,11 +3016,15 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
                           ROUND_DOWN_TO(physical_device->va_size, os_page_size));
     }

@@ -19,10 +19,9 @@ typedef struct {
     ULONGLONG Physical,Address,PresentId;
     ULONG Pitch,Format;
     BOOLEAN Hdr;
-    ULONG LayerIndex;
     A830_OVERLAY Scaled;
 } A830_PRIMARY_FLIP;
-NTSTATUS A830QueuePlanes(PVOID adapter,const A830_PRIMARY_FLIP *primary,const A830_OVERLAY *overlay);
+NTSTATUS A830QueuePlanes(PVOID adapter,const A830_PRIMARY_FLIP *primary);
 
 NTSTATUS A830DpuInitialize(PVOID adapter);
 BOOLEAN A830DpuInterrupt(PVOID adapter);

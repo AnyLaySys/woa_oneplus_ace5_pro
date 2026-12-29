@@ -2,7 +2,7 @@ static BOOLEAN SetFingerFill(A830_ADAPTER *a,BOOLEAN on,PKEVENT cancel){
     InterlockedExchange64(&a->FingerFillUntil,on?(LONG64)KeQueryInterruptTime()+7000000:0);
     KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);
     if(!on && ReadAcquire(&a->FingerFillLatched) && !a->Stopping)
-        (void)A830QueuePlanes(a,NULL,NULL);
+        (void)A830QueuePlanes(a,NULL);
     ULONGLONG end=KeQueryInterruptTime()+1500000;
     LARGE_INTEGER delay={.QuadPart=-20000};
     do{

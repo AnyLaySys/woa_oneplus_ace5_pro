@@ -1,7 +1,7 @@
 #pragma once
 #include <d3d11.h>
 #include <dxgi1_2.h>
-#include <d3dkmthk.h>
+#include "codec-io.h"
 #include <memory>
 #include "../qcom-gpu/wddm/abi.h"
 
@@ -28,7 +28,6 @@ class DecodeSurfaces {
  HANDLE gpu_=INVALID_HANDLE_VALUE;
  D3DKMT_HANDLE adapter_=0,deviceHandleKernel_=0;
  std::shared_ptr<Slot> slots_[6];
- static HRESULT Kernel(NTSTATUS status){return status<0?HRESULT_FROM_NT(status):S_OK;}
  HRESULT Share(Slot &slot,UINT height) {
   Microsoft::WRL::ComPtr<IDXGIResource> shared;HANDLE handle=nullptr;
   HRESULT hr=slot.Texture.As(&shared);if(FAILED(hr))return hr;

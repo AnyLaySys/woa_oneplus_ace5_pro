@@ -162,17 +162,37 @@ bool shader_compatibility_code(Device *d,Shader& owner,unsigned stage) {
  Shader translated;
  ShaderData data;
  translated.data=&data;
- if(!compile_translated(d,&translated,stage,sections,3,owner.outputs,nullptr,false))return false;
+ if(!compile_translated(d,&translated,stage,sections,3,owner.outputs,nullptr,owner.native_program->secondary!=0))return false;
  owner.code=std::move(translated.code);
+ owner.dual_code=std::move(translated.dual_code);
  *owner.data=std::move(data);
  d->descriptor_dirty[stage]=true;
  return true;
 }
 
-template<class IO> static bool create_shader(Device *d,Shader *s,const UINT *code,const IO *io,unsigned stage,const StreamOutputDecl *so) {
- if(!code || code[1]<2 || code[1]>1048576){error(d,E_INVALIDARG);return false;}
- auto in_entries=copy_signature(io?io->pInputSignature:nullptr,io?io->NumInputSignatureEntries:0);
- auto out_entries=copy_signature(io?io->pOutputSignature:nullptr,io?io->NumOutputSignatureEntries:0);
+static bool basic_ui_shader(std::span<const uint32_t> tokens,const a830::ShaderProgram& p) {
+ using Op=a830::dxbc::Opcode;
+ if(p.constantVectors>64 || p.lengths[1] || p.secondary || p.stencilOnly || p.linear || p.flatMask ||
+    p.fragXY || p.textureSlot || p.texelPair || p.twoTextures || p.inputCount>2 ||
+    (p.stage==a830::Stage::vertex && p.inputMask!=1 && p.inputMask!=3) ||
+    (p.stage==a830::Stage::pixel && p.inputMask>15))return false;
+ for(unsigned i=2;i<p.varyings.size();++i)if(p.varyings[i])return false;
+ for(size_t i=2;i<tokens.size();) {
+   unsigned length=(tokens[i]>>24)&127;
+   if(!length || length>tokens.size()-i)return false;
+   switch(Op(tokens[i]&0x7ff)) {
+   case Op::add:case Op::dp2:case Op::dp3:case Op::dp4:case Op::mad:case Op::min:case Op::max:
+   case Op::mov:case Op::mul:case Op::ret:case Op::sample:case Op::resource:case Op::sampler:
+   case Op::input:case Op::pixelInput:case Op::output:case Op::systemOutput:case Op::temps:case Op::flags:break;
+   case Op::constantBuffer:if(tokens[i]&0xfff800)return false;break;
+   default:return false;
+   }
+   i+=length;
+ }
+ return true;
+}
+static bool compile_shader(Device *d,Shader *s,const UINT *code,unsigned stage,const StreamOutputDecl *so,
+                           Signature in_entries,Signature out_entries,std::vector<uint32_t> patch) {
  if(stage==Geometry || (stage!=Fragment && so && so->active())) {
    read_geometry_signature(code,stage==Geometry?&in_entries:nullptr,out_entries);
    if(so)for(const auto &entry:so->entries)if(entry.reg!=~0u)
@@ -180,10 +200,6 @@ template<class IO> static bool create_shader(Device *d,Shader *s,const UINT *cod
  }
  auto input=A830Signature(in_entries.data(),(UINT)in_entries.size(),stage==1,false);
  auto output=A830Signature(out_entries.data(),(UINT)out_entries.size(),stage==1,true);
- std::vector<uint32_t> patch;
- if constexpr(std::is_same_v<IO,D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES>) {
-   patch=A830Signature(io?io->pPatchConstantSignature:nullptr,io?io->NumPatchConstantSignatureEntries:0,false,stage==Hull);
- }
  std::vector<ShaderOutputInfo> outputs;
  if(!out_entries.empty() && (stage==Vertex || stage==Domain || stage==Geometry)) {
    outputs.reserve(out_entries.size());
@@ -197,7 +213,7 @@ template<class IO> static bool create_shader(Device *d,Shader *s,const UINT *cod
    if(!so->entries.empty())so_key.append((const char *)so->entries.data(),so->entries.size()*sizeof(StreamOutputEntry));
  }
  UINT input_size=(UINT)input.size(),output_size=(UINT)output.size();
- bool dual=stage==1 && io && io->NumOutputSignatureEntries==2 && std::any_of(io->pOutputSignature,io->pOutputSignature+2,[](const auto &e){return e.Register==1 && (!e.SystemValue || e.SystemValue==64);});
+ bool dual=stage==Fragment && out_entries.size()==2 && std::any_of(out_entries.begin(),out_entries.end(),[](const auto &e){return e.Register==1 && (!e.SystemValue || e.SystemValue==64);});
  ShaderLookup lookup{{std::string_view((const char *)code,(size_t)code[1]*4),std::string_view((const char *)&stage,sizeof(stage)),std::string_view((const char *)&input_size,sizeof(input_size)),std::string_view((const char *)input.data(),input.size()*4),std::string_view((const char *)&output_size,sizeof(output_size)),std::string_view((const char *)output.data(),output.size()*4),std::string_view((const char *)&dual,sizeof(dual)),{},{}}};
  if(!patch.empty())lookup.parts[7]=std::string_view((const char *)patch.data(),patch.size()*4);
  if(!so_key.empty())lookup.parts[8]=so_key;
@@ -214,21 +230,36 @@ template<class IO> static bool create_shader(Device *d,Shader *s,const UINT *cod
    {code_tag,{code,(size_t)code[1]*4}},{0x47534350,{patch.data(),patch.size()*4}}
  };
  bool native_eligible=d->allocation_handle && (stage==Vertex || stage==Fragment) &&
-     (code[0]>>16)==(stage==Vertex?1u:0u) && !dual && (!so || !so->active()) &&
-     std::all_of(in_entries.begin(),in_entries.end(),[](const auto& e){
-         return !e.SystemValue && e.RegisterComponentType==D3D10_SB_REGISTER_COMPONENT_FLOAT32;
-     }) && std::all_of(out_entries.begin(),out_entries.end(),[stage](const auto& e){
-         return e.RegisterComponentType==D3D10_SB_REGISTER_COMPONENT_FLOAT32 &&
+     (code[0]>>16)==(stage==Vertex?1u:0u) && (!so || !so->active()) &&
+     std::all_of(out_entries.begin(),out_entries.end(),[stage](const auto& e){
+         return (stage==Vertex || e.RegisterComponentType==D3D10_SB_REGISTER_COMPONENT_FLOAT32) &&
                 (!e.SystemValue || (stage==Vertex ? e.SystemValue==1 : e.SystemValue==64));
      });
  a830::ShaderProgram native;
- if(native_eligible && a830::compileShader({code,code[1]},native)) {
+ if(native_eligible && a830::compileShader({code,code[1]},native) && dual==bool(native.secondary) &&
+    (!d->basic_ui || basic_ui_shader({code,code[1]},native)) &&
+    std::all_of(in_entries.begin(),in_entries.end(),[stage,&native](const auto& e){
+      if(stage==Vertex)return !e.SystemValue || (e.SystemValue==D3D10_SB_NAME_VERTEX_ID && e.Register<native.inputs.size() && e.Register*4==native.vertexIdReg);
+      if(e.RegisterComponentType!=D3D10_SB_REGISTER_COMPONENT_FLOAT32 && !native.texelPair)return false;
+      return !e.SystemValue || (stage==Fragment && e.SystemValue==D3D10_SB_NAME_POSITION &&
+             (native.fragXY || e.Register>=native.inputs.size() || !(native.inputs[e.Register]&e.Mask)));
+    })) {
    s->native_program=std::make_unique<a830::ShaderProgram>(std::move(native));
    s->native_code_tag=code_tag;
-   if(s->native_program->constantVectors){s->data->cb={0};s->data->cb_mask=1;}
+   for(UINT i=0;i<s->native_program->lengths.size();++i)if(s->native_program->lengths[i]){
+     s->data->cb.push_back(i);s->data->cb_mask|=1u<<i;
+   }
+   if(s->native_program->texelPair){
+     s->data->textures={0,1};s->data->texel[0]=true;s->data->texture_mask[0]=3;
+   }
    if(s->native_program->samplesTexture){
-     s->data->samplers={0};s->data->sampler_mask=1;
-     s->data->textures={0};s->data->texture_mask[0]=1;
+     UINT slot=s->native_program->textureSlot;
+     s->data->samplers={slot};s->data->sampler_mask=1u<<slot;
+     s->data->textures={slot};s->data->texture_mask[0]=1ull<<slot;
+     if(s->native_program->twoTextures){
+       s->data->textures.push_back(1);s->data->texture_mask[0]=3;
+       s->data->samplers.push_back(1);s->data->sampler_mask=3;
+     }
    }
    s->outputs=std::move(outputs);
  } else if(!compile_translated(d,s,stage,sections,patch.empty()?3u:4u,outputs,so,dual))return false;
@@ -276,6 +307,16 @@ ShaderBytecode *shader_xfb_code(Device *d,Shader *base,Shader *so_shader) {
 void shader_release(Device *d,Shader *s) {
  if(s->owner && !--s->owner->references){auto entry=s->owner;entry->previous=nullptr;entry->next=d->evictable;if(d->evictable)d->evictable->previous=entry;d->evictable=entry;}
 }
-bool shader_create(Device *d,Shader *s,const UINT *code,const D3D10DDIARG_STAGE_IO_SIGNATURES *io,unsigned stage,const StreamOutputDecl *so){return create_shader(d,s,code,io,stage,so);}
-bool shader_create(Device *d,Shader *s,const UINT *code,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *io,unsigned stage,const StreamOutputDecl *so){return create_shader(d,s,code,io,stage,so);}
-bool shader_create(Device *d,Shader *s,const UINT *code,const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *io,unsigned stage){return create_shader(d,s,code,io,stage,nullptr);}
+template<class IO> bool shader_create(Device *d,Shader *s,const UINT *code,const IO *io,unsigned stage,const StreamOutputDecl *so) {
+ if(!code || code[1]<2 || code[1]>1048576){error(d,E_INVALIDARG);return false;}
+ auto in_entries=copy_signature(io?io->pInputSignature:nullptr,io?io->NumInputSignatureEntries:0);
+ auto out_entries=copy_signature(io?io->pOutputSignature:nullptr,io?io->NumOutputSignatureEntries:0);
+ std::vector<uint32_t> patch;
+ if constexpr(std::is_same_v<IO,D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES>) {
+   patch=A830Signature(io?io->pPatchConstantSignature:nullptr,io?io->NumPatchConstantSignatureEntries:0,false,stage==Hull);
+ }
+ return compile_shader(d,s,code,stage,so,std::move(in_entries),std::move(out_entries),std::move(patch));
+}
+template bool shader_create(Device *,Shader *,const UINT *,const D3D10DDIARG_STAGE_IO_SIGNATURES *,unsigned,const StreamOutputDecl *);
+template bool shader_create(Device *,Shader *,const UINT *,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *,unsigned,const StreamOutputDecl *);
+template bool shader_create(Device *,Shader *,const UINT *,const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *,unsigned,const StreamOutputDecl *);

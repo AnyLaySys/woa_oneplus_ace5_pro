@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=Display
 ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/27/2026,32.0.0.56
+DriverVer=12/29/2026,32.0.0.0
 CatalogFile=qcom_gpu.cat
 PnpLockdown=1
 [DestinationDirs]
@@ -31,6 +31,7 @@ vulkan_freedreno_x64.dll=1
 freedreno_icd.json=1
 freedreno_icd_x64.json=1
 msvcp140.dll=1
+msvcp140_1.dll=1
 vcruntime140.dll=1
 gen80000_zap.mbn=1
 vpu35_4v.mbn=1
@@ -67,6 +68,7 @@ vulkan_freedreno_x64.dll
 freedreno_icd.json
 freedreno_icd_x64.json
 msvcp140.dll
+msvcp140_1.dll
 vcruntime140.dll
 gen80000_zap.mbn
 vpu35_4v.mbn

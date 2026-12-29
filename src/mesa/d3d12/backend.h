@@ -421,10 +421,8 @@ void BackendCmdResolveSubresourceRegion(BackendCmdList *cl, BackendResource *dst
 void BackendCmdClearRtv(BackendCmdList *cl, uint64_t rtvCpu, const float color[4], uint32_t numRects, const Rect *rects);
 void BackendCmdClearDsv(BackendCmdList *cl, uint64_t dsvCpu, uint32_t clearFlags, float depth, uint8_t stencil, uint32_t numRects,
                         const Rect *rects);
-void BackendCmdClearUavUint(BackendCmdList *cl, uint64_t gpuH, uint64_t cpuH, BackendResource *res, const uint32_t vals[4], uint32_t numRects,
-                            const Rect *rects);
-void BackendCmdClearUavFloat(BackendCmdList *cl, uint64_t gpuH, uint64_t cpuH, BackendResource *res, const float vals[4], uint32_t numRects,
-                             const Rect *rects);
+void BackendCmdClearUav(BackendCmdList *cl, uint64_t gpuH, uint64_t cpuH, BackendResource *res, const void *vals, int floating,
+                        uint32_t numRects, const Rect *rects);
 void BackendCmdDiscardResource(BackendCmdList *cl, BackendResource *res, uint32_t numRects, const Rect *rects, uint32_t firstSub, uint32_t numSubs,
                                int hasRegion);
 void BackendCmdResourceBarrier(BackendCmdList *cl, uint32_t count, const Barrier *barriers);

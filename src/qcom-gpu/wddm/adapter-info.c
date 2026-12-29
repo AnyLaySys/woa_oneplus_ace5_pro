@@ -77,7 +77,7 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
         c->FlipCaps.FlipOnVSyncMmIo=1;c->FlipCaps.FlipIndependent=1;
         c->MaxQueuedFlipOnVSync=1;
         c->SupportDirectFlip=TRUE;
-        c->SupportMultiPlaneOverlay=TRUE;c->MaxOverlayPlanes=max(1u,a->DisplayTopology.OverlayCapacity);
+        c->SupportMultiPlaneOverlay=TRUE;c->MaxOverlayPlanes=1;
         c->MaxQueuedMultiPlaneOverlayFlipVSync=1;
         c->MaxAllocationListSlotId=127;c->SchedulingCaps.MultiEngineAware=1;
         c->SchedulingCaps.PreemptionAware=1;c->SchedulingCaps.CancelCommandAware=1;
@@ -197,7 +197,6 @@ NTSTATUS APIENTRY A830Query(HANDLE adapter,const DXGKARG_QUERYADAPTERINFO *q) {
         if(q->OutputDataSize<sizeof(ULONG))return STATUS_BUFFER_TOO_SMALL;
         if(q->OutputDataSize>=sizeof(A830_ADAPTER_INFO)) {
             A830_ADAPTER_INFO info={A830_ABI_VERSION,(3u)|((ULONG)a->Generation<<16),(ULONG)a->Failed,0x44050001};
-            if(a->DisplayTopology.OverlayCapacity==2)info.Flags|=A830_ADAPTER_DUAL_PLANE;
             if(a->DisplayTopology.ScaleAvailable)info.Flags|=A830_ADAPTER_RGB_SCALE;
             RtlCopyMemory(q->pOutputData,&info,sizeof(info));return STATUS_SUCCESS;
         }

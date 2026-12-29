@@ -181,7 +181,7 @@ static VOID BootRadio(WDFTIMER timer){
 static NTSTATUS QbtD0Entry(WDFDEVICE device,WDF_POWER_DEVICE_STATE previous){
  UNREFERENCED_PARAMETER(previous);QBT*c=QbtDevice(device);
  if(c->ChildReady)return StartRadio(c);
- WdfTimerStart(c->Boot,min(-1LL,(LONGLONG)KeQueryInterruptTime()-300000000LL));
+ WdfTimerStart(c->Boot,min(-1LL,(LONGLONG)KeQueryInterruptTime()-180000000LL));
  return STATUS_SUCCESS;
 }
 static NTSTATUS QbtD0Exit(WDFDEVICE device,WDF_POWER_DEVICE_STATE target){

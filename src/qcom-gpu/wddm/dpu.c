@@ -191,7 +191,7 @@ typedef struct {
     DPU_PIPE Pipes[10];ULONG PipeCount;
     DPU_CTL Ctls[6];ULONG CtlCount;
     DPU_OVERLAY_HALF OverlayHalves[2];
-    A830_OVERLAY PendingOverlay,TransactionOverlay,ActiveOverlay;
+    A830_OVERLAY TransactionOverlay,ActiveOverlay;
     A830_OVERLAY PendingScaled,TransactionScaled,ActiveScaled;
     ULONG SplitOriginal[2][RTL_NUMBER_OF(SplitSizes)],SplitHeight,SplitOrigin[2];
     A830_OVERLAY SplitLayout;
@@ -217,7 +217,6 @@ typedef struct {
     LONG64 TransactionSequence;
     ULONGLONG TransactionAddress;
     ULONGLONG TransactionPresentId;
-    ULONG TransactionBaseLayer;
     ULONG TransactionPitch,TransactionFrame,TransactionState,TransactionSync,TransactionAuto,PpMask,TransactionFormat;
     BOOLEAN TransactionHdr;
     BOOLEAN TransactionGated,PreviousScanDone;
@@ -226,9 +225,7 @@ typedef struct {
     ULONG Line;
     ULONGLONG LastEdge,LastSample,EdgeError,Period,TimerLate,PollBegin,PollDue,LineTime,TransactionWait;
     volatile LONG Changing;
-    ULONG VsyncHz,MdpConfig;
-    volatile ULONG MdpDivider;
-    volatile LONG MdpDisabled;
+    ULONG VsyncHz;
     ULONG SavedSync,SavedAuto;
     ULONGLONG IdleDue;
     LONG64 IdleSequence;
@@ -356,7 +353,7 @@ static ULONGLONG GuideWork(A830_ADAPTER *a){
     LONG previous=ReadAcquire(&d->GuideOn);
     if(on!=previous){
         InterlockedExchange(&d->GuideOn,on);
-        if(!NT_SUCCESS(A830QueuePlanes(a,NULL,NULL))){
+        if(!NT_SUCCESS(A830QueuePlanes(a,NULL))){
             InterlockedExchange(&d->GuideOn,previous);
             return KeQueryInterruptTime()+1000000;
         }
@@ -810,8 +807,7 @@ static NTSTATUS SyncRefresh(A830_ADAPTER *a,REFRESH_ACCESS *access) {
 }
 #define MDP_RCG 0x8150u
 #define MDP_CFG 0x8154u
-#define MDP_FULL 5u
-#define MDP_LOW 6u
+#define MDP_CFG_252750_KHZ 0x100107u
 static ULONG ClockReg(A830_DPU *d,ULONG reg) {
     return READ_REGISTER_ULONG((PULONG)(d->Dispcc+reg));
 }
@@ -822,34 +818,33 @@ static BOOLEAN SetMdpDivider(A830_DPU *d,ULONG cfg) {
     WRITE_REGISTER_ULONG((PULONG)(d->Dispcc+MDP_RCG),ClockReg(d,MDP_RCG)|1u);
     return NT_SUCCESS(GpuPoll(d->Dispcc,MDP_RCG,1,0,500)) && ClockReg(d,MDP_CFG)==cfg;
 }
-static NTSTATUS MdpRate(A830_DPU *d,ULONG divider) {
-    if(!d->MdpConfig || (d->MdpDisabled && d->MdpDivider==MDP_FULL))return STATUS_SUCCESS;
-    ULONG original=d->MdpConfig;
-    ULONG current=ClockReg(d,MDP_CFG);
-    if(current!=((original&~31u)|d->MdpDivider)){
-        d->MdpDisabled=1;
-        if(current!=original)return STATUS_DEVICE_CONFIGURATION_ERROR;
-        d->MdpDivider=MDP_FULL;
-    }
-    if(d->MdpDisabled || (ClockReg(d,0x10)&0xffffu)!=52 || ClockReg(d,0x14)!=0xa800u ||
-       (Read(d,0x14)&0x55000000u)) {
-        d->MdpDisabled=1;divider=MDP_FULL;
-    }
-    if(divider==d->MdpDivider)return STATUS_SUCCESS;
-    if(SetMdpDivider(d,(original&~31u)|divider)){
-        d->MdpDivider=divider;
-        return STATUS_SUCCESS;
-    }
-    d->MdpDisabled=1;
-    if(!SetMdpDivider(d,original))return STATUS_IO_TIMEOUT;
-    d->MdpDivider=MDP_FULL;
-    return STATUS_SUCCESS;
+static NTSTATUS WaitScanEnd(A830_DPU *d) {
+    ULONGLONG end=GpuNow()+2000000;
+    LARGE_INTEGER delay={.QuadPart=-10000};
+    do {
+        ULONG line=WriteLine(d);
+        if(line==MAXULONG)return STATUS_IO_DEVICE_ERROR;
+        if(!line || line>=d->Adapter->DisplayInfo.Height)return STATUS_SUCCESS;
+        KeDelayExecutionThread(KernelMode,FALSE,&delay);
+    } while(GpuNow()<end);
+    return STATUS_IO_TIMEOUT;
 }
-static BOOLEAN MdpNeedsRestore(const A830_DPU *d) {
-    return d->MdpConfig && d->MdpDisabled && d->MdpDivider!=MDP_FULL;
-}
-static ULONG ActiveDivider(ULONG hz) {
-    return hz==60 || hz==72?MDP_LOW:MDP_FULL;
+static NTSTATUS ConfigureMdp(A830_DPU *d) {
+    if(Platform.HwVersion!=0xc0000000u)return STATUS_SUCCESS;
+    ULONG cfg=ClockReg(d,MDP_CFG);
+    if((cfg&~31u)!=(MDP_CFG_252750_KHZ&~31u) || ClockReg(d,MDP_RCG)!=0 ||
+       (ClockReg(d,0x10)&0xffffu)!=52 || ClockReg(d,0x14)!=0xa800u)return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if((cfg&31u)>=(MDP_CFG_252750_KHZ&31u))return STATUS_SUCCESS;
+    Write(d,d->Intf+0x288,d->SavedSync&~(1u<<20));
+    Write(d,d->Intf+0x2b4,d->SavedAuto&~(1u<<31));
+    NTSTATUS status=WaitScanEnd(d);
+    if(NT_SUCCESS(status) && !SetMdpDivider(d,MDP_CFG_252750_KHZ)){
+        status=SetMdpDivider(d,cfg)?STATUS_IO_TIMEOUT:STATUS_IO_DEVICE_ERROR;
+    }
+    Write(d,d->Intf+0x2b4,d->SavedAuto);
+    Write(d,d->Intf+0x288,d->SavedSync);
+    KeMemoryBarrier();
+    return status;
 }
 NTSTATUS A830DpuResume(A830_ADAPTER *a) {
     A830_DPU *d=a->Dpu;
@@ -878,7 +873,7 @@ static ULONGLONG LtpoWork(A830_ADAPTER *a) {
     if(!fast || !fast->Enabled || fast->Stopping || a->Stopping)return 0;
     if(!ReadAcquire(&fast->LtpoIdle) && !HasDisplayWork(fast,FALSE) &&
        ReadAcquire64(&fast->Queued)==fast->IdleSequence && fast->IdleDue &&
-       A830RefreshRate(a)==RequestedRate(a) && !MdpNeedsRestore(fast) &&
+       A830RefreshRate(a)==RequestedRate(a) &&
        a->PanelOn && a->MonitorOn && a->AdapterOn && a->PanelBrightness && !a->BrightnessQueued) {
         if(fast->IdleDue==MAXULONGLONG)return 0;
         ULONGLONG now=KeQueryInterruptTime();
@@ -896,7 +891,7 @@ static ULONGLONG LtpoWork(A830_ADAPTER *a) {
         d->IdleSequence=sequence;
         d->IdleDue=0;
     }
-    if((HasDisplayWork(d,FALSE) && !MdpNeedsRestore(d)) || (newFrame && d->LtpoIdle) || !a->PanelOn || !a->MonitorOn ||
+    if(HasDisplayWork(d,FALSE) || (newFrame && d->LtpoIdle) || !a->PanelOn || !a->MonitorOn ||
        !a->AdapterOn || !a->PanelBrightness || a->BrightnessQueued) {
         d->IdleDue=0;
         NTSTATUS status=A830DpuResume(a);
@@ -904,10 +899,6 @@ static ULONGLONG LtpoWork(A830_ADAPTER *a) {
         goto done;
     }
     ULONG target=RequestedRate(a);
-    if(MdpNeedsRestore(d) && !d->LtpoIdle){
-        if(d->TransactionState || !NT_SUCCESS(SetRefresh(a,hz)))due=KeQueryInterruptTime()+100000;
-        goto done;
-    }
     if(hz!=target && !a->AodActive && !a->DisplayBlanked && !d->LtpoIdle &&
        NT_SUCCESS(SetRefresh(a,target)))hz=target;
     if(d->IdleStep==A830_LTPO_LAST_STEP || d->IdleDue==MAXULONGLONG)goto done;
@@ -970,7 +961,7 @@ static NTSTATUS SetRefresh(A830_ADAPTER *a,ULONG hz) {
     do {
         KeAcquireSpinLock(&a->QueueLock,&old);d=a->Dpu;
         if(!d || !d->Enabled || d->Stopping || !d->VsyncHz){status=hz==120?STATUS_SUCCESS:STATUS_NOT_SUPPORTED;d=NULL;}
-        else if(A830RefreshRate(a)==hz && !MdpNeedsRestore(d)){status=STATUS_SUCCESS;d=NULL;}
+        else if(A830RefreshRate(a)==hz){status=STATUS_SUCCESS;d=NULL;}
         else if(!d->Changing && (!d->TransactionState || d->TransactionState==4)) {
             InterlockedExchange(&d->Changing,1);status=STATUS_SUCCESS;
         } else {d=NULL;status=STATUS_DEVICE_BUSY;}
@@ -983,19 +974,11 @@ static NTSTATUS SetRefresh(A830_ADAPTER *a,ULONG hz) {
         REFRESH_ACCESS r={.Dpu=d,.Hz=hz};
         status=SyncRefresh(a,&r);
         if(NT_SUCCESS(status)) {
-            end=GpuNow()+2000000;
-            while(GpuNow()<end){
-                ULONG line=WriteLine(d);
-                if(!line || line>=a->DisplayInfo.Height)break;
-                KeDelayExecutionThread(KernelMode,FALSE,&delay);
-            }
-            if(GpuNow()>=end)status=STATUS_IO_TIMEOUT;
-            else {
-                status=MdpRate(d,ActiveDivider(hz));
-                if(NT_SUCCESS(status) && previous!=hz)status=A830PanelRefresh(hz);
+            status=WaitScanEnd(d);
+            if(NT_SUCCESS(status)) {
+                status=A830PanelRefresh(hz);
                 if(!NT_SUCCESS(status)) {
-                    NTSTATUS restored=MdpRate(d,MDP_FULL);
-                    if(NT_SUCCESS(restored))restored=A830PanelRefresh(previous);
+                    NTSTATUS restored=A830PanelRefresh(previous);
                     if(!NT_SUCCESS(restored)){A830SetFailure(a,restored);status=restored;}
                 }
             }
@@ -1072,9 +1055,8 @@ static VOID CompleteTransaction(A830_DPU *d) {
     InterlockedExchange64((volatile LONG64 *)&d->Adapter->ScanoutAddress,(LONG64)d->TransactionAddress);
     InterlockedExchange64((volatile LONG64 *)&d->Adapter->ScanoutPresentId,(LONG64)d->TransactionPresentId);
     InterlockedExchange64(&d->ActivePhysical,ReadAcquire64(&d->TransactionPhysical));
-    d->Adapter->LatchedBaseLayer=d->TransactionBaseLayer;
     d->ActiveScaled=d->TransactionScaled;
-    d->ActiveOverlay=d->TransactionOverlay;d->Adapter->OverlayPresentId=d->ActiveOverlay.PresentId;
+    d->ActiveOverlay=d->TransactionOverlay;
     if(d->OverlayFlush){
         BOOLEAN filled=!d->TransactionAod && d->GuideLayer.Physical && d->ActiveOverlay.Physical==FillAddress(d) &&
             d->OverlayMask==1 && (Read(d,d->Ctls[0].Base+0x12c)&1) &&
@@ -1098,20 +1080,6 @@ static VOID FailTransaction(A830_DPU *d,NTSTATUS status) {
     A830SetFailure(d->Adapter,status);InterlockedExchange(&d->WakeNeeded,1);
 }
 
-static BOOLEAN OverlayAddressOnly(A830_DPU *d) {
-    if(d->OverlayMask!=1 || d->CtlCount!=1 || !ReadAcquire64(&d->Applied) || d->AodPhysical ||
-       d->AodProgrammed || d->AodFramePending || d->GuideOn || d->SplitHeight || d->PendingHdr!=d->ActiveHdr ||
-       d->PendingPitch!=d->TransactionPitch || d->PendingFormat!=d->TransactionFormat ||
-       (ULONG)d->Adapter->RequestedBaseLayer!=d->Adapter->LatchedBaseLayer ||
-       !d->PendingOverlay.Physical || !SameLayout(&d->PendingOverlay,&d->ActiveOverlay) ||
-       !SameLayout(&d->PendingScaled,&d->ActiveScaled))return FALSE;
-    if(d->PendingScaled.Physical)
-        return d->ScaledPrimaryProgrammed && d->PendingScaled.Physical!=d->ActiveScaled.Physical &&
-            d->PendingOverlay.Physical==d->ActiveOverlay.Physical;
-    return ReadAcquire64(&d->PendingPhysical)==ReadAcquire64(&d->ActivePhysical) &&
-        d->PendingAddress==d->Adapter->ScanoutAddress && d->PendingPresentId==d->Adapter->ScanoutPresentId &&
-        d->PendingOverlay.Physical!=d->ActiveOverlay.Physical;
-}
 static BOOLEAN AdvanceTransaction(PVOID context) {
     A830_DPU *d=context;
     if(d->Stopping || d->Changing || !d->Enabled || d->TransactionState==4)return TRUE;
@@ -1143,19 +1111,16 @@ static BOOLEAN AdvanceTransaction(PVOID context) {
         d->TransactionState=1;d->LineTime=0;d->TxDoneSeen=0;d->PpDoneSeen=0;
         UpdateDpuIrq(d);
     }
-    ULONG line=WriteLine(d);
-    BOOLEAN active=line>0 && line<d->Adapter->DisplayInfo.Height;
-    if(!d->TransactionGated && (!OverlayAddressOnly(d) || (active && (d->TxDoneSeen || d->PpDoneSeen)))) {
+    if(!d->TransactionGated) {
         d->TransactionGated=TRUE;
         Write(d,d->Intf+0x288,d->TransactionSync&~(1u<<20));
         Write(d,d->Intf+0x2b4,d->TransactionAuto&~(1u<<31));KeMemoryBarrier();
         if((Read(d,d->Intf+0x288)&(1u<<20)) || (Read(d,d->Intf+0x2b4)&(1u<<31))) {
             FailTransaction(d,STATUS_IO_DEVICE_ERROR);return TRUE;
         }
-        line=WriteLine(d);
-        active=line>0 && line<d->Adapter->DisplayInfo.Height;
     }
-    BOOLEAN addressOnly=!d->TransactionGated;
+    ULONG line=WriteLine(d);
+    BOOLEAN active=line>0 && line<d->Adapter->DisplayInfo.Height;
     ULONGLONG now=GpuNow(),step=PollStep(d);d->TransactionWait=2000;
     if(active && d->LineTime && line>d->Line && now-d->LineTime<=d->Period) {
         ULONGLONG remaining=(d->Adapter->DisplayInfo.Height-line)*(now-d->LineTime)/(line-d->Line);
@@ -1163,23 +1128,20 @@ static BOOLEAN AdvanceTransaction(PVOID context) {
     }
     d->Line=line;d->LineTime=active?now:0;
     if(active)return TRUE;
-    d->PreviousScanDone=d->TransactionGated && line==d->Adapter->DisplayInfo.Height &&
+    d->PreviousScanDone=line==d->Adapter->DisplayInfo.Height &&
         (d->PpDoneSeen&d->PpMask) && d->Vsync && d->IrqActive && !d->IrqLost &&
         d->CtlCount==1 && d->OverlayMask==3 && d->SplitHeight && !d->AodPhysical &&
         !d->AodProgrammed && !d->AodFramePending && !d->GuideOn && d->PendingHdr==d->ActiveHdr &&
-        (ULONG)d->Adapter->RequestedBaseLayer==d->Adapter->LatchedBaseLayer &&
         d->PendingPitch==d->TransactionPitch && d->PendingFormat==d->TransactionFormat &&
         SplitPrimary(d,&d->PendingScaled) && SameGeometry(&d->PendingScaled,&d->SplitLayout) &&
-        SameLayout(&d->PendingOverlay,&d->ActiveOverlay) &&
-        d->PendingOverlay.Physical==d->ActiveOverlay.Physical;
+        !d->ActiveOverlay.Physical;
     d->TransactionAod=d->AodPhysical!=0;
     InterlockedIncrement64(&d->OwnershipSequence);
     d->TransactionSequence=sequence;d->TransactionAddress=d->PendingAddress;
     d->TransactionPresentId=d->PendingPresentId;
-    d->TransactionBaseLayer=(ULONG)d->Adapter->RequestedBaseLayer;
-    d->TransactionOverlay=d->PendingOverlay;
+    d->TransactionOverlay=(A830_OVERLAY){0};
     LONG guide=ReadAcquire(&d->GuideOn);
-    if(!d->TransactionAod && !d->TransactionOverlay.Physical && guide){
+    if(!d->TransactionAod && guide){
         d->TransactionOverlay=d->GuideLayer;
         if(guide==2 && (ULONGLONG)ReadAcquire64(&d->Adapter->FingerFillUntil)>KeQueryInterruptTime())
             d->TransactionOverlay.Physical=FillAddress(d);
@@ -1199,8 +1161,8 @@ static BOOLEAN AdvanceTransaction(PVOID context) {
     }
     ULONGLONG physical=d->TransactionAod?d->AodPhysical:(ULONGLONG)ReadAcquire64(&d->TransactionPhysical);
 
-    if(!addressOnly)SetSplitLayout(d,!d->TransactionAod && !d->TransactionScaled.Physical && d->TransactionScaled.Height?&d->TransactionScaled:NULL);
-    for(ULONG i=0;!addressOnly && (d->TransactionAod || !d->TransactionScaled.Physical) && i<d->PipeCount;i++) {
+    SetSplitLayout(d,!d->TransactionAod && !d->TransactionScaled.Physical && d->TransactionScaled.Height?&d->TransactionScaled:NULL);
+    for(ULONG i=0;(d->TransactionAod || !d->TransactionScaled.Physical) && i<d->PipeCount;i++) {
         DPU_PIPE *p=d->Pipes+i;
         if(p->OffsetPitch!=d->Adapter->DisplayInfo.Pitch){p->OffsetPitch=d->Adapter->DisplayInfo.Pitch;p->Row=p->Offset/p->OffsetPitch;p->Column=p->Offset%p->OffsetPitch;}
         Write(d,p->Base+0x14,d->SplitHeight?(ULONG)physical:(ULONG)physical+p->Row*d->TransactionPitch+p->Column*(d->TransactionFormat==D3DDDIFMT_A16B16G16R16F?2u:1u));
@@ -1217,7 +1179,7 @@ static BOOLEAN AdvanceTransaction(PVOID context) {
             d->TransactionAod?&disabled:&d->TransactionScaled);
     }
     KeMemoryBarrier();
-    for(ULONG i=0;i<d->CtlCount;i++)Write(d,d->Ctls[i].Base+0x18,(addressOnly?0u:d->Ctls[i].Mask)|d->OverlayFlush);
+    for(ULONG i=0;i<d->CtlCount;i++)Write(d,d->Ctls[i].Base+0x18,d->Ctls[i].Mask|d->OverlayFlush);
     d->TransactionFrame=TxFrame(d);RestoreTransaction(d);d->TransactionState=2;d->LineTime=0;
     UpdateDpuIrq(d);
     return TRUE;
@@ -1231,11 +1193,6 @@ BOOLEAN A830DpuInterrupt(PVOID context) {
     ULONG tear=tearMask?(Read(d,d->Intf+0x804)&tearMask):0;
     ULONG mdp=mdpMask?(Read(d,0x14)&mdpMask):0;
     if(!tear && !mdp)return FALSE;
-    if((tear&8u) && d->MdpConfig && d->MdpDivider!=MDP_FULL && !d->MdpDisabled &&
-       (Read(d,0x14)&0x55000000u)){
-        InterlockedExchange(&d->MdpDisabled,1);
-        InterlockedExchange(&d->WakeNeeded,1);
-    }
     if(tear)Write(d,d->Intf+0x808,tear);
     if(mdp)Write(d,0x18,mdp);
     if(tear&1u)d->TxDoneSeen|=1u;
@@ -1407,10 +1364,6 @@ static NTSTATUS Start(A830_ADAPTER *a) {
     if(!d)return STATUS_INSUFFICIENT_RESOURCES;
     d->Adapter=a;d->Period=10000000ULL/A830RefreshRate(a);d->EdgeError=10000;a->Dpu=d;
     NTSTATUS status=Clocks(d);if(!NT_SUCCESS(status))goto failed;
-    if(Platform.HwVersion==0xc0000000u && ClockReg(d,MDP_CFG)==0x100105u &&
-       ClockReg(d,MDP_RCG)==0 && (ClockReg(d,0x10)&0xffffu)==52 && ClockReg(d,0x14)==0xa800u){
-        d->MdpConfig=0x100105u;d->MdpDivider=MDP_FULL;
-    }
     if((READ_REGISTER_ULONG((PULONG)(d->Dispcc+0x816c))&0x71fu)<=1)d->VsyncHz=19200000;
 
     if(!TranslationProved(a)){status=STATUS_NOT_SUPPORTED;goto failed;}
@@ -1476,6 +1429,7 @@ static NTSTATUS Start(A830_ADAPTER *a) {
         status=STATUS_DEVICE_NOT_READY;goto failed;
     }
     d->SavedSync=Read(d,d->Intf+0x288);d->SavedAuto=Read(d,d->Intf+0x2b4);
+    status=ConfigureMdp(d);if(!NT_SUCCESS(status))goto failed;
 
     Write(d,0x10,Read(d,0x10)&~d->PpMask);Write(d,d->Intf+0x800,Read(d,d->Intf+0x800)&~9u);
     d->FrameCounter=d->Intf+0xac;
@@ -1536,12 +1490,12 @@ BOOLEAN A830DpuReferences(PVOID context,ULONGLONG physical) {
         LONG64 before=ReadAcquire64(&d->OwnershipSequence);
         referenced=(before&1) || (ULONGLONG)ReadAcquire64(&d->PendingPhysical)==physical ||
             (ULONGLONG)ReadAcquire64(&d->ActivePhysical)==physical || (ULONGLONG)ReadAcquire64(&d->TransactionPhysical)==physical ||
-            d->PendingOverlay.Physical==physical || d->TransactionOverlay.Physical==physical || d->ActiveOverlay.Physical==physical;
+            d->TransactionOverlay.Physical==physical || d->ActiveOverlay.Physical==physical;
         KeMemoryBarrier();if(before!=ReadAcquire64(&d->OwnershipSequence))referenced=TRUE;
     }
     KeReleaseSpinLock(&a->QueueLock,old);return referenced;
 }
-static NTSTATUS QueueAtInterrupt(A830_ADAPTER *adapter,const A830_PRIMARY_FLIP *primary,const A830_OVERLAY *overlay) {
+static NTSTATUS QueueAtInterrupt(A830_ADAPTER *adapter,const A830_PRIMARY_FLIP *primary) {
     A830_DPU *d=adapter->Dpu;
     if(!d || !d->Enabled || d->Stopping || d->TransactionState==4)return STATUS_DEVICE_NOT_READY;
     if(primary && (!A830ScanoutFormat(primary->Format) ||
@@ -1549,36 +1503,13 @@ static NTSTATUS QueueAtInterrupt(A830_ADAPTER *adapter,const A830_PRIMARY_FLIP *
         !A830ScanoutFits(primary->Physical,primary->Pitch,primary->Format,adapter->DisplayInfo.Width,adapter->DisplayInfo.Height,MAXULONGLONG))))
         return STATUS_INVALID_PARAMETER;
     if(!primary && !ReadAcquire64(&d->PendingPhysical))return STATUS_DEVICE_NOT_READY;
-    if(overlay && overlay->Physical && adapter->DisplayTopology.OverlayCapacity!=2)return STATUS_NOT_SUPPORTED;
-
-    A830_OVERLAY previousTop={0};
-    if(primary && primary->LayerIndex==1 && !adapter->RequestedBaseLayer && !overlay){
-        if(d->PendingScaled.Physical)return STATUS_NOT_SUPPORTED;
-        previousTop.Physical=(ULONGLONG)ReadAcquire64(&d->PendingPhysical);
-        previousTop.PresentId=d->PendingPresentId;
-        previousTop.Pitch=d->PendingPitch;previousTop.Format=d->PendingFormat;
-        previousTop.SourceWidth=previousTop.Width=adapter->DisplayInfo.Width;
-        previousTop.SourceHeight=previousTop.Height=adapter->DisplayInfo.Height;
-        if(previousTop.Physical && (d->PendingHdr!=primary->Hdr ||
-           (d->PendingHdr?d->PendingFormat!=D3DDDIFMT_A16B16G16R16F:
-            (d->PendingFormat!=D3DDDIFMT_A8R8G8B8 && d->PendingFormat!=D3DDDIFMT_X8R8G8B8 &&
-             d->PendingFormat!=D3DDDIFMT_A8B8G8R8))))return STATUS_NOT_SUPPORTED;
-        overlay=&previousTop;
-    }
-    const A830_OVERLAY *newTop=overlay?overlay:&d->PendingOverlay;
-    const A830_OVERLAY *newBase=primary?&primary->Scaled:&d->PendingScaled;
-    if(newTop->Physical && ((newBase->Physical && A830UsesVig(newTop)) ||
-       (!overlay && primary && primary->Hdr!=d->PendingHdr) ||
-       (!primary && d->PendingHdr!=(adapter->HdrEnabled!=0))))return STATUS_NOT_SUPPORTED;
     InterlockedIncrement64(&d->OwnershipSequence);InterlockedIncrement64(&d->Queued);
     if(primary){
-        InterlockedExchange(&adapter->RequestedBaseLayer,(LONG)primary->LayerIndex);
         d->PendingAddress=primary->Address;d->PendingPresentId=primary->PresentId;d->PendingPitch=primary->Pitch;
         InterlockedExchange64(&d->PendingPhysical,(LONG64)primary->Physical);
         d->PendingFormat=primary->Format;d->PendingHdr=primary->Hdr;
         d->PendingScaled=primary->Scaled;
     }
-    if(overlay)d->PendingOverlay=*overlay;
     KeMemoryBarrier();
     InterlockedIncrement64(&d->Queued);InterlockedIncrement64(&d->OwnershipSequence);
     if(!d->LtpoIdle && !d->Changing && !d->TransactionState) {
@@ -1593,19 +1524,18 @@ static NTSTATUS QueueAtInterrupt(A830_ADAPTER *adapter,const A830_PRIMARY_FLIP *
 typedef struct {
     A830_ADAPTER *Adapter;
     const A830_PRIMARY_FLIP *Primary;
-    const A830_OVERLAY *Overlay;
     NTSTATUS Status;
 } DPU_QUEUE_REQUEST;
 static BOOLEAN QueueSynchronized(PVOID context) {
     DPU_QUEUE_REQUEST *request=context;
-    request->Status=QueueAtInterrupt(request->Adapter,request->Primary,request->Overlay);
+    request->Status=QueueAtInterrupt(request->Adapter,request->Primary);
     return TRUE;
 }
-NTSTATUS A830QueuePlanes(PVOID context,const A830_PRIMARY_FLIP *primary,const A830_OVERLAY *overlay) {
+NTSTATUS A830QueuePlanes(PVOID context,const A830_PRIMARY_FLIP *primary) {
     A830_ADAPTER *adapter=context;
     if(KeGetCurrentIrql()>DISPATCH_LEVEL)
-        return QueueAtInterrupt(adapter,primary,overlay);
-    DPU_QUEUE_REQUEST request={adapter,primary,overlay,STATUS_UNSUCCESSFUL};
+        return QueueAtInterrupt(adapter,primary);
+    DPU_QUEUE_REQUEST request={adapter,primary,STATUS_UNSUCCESSFUL};
     BOOLEAN result=FALSE;
     NTSTATUS status=adapter->Dxgk.DxgkCbSynchronizeExecution(adapter->Dxgk.DeviceHandle,QueueSynchronized,&request,0,&result);
     return NT_SUCCESS(status)?request.Status:status;
@@ -1616,8 +1546,7 @@ NTSTATUS A830DpuQueue(PVOID context,ULONGLONG physical,ULONG pitch,ULONGLONG add
     if(width!=a->DisplayInfo.Width)
         primary.Scaled=(A830_OVERLAY){physical,presentId,pitch,format,0,0,0,0,
             a->DisplayInfo.Width,a->DisplayInfo.Height,width,height};
-    A830_OVERLAY disabled={0};
-    return A830QueuePlanes(context,&primary,&disabled);
+    return A830QueuePlanes(context,&primary);
 }
 VOID A830DpuEnableVsync(PVOID context,BOOLEAN enabled) {
     A830_ADAPTER *a=context;
@@ -1644,7 +1573,6 @@ VOID A830DpuRestoreRegisters(PVOID context) {
     A830_DPU *d=((A830_ADAPTER *)context)->Dpu;
     if(!d || !d->Enabled || d->Restored)return;
     RestoreTransaction(d);
-    if(d->MdpConfig && d->MdpDivider!=MDP_FULL)MdpRate(d,MDP_FULL);
     SetSplitLayout(d,NULL);
     for(ULONG i=0;i<d->PipeCount;i++) {
         Write(d,d->Pipes[i].Base+0x14,d->Pipes[i].OriginalAddress);

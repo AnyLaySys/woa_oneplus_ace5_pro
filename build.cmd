@@ -181,7 +181,7 @@ exit /b 0
 
 :prepare_gpu
 set "GPU_DLLS=a830_umd.dll a830_umd_arm64.dll a830_umd_x64.dll a830_d12_arm64.dll a830_d12_x64.dll a830_encoder.dll a830_encoder_arm64.dll a830_encoder_x64.dll a830_decoder.dll a830_decoder_arm64.dll a830_decoder_x64.dll a830_gl.dll a830_gl_arm64.dll a830_gl_x64.dll vulkan_freedreno.dll vulkan_freedreno_x64.dll"
-set "GPU_DATA=freedreno_icd.json freedreno_icd_x64.json msvcp140.dll vcruntime140.dll"
+set "GPU_DATA=freedreno_icd.json freedreno_icd_x64.json msvcp140.dll msvcp140_1.dll vcruntime140.dll"
 set "GPU_FIRMWARE=gen80000_zap.mbn vpu35_4v.mbn"
 call :build_gpu_renderer || exit /b 1
 if not exist "%BIN%\" mkdir "%BIN%" || exit /b 1
@@ -917,12 +917,13 @@ import urllib.request
 root = Path(__file__).resolve().parents[2]
 local = root / 'src/mesa'
 output = root / 'out/mesa'
-mesa_version = '26.3.2'
-source = output / ('source-' + mesa_version)
-build = output / ('arm64-' + mesa_version)
+mesa_version = '26.3.3'
+cache = Path.home() / '.cache/woa' / hashlib.sha256(str(root).encode()).hexdigest()[:12]
+source = cache / ('source-' + mesa_version)
+build = cache / ('arm64-' + mesa_version)
 package = output / 'umd-package'
-mesa_commit = '959338a325b2ef29977b68cd67fd34df39a97093'
-mesa_sha256 = 'a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d'
+mesa_commit = 'fdf425f62482414d8de33b623f2519819b5cb6a0'
+mesa_sha256 = '36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025'
 vkd3d_version = '2.2'
 vkd3d_sha256 = '6f8cdbfc52e36eb74ab6aff42b1e958c3d9af912ab8f23d16d63711f2bab051b'
 
@@ -957,13 +958,14 @@ def download(url, path, checksum):
         raise ValueError('Unexpected source archive: ' + str(path))
 
 
+cache.mkdir(parents=True, exist_ok=True)
 if not source.exists():
     archive = output / ('mesa-' + mesa_version + '.tar.xz')
     download('https://archive.mesa3d.org/' + archive.name, archive, mesa_sha256)
     print('Extracting ' + archive.name, flush=True)
     with tarfile.open(archive) as archive_file:
-        archive_file.extractall(output, filter='data')
-    (output / ('mesa-' + mesa_version)).rename(source)
+        archive_file.extractall(cache, filter='data')
+    (cache / ('mesa-' + mesa_version)).rename(source)
     (source / '.woa-upstream').write_text(mesa_sha256)
     run('git', '-C', source, 'init', '--quiet')
 marker = source / '.woa-upstream'
@@ -1068,19 +1070,6 @@ turnip = build / 'src/freedreno/vulkan/vulkan_freedreno.dll'
 copy(turnip, package / turnip.name)
 opengl = build / 'src/gallium/targets/wgl/a830_gl_arm64.dll'
 copy(opengl, package / opengl.name)
-crt = linux_path(toolchain['redist']) / 'arm64/Microsoft.VC145.CRT'
-queue, seen = [turnip, opengl], set()
-while queue:
-    imports = subprocess.check_output(['llvm-readobj', '--coff-imports', str(queue.pop())], text=True)
-    for name in re.findall(r'^  Name: (.+)$', imports, re.M):
-        name = name.lower()
-        if name in seen:
-            continue
-        seen.add(name)
-        dependency = crt / name
-        if dependency.is_file():
-            copy(dependency, package / name)
-            queue.append(dependency)
 write(package / 'freedreno_icd.json', json.dumps({
     'file_format_version': '1.0.0', 'ICD': {'library_path': '.\\vulkan_freedreno.dll', 'api_version': '1.4.0'}}, indent=2) + '\n')
 copy(source / 'docs/license.rst', package / 'LICENSE.Mesa')
@@ -1242,7 +1231,7 @@ copy(shader_source / 'COPYING', package / 'COPYING.vkd3d')
 cross_x64 = output / 'cross-x64.ini'
 write(cross_x64, cross.read_text().replace("'/clang:-mcpu=oryon-1', '/clang:-flto=thin'", '').replace('aarch64', 'x86_64').replace("'arm64'", "'x86_64'").replace('/arm64', '/x64'))
 options_x64 = [option.replace('a830_gl_arm64', 'a830_gl_x64') for option in options] + ['-Db_vscrt=mt']
-build_x64 = output / ('x64-' + mesa_version)
+build_x64 = cache / ('x64-' + mesa_version)
 build_mesa(build_x64, cross_x64, options_x64, 'src/freedreno/vulkan/vulkan_freedreno.dll', 'src/gallium/targets/wgl/a830_gl_x64.dll')
 compiler_x64 = [arg.replace('aarch64', 'x86_64') for arg in compiler]
 link_x64 = [arg.replace('/arm64', '/x64') for arg in link]
@@ -1267,28 +1256,26 @@ build_forwarder(output / 'gl-forwarder', package / 'a830_gl.dll', {
     for arch in ['arm64', 'x64']})
 copy(build_x64 / 'src/freedreno/vulkan/vulkan_freedreno.dll', package / 'vulkan_freedreno_x64.dll')
 write(package / 'freedreno_icd_x64.json', (package / 'freedreno_icd.json').read_text().replace('vulkan_freedreno.dll', 'vulkan_freedreno_x64.dll'))
-def patched_source(directory, repository, revision, patch, modules):
+def checkout(directory, repository, revision):
     if not (directory / '.git').exists():
-        run('git', 'init', directory)
-        run('git', '-C', directory, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git')
-    if subprocess.run(['git', '-C', directory, 'rev-parse', '--verify', 'HEAD'], capture_output=True).stdout.strip() != revision.encode():
-        run('git', '-C', directory, 'fetch', '--depth', '1', 'origin', revision)
-        run('git', '-C', directory, 'checkout', '--detach', revision)
-    run('git', '-C', directory, 'submodule', 'update', '--init', '--recursive', '--depth', '1', *modules)
-    patch = local / patch
-    if subprocess.run(['git', '-C', directory, 'apply', '--reverse', '--check', patch], capture_output=True).returncode:
-        run('git', '-C', directory, 'apply', patch)
+        run('git', 'init', '-q', directory)
+    if subprocess.run(['git', '-C', directory, 'rev-parse', '--verify', 'HEAD'], capture_output=True).stdout.strip() == revision.encode():
+        return
+    run('git', '-C', directory, 'fetch', '--depth=1', 'https://github.com/' + repository + '.git', revision)
+    run('git', '-C', directory, 'checkout', '--detach', revision)
 
 
-cache = Path.home() / '.cache/woa' / hashlib.sha256(str(root).encode()).hexdigest()[:12]
-d3d12_source = cache / 'vkd3d-proton'
+d3d12_source = cache / 'vkd3d-proton-3.2'
 dxil = d3d12_source / 'subprojects/dxil-spirv'
-patched_source(d3d12_source, 'Droid-VM/vkd3d-proton', '0dd4743a5125992b39d367cd5e8ff0625f936e69',
-               'vkd3d.patch', ['khronos/SPIRV-Headers', 'khronos/Vulkan-Headers'])
-rgb_patch = local / 'a830-rgb32.patch'
-if subprocess.run(['git', '-C', d3d12_source, 'apply', '--reverse', '--check', rgb_patch], capture_output=True).returncode:
-    run('git', '-C', d3d12_source, 'apply', rgb_patch)
-patched_source(dxil, 'HansKristian-Work/dxil-spirv', 'c5e5522a121c5908a1c4fd472d68fa70c8fde9f4', 'dxil.patch', [])
+checkout(d3d12_source, 'HansKristian-Work/vkd3d-proton', '16ff748bd71a8662ac993fdf66f79370357608c4')
+checkout(dxil, 'HansKristian-Work/dxil-spirv', '5544e4080ad9d13863be6c2809b627a183d99c6e')
+checkout(d3d12_source / 'khronos/Vulkan-Headers', 'KhronosGroup/Vulkan-Headers', 'b32b336a4e540ca06c830c48deee337b6f5bca20')
+run('git', '-C', d3d12_source, 'submodule', 'update', '--init', '--depth=1', 'khronos/SPIRV-Headers')
+run('git', '-C', dxil, 'submodule', 'update', '--init', '--recursive', '--depth=1')
+apply = ['git', '-C', d3d12_source, 'apply', '--unidiff-zero']
+patch = local / 'vkd3d.patch'
+if subprocess.run([*apply, '--reverse', '--check', patch], capture_output=True).returncode:
+    run(*apply, patch)
 ddi = local / 'd3d12'
 for name in ['backend.c', 'backend.h', 'memory.c']:
     copy(ddi / name, d3d12_source / 'libs/vkd3d' / (name if name.endswith('.h') else 'wddm_' + name))
@@ -1302,16 +1289,29 @@ cpp_args = ['/EHsc', '/DVKD3D_NO_DEBUG_MESSAGES']
 destination = root / 'out/drv/qcom-gpu'
 destination.mkdir(parents=True, exist_ok=True)
 for arch, config, cc, libs in [('arm64', cross, compiler, link), ('x64', cross_x64, compiler_x64, link_x64)]:
-    directory = cache / arch
+    directory = cache / (d3d12_source.name + '-' + arch)
     setup = ['--reconfigure'] if (directory / 'build.ninja').exists() else []
     run('meson', 'setup', *setup, directory, d3d12_source, '--cross-file', config, '--cross-file', d3d12_cross,
-        '--buildtype', 'release', '-Db_ndebug=true', '-Db_vscrt=mt', '-Denable_trace=false', '-Denable_umd=true')
+        '--buildtype', 'release', '-Db_ndebug=true', '-Db_vscrt=mt', '-Denable_trace=false')
     run('ninja', '-C', directory, '-j', min(os.cpu_count() or 1, 8))
     obj = directory / 'driver.obj'
     run(*cc, '/c', '/O2', '/MT', '/std:c++17', '/Fo' + str(obj), ddi / 'driver.cpp')
     run('lld-link', '/dll', '/opt:ref,icf', '/out:' + str(package / ('a830_d12_' + arch + '.dll')),
         '/implib:' + str(directory / 'driver.lib'), obj, *libs, *directory.rglob('*.a'),
         'kernel32.lib', 'gdi32.lib', 'version.lib', 'pathcch.lib', 'advapi32.lib', 'psapi.lib', 'ntdll.lib', 'dxguid.lib', 'ole32.lib', 'uuid.lib')
+crt = linux_path(toolchain['redist']) / 'arm64/Microsoft.VC145.CRT'
+queue, seen = [turnip, *package.glob('*_arm64.dll')], set()
+while queue:
+    imports = subprocess.check_output(['llvm-readobj', '--coff-imports', str(queue.pop())], text=True)
+    for name in re.findall(r'^  Name: (.+)$', imports, re.M):
+        name = name.lower()
+        if name in seen:
+            continue
+        seen.add(name)
+        dependency = crt / name
+        if dependency.is_file():
+            copy(dependency, package / name)
+            queue.append(dependency)
 for name in ['LICENSE.Mesa', 'COPYING.vkd3d']:
     copy(package / name, destination / name)
 for name, path in [('vkd3d', d3d12_source / 'LICENSE'), ('dxil-spirv', dxil / 'LICENSE.MIT'),

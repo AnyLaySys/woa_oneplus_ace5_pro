@@ -24,7 +24,6 @@ typedef LONG NTSTATUS;
 #include <d3d12umddi.h>
 #include "../../qcom-gpu/wddm/abi.h"
 #include "backend.h"
-#include "../dxgi-overlay.h"
 #include "dxbc.h"
 #define DEFAULT_PITCH_ALIGN 256U
 #define DEFAULT_OFFSET_ALIGN 512U
@@ -67,7 +66,6 @@ struct Heap;
 struct Resource;
 struct Adapter {
   D3D12DDI_HRTADAPTER hRTAdapter;
-  UINT planes;
   bool scale;
   D3D12DDI_HRTTABLE clTables[4];
 };
@@ -558,7 +556,6 @@ static HRESULT CreateLinearExternalRes(Device *dev, Resource *res, HANDLE hRTRes
   D3D12DDI_ALLOCATION_INFO_0022 info{};
   info.pPrivateDriverData = &data;
   info.PrivateDriverDataSize = sizeof(data);
-  if (dev->adapter->planes>1 && (isPrimary || (rd->d3d12Flags & 0x20u)) && A830ScanoutFormat(data.Format)) data.Flags|=A830_RESOURCE_OVERLAY;
   if (isPrimary) info.Flags = D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY;
   SharedTextureInfo meta{data, SharedTextureTag, res->format, rd->d3d12Flags};
   bool extended = !isPrimary && (!IsLinearExternalFormat((DXGI_FORMAT)rd->format) || (rd->d3d12Flags & 5u) != 1u);
@@ -989,7 +986,7 @@ static VOID APIENTRY D12ResetCmdList_0040(D3D12DDI_HCOMMANDLIST hCl, const D3D12
   BackendAllocator *alloc = NULL;
   if (pArgs && pArgs->hDrvCommandRecorder.pDrvPrivate) {
     CommandRecorder *rec = (CommandRecorder *)pArgs->hDrvCommandRecorder.pDrvPrivate;
-    if (rec && rec->pool) {
+    if (rec->pool) {
       uint32_t idx = (cl->clType < 4u) ? cl->clType : 0u;
       if (!rec->pool->allocs[idx] && cl->dev->vk) rec->pool->allocs[idx] = BackendAllocatorCreate(cl->dev->vk, idx);
       alloc = rec->pool->allocs[idx];
@@ -1027,21 +1024,12 @@ static VOID APIENTRY D12Dispatch(D3D12DDI_HCOMMANDLIST hCl, UINT gx, UINT gy, UI
   if (!cl || !cl->vkCl) return;
   BackendCmdDispatch(cl->vkCl, gx, gy, gz);
 }
-static VOID APIENTRY D12ClearUavUint(D3D12DDI_HCOMMANDLIST hCl, D3D12DDI_GPU_DESCRIPTOR_HANDLE GpuH, D3D12DDI_CPU_DESCRIPTOR_HANDLE CpuH,
-                                     D3D12DDI_HRESOURCE hRes, const UINT Vals[4], UINT NumRects, const D3D12DDI_RECT *pRects) {
+template<class T>
+static VOID APIENTRY D12ClearUav(D3D12DDI_HCOMMANDLIST hCl, D3D12DDI_GPU_DESCRIPTOR_HANDLE GpuH, D3D12DDI_CPU_DESCRIPTOR_HANDLE CpuH,
+                                 D3D12DDI_HRESOURCE hRes, const T Vals[4], UINT NumRects, const D3D12DDI_RECT *pRects) {
   CommandList *cl = (CommandList *)hCl.pDrvPrivate;
   Resource *res = (Resource *)hRes.pDrvPrivate;
-  if (cl && cl->vkCl && res && res->vkRes && Vals) {
-    BackendCmdClearUavUint(cl->vkCl, GpuH.ptr, (uint64_t)(uintptr_t)CpuH.ptr, res->vkRes, Vals, NumRects, (const Rect *)pRects);
-  }
-}
-static VOID APIENTRY D12ClearUavFloat(D3D12DDI_HCOMMANDLIST hCl, D3D12DDI_GPU_DESCRIPTOR_HANDLE GpuH, D3D12DDI_CPU_DESCRIPTOR_HANDLE CpuH,
-                                      D3D12DDI_HRESOURCE hRes, const FLOAT Vals[4], UINT NumRects, const D3D12DDI_RECT *pRects) {
-  CommandList *cl = (CommandList *)hCl.pDrvPrivate;
-  Resource *res = (Resource *)hRes.pDrvPrivate;
-  if (cl && cl->vkCl && res && res->vkRes && Vals) {
-    BackendCmdClearUavFloat(cl->vkCl, GpuH.ptr, (uint64_t)(uintptr_t)CpuH.ptr, res->vkRes, Vals, NumRects, (const Rect *)pRects);
-  }
+  if (cl && res) BackendCmdClearUav(cl->vkCl, GpuH.ptr, (uintptr_t)CpuH.ptr, res->vkRes, Vals, std::is_same_v<T,FLOAT>, NumRects, (const Rect *)pRects);
 }
 static VOID APIENTRY D12ClearRenderTargetView(D3D12DDI_HCOMMANDLIST hCl, D3D12DDI_CPU_DESCRIPTOR_HANDLE Rtv, const FLOAT Color[4], UINT NumRects,
                                               const D3D12DDI_RECT *pRects) {
@@ -1794,7 +1782,6 @@ static VOID APIENTRY D12CheckFormatSupport(D3D12DDI_HDEVICE hDev, DXGI_FORMAT fm
         flags |= MapVkd3dFormatSupport(storage1, storage2) & textureMask;
       }
     }
-    if (mpo_format(fmt,dev->adapter->planes)) flags |= D3D12DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY;
     DXGI_FORMAT canon = TextureStorageFormat(CanonicalTypedFormat(fmt));
     if (canon != fmt) {
       uint32_t cs1 = 0u, cs2 = 0u;
@@ -1917,38 +1904,26 @@ static void FillDepthStencilOp(DepthStencilOp *dst, const D3D12DDI_DEPTH_STENCIL
   dst->stencilReadMask = readMask;
   dst->stencilWriteMask = writeMask;
 }
-static SIZE_T APIENTRY D12CalcDepthStencilSize_0025(D3D12DDI_HDEVICE, const D3D12DDI_DEPTH_STENCIL_DESC_0025 *) { return sizeof(DepthStencilObj); }
-static VOID APIENTRY D12CreateDepthStencil_0025(D3D12DDI_HDEVICE hDev, const D3D12DDI_DEPTH_STENCIL_DESC_0025 *pArgs,
-                                                D3D12DDI_HDEPTHSTENCILSTATE hObj) {
+template<class T>
+static SIZE_T APIENTRY D12CalcDepthStencilSize(D3D12DDI_HDEVICE, const T *) { return sizeof(DepthStencilObj); }
+template<class T>
+static VOID APIENTRY D12CreateDepthStencil(D3D12DDI_HDEVICE hDev, const T *pArgs, D3D12DDI_HDEPTHSTENCILSTATE hObj) {
   DepthStencilObj *ds = (DepthStencilObj *)hObj.pDrvPrivate;
   if (!ds) return;
   memset(ds, 0, sizeof(*ds));
   ds->dev = (Device *)hDev.pDrvPrivate;
   if (pArgs) {
-    ds->desc.depthEnable = pArgs->DepthEnable ? 1u : 0u;
-    ds->desc.depthWriteMask = (uint32_t)pArgs->DepthWriteMask;
-    ds->desc.depthFunc = (uint32_t)pArgs->DepthFunc;
-    ds->desc.stencilEnable = pArgs->StencilEnable ? 1u : 0u;
-    ds->desc.stencilReadMask = pArgs->StencilReadMask;
-    ds->desc.stencilWriteMask = pArgs->StencilWriteMask;
-    FillDepthStencilOp(&ds->desc.frontFace, &pArgs->FrontFace, pArgs->FrontEnable, pArgs->StencilReadMask, pArgs->StencilWriteMask);
-    FillDepthStencilOp(&ds->desc.backFace, &pArgs->BackFace, pArgs->BackEnable, pArgs->StencilReadMask, pArgs->StencilWriteMask);
-    ds->desc.depthBoundsTestEnable = pArgs->DepthBoundsTestEnable ? 1u : 0u;
-    ds->desc.hasSeparateMasks = 0u;
-  }
-}
-static SIZE_T APIENTRY D12CalcDepthStencilSize_0095(D3D12DDI_HDEVICE, const D3D12DDI_DEPTH_STENCIL_DESC_0095 *) { return sizeof(DepthStencilObj); }
-static VOID APIENTRY D12CreateDepthStencil_0095(D3D12DDI_HDEVICE hDev, const D3D12DDI_DEPTH_STENCIL_DESC_0095 *pArgs,
-                                                D3D12DDI_HDEPTHSTENCILSTATE hObj) {
-  DepthStencilObj *ds = (DepthStencilObj *)hObj.pDrvPrivate;
-  if (!ds) return;
-  memset(ds, 0, sizeof(*ds));
-  ds->dev = (Device *)hDev.pDrvPrivate;
-  if (pArgs) {
-    uint8_t fRead = pArgs->FrontFaceStencilReadMask;
-    uint8_t fWrite = pArgs->FrontFaceStencilWriteMask;
-    uint8_t bRead = pArgs->BackFaceStencilReadMask;
-    uint8_t bWrite = pArgs->BackFaceStencilWriteMask;
+    constexpr bool separate=std::is_same_v<T,D3D12DDI_DEPTH_STENCIL_DESC_0095>;
+    uint8_t fRead,fWrite,bRead,bWrite;
+    if constexpr (separate) {
+      fRead = pArgs->FrontFaceStencilReadMask;
+      fWrite = pArgs->FrontFaceStencilWriteMask;
+      bRead = pArgs->BackFaceStencilReadMask;
+      bWrite = pArgs->BackFaceStencilWriteMask;
+    } else {
+      fRead=bRead=pArgs->StencilReadMask;
+      fWrite=bWrite=pArgs->StencilWriteMask;
+    }
     ds->desc.depthEnable = pArgs->DepthEnable ? 1u : 0u;
     ds->desc.depthWriteMask = (uint32_t)pArgs->DepthWriteMask;
     ds->desc.depthFunc = (uint32_t)pArgs->DepthFunc;
@@ -1958,7 +1933,7 @@ static VOID APIENTRY D12CreateDepthStencil_0095(D3D12DDI_HDEVICE hDev, const D3D
     FillDepthStencilOp(&ds->desc.frontFace, &pArgs->FrontFace, pArgs->FrontEnable, fRead, fWrite);
     FillDepthStencilOp(&ds->desc.backFace, &pArgs->BackFace, pArgs->BackEnable, bRead, bWrite);
     ds->desc.depthBoundsTestEnable = pArgs->DepthBoundsTestEnable ? 1u : 0u;
-    ds->desc.hasSeparateMasks = 1u;
+    ds->desc.hasSeparateMasks = separate;
   }
 }
 static VOID APIENTRY D12DestroyDepthStencil(D3D12DDI_HDEVICE, D3D12DDI_HDEPTHSTENCILSTATE) {}
@@ -2292,142 +2267,121 @@ static HRESULT APIENTRY D12CreatePso_0033(D3D12DDI_HDEVICE hDev, const D3D12DDIA
   RootSigObj *rs = (RootSigObj *)pArgs->hRootSignature.pDrvPrivate;
   ShaderObj *cs = (ShaderObj *)pArgs->hComputeShader.pDrvPrivate;
   PipeLibObj *lib = (PipeLibObj *)pArgs->LibraryReference.hLibrary.pDrvPrivate;
-  if (cs != NULL) {
-    if (!cs->dxbc || cs->dxbcSize == 0) {
-      return E_INVALIDARG;
-    }
-    ShaderBytecode bc = {cs->dxbc, cs->dxbcSize};
-    if (lib) {
-      if (!lib->vkLib) {
-        return E_INVALIDARG;
-      }
-      uint16_t name[9];
-      FormatPipeLibName(pArgs->LibraryReference.PipelineIndex, name);
-      int32_t hrLoad = 0;
-      pso->vk = BackendPipeLibLoadComputePso(dev->vk, lib->vkLib, name, rs ? rs->vk : NULL, bc, &hrLoad);
-      if (pso->vk) return S_OK;
-      HRESULT hr = FAILED((HRESULT)hrLoad) ? (HRESULT)hrLoad : E_INVALIDARG;
-      if (hr == D3D12_ERROR_DRIVER_VERSION_MISMATCH || hr == D3D12_ERROR_ADAPTER_NOT_FOUND) {
-        return hr;
-      }
-    }
-    pso->vk = BackendComputePsoCreate(dev->vk, rs ? rs->vk : NULL, bc);
-    if (pso->vk && lib && lib->vkLib) {
-      uint16_t name[9];
-      FormatPipeLibName(pArgs->LibraryReference.PipelineIndex, name);
-      (void)BackendPipeLibStore(lib->vkLib, name, pso->vk);
-    }
-    return pso->vk ? S_OK : E_FAIL;
-  }
-  ShaderObj *vs = (ShaderObj *)pArgs->hVertexShader.pDrvPrivate;
-  ShaderObj *ps = (ShaderObj *)pArgs->hPixelShader.pDrvPrivate;
-  ShaderObj *ds = (ShaderObj *)pArgs->hDomainShader.pDrvPrivate;
-  ShaderObj *hs = (ShaderObj *)pArgs->hHullShader.pDrvPrivate;
-  ShaderObj *gs = (ShaderObj *)pArgs->hGeometryShader.pDrvPrivate;
-  ElemLayoutObj *el = (ElemLayoutObj *)pArgs->hElementLayout.pDrvPrivate;
-  BlendObj *bl = (BlendObj *)pArgs->hBlendState.pDrvPrivate;
-  DepthStencilObj *dss = (DepthStencilObj *)pArgs->hDepthStencilState.pDrvPrivate;
-  RasterizerObj *ra = (RasterizerObj *)pArgs->hRasterizerState.pDrvPrivate;
-  GraphicsPsoDesc g;
-  memset(&g, 0, sizeof(g));
-  g.rootSig = rs ? rs->vk : NULL;
-  if (vs && vs->dxbc) {
-    g.vs.code = vs->dxbc;
-    g.vs.size = vs->dxbcSize;
-  }
-  if (ps && ps->dxbc) {
-    g.ps.code = ps->dxbc;
-    g.ps.size = ps->dxbcSize;
-  }
-  if (ds && ds->dxbc) {
-    g.ds.code = ds->dxbc;
-    g.ds.size = ds->dxbcSize;
-  }
-  if (hs && hs->dxbc) {
-    g.hs.code = hs->dxbc;
-    g.hs.size = hs->dxbcSize;
-  }
-  if (gs) {
-    if (gs->dxbc && gs->dxbcSize > 0) {
-      g.gs.code = gs->dxbc;
-      g.gs.size = gs->dxbcSize;
-    }
-    if (gs->hasStreamOutput) {
-      g.so.entries = gs->soEntries;
-      g.so.numEntries = gs->soNumEntries;
-      g.so.bufferStrides = gs->soStrides;
-      g.so.numStrides = gs->soNumStrides;
-      g.so.rasterizedStream = gs->soRasterizedStream;
-    }
-  }
-  if (bl) {
-    g.blend = bl->desc;
-  } else {
-    for (int i = 0; i < 8; i++)
-      g.blend.rt[i].writeMask = 0xFu;
-  }
-  g.sampleMask = pArgs->SampleMask;
-  if (ra) {
-    g.rasterizer = ra->desc;
-  } else {
-    g.rasterizer.fillMode = 3u;
-    g.rasterizer.cullMode = 3u;
-    g.rasterizer.depthClipEnable = 1u;
-  }
-  if (dss) {
-    g.depthStencil = dss->desc;
-  } else {
-    g.depthStencil.depthEnable = 1u;
-    g.depthStencil.depthWriteMask = D12_DEPTH_WRITE_MASK_ALL;
-    g.depthStencil.depthFunc = D12_COMPARISON_LESS;
-    FillDepthStencilOp(&g.depthStencil.frontFace, NULL, FALSE, 0u, 0u);
-    FillDepthStencilOp(&g.depthStencil.backFace, NULL, FALSE, 0u, 0u);
-  }
-  if (el && el->elements && el->numElements > 0) {
-    g.inputElements = el->elements;
-    g.numInputElements = el->numElements;
-  }
-  g.ibStripCutValue = (uint32_t)pArgs->IBStripCutValue;
-  g.primitiveTopologyType = (uint32_t)pArgs->PrimitiveTopologyType;
-  g.numRenderTargets = pArgs->NumRenderTargets;
-  for (int i = 0; i < 8; i++)
-    g.rtvFormats[i] = TextureStorageFormat(pArgs->RTVFormats[i]);
-  g.dsvFormat = (uint32_t)pArgs->DSVFormat;
-  g.sampleCount = pArgs->SampleDesc.Count ? pArgs->SampleDesc.Count : 1u;
-  g.sampleQuality = pArgs->SampleDesc.Quality;
-  ViewInstanceLoc viLocs[4];
-  if (pArgs->ViewInstancingDesc.ViewInstanceCount > 0 && pArgs->ViewInstancingDesc.pViewInstanceLocations) {
-    UINT vc = pArgs->ViewInstancingDesc.ViewInstanceCount;
-    if (vc > 4U) vc = 4U;
-    for (UINT i = 0; i < vc; i++) {
-      viLocs[i].viewportArrayIndex = pArgs->ViewInstancingDesc.pViewInstanceLocations[i].ViewportArrayIndex;
-      viLocs[i].renderTargetArrayIndex = pArgs->ViewInstancingDesc.pViewInstanceLocations[i].RenderTargetArrayIndex;
-    }
-    g.viewInstanceCount = vc;
-    g.viewInstanceLocs = viLocs;
-    g.viewInstancingFlags = (uint32_t)pArgs->ViewInstancingDesc.Flags;
-  }
+  uint16_t name[9];
   if (lib) {
-    if (!lib->vkLib) {
-      return E_INVALIDARG;
-    }
-    uint16_t name[9];
+    if (!lib->vkLib) return E_INVALIDARG;
     FormatPipeLibName(pArgs->LibraryReference.PipelineIndex, name);
-    int32_t hrLoad = 0;
-    pso->vk = BackendPipeLibLoadGraphicsPso(dev->vk, lib->vkLib, name, &g, &hrLoad);
+  }
+  auto load = [&](auto fn, auto... args) -> HRESULT {
+    if (!lib) return S_FALSE;
+    int32_t hr = 0;
+    pso->vk = fn(dev->vk, lib->vkLib, name, args..., &hr);
     if (pso->vk) return S_OK;
-    HRESULT hr = FAILED((HRESULT)hrLoad) ? (HRESULT)hrLoad : E_INVALIDARG;
-    if (hr == D3D12_ERROR_DRIVER_VERSION_MISMATCH || hr == D3D12_ERROR_ADAPTER_NOT_FOUND) {
-      return hr;
+    return hr == D3D12_ERROR_DRIVER_VERSION_MISMATCH || hr == D3D12_ERROR_ADAPTER_NOT_FOUND ? hr : S_FALSE;
+  };
+  if (cs) {
+    if (!cs->dxbc || !cs->dxbcSize) return E_INVALIDARG;
+    ShaderBytecode bc = {cs->dxbc, cs->dxbcSize};
+    auto root = rs ? rs->vk : nullptr;
+    HRESULT hr = load(BackendPipeLibLoadComputePso, root, bc);
+    if (hr != S_FALSE) return hr;
+    pso->vk = BackendComputePsoCreate(dev->vk, root, bc);
+  } else {
+    ShaderObj *vs = (ShaderObj *)pArgs->hVertexShader.pDrvPrivate;
+    ShaderObj *ps = (ShaderObj *)pArgs->hPixelShader.pDrvPrivate;
+    ShaderObj *ds = (ShaderObj *)pArgs->hDomainShader.pDrvPrivate;
+    ShaderObj *hs = (ShaderObj *)pArgs->hHullShader.pDrvPrivate;
+    ShaderObj *gs = (ShaderObj *)pArgs->hGeometryShader.pDrvPrivate;
+    ElemLayoutObj *el = (ElemLayoutObj *)pArgs->hElementLayout.pDrvPrivate;
+    BlendObj *bl = (BlendObj *)pArgs->hBlendState.pDrvPrivate;
+    DepthStencilObj *dss = (DepthStencilObj *)pArgs->hDepthStencilState.pDrvPrivate;
+    RasterizerObj *ra = (RasterizerObj *)pArgs->hRasterizerState.pDrvPrivate;
+    GraphicsPsoDesc g;
+    memset(&g, 0, sizeof(g));
+    g.rootSig = rs ? rs->vk : NULL;
+    if (vs && vs->dxbc) {
+      g.vs.code = vs->dxbc;
+      g.vs.size = vs->dxbcSize;
     }
+    if (ps && ps->dxbc) {
+      g.ps.code = ps->dxbc;
+      g.ps.size = ps->dxbcSize;
+    }
+    if (ds && ds->dxbc) {
+      g.ds.code = ds->dxbc;
+      g.ds.size = ds->dxbcSize;
+    }
+    if (hs && hs->dxbc) {
+      g.hs.code = hs->dxbc;
+      g.hs.size = hs->dxbcSize;
+    }
+    if (gs) {
+      if (gs->dxbc && gs->dxbcSize > 0) {
+        g.gs.code = gs->dxbc;
+        g.gs.size = gs->dxbcSize;
+      }
+      if (gs->hasStreamOutput) {
+        g.so.entries = gs->soEntries;
+        g.so.numEntries = gs->soNumEntries;
+        g.so.bufferStrides = gs->soStrides;
+        g.so.numStrides = gs->soNumStrides;
+        g.so.rasterizedStream = gs->soRasterizedStream;
+      }
+    }
+    if (bl) {
+      g.blend = bl->desc;
+    } else {
+      for (int i = 0; i < 8; i++)
+        g.blend.rt[i].writeMask = 0xFu;
+    }
+    g.sampleMask = pArgs->SampleMask;
+    if (ra) {
+      g.rasterizer = ra->desc;
+    } else {
+      g.rasterizer.fillMode = 3u;
+      g.rasterizer.cullMode = 3u;
+      g.rasterizer.depthClipEnable = 1u;
+    }
+    if (dss) {
+      g.depthStencil = dss->desc;
+    } else {
+      g.depthStencil.depthEnable = 1u;
+      g.depthStencil.depthWriteMask = D12_DEPTH_WRITE_MASK_ALL;
+      g.depthStencil.depthFunc = D12_COMPARISON_LESS;
+      FillDepthStencilOp(&g.depthStencil.frontFace, NULL, FALSE, 0u, 0u);
+      FillDepthStencilOp(&g.depthStencil.backFace, NULL, FALSE, 0u, 0u);
+    }
+    if (el && el->elements && el->numElements > 0) {
+      g.inputElements = el->elements;
+      g.numInputElements = el->numElements;
+    }
+    g.ibStripCutValue = (uint32_t)pArgs->IBStripCutValue;
+    g.primitiveTopologyType = (uint32_t)pArgs->PrimitiveTopologyType;
+    g.numRenderTargets = pArgs->NumRenderTargets;
+    for (int i = 0; i < 8; i++)
+      g.rtvFormats[i] = TextureStorageFormat(pArgs->RTVFormats[i]);
+    g.dsvFormat = (uint32_t)pArgs->DSVFormat;
+    g.sampleCount = pArgs->SampleDesc.Count ? pArgs->SampleDesc.Count : 1u;
+    g.sampleQuality = pArgs->SampleDesc.Quality;
+    ViewInstanceLoc viLocs[4];
+    if (pArgs->ViewInstancingDesc.ViewInstanceCount > 0 && pArgs->ViewInstancingDesc.pViewInstanceLocations) {
+      UINT vc = pArgs->ViewInstancingDesc.ViewInstanceCount;
+      if (vc > 4U) vc = 4U;
+      for (UINT i = 0; i < vc; i++) {
+        viLocs[i].viewportArrayIndex = pArgs->ViewInstancingDesc.pViewInstanceLocations[i].ViewportArrayIndex;
+        viLocs[i].renderTargetArrayIndex = pArgs->ViewInstancingDesc.pViewInstanceLocations[i].RenderTargetArrayIndex;
+      }
+      g.viewInstanceCount = vc;
+      g.viewInstanceLocs = viLocs;
+      g.viewInstancingFlags = (uint32_t)pArgs->ViewInstancingDesc.Flags;
+    }
+    HRESULT hr = load(BackendPipeLibLoadGraphicsPso, &g);
+    if (hr != S_FALSE) return hr;
+    pso->vk = BackendGraphicsPsoCreate(dev->vk, &g);
   }
-  pso->vk = BackendGraphicsPsoCreate(dev->vk, &g);
-  if (pso->vk && lib && lib->vkLib) {
-    uint16_t name[9];
-    FormatPipeLibName(pArgs->LibraryReference.PipelineIndex, name);
-    (void)BackendPipeLibStore(lib->vkLib, name, pso->vk);
-  }
-  return pso->vk ? S_OK : E_FAIL;
+  if (!pso->vk) return E_FAIL;
+  if (lib) BackendPipeLibStore(lib->vkLib, name, pso->vk);
+  return S_OK;
 }
 static SIZE_T APIENTRY D12CalcPsoSize_0075(D3D12DDI_HDEVICE, const D3D12DDIARG_CREATE_PIPELINE_STATE_0075 *) { return sizeof(PsoObj); }
 static HRESULT APIENTRY D12CreatePso_0075(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREATE_PIPELINE_STATE_0075 *pArgs, D3D12DDI_HPIPELINESTATE hObj,
@@ -2832,6 +2786,29 @@ static VOID APIENTRY D12CreateSrv(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREAT
   }
   BackendCreateSrv(dev->vk, r ? r->vkRes : NULL, &d, (uint64_t)(uintptr_t)dst.ptr);
 }
+template<class Args, class Desc>
+static bool FillTextureView(Resource *r, const Args *pArgs, Desc &d) {
+  switch (pArgs->ResourceDimension) {
+  case D3D12DDI_RD_TEXTURE1D:
+    d.mipSlice = pArgs->Tex1D.MipSlice;
+    d.firstArrayOrW = pArgs->Tex1D.FirstArraySlice;
+    ResolveViewArray(r, pArgs->Tex1D.FirstArraySlice, pArgs->Tex1D.ArraySize, false, &d.arrayOrWSize, &d.isArray);
+    break;
+  case D3D12DDI_RD_TEXTURE2D:
+    d.mipSlice = pArgs->Tex2D.MipSlice;
+    d.firstArrayOrW = pArgs->Tex2D.FirstArraySlice;
+    d.planeSlice = pArgs->Tex2D.PlaneSlice;
+    ResolveViewArray(r, pArgs->Tex2D.FirstArraySlice, pArgs->Tex2D.ArraySize, false, &d.arrayOrWSize, &d.isArray);
+    break;
+  case D3D12DDI_RD_TEXTURE3D:
+    d.mipSlice = pArgs->Tex3D.MipSlice;
+    d.firstArrayOrW = pArgs->Tex3D.FirstW;
+    d.arrayOrWSize = pArgs->Tex3D.WSize;
+    break;
+  default: return false;
+  }
+  return true;
+}
 static VOID APIENTRY D12CreateUav(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREATE_UNORDERED_ACCESS_VIEW_0002 *pArgs,
                                   D3D12DDI_CPU_DESCRIPTOR_HANDLE dst) {
   Device *dev = (Device *)hDev.pDrvPrivate;
@@ -2852,25 +2829,8 @@ static VOID APIENTRY D12CreateUav(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREAT
     d.bufFlags = (uint32_t)pArgs->Buffer.Flags;
     break;
   }
-  case D3D12DDI_RD_TEXTURE1D:
-    d.mipSlice = pArgs->Tex1D.MipSlice;
-    d.firstArrayOrW = pArgs->Tex1D.FirstArraySlice;
-    ResolveViewArray(r, pArgs->Tex1D.FirstArraySlice, pArgs->Tex1D.ArraySize, false, &d.arrayOrWSize, &d.isArray);
-    break;
-  case D3D12DDI_RD_TEXTURE2D:
-    d.mipSlice = pArgs->Tex2D.MipSlice;
-    d.firstArrayOrW = pArgs->Tex2D.FirstArraySlice;
-    d.planeSlice = pArgs->Tex2D.PlaneSlice;
-    ResolveViewArray(r, pArgs->Tex2D.FirstArraySlice, pArgs->Tex2D.ArraySize, false, &d.arrayOrWSize, &d.isArray);
-    break;
-  case D3D12DDI_RD_TEXTURE3D:
-    d.mipSlice = pArgs->Tex3D.MipSlice;
-    d.firstArrayOrW = pArgs->Tex3D.FirstW;
-    d.arrayOrWSize = pArgs->Tex3D.WSize;
-    break;
   default:
-    SetDeviceError(dev, E_INVALIDARG);
-    return;
+    if (!FillTextureView(r, pArgs, d)) { SetDeviceError(dev, E_INVALIDARG); return; }
   }
   BackendCreateUav(dev->vk, r ? r->vkRes : NULL, &d, (uint64_t)(uintptr_t)dst.ptr);
 }
@@ -2889,22 +2849,6 @@ static VOID APIENTRY D12CreateRtv(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREAT
     d.firstElement = pArgs->Buffer.FirstElement;
     d.numElements = pArgs->Buffer.NumElements;
     break;
-  case D3D12DDI_RD_TEXTURE1D:
-    d.mipSlice = pArgs->Tex1D.MipSlice;
-    d.firstArrayOrW = pArgs->Tex1D.FirstArraySlice;
-    ResolveViewArray(r, pArgs->Tex1D.FirstArraySlice, pArgs->Tex1D.ArraySize, false, &d.arrayOrWSize, &d.isArray);
-    break;
-  case D3D12DDI_RD_TEXTURE2D:
-    d.mipSlice = pArgs->Tex2D.MipSlice;
-    d.firstArrayOrW = pArgs->Tex2D.FirstArraySlice;
-    d.planeSlice = pArgs->Tex2D.PlaneSlice;
-    ResolveViewArray(r, pArgs->Tex2D.FirstArraySlice, pArgs->Tex2D.ArraySize, false, &d.arrayOrWSize, &d.isArray);
-    break;
-  case D3D12DDI_RD_TEXTURE3D:
-    d.mipSlice = pArgs->Tex3D.MipSlice;
-    d.firstArrayOrW = pArgs->Tex3D.FirstW;
-    d.arrayOrWSize = pArgs->Tex3D.WSize;
-    break;
   case D3D12DDI_RD_TEXTURECUBE:
     d.mipSlice = pArgs->TexCube.MipSlice;
     d.firstArrayOrW = pArgs->TexCube.FirstArraySlice;
@@ -2912,8 +2856,7 @@ static VOID APIENTRY D12CreateRtv(D3D12DDI_HDEVICE hDev, const D3D12DDIARG_CREAT
     d.isArray = 1u;
     break;
   default:
-    SetDeviceError(dev, E_INVALIDARG);
-    return;
+    if (!FillTextureView(r, pArgs, d)) { SetDeviceError(dev, E_INVALIDARG); return; }
   }
   BackendCreateRtv(dev->vk, r ? r->vkRes : NULL, &d, (uint64_t)(uintptr_t)dst.ptr);
 }
@@ -3850,8 +3793,16 @@ static D3DKMT_HANDLE allocation(DXGI_DDI_HRESOURCE h) { return ResourceAllocatio
 static auto &callbacks(DXGI_DDI_HDEVICE h) { return ((Device *)h)->ktCallbacks; }
 static HANDLE runtime(DXGI_DDI_HDEVICE h) { return ((Device *)h)->hRTDevice.handle; }
 static D3DKMT_HANDLE paging(DXGI_DDI_HDEVICE h) { return ((Device *)h)->pagingQueue; }
-static MpoCaps mpo_caps(DXGI_DDI_HDEVICE h){auto *a=((Device *)h)->adapter;return {a->planes,a->scale};}
+static bool mpo_scale(DXGI_DDI_HDEVICE h){return ((Device *)h)->adapter->scale;}
 #include "../dxgi-memory.h"
+template<class T,class F>
+static HRESULT SubmitPresent(Device *d,T &a,F cb) {
+  DeviceLock lock(d);
+  if (!d->direct || !d->direct->hWddmCtx) return DXGI_ERROR_UNSUPPORTED;
+  a.hContext=d->direct->hWddmCtx;
+  BackendDeviceWaitIdle(d->vk);
+  return cb(d->hRTDevice.handle,&a);
+}
 static HRESULT APIENTRY D12DxgiPresent(DXGI_DDI_ARG_PRESENT *p) {
   auto *d=(Device *)p->hDevice;
   auto cb=d->ktCallbacks.pfnPresentCb;
@@ -3860,11 +3811,7 @@ static HRESULT APIENTRY D12DxgiPresent(DXGI_DDI_ARG_PRESENT *p) {
   a.hSrcAllocation=allocation(p->hSurfaceToPresent);
   a.hDstAllocation=allocation(p->hDstResource);
   if (!a.hSrcAllocation || (p->hDstResource && !a.hDstAllocation)) return DXGI_ERROR_UNSUPPORTED;
-  DeviceLock lock(d);
-  if (!d->direct || !d->direct->hWddmCtx) return DXGI_ERROR_UNSUPPORTED;
-  a.hContext=d->direct->hWddmCtx;
-  BackendDeviceWaitIdle(d->vk);
-  return cb(d->hRTDevice.handle,&a);
+  return SubmitPresent(d,a,cb);
 }
 static HRESULT APIENTRY D12DxgiGetGammaCaps(DXGI_DDI_ARG_GET_GAMMA_CONTROL_CAPS *) { return DXGI_ERROR_UNSUPPORTED; }
 static HRESULT APIENTRY D12DxgiSetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *p) {
@@ -3944,27 +3891,19 @@ template<class T>
 static HRESULT APIENTRY D12DxgiPresentMpo(T *p) {
   auto *d=(Device *)p->hDevice;
   auto cb=d->ktCallbacks.pfnPresentMultiPlaneOverlayCb;
-  UINT planes=d->adapter->planes;
-  if (!cb || !planes || p->VidPnSourceId || p->PresentPlaneCount>planes) return DXGI_ERROR_UNSUPPORTED;
+  if (!cb || p->VidPnSourceId || p->PresentPlaneCount>1) return DXGI_ERROR_UNSUPPORTED;
   if (p->PresentPlaneCount && !p->pPresentPlanes) return E_INVALIDARG;
   D3DDDICB_PRESENTMULTIPLANEOVERLAY a{};
-  UINT seen=0;
-  for (UINT i=0;i<p->PresentPlaneCount;i++) {
-    auto &plane=p->pPresentPlanes[i];
-    if (plane.LayerIndex>=planes || (seen & (1u<<plane.LayerIndex))) return E_INVALIDARG;
-    seen|=1u<<plane.LayerIndex;
-    if (!plane.Enabled) continue;
+  if (p->PresentPlaneCount && p->pPresentPlanes[0].LayerIndex) return E_INVALIDARG;
+  if (p->PresentPlaneCount && p->pPresentPlanes[0].Enabled) {
+    auto &plane=p->pPresentPlanes[0];
     auto *r=(Resource *)plane.hResource;
     if (!r || r->dev!=d || plane.SubResourceIndex) return E_INVALIDARG;
     auto handle=ResourceAllocation(r);
     if (!handle) return DXGI_ERROR_UNSUPPORTED;
     a.AllocationInfo[a.AllocationInfoCount++]={handle,0};
   }
-  DeviceLock lock(d);
-  if (!d->direct || !d->direct->hWddmCtx) return DXGI_ERROR_UNSUPPORTED;
-  a.hContext=d->direct->hWddmCtx;
-  BackendDeviceWaitIdle(d->vk);
-  return cb(d->hRTDevice.handle,&a);
+  return SubmitPresent(d,a,cb);
 }
 static HRESULT APIENTRY D12DxgiPresent1(DXGI_DDI_ARG_PRESENT1 *p) {
   if (!p->SurfacesToPresent || !p->phSurfacesToPresent || (p->SurfacesToPresent>1 && p->hDstResource)) return E_INVALIDARG;
@@ -4400,8 +4339,8 @@ template<class T> static void FillCore(T *f) {
   f->pfnDestroyCommandRecorder = D12DestroyCmdRecorder_0040;
   f->pfnCommandRecorderSetCommandPoolAsTarget = D12SetCmdPoolTarget_0040;
   if constexpr(sizeof(T)==sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0040)) {
-    f->pfnCalcPrivateDepthStencilStateSize = D12CalcDepthStencilSize_0025;
-    f->pfnCreateDepthStencilState = D12CreateDepthStencil_0025;
+    f->pfnCalcPrivateDepthStencilStateSize = D12CalcDepthStencilSize<D3D12DDI_DEPTH_STENCIL_DESC_0025>;
+    f->pfnCreateDepthStencilState = D12CreateDepthStencil<D3D12DDI_DEPTH_STENCIL_DESC_0025>;
     f->pfnCalcPrivateCommandQueueSize = D12CalcCmdQueueSize_0023;
     f->pfnCreateCommandQueue = D12CreateCmdQueue_0023;
     f->pfnCalcPrivatePipelineStateSize = D12CalcPsoSize_0033;
@@ -4413,8 +4352,8 @@ template<class T> static void FillCore(T *f) {
     f->pfnOpenHeapAndResource = D12OpenHeapAndResource;
     f->pfnCheckResourceAllocationInfo = D12CheckResAllocInfo_0022;
   } else {
-    f->pfnCalcPrivateDepthStencilStateSize = D12CalcDepthStencilSize_0095;
-    f->pfnCreateDepthStencilState = D12CreateDepthStencil_0095;
+    f->pfnCalcPrivateDepthStencilStateSize = D12CalcDepthStencilSize<D3D12DDI_DEPTH_STENCIL_DESC_0095>;
+    f->pfnCreateDepthStencilState = D12CreateDepthStencil<D3D12DDI_DEPTH_STENCIL_DESC_0095>;
     f->pfnCalcPrivateCommandQueueSize = D12CalcCmdQueueSize_0050;
     f->pfnCreateCommandQueue = D12CreateCmdQueue_0050;
     f->pfnCalcPrivatePipelineStateSize = D12CalcPsoSize_0075;
@@ -4436,8 +4375,8 @@ template<class T> static void FillCmdList(T *c) {
   c->pfnDrawInstanced = D12DrawInstanced;
   c->pfnDrawIndexedInstanced = D12DrawIndexedInstanced;
   c->pfnDispatch = D12Dispatch;
-  c->pfnClearUnorderedAccessViewUint = D12ClearUavUint;
-  c->pfnClearUnorderedAccessViewFloat = D12ClearUavFloat;
+  c->pfnClearUnorderedAccessViewUint = D12ClearUav<UINT>;
+  c->pfnClearUnorderedAccessViewFloat = D12ClearUav<FLOAT>;
   c->pfnClearRenderTargetView = D12ClearRenderTargetView;
   c->pfnClearDepthStencilView = D12ClearDepthStencilView;
   c->pfnDiscardResource = D12DiscardResource;
@@ -4621,7 +4560,6 @@ extern "C" __declspec(dllexport) HRESULT APIENTRY OpenAdapter12(D3D12DDIARG_OPEN
   D3DDDICB_QUERYADAPTERINFO query{&info,sizeof(info)};
   auto cb=pOpen->pAdapterCallbacks ? pOpen->pAdapterCallbacks->pfnQueryAdapterInfoCb : nullptr;
   if (cb && SUCCEEDED(cb(a->hRTAdapter.handle,&query)) && info.Version==A830_ABI_VERSION) {
-    a->planes=(info.Flags&A830_ADAPTER_DUAL_PLANE)?2:1;
     a->scale=!!(info.Flags&A830_ADAPTER_RGB_SCALE);
   }
   pOpen->hAdapter.pDrvPrivate = a;

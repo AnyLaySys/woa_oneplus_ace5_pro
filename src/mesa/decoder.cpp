@@ -17,9 +17,6 @@ static const CLSID DecoderClass={0x21c12dbb,0x5d71,0x4c39,{0x8a,0xe9,0x8f,0x38,0
 static const CLSID PlayerDecoderClass={0x21c12dbb,0x5d71,0x4c39,{0x8a,0xe9,0x8f,0x38,0x41,0x2a,0x83,0x02}};
 static std::atomic<long> Objects,Locks;
 static const GUID Codecs[]={MFVideoFormat_H264,MFVideoFormat_HEVC,MFVideoFormat_VP90,MFVideoFormat_AV1};
-static HRESULT Io(HANDLE handle,DWORD code,const void *input=nullptr,DWORD size=0,void *output=nullptr,DWORD capacity=0) {
- DWORD used=0;return DeviceIoControl(handle,code,const_cast<void *>(input),size,output,capacity,&used,nullptr)?S_OK:HRESULT_FROM_WIN32(GetLastError());
-}
 static unsigned Codec(IMFMediaType *type) {
  GUID subtype{};if(!type || FAILED(type->GetGUID(MF_MT_SUBTYPE,&subtype)))return 0;
  for(unsigned i=0;i<4;i++)if(subtype==Codecs[i])return i*2+1;return 0;
@@ -94,11 +91,6 @@ class Decoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
   PROPVARIANT value{};if(type==METransformNeedInput){value.vt=VT_UI4;requested_=true;}
   if(!async_)return S_OK;
   return events_->QueueEventParamVar(type,GUID_NULL,status,type==METransformNeedInput?&value:nullptr);
- }
- HRESULT Marker(ULONG_PTR value) {
-  ComPtr<IMFMediaEvent> event;HRESULT hr=MFCreateMediaEvent(METransformMarker,GUID_NULL,S_OK,nullptr,&event);
-  if(SUCCEEDED(hr))hr=event->SetUINT64(MF_EVENT_MFT_CONTEXT,value);
-  return FAILED(hr)?hr:events_->QueueEvent(event.Get());
  }
  HRESULT Ready() {
   if(shutdown_)return MF_E_SHUTDOWN;
@@ -267,26 +259,9 @@ public:
   hr=MFCreateEventQueue(&events_);if(FAILED(hr))return hr;hr=MFAllocateWorkQueueEx(MF_STANDARD_WORKQUEUE,&queue_);if(FAILED(hr))return hr;
   done_=CreateEventW(nullptr,TRUE,TRUE,nullptr);return done_?S_OK:HRESULT_FROM_WIN32(GetLastError());
  }
- STDMETHODIMP GetStreamLimits(DWORD *a,DWORD *b,DWORD *c,DWORD *d) override{if(!a||!b||!c||!d)return E_POINTER;*a=*b=*c=*d=1;return S_OK;}
- STDMETHODIMP GetStreamCount(DWORD *a,DWORD *b) override{if(!a||!b)return E_POINTER;*a=*b=1;return S_OK;}
- STDMETHODIMP GetStreamIDs(DWORD,DWORD *,DWORD,DWORD *) override{return E_NOTIMPL;}
- STDMETHODIMP GetInputStreamInfo(DWORD id,MFT_INPUT_STREAM_INFO *info) override{if(id)return MF_E_INVALIDSTREAMNUMBER;if(!info)return E_POINTER;*info={};info->dwFlags=MFT_INPUT_STREAM_WHOLE_SAMPLES|MFT_INPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER|MFT_INPUT_STREAM_HOLDS_BUFFERS;return S_OK;}
- STDMETHODIMP GetOutputStreamInfo(DWORD id,MFT_OUTPUT_STREAM_INFO *info) override{if(id)return MF_E_INVALIDSTREAMNUMBER;if(!info)return E_POINTER;*info={};info->dwFlags=MFT_OUTPUT_STREAM_WHOLE_SAMPLES|MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER|MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;return S_OK;}
- STDMETHODIMP GetAttributes(IMFAttributes **out) override{return attributes_.CopyTo(out);}
- STDMETHODIMP GetInputStreamAttributes(DWORD id,IMFAttributes **out) override{return id?MF_E_INVALIDSTREAMNUMBER:inputAttributes_.CopyTo(out);}
- STDMETHODIMP GetOutputStreamAttributes(DWORD id,IMFAttributes **out) override{return id?MF_E_INVALIDSTREAMNUMBER:outputAttributes_.CopyTo(out);}
- STDMETHODIMP DeleteInputStream(DWORD) override{return E_NOTIMPL;}
- STDMETHODIMP AddInputStreams(DWORD,DWORD *) override{return E_NOTIMPL;}
- STDMETHODIMP GetInputAvailableType(DWORD id,DWORD index,IMFMediaType **out) override{return Available(id,index,false,out);}
- STDMETHODIMP GetOutputAvailableType(DWORD id,DWORD index,IMFMediaType **out) override{return Available(id,index,true,out);}
- STDMETHODIMP SetInputType(DWORD id,IMFMediaType *type,DWORD flags) override{return SetType(id,type,flags,false);}
- STDMETHODIMP SetOutputType(DWORD id,IMFMediaType *type,DWORD flags) override{return SetType(id,type,flags,true);}
- STDMETHODIMP GetInputCurrentType(DWORD id,IMFMediaType **out) override{std::lock_guard lock(mutex_);return id?MF_E_INVALIDSTREAMNUMBER:input_?input_.CopyTo(out):MF_E_TRANSFORM_TYPE_NOT_SET;}
- STDMETHODIMP GetOutputCurrentType(DWORD id,IMFMediaType **out) override{std::lock_guard lock(mutex_);return id?MF_E_INVALIDSTREAMNUMBER:output_?output_.CopyTo(out):MF_E_TRANSFORM_TYPE_NOT_SET;}
+#include "codec-methods.inc"
  STDMETHODIMP GetInputStatus(DWORD id,DWORD *flags) override{if(id)return MF_E_INVALIDSTREAMNUMBER;if(!flags)return E_POINTER;std::lock_guard lock(mutex_);*flags=streaming_&&accept_&&requested_&&!queued_&&!draining_?MFT_INPUT_STATUS_ACCEPT_DATA:0;return S_OK;}
  STDMETHODIMP GetOutputStatus(DWORD *flags) override{if(!flags)return E_POINTER;std::lock_guard lock(mutex_);*flags=samples_.empty()?0:MFT_OUTPUT_STATUS_SAMPLE_READY;return S_OK;}
- STDMETHODIMP SetOutputBounds(LONGLONG,LONGLONG) override{return E_NOTIMPL;}
- STDMETHODIMP ProcessEvent(DWORD,IMFMediaEvent *) override{return E_NOTIMPL;}
  STDMETHODIMP ProcessMessage(MFT_MESSAGE_TYPE message,ULONG_PTR value) override {
   std::unique_lock lock(mutex_);if(shutdown_)return MF_E_SHUTDOWN;
   if(message==MFT_MESSAGE_SET_D3D_MANAGER){HRESULT hr=Stop(lock);manager_.Reset();if(SUCCEEDED(hr) && value)hr=((IUnknown *)value)->QueryInterface(IID_PPV_ARGS(&manager_));return hr;}
@@ -313,7 +288,6 @@ public:
   if(streaming_&&accept_&&!draining_&&!queued_&&!requested_&&samples_.size()<8)Event(METransformNeedInput);
   return S_OK;
  }
- STDMETHODIMP GetParameters(DWORD *,DWORD *) override{return E_NOTIMPL;}
  STDMETHODIMP Invoke(IMFAsyncResult *result) override {
   ComPtr<IMFSample> input;IUnknown *state=result->GetStateNoAddRef();HRESULT hr=state?state->QueryInterface(IID_PPV_ARGS(&input)):S_OK;
   std::deque<ComPtr<IMFSample>> frames;bool drain=false;
@@ -334,12 +308,6 @@ public:
   if(SUCCEEDED(hr)&&streaming_&&draining_&&!drain)Schedule(nullptr);
   return S_OK;
  }
- STDMETHODIMP GetEvent(DWORD flags,IMFMediaEvent **event) override{return events_->GetEvent(flags,event);}
- STDMETHODIMP BeginGetEvent(IMFAsyncCallback *callback,IUnknown *state) override{return events_->BeginGetEvent(callback,state);}
- STDMETHODIMP EndGetEvent(IMFAsyncResult *result,IMFMediaEvent **event) override{return events_->EndGetEvent(result,event);}
- STDMETHODIMP QueueEvent(MediaEventType type,REFGUID extended,HRESULT status,const PROPVARIANT *value) override{return events_->QueueEventParamVar(type,extended,status,value);}
- STDMETHODIMP Shutdown() override{std::unique_lock lock(mutex_);if(shutdown_)return MF_E_SHUTDOWN;shutdown_=true;HRESULT hr=Stop(lock);events_->Shutdown();return hr;}
- STDMETHODIMP GetShutdownStatus(MFSHUTDOWN_STATUS *status) override{if(!status)return E_POINTER;std::lock_guard lock(mutex_);if(!shutdown_)return MF_E_INVALIDREQUEST;*status=MFSHUTDOWN_COMPLETED;return S_OK;}
 };
 class Factory final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IClassFactory> {
  const bool async_;

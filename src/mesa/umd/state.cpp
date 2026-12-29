@@ -31,10 +31,6 @@ CONSTANTS(Ps,Fragment)
 CONSTANTS(Gs,Geometry)
 #undef CONSTANTS
 
-SIZE_T APIENTRY CalcPrivateShaderSize(D3D10DDI_HDEVICE,const UINT *,const D3D10DDIARG_STAGE_IO_SIGNATURES *){return sizeof(Shader);}
-void APIENTRY CreateVertexShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D10DDIARG_STAGE_IO_SIGNATURES *io){shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,io,0);}
-void APIENTRY CreatePixelShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D10DDIARG_STAGE_IO_SIGNATURES *io){shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,io,1);}
-void APIENTRY CreateGeometryShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D10DDIARG_STAGE_IO_SIGNATURES *io){shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,io,2);}
 void APIENTRY DestroyShader(D3D10DDI_HDEVICE h,D3D10DDI_HSHADER s){Shader *p=object<Shader>(s);shader_release(dev(h),p);p->~Shader();}
 SIZE_T APIENTRY CalcPrivateGeometryShaderWithStreamOutput(D3D10DDI_HDEVICE,const D3D10DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *,const D3D10DDIARG_STAGE_IO_SIGNATURES *){return sizeof(Shader);}
 void APIENTRY CreateGeometryShaderWithStreamOutput(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *p,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D10DDIARG_STAGE_IO_SIGNATURES *io) {
@@ -78,10 +74,24 @@ void APIENTRY CreateSampler(D3D10DDI_HDEVICE h,const D3D10_DDI_SAMPLER_DESC *p,D
  ci.mipmapMode=D3D10_DDI_DECODE_MIP_FILTER(p->Filter)==D3D10_DDI_FILTER_TYPE_LINEAR?VK_SAMPLER_MIPMAP_MODE_LINEAR:VK_SAMPLER_MIPMAP_MODE_NEAREST;ci.addressModeU=address(p->AddressU);ci.addressModeV=address(p->AddressV);ci.addressModeW=address(p->AddressW);
  ci.mipLodBias=p->MipLODBias;ci.anisotropyEnable=D3D10_DDI_DECODE_IS_ANISOTROPIC_FILTER(p->Filter);ci.maxAnisotropy=(float)p->MaxAnisotropy;ci.compareEnable=D3D10_DDI_DECODE_IS_COMPARISON_FILTER(p->Filter);ci.compareOp=(VkCompareOp)(p->ComparisonFunc-1);ci.minLod=p->MinLOD;ci.maxLod=p->MaxLOD;
  ci.borderColor=p->BorderColor[3]==0?VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK:p->BorderColor[0]==1?VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE:VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
- s->native_linear=p->Filter==D3D10_DDI_FILTER_MIN_MAG_LINEAR_MIP_POINT || p->Filter==D3D10_DDI_FILTER_MIN_MAG_MIP_LINEAR;
- s->native_clamp=(s->native_linear || p->Filter==D3D10_DDI_FILTER_MIN_MAG_MIP_POINT) &&
-     p->AddressU==D3D10_DDI_TEXTURE_ADDRESS_CLAMP && p->AddressV==D3D10_DDI_TEXTURE_ADDRESS_CLAMP &&
-     p->MinLOD<=0 && p->MaxLOD>=0 && p->MipLODBias==0;
+ auto native_wrap=[](D3D10_DDI_TEXTURE_ADDRESS_MODE m)->uint32_t{
+   switch(m){
+   case D3D10_DDI_TEXTURE_ADDRESS_WRAP:return 0;
+   case D3D10_DDI_TEXTURE_ADDRESS_CLAMP:return 1;
+   case D3D10_DDI_TEXTURE_ADDRESS_MIRROR:return 2;
+   case D3D10_DDI_TEXTURE_ADDRESS_MIRRORONCE:return 4;
+   case D3D10_DDI_TEXTURE_ADDRESS_BORDER:return 3;
+   default:return ~0u;
+   }
+ };
+ uint32_t wu=native_wrap(p->AddressU),wv=native_wrap(p->AddressV);
+ bool border=wu==3 || wv==3;
+ bool black=p->BorderColor[0]==0 && p->BorderColor[1]==0 && p->BorderColor[2]==0 && p->BorderColor[3]==0;
+ if((!border || black) && !ci.anisotropyEnable && !ci.compareEnable && wu!=~0u && wv!=~0u && p->MinLOD<=0 && p->MaxLOD>=0) {
+   s->native_valid=true;
+   s->native_word=2u | (uint32_t(ci.magFilter==VK_FILTER_LINEAR)<<2) | (uint32_t(ci.minFilter==VK_FILTER_LINEAR)<<4) |
+     (wu<<6) | (wv<<9) | (1u<<12);
+ }
  check(d,d->vk.CreateSampler(d->device,&ci,nullptr,&s->handle));
 }
 void APIENTRY DestroySampler(D3D10DDI_HDEVICE h,D3D10DDI_HSAMPLER hs){Device *d=dev(h);Sampler *s=object<Sampler>(hs);if(s->handle){if((d->recording || any_submitted(d)) && begin(d))d->retired_samplers.push_back(s->handle);else d->vk.DestroySampler(d->device,s->handle,nullptr);}s->~Sampler();}

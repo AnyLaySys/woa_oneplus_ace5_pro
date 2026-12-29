@@ -13,7 +13,6 @@
 #define A830_OP_CLIENT 3
 #define A830_DMA_BYTES 8192
 typedef struct { unsigned Version,Flags,Status,Chip; } A830_ADAPTER_INFO;
-#define A830_ADAPTER_DUAL_PLANE 4u
 #define A830_ADAPTER_RGB_SCALE 8u
 #define A830_OVERLAY_MAX_SCALE 2u
 typedef struct { unsigned Version,Reserved; GPU_U64 CompletionEvent,CompletionPage; } A830_CONTEXT_DATA;

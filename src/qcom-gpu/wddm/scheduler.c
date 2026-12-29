@@ -522,14 +522,9 @@ VOID A830Retire(A830_ADAPTER *a) {
 }
 BOOLEAN A830NotifyVsync(PVOID context) {
     A830_ADAPTER *a=context;DXGKARGCB_NOTIFY_INTERRUPT_DATA notification;
-    DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO legacy;DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO2 modern[2];
+    DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO legacy;DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO2 modern;
     A830BuildVsyncNotification((DXGK_INTERRUPT_TYPE)ReadAcquire(&a->VsyncNotificationType),
-        a->ScanoutAddress,a->ScanoutPresentId,&notification,&legacy,modern);
-    if(notification.InterruptType==DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 && a->DisplayTopology.OverlayCapacity==2){
-        modern[1]=(DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO2){0};modern[1].LayerIndex=1;modern[a->LatchedBaseLayer].PresentId=a->ScanoutPresentId;
-        modern[1u-a->LatchedBaseLayer].PresentId=a->OverlayPresentId;
-        notification.CrtcVsyncWithMultiPlaneOverlay2.MultiPlaneOverlayVsyncInfoCount=2;
-    }
+        a->ScanoutAddress,a->ScanoutPresentId,&notification,&legacy,&modern);
     a->Dxgk.DxgkCbNotifyInterrupt(a->Dxgk.DeviceHandle,&notification);
     InterlockedExchange(&a->SchedulerDpcPending,1);
     return a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);

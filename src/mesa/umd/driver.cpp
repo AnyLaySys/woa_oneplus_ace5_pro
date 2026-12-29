@@ -1,10 +1,27 @@
 #include "umd.h"
-#include "../dxgi-overlay.h"
 #include "rotation.h"
-#include "batch-trace.h"
 
 void APIENTRY DestroyDevice(D3D10DDI_HDEVICE h){Device *d=dev(h);destroy(d);d->~Device();}
+template<class H> static void APIENTRY destroy_view(D3D10DDI_HDEVICE h,H handle){
+ View *v=object<View>(handle);view_destroy(dev(h),v);v->~View();
+}
+template<class IO> static SIZE_T APIENTRY shader_size(D3D10DDI_HDEVICE,const UINT *,const IO *){return sizeof(Shader);}
+template<unsigned stage,class IO> static void APIENTRY create_stage(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const IO *io){
+ shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,io,stage);
+}
 template<class T> static void device_functions(T *f) {
+ f->pfnDestroyShaderResourceView=destroy_view;
+ f->pfnDestroyRenderTargetView=destroy_view;
+ f->pfnDestroyDepthStencilView=destroy_view;
+ f->pfnCalcPrivateShaderSize=shader_size;
+ f->pfnCreateVertexShader=create_stage<Vertex>;
+ f->pfnCreatePixelShader=create_stage<Fragment>;
+ f->pfnCreateGeometryShader=create_stage<Geometry>;
+ if constexpr(requires { f->pfnCreateHullShader; }){
+   f->pfnCalcPrivateTessellationShaderSize=shader_size;
+   f->pfnCreateHullShader=create_stage<Hull>;
+   f->pfnCreateDomainShader=create_stage<Domain>;
+ }
 #define DDI(slot,name) if constexpr(requires { static_cast<decltype(f->slot)>(name); })f->slot=name;
 #define DXGI(slot,name)
 #include "callbacks.inc"
@@ -97,7 +114,6 @@ void APIENTRY CheckFormatSupport(D3D10DDI_HDEVICE h,DXGI_FORMAT f,UINT *caps) {
     f==DXGI_FORMAT_R8G8B8A8_UNORM || f==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
     f==DXGI_FORMAT_R10G10B10A2_UNORM || f==DXGI_FORMAT_R16G16B16A16_FLOAT)
    *caps|=D3D11_1DDI_FORMAT_SUPPORT_DISPLAY;
- if(mpo_format(f,d->planes))*caps|=D3D11_1DDI_FORMAT_SUPPORT_MULTIPLANE_OVERLAY;
  if(properties.optimalTilingFeatures&VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) {
    *caps|=D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET;
    if(d->logic_op && logic_op_format(f))*caps|=D3D11_1DDI_FORMAT_SUPPORT_OUTPUT_MERGER_LOGIC_OP;
@@ -136,12 +152,12 @@ static D3DKMT_HANDLE allocation(DXGI_DDI_HRESOURCE h){return h?res(h)->allocatio
 static auto &callbacks(DXGI_DDI_HDEVICE h){return dev(h)->callbacks;}
 static HANDLE runtime(DXGI_DDI_HDEVICE h){return dev(h)->runtime;}
 static D3DKMT_HANDLE paging(DXGI_DDI_HDEVICE h){return SUCCEEDED(paging_queue(dev(h)))?dev(h)->paging_queue:0;}
-static MpoCaps mpo_caps(DXGI_DDI_HDEVICE h){auto *d=dev(h);return {d->planes,d->overlay_scale};}
+static bool mpo_scale(DXGI_DDI_HDEVICE h){return dev(h)->overlay_scale;}
 #include "../dxgi-memory.h"
 static HRESULT APIENTRY _OverlayCaps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS *);
 static HRESULT APIENTRY _OverlayFilterRange(void *);
 static HRESULT APIENTRY _CheckOverlay(DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYSUPPORT *);
-static HRESULT APIENTRY _PresentOverlay(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY *);
+template<class T> static HRESULT APIENTRY _PresentOverlay(T *);
 static void modern_dxgi_functions(DXGI1_6_1_DDI_BASE_FUNCTIONS *);
 static void APIENTRY RelocateModernDeviceFuncs(D3D10DDI_HDEVICE,D3DWDDM2_2DDI_DEVICEFUNCS *);
 static void APIENTRY ResourceLayout(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UINT count,D3DKMT_HANDLE *allocation,
@@ -158,10 +174,9 @@ static void APIENTRY ResourceLayout(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UIN
    subresources[i]={result.offset,{},result.rowPitch,result.depthPitch};
  }
 }
-static void resource_token(Device *d,HANDLE token,PFND3DDDI_SYNCTOKENCB cb,bool acquire) {
+static void resource_token(Device *d,HANDLE token,PFND3DDDI_SYNCTOKENCB cb) {
  if(!token || !cb)return;
- BatchTrace trace(acquire?L"acquire":L"release");
- if(!flush(d,d->synchronous_handoff) || !wddm_sync(d))return;
+ if(!flush(d) || !wddm_sync(d))return;
  D3DDDICB_SYNCTOKEN data{token,1,&d->context};
  HRESULT hr=cb(d->runtime,&data);
  if(FAILED(hr))error(d,hr);
@@ -208,15 +223,15 @@ static void APIENTRY RelocateModernDeviceFuncs(D3D10DDI_HDEVICE,D3DWDDM2_2DDI_DE
    D3D10DDIARG_CREATEQUERY desc{p->Query,p->MiscFlags};CreateQuery(h,&desc,q,rt);
  };
  f->pfnGetResourceLayout=ResourceLayout;
- f->pfnAcquireResource=[](D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE,HANDLE token){auto *d=dev(h);resource_token(d,token,d->callbacks.pfnAcquireResourceCb,true);};
- f->pfnReleaseResource=[](D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE,HANDLE token){auto *d=dev(h);resource_token(d,token,d->callbacks.pfnReleaseResourceCb,false);};
+ f->pfnAcquireResource=[](D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE,HANDLE token){auto *d=dev(h);resource_token(d,token,d->callbacks.pfnAcquireResourceCb);};
+ f->pfnReleaseResource=[](D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE,HANDLE token){auto *d=dev(h);resource_token(d,token,d->callbacks.pfnReleaseResourceCb);};
 }
 HRESULT APIENTRY CreateDevice(D3D10DDI_HADAPTER ha,D3D10DDIARG_CREATEDEVICE *p) {
  const bool modern=p->Interface==D3DWDDM2_2_DDI_INTERFACE_VERSION &&
    IS_DXGI1_6_1_BASE_FUNCTIONS(p->Interface,p->Version);
  if(!modern && p->Interface!=D3D10_0_DDI_INTERFACE_VERSION && p->Interface!=D3D10_0_x_DDI_INTERFACE_VERSION && p->Interface!=D3D10_0_7_DDI_INTERFACE_VERSION && p->Interface!=D3D11_1_DDI_INTERFACE_VERSION)return E_NOINTERFACE;
  auto *a=object<Adapter>(ha);auto *d=new(p->hDrvDevice.pDrvPrivate) Device{};
- d->overlay_scale=a->overlay_scale;d->planes=a->planes;d->runtime=p->hRTDevice.handle;d->adapter=a->runtime;d->core=p->hRTCoreLayer;d->callbacks=*p->pKTCallbacks;d->errors=*p->pUMCallbacks;d->present=p->DXGIBaseDDI.pDXGIBaseCallbacks;
+ d->overlay_scale=a->overlay_scale;d->runtime=p->hRTDevice.handle;d->adapter=a->runtime;d->core=p->hRTCoreLayer;d->callbacks=*p->pKTCallbacks;d->errors=*p->pUMCallbacks;d->present=p->DXGIBaseDDI.pDXGIBaseCallbacks;
  if(modern)d->amortized=p->pWDDM2_2UMCallbacks->pfnPerformAmortizedProcessingCb;
  else if(p->Interface==D3D11_1_DDI_INTERFACE_VERSION)d->amortized=p->p11UMCallbacks->pfnPerformAmortizedProcessingCb;
  InitializeCriticalSection(&d->lock);
@@ -254,7 +269,7 @@ static HRESULT open_adapter(D3D10DDIARG_OPENADAPTER *p) {
  if(!p->pAdapterCallbacks || !p->pAdapterCallbacks->pfnQueryAdapterInfoCb)return E_INVALIDARG;
  HRESULT hr=p->pAdapterCallbacks->pfnQueryAdapterInfoCb(p->hRTAdapter.handle,&query);
  if(FAILED(hr) || info.Version!=A830_ABI_VERSION || !(info.Flags&2))return DXGI_ERROR_UNSUPPORTED;
- auto *a=new(std::nothrow) Adapter{p->hRTAdapter.handle,(info.Flags&A830_ADAPTER_DUAL_PLANE)?2u:1u,!!(info.Flags&A830_ADAPTER_RGB_SCALE)};if(!a)return E_OUTOFMEMORY;
+ auto *a=new(std::nothrow) Adapter{p->hRTAdapter.handle,!!(info.Flags&A830_ADAPTER_RGB_SCALE)};if(!a)return E_OUTOFMEMORY;
  p->hAdapter.pDrvPrivate=a;p->pAdapterFuncs->pfnCalcPrivateDeviceSize=CalcPrivateDeviceSize;p->pAdapterFuncs->pfnCreateDevice=CreateDevice;p->pAdapterFuncs->pfnCloseAdapter=CloseAdapter;
  return S_OK;
 }
@@ -300,6 +315,13 @@ static void sync_display_rotation(Device *d) {
    }
  }
 }
+template<class F,class T>
+static HRESULT submit_present(Device *d,F callback,T &present){
+ EnterCriticalSection(&d->lock);
+ HRESULT hr=callback(d->runtime,&present);
+ LeaveCriticalSection(&d->lock);
+ return hr;
+}
 HRESULT APIENTRY _Present(DXGI_DDI_ARG_PRESENT *p) {
  Device *d=dev(p->hDevice);Resource *r=res(p->hSurfaceToPresent);if(!r || !r->allocation)return E_INVALIDARG;
  Resource *dst=p->hDstResource?res(p->hDstResource):nullptr;
@@ -310,7 +332,7 @@ HRESULT APIENTRY _Present(DXGI_DDI_ARG_PRESENT *p) {
  d->present_write=0;
  if(!flushed || !wddm_sync(d))return FAILED(d->failure)?d->failure:E_FAIL;
  DXGIDDICB_PRESENT present{};present.hSrcAllocation=r->allocation;if(dst)present.hDstAllocation=dst->allocation;present.hContext=d->context;present.pDXGIContext=p->pDXGIContext;
- EnterCriticalSection(&d->lock);HRESULT hr=d->present->pfnPresentCb(d->runtime,&present);LeaveCriticalSection(&d->lock);
+ HRESULT hr=submit_present(d,d->present->pfnPresentCb,present);
  if(SUCCEEDED(hr))sync_display_rotation(d);
  return hr;
 }
@@ -333,33 +355,44 @@ static HRESULT APIENTRY _CheckOverlay(DXGI_DDI_ARG_CHECKMULTIPLANEOVERLAYSUPPORT
    a.StereoFormat==DXGI_DDI_MULTIPLANE_OVERLAY_STEREO_FORMAT_MONO && full(a.SrcRect) && full(a.DstRect);
  return S_OK;
 }
-static HRESULT APIENTRY _PresentOverlay(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY *p) {
+template<class T>
+static HRESULT APIENTRY _PresentOverlay(T *p) {
  Device *d=dev(p->hDevice);
  if(p->VidPnSourceId || p->PresentPlaneCount>1 || (p->PresentPlaneCount && !p->pPresentPlanes))return E_INVALIDARG;
- const auto callback=d->present->pfnPresentMultiplaneOverlayCb;
+ constexpr bool modern=std::is_same_v<T,DXGI1_6_1_DDI_ARG_PRESENTMULTIPLANEOVERLAY>;
+ auto callback=[&]{
+   if constexpr(modern)return d->present->pfnPresentMultiplaneOverlay1Cb;
+   else return d->present->pfnPresentMultiplaneOverlayCb;
+ }();
  if(!callback)return DXGI_ERROR_UNSUPPORTED;
- DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY present{};
- present.pDXGIContext=p->pDXGIContext;present.hContext=d->context;
- if(p->PresentPlaneCount) {
+ D3DKMT_HANDLE allocation=0;
+ if(p->PresentPlaneCount){
    const auto &plane=p->pPresentPlanes[0];
    if(plane.LayerIndex)return E_INVALIDARG;
-   if(plane.Enabled) {
+   if(plane.Enabled){
      Resource *r=res(plane.hResource);
      if(!r || !r->allocation || plane.SubResourceIndex)return E_INVALIDARG;
-     if(!make_resident(d,r) || !flush(d) || !wddm_sync(d))return FAILED(d->failure)?d->failure:E_FAIL;
-     present.AllocationInfoCount=1;
-     present.AllocationInfo[0]={r->allocation,plane.SubResourceIndex};
+     if(!make_resident(d,r))return FAILED(d->failure)?d->failure:E_FAIL;
+     allocation=r->allocation;
    }
+   if((modern || plane.Enabled) && (!flush(d) || !wddm_sync(d)))return FAILED(d->failure)?d->failure:E_FAIL;
  }
- EnterCriticalSection(&d->lock);
- HRESULT hr=callback(d->runtime,&present);
- LeaveCriticalSection(&d->lock);
- return hr;
+ if constexpr(modern){
+   DXGIDDI_MULTIPLANE_OVERLAY_PLANE_INFO info{},*planeInfo=&info;
+   HANDLE context=d->context;
+   if(allocation){info.ContextCount=1;info.pContextList=&context;info.pAllocationList=&allocation;}
+   DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY1 present{p->pDXGIContext,p->PresentPlaneCount,p->PresentPlaneCount?&planeInfo:nullptr};
+   return submit_present(d,callback,present);
+ }else{
+   DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY present{};
+   present.pDXGIContext=p->pDXGIContext;present.hContext=d->context;
+   if(allocation){present.AllocationInfoCount=1;present.AllocationInfo[0]={allocation,0};}
+   return submit_present(d,callback,present);
+ }
 }
 HRESULT APIENTRY _ResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *p){
  Device *d=dev(p->hDevice);Resource *r=res(p->hResource);
- BatchTrace trace(L"resolve");
- if(d->synchronous_handoff || !r || !r->allocation || !r->storage.external || !r->storage.address)
+ if(!r || !r->allocation || !r->storage.external || !r->storage.address)
    return flush(d,true)?S_OK:d->failure;
  if(!flush(d))return d->failure;
  auto shared=d->shared_access.find(r->storage.address);
@@ -481,35 +514,6 @@ static HRESULT APIENTRY _PresentModern(DXGI1_6_1_DDI_ARG_PRESENT *p) {
  p->BackBufferMultiplicity=1;
  return _Present(&present);
 }
-static HRESULT APIENTRY _PresentOverlayModern(DXGI1_6_1_DDI_ARG_PRESENTMULTIPLANEOVERLAY *p) {
- Device *d=dev(p->hDevice);
- if(p->VidPnSourceId || p->PresentPlaneCount>d->planes || (p->PresentPlaneCount && !p->pPresentPlanes))return E_INVALIDARG;
- const auto callback=d->present->pfnPresentMultiplaneOverlay1Cb;
- if(!callback)return DXGI_ERROR_UNSUPPORTED;
- DXGIDDI_MULTIPLANE_OVERLAY_PLANE_INFO info[2]{};
- DXGIDDI_MULTIPLANE_OVERLAY_PLANE_INFO *planeInfo[2]{};
- D3DKMT_HANDLE allocations[2]{};
- HANDLE context=d->context;
- UINT seen=0;
- for(UINT i=0;i<p->PresentPlaneCount;i++){
-   const auto &plane=p->pPresentPlanes[i];
-   if(plane.LayerIndex>=d->planes || (seen&(1u<<plane.LayerIndex)))return E_INVALIDARG;
-   seen|=1u<<plane.LayerIndex;planeInfo[i]=&info[i];
-   if(!plane.Enabled)continue;
-   Resource *r=res(plane.hResource);
-   if(!r || !r->allocation || plane.SubResourceIndex)return E_INVALIDARG;
-   if(!make_resident(d,r))return FAILED(d->failure)?d->failure:E_FAIL;
-   allocations[i]=r->allocation;
-   info[i].ContextCount=1;info[i].pContextList=&context;info[i].pAllocationList=&allocations[i];
- }
- if(p->PresentPlaneCount && (!flush(d) || !wddm_sync(d)))return FAILED(d->failure)?d->failure:E_FAIL;
- DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY1 present{p->pDXGIContext,p->PresentPlaneCount,
-   p->PresentPlaneCount?planeInfo:nullptr};
- EnterCriticalSection(&d->lock);
- HRESULT hr=callback(d->runtime,&present);
- LeaveCriticalSection(&d->lock);
- return hr;
-}
 static void modern_dxgi_functions(DXGI1_6_1_DDI_BASE_FUNCTIONS *f) {
 #define DDI(slot,name)
 #define DXGI(slot,name) f->slot=name;
@@ -544,7 +548,7 @@ static void modern_dxgi_functions(DXGI1_6_1_DDI_BASE_FUNCTIONS *f) {
  f->pfnGetMultiplaneOverlayGroupCaps=GetMpoGroupCaps;
  f->pfnPresentMultiplaneOverlay=_PresentOverlay;
  f->pfnPresent1=_PresentModern;
- f->pfnPresentMultiplaneOverlay1=_PresentOverlayModern;
+ f->pfnPresentMultiplaneOverlay1=_PresentOverlay;
  f->pfnCheckPresentDurationSupport=CheckPresentDur;
  f->pfnTrimResidencySet=[](DXGI_DDI_ARG_TRIMRESIDENCYSET *p){
    Device *d=dev(p->hDevice);

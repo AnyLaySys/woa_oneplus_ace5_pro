@@ -71,13 +71,6 @@ void APIENTRY CreateRasterizerState(D3D10DDI_HDEVICE h,const D3D11_1_DDI_RASTERI
  desc.DepthBias=p->DepthBias;desc.DepthBiasClamp=p->DepthBiasClamp;desc.SlopeScaledDepthBias=p->SlopeScaledDepthBias;desc.DepthClipEnable=p->DepthClipEnable;
  desc.ScissorEnable=p->ScissorEnable;desc.MultisampleEnable=p->MultisampleEnable;desc.AntialiasedLineEnable=p->AntialiasedLineEnable;CreateRasterizerState(h,&desc,s,rt);
 }
-SIZE_T APIENTRY CalcPrivateShaderSize(D3D10DDI_HDEVICE,const UINT *,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *){return sizeof(Shader);}
-void APIENTRY CreateVertexShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *p){shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,p,0);}
-void APIENTRY CreatePixelShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *p){shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,p,1);}
-void APIENTRY CreateGeometryShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D11_1DDIARG_STAGE_IO_SIGNATURES *p){shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,p,2);}
-SIZE_T APIENTRY CalcPrivateTessellationShaderSize(D3D10DDI_HDEVICE,const UINT *,const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *){return sizeof(Shader);}
-void APIENTRY CreateHullShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *p){shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,p,Hull);}
-void APIENTRY CreateDomainShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER,const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *p){shader_create(dev(h),new(s.pDrvPrivate) Shader{},code,p,Domain);}
 void APIENTRY DrawIndexedInstancedIndirect(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE arguments,UINT offset){draw(dev(h),0,0,0,0,0,true,res(arguments),offset);}
 void APIENTRY DrawInstancedIndirect(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE arguments,UINT offset){draw(dev(h),0,0,0,0,0,false,res(arguments),offset);}
 void APIENTRY CreateComputeShader(D3D10DDI_HDEVICE h,const UINT *code,D3D10DDI_HSHADER s,D3D10DDI_HRTSHADER) {
@@ -310,6 +303,8 @@ static void APIENTRY ClearView(D3D10DDI_HDEVICE h,D3D11DDI_HANDLETYPE type,void 
  if(type!=D3D10DDI_HT_RENDERTARGETVIEW){error(dev(h),DXGI_ERROR_UNSUPPORTED);return;}
  D3D10DDI_HRENDERTARGETVIEW hv{handle};if(!count){FLOAT value[4];memcpy(value,color,sizeof(value));ClearRenderTargetView(h,hv,value);return;}
  Device *d=dev(h);if(!predicate_allows(d))return;auto *v=(View *)handle;Resource *r=v->resource;
+ if(!d->recording && !v->level && !v->layer && v->layers==1 && format(v->format)==r->vkformat &&
+    clear_native_surface(d,r,color,rects,count))return;
  UINT width=std::max(1u,r->width>>v->level),height=std::max(1u,r->height>>v->level);auto &areas=d->clear_rects;areas.clear();areas.reserve(count);
  for(UINT i=0;i<count;i++) {
    LONG left=std::max(0L,rects[i].left),top=std::max(0L,rects[i].top),right=std::min((LONG)width,rects[i].right),bottom=std::min((LONG)height,rects[i].bottom);

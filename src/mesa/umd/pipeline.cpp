@@ -312,9 +312,9 @@ bool draw(Device *d,UINT count,UINT first,INT bias,UINT instances,UINT first_ins
      return false;
    }
  } else if(!count || !instances)return true;
- if(d->allocation_handle && !indexed && !args && !draw_auto && instances==1 && !first_instance) {
+ if(d->allocation_handle && !args && !draw_auto) {
    bool handled=false;
-   if(!draw_native_graphics(d,count,first,handled))return false;
+   if(!draw_native_graphics(d,count,first,bias,indexed,instances,first_instance,handled))return false;
    if(handled)return true;
  }
  if(d->bound.repeat_indexed && indexed && !args && !draw_auto && instances==1 && !first_instance &&
@@ -390,6 +390,7 @@ bool draw(Device *d,UINT count,UINT first,INT bias,UINT instances,UINT first_ins
    for(UINT slots=key.slots;slots;slots&=slots-1){UINT slot=(UINT)std::countr_zero(slots);key.strides[slot]=d->vertices[slot].stride;}
    auto found=d->pipelines.find(key);
    bool dual=d->blend && d->blend->dual && d->shaders[Fragment] && !raster_discard;
+   if(dual && !shader_compatibility_code(d,*d->shaders[Fragment]->owner,Fragment))return false;
    if(dual && (d->target_count!=1 || d->shaders[Fragment]->owner->dual_code.words.empty())){error(d,DXGI_ERROR_UNSUPPORTED);return false;}
    if(found==d->pipelines.end()) {
      pipeline.pass=render_pass(d,formats,d->target_count,d->draw_samples);if(!pipeline.pass)return false;

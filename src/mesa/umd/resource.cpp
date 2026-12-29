@@ -1,5 +1,4 @@
 #include "umd.h"
-#include "video-trace.h"
 
 static void update_subresource(Device *,Resource *,UINT,const D3D10_DDI_BOX *,const void *,UINT,UINT);
 
@@ -192,9 +191,6 @@ void create_resource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATERESOURCE *p,D3D1
      A830_PRIMARY_RESOURCE payload{};
      A830_RESOURCE &data=payload.Resource;
      data={A830_ABI_VERSION,0,r->width,r->height,(r->width*bytes+255)&~255u,native,A830_RESOURCE_OWNED|(primary?A830_RESOURCE_PRIMARY:0u)};
-     if(d->planes>1 && (primary || (r->bind&D3D10_DDI_BIND_PRESENT)) &&
-        A830ScanoutFormat(native))
-       data.Flags|=A830_RESOURCE_OVERLAY;
      data.Rotation=D3DDDI_ROTATION_IDENTITY;
      if(primary) {
        if(primary->ModeDesc.Rotation && !(primary->Flags&DXGI_DDI_PRIMARY_NONPREROTATED))
@@ -284,7 +280,7 @@ void APIENTRY DestroyResource(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr) {
  for(auto *views:{&r->blit_sources,&r->blit_targets})for(auto &v:*views)view_destroy(d,&v);
  if(r->storage.external)d->shared_access.erase(r->storage.address);
  uint64_t used=std::max(std::max(r->storage.used,r->mapping.staging.used),r->so_counter.used);
- Batch *batch=d->recording?d:nullptr;
+ Batch *batch=(d->recording || d->graphics_words)?d:nullptr;
  if(!batch && used>d->completed) {
    batch=&latest_batch(d);
    for(auto &b:d->pending)if(b.submitted==used){batch=&b;break;}
@@ -326,7 +322,7 @@ void APIENTRY ResourceMap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UINT sub,D3D1
    m.pending=0;
  }
  bool read=mode==D3D10_DDI_MAP_READ || mode==D3D10_DDI_MAP_READWRITE;
- if(r->storage.map && (read || r->storage.used<=d->completed)) {
+ if(r->storage.map && (read || ready(d,r->storage.used))) {
    if(!wait_for(d,r->storage.used,wait) || (read && !sync_memory(d,r->storage,true)))return;
    buffer_recycle(d,m.staging);auto layout=mapped_layout(d,r);m.mode=mode;
    out->pData=(char *)r->storage.map+layout.offset;out->RowPitch=(UINT)layout.rowPitch;out->DepthPitch=out->RowPitch*r->height;return;
@@ -354,7 +350,6 @@ void APIENTRY ResourceUnmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE hr,UINT) {
  if(m.mode!=D3D10_DDI_MAP_READ) {
    if(!sync_memory(d,m.staging,false))return;
    UINT level=m.sub%r->levels;access(d,m.staging,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);access(d,r->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,false,level,1,m.sub/r->levels,1);VkBufferImageCopy copies[2]{};UINT count=image_copies(r,m.sub,0,0,0,std::max(1u,r->width>>level),std::max(1u,r->height>>level),std::max(1u,r->depth>>level),copies);
-   if(planar(r->format))VideoTrace(L"upload",r->format,r->width,r->height,m.slice);
    d->vk.CmdCopyBufferToImage(d->cmd,m.staging.buffer,r->storage.image,VK_IMAGE_LAYOUT_GENERAL,count,copies);d->temporary.push_back(std::move(m.staging));m.staging={};
  } else buffer_recycle(d,m.staging);
 }
@@ -407,7 +402,7 @@ void image_upload(Device *d,Resource *r,UINT sub,const D3D10_DDI_BOX *box,const 
  if(pitch<row){error(d,E_INVALIDARG);return;}
  if(r->storage.clear_pending)flush_pending_clear(d,r->storage);
  VkDeviceSize size=(VkDeviceSize)row*rows*depth,offset=0;Storage *staging=nullptr;
- bool direct=r->storage.map && r->storage.used<=d->completed;
+ bool direct=r->storage.map && ready(d,r->storage.used);
  VkDeviceSize target_pitch=row,target_slice=(VkDeviceSize)row*rows;char *mapped;
  if(direct) {
    auto layout=mapped_layout(d,r);target_pitch=layout.rowPitch;target_slice=target_pitch*r->height;
@@ -438,6 +433,7 @@ void copy_region(Device *d,Resource *dst,UINT ds,UINT x,UINT y,UINT z,Resource *
  if(capture_present_image(d,src))return;
  bool same=dst==src || (src->storage.external && src->storage.address==dst->storage.address);
  if(same && ds==ss && x==(box?box->left:0u) && y==(box?box->top:0u) && z==(box?box->front:0u))return;
+ if(!same && !d->recording && !ds && !ss && !z && copy_native_surface(d,dst,x,y,src,box))return;
  access(d,src->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT,false,ss%src->levels,1,ss/src->levels,1);access(d,dst->storage,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,false,ds%dst->levels,1,ds/dst->levels,1);
  if(dst->storage.buffer && src->storage.buffer) {
    VkBufferCopy copy{box?(VkDeviceSize)box->left:0,x,box?(VkDeviceSize)(box->right-box->left):src->width};d->vk.CmdCopyBuffer(d->cmd,src->storage.buffer,dst->storage.buffer,1,&copy);
@@ -513,9 +509,6 @@ void APIENTRY CreateShaderResourceView(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREA
  else {v->level=p->Tex2D.MostDetailedMip;v->levels=p->Tex2D.MipLevels;v->layer=p->Tex2D.FirstArraySlice;v->layers=std::max(1u,p->Tex2D.ArraySize);if(v->levels==~0u)v->levels=v->resource->levels-v->level;}
  view_create(dev(h),v,true);
 }
-void APIENTRY DestroyRenderTargetView(D3D10DDI_HDEVICE h,D3D10DDI_HRENDERTARGETVIEW hv){Device *d=dev(h);View *v=object<View>(hv);view_destroy(d,v);v->~View();}
-void APIENTRY DestroyDepthStencilView(D3D10DDI_HDEVICE h,D3D10DDI_HDEPTHSTENCILVIEW hv){Device *d=dev(h);View *v=object<View>(hv);view_destroy(d,v);v->~View();}
-void APIENTRY DestroyShaderResourceView(D3D10DDI_HDEVICE h,D3D10DDI_HSHADERRESOURCEVIEW hv){Device *d=dev(h);View *v=object<View>(hv);view_destroy(d,v);v->~View();}
 bool clear_attachment(Device *d,View *v,const VkClearAttachment &value) {
  if(!d->render_pass || v->layers!=1)return false;
  VkClearAttachment clear=value;bool found=false;
@@ -540,7 +533,7 @@ void APIENTRY ClearRenderTargetView(D3D10DDI_HDEVICE h,D3D10DDI_HRENDERTARGETVIE
    if(!s.clear_pending)d->pending_clears.push_back(&s);
    s.clear_pending=VK_IMAGE_ASPECT_COLOR_BIT;
    memcpy(s.clear_value.color.float32,color,16);
-   s.clear_level=v->level;s.clear_layer=v->layer;s.clear_layers=v->layers;s.discarded=0;
+   s.clear_level=v->level;s.clear_layer=v->layer;s.clear_layers=v->layers;s.clear_resource=v->resource;s.discarded=0;
    return;
  }
  drop_pending_clear(d,&s);

@@ -135,8 +135,8 @@ static void APIENTRY VideoProcessorSetOutputTargetRect(D3D10DDI_HDEVICE,D3D11_1D
 static void APIENTRY VideoProcessorSetOutputBackgroundColor(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR h,BOOL is_yuv,const D3D11_1DDI_VIDEO_COLOR *color){auto *p=object<VideoProcessor>(h);p->background=*color;p->background_yuv=is_yuv!=FALSE;}
 static void APIENTRY VideoProcessorSetOutputColorSpace(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR h,const D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE *s){auto *v=object<VideoProcessor>(h);v->output=*s;v->outputPQ=false;}
 static void APIENTRY VideoProcessorSetOutputAlphaFillMode(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,D3D11_1DDI_VIDEO_PROCESSOR_ALPHA_FILL_MODE mode,UINT){if(mode!=D3D11_1DDI_VIDEO_PROCESSOR_ALPHA_FILL_MODE_OPAQUE)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
-static void APIENTRY VideoProcessorSetOutputConstriction(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,BOOL enabled,SIZE){if(enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
-static void APIENTRY VideoProcessorSetOutputStereoMode(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,BOOL enabled){if(enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
+template<class... A> static void APIENTRY unsupported_output(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,BOOL enabled,A...){if(enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
+
 static void APIENTRY VideoProcessorSetStreamFrameFormat(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,D3D11_1DDI_VIDEO_FRAME_FORMAT format){if(stream || format>D3D11_1DDI_VIDEO_FRAME_FORMAT_INTERLACED_BOTTOM_FIELD_FIRST){error(dev(h),E_INVALIDARG);return;}object<VideoProcessor>(p)->frame=format;}
 static void APIENTRY VideoProcessorSetStreamColorSpace(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,const D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE *s){if(stream){error(dev(h),E_INVALIDARG);return;}auto *v=object<VideoProcessor>(p);v->input=*s;v->inputPQ=false;}
 static bool video_color_space(D3DDDI_COLOR_SPACE_TYPE type,D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE &space) {
@@ -210,9 +210,8 @@ static void APIENTRY VideoProcessorSetStreamOutputRate(D3D10DDI_HDEVICE h,D3D11_
 static void APIENTRY VideoProcessorSetStreamSourceRect(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,BOOL enabled,const RECT *r){if(stream){error(dev(h),E_INVALIDARG);return;}object<VideoProcessor>(p)->source=enabled?*r:RECT{};}
 static void APIENTRY VideoProcessorSetStreamDestRect(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,BOOL enabled,const RECT *r){if(stream){error(dev(h),E_INVALIDARG);return;}object<VideoProcessor>(p)->destination=enabled?*r:RECT{};}
 static void APIENTRY VideoProcessorSetStreamAlpha(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,UINT stream,BOOL enabled,FLOAT alpha){if(stream || (enabled && alpha!=1))error(dev(h),DXGI_ERROR_UNSUPPORTED);}
-static void APIENTRY VideoProcessorSetStreamPixelAspectRatio(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,UINT stream,BOOL enabled,const DXGI_RATIONAL *,const DXGI_RATIONAL *){if(stream || enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
-static void APIENTRY VideoProcessorSetStreamLumaKey(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,UINT stream,BOOL enabled,FLOAT,FLOAT){if(stream || enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
-static void APIENTRY VideoProcessorSetStreamStereoFormat(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,UINT stream,BOOL enabled,D3D11_1DDI_VIDEO_PROCESSOR_STEREO_FORMAT,BOOL,BOOL,D3D11_1DDI_VIDEO_PROCESSOR_STEREO_FLIP_MODE,int){if(stream || enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
+template<class... A> static void APIENTRY unsupported_stream(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,UINT stream,BOOL enabled,A...){if(stream || enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
+
 static void APIENTRY VideoProcessorSetStreamAutoProcessingMode(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,UINT stream,BOOL){if(stream)error(dev(h),E_INVALIDARG);}
 static void APIENTRY VideoProcessorSetStreamFilter(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR,UINT stream,D3D11_1DDI_VIDEO_PROCESSOR_FILTER,BOOL enabled,int){if(stream || enabled)error(dev(h),DXGI_ERROR_UNSUPPORTED);}
 static void APIENTRY VideoProcessorSetStreamRotation(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,BOOL enabled,D3D11_1DDI_VIDEO_PROCESSOR_ROTATION rotation){if(stream || rotation>D3D11_1DDI_VIDEO_PROCESSOR_ROTATION_270){error(dev(h),E_INVALIDARG);return;}object<VideoProcessor>(p)->rotation=enabled?rotation:D3D11_1DDI_VIDEO_PROCESSOR_ROTATION_IDENTITY;}
@@ -317,8 +316,8 @@ template<class Table> static void video_functions(Table *f) {
  f->pfnVideoProcessorSetOutputBackgroundColor=VideoProcessorSetOutputBackgroundColor;
  f->pfnVideoProcessorSetOutputColorSpace=VideoProcessorSetOutputColorSpace;
  f->pfnVideoProcessorSetOutputAlphaFillMode=VideoProcessorSetOutputAlphaFillMode;
- f->pfnVideoProcessorSetOutputConstriction=VideoProcessorSetOutputConstriction;
- f->pfnVideoProcessorSetOutputStereoMode=VideoProcessorSetOutputStereoMode;
+ f->pfnVideoProcessorSetOutputConstriction=unsupported_output;
+ f->pfnVideoProcessorSetOutputStereoMode=unsupported_output;
  f->pfnVideoProcessorSetOutputExtension=Unsupported<decltype(f->pfnVideoProcessorSetOutputExtension)>::call;
  f->pfnVideoProcessorGetOutputExtension=Unsupported<decltype(f->pfnVideoProcessorGetOutputExtension)>::call;
  f->pfnVideoProcessorSetStreamFrameFormat=VideoProcessorSetStreamFrameFormat;
@@ -328,9 +327,9 @@ template<class Table> static void video_functions(Table *f) {
  f->pfnVideoProcessorSetStreamDestRect=VideoProcessorSetStreamDestRect;
  f->pfnVideoProcessorSetStreamAlpha=VideoProcessorSetStreamAlpha;
  f->pfnVideoProcessorSetStreamPalette=Unsupported<decltype(f->pfnVideoProcessorSetStreamPalette)>::call;
- f->pfnVideoProcessorSetStreamPixelAspectRatio=VideoProcessorSetStreamPixelAspectRatio;
- f->pfnVideoProcessorSetStreamLumaKey=VideoProcessorSetStreamLumaKey;
- f->pfnVideoProcessorSetStreamStereoFormat=VideoProcessorSetStreamStereoFormat;
+ f->pfnVideoProcessorSetStreamPixelAspectRatio=unsupported_stream;
+ f->pfnVideoProcessorSetStreamLumaKey=unsupported_stream;
+ f->pfnVideoProcessorSetStreamStereoFormat=unsupported_stream;
  f->pfnVideoProcessorSetStreamAutoProcessingMode=VideoProcessorSetStreamAutoProcessingMode;
  f->pfnVideoProcessorSetStreamFilter=VideoProcessorSetStreamFilter;
  f->pfnVideoProcessorSetStreamExtension=Unsupported<decltype(f->pfnVideoProcessorSetStreamExtension)>::call;

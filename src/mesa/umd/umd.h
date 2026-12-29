@@ -60,7 +60,7 @@ struct Dispatch {
 #undef DECLARE
 };
 
-struct Adapter { HANDLE runtime; UINT planes; bool overlay_scale; };
+struct Adapter { HANDLE runtime; bool overlay_scale; };
 enum GraphicsStage { Vertex, Fragment, Geometry, Hull, Domain, GraphicsStageCount };
 inline constexpr UINT Compute=GraphicsStageCount,ShaderStageCount=Compute+1;
 inline constexpr UINT UavSlots=8,UavImageBinding=288,UavBufferBinding=UavImageBinding+UavSlots,UavCounterBinding=UavBufferBinding+UavSlots;
@@ -74,6 +74,7 @@ inline constexpr VkPipelineStageFlagBits graphics_pipeline_stages[]={
 };
 struct Device;
 struct PresentImage;
+struct Resource;
 struct AccessState { VkPipelineStageFlags stages = 0; VkAccessFlags mask = 0; uint64_t used = 0; bool initialized = false; };
 struct Storage {
  A830Surface surface{};
@@ -102,6 +103,7 @@ struct Storage {
  VkImageAspectFlags clear_pending = 0;
  VkClearValue clear_value{};
  UINT clear_level = 0, clear_layer = 0, clear_layers = 0;
+ Resource *clear_resource = nullptr;
 };
 struct Mapping { Storage staging; UINT sub = 0, mode = 0, row = 0, slice = 0; uint64_t pending = 0; };
 struct View;
@@ -130,6 +132,7 @@ struct Resource {
  std::vector<View> blit_sources,blit_targets;
 };
 struct View {
+ A830Surface mip{};
  Resource *resource = nullptr;
  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
  UINT level = 0, levels = 1, layer = 0, layers = 1, first = 0, count = 0, flags = 0;
@@ -230,7 +233,7 @@ struct ImageLayoutHash {
    return hash;
  }
 };
-struct Sampler { VkSampler handle = VK_NULL_HANDLE; bool native_clamp=false,native_linear=false; };
+struct Sampler { VkSampler handle = VK_NULL_HANDLE; uint32_t native_word = 0; bool native_valid = false; };
 struct Query { static constexpr UINT PoolSize=256; std::array<UINT64,11> totals{}; D3D10DDI_QUERY type{}; VkQueryType vktype = VK_QUERY_TYPE_OCCLUSION; UINT stream = 0; VkQueryPool pool = VK_NULL_HANDLE; bool ended = false, active = false, initialized = false; UINT count = 0; uint64_t serial = 0; };
 struct VertexBinding { Resource *resource = nullptr; UINT stride = 0, offset = 0; };
 struct Pipeline { VkPipeline handle; VkRenderPass pass; };
@@ -348,18 +351,33 @@ struct NativeVertexBinding {
  UINT stride{},offset{};
  bool operator==(const NativeVertexBinding&) const = default;
 };
+struct NativeIndexBinding {
+ Resource *resource{};
+ VkBuffer buffer{};
+ UINT offset{},size{};
+ bool operator==(const NativeIndexBinding&) const = default;
+};
 struct NativeGraphicsBindings {
  uint64_t vs{},ps{},layout{},raster{},blend{},target{},texture{};
  Resource *target_resource{}, *texture_resource{};
- std::array<NativeVertexBinding,2> vertices{};
- std::array<VkBuffer,2> constants{};
- std::array<Resource*,2> constant_resources{};
- std::array<UINT,2> constant_first{},constant_count{};
+ std::array<NativeVertexBinding,12> vertices{};
+ NativeIndexBinding indices{};
+ std::array<std::array<VkBuffer,2>,2> constants{};
+ std::array<std::array<Resource*,2>,2> constant_resources{};
+ std::array<std::array<UINT,2>,2> constant_first{},constant_count{};
  std::array<uint32_t,6> viewport{};
  std::array<uint32_t,4> blend_color{};
- UINT sample_mask{},first{},count{};
- bool linear{},strip{};
+ UINT sample_mask{},sampler_word{};
+ bool strip{},indexed{};
  bool operator==(const NativeGraphicsBindings&) const = default;
+ bool samePipeline(const NativeGraphicsBindings& other) const {
+   return vs == other.vs && ps == other.ps && layout == other.layout &&
+          raster == other.raster && blend == other.blend && target == other.target &&
+          target_resource == other.target_resource &&
+          (!indexed || !strip || indices.size == other.indices.size) && viewport == other.viewport &&
+          blend_color == other.blend_color && sample_mask == other.sample_mask &&
+          strip == other.strip && indexed == other.indexed;
+ }
 };
 struct Batch {
  VkCommandPool commands = VK_NULL_HANDLE;
@@ -369,7 +387,11 @@ struct Batch {
  uint64_t native_fence = 0;
  GPU_ALLOCATION graphics_commands{};
  unsigned graphics_words=0;
+ unsigned graphics_descriptors=0;
+ uint32_t graphics_vertex_offset=0;
  bool graphics_tile=false;
+ bool graphics_open=false;
+ bool vk_recorded=false;
  NativeGraphicsBindings graphics_bindings{};
  std::array<unsigned,4> graphics_scissor{};
  std::vector<UINT> retired_binaries;
@@ -387,13 +409,16 @@ struct Batch {
  UINT constants_offset = 0;
 };
 struct Device : Batch {
- bool synchronous_handoff=false;
- UINT planes=1;
+ Shader stencil_shader;
+ bool basic_ui=false;
+ bool desktop_compositor=false;
  bool overlay_scale=false;
  using SubmitGraphics=VkResult (VKAPI_PTR *)(VkQueue,const GPU_SUBMIT *,uint64_t *);
  SubmitGraphics submit_graphics=nullptr;
  using ImageSurface=bool (VKAPI_PTR *)(VkImage,A830Surface *);
  ImageSurface image_surface=nullptr;
+ using ImageMip=bool (VKAPI_PTR *)(VkImage,uint32_t,A830Surface *);
+ ImageMip image_mip=nullptr;
  HANDLE allocation_handle=nullptr;
  using DrawTriangles=void (VKAPI_PTR *)(VkCommandBuffer,bool,bool,UINT,UINT,INT);
  DrawTriangles draw_triangles=nullptr;
@@ -407,7 +432,8 @@ struct Device : Batch {
  Submit native_submit=nullptr;
  Completion native_completion=nullptr;
  SyncWddm sync_wddm=nullptr;
- std::vector<Batch> pending;
+ std::array<Batch,5> pending;
+ UINT batch_cursor=0;
  size_t loaded_cache_size=0;
  std::vector<Storage *> pending_clears;
  uint64_t next_submit = 1,completed = 0;
@@ -537,13 +563,11 @@ static inline Batch &latest_batch(Device *d) {
  return *best;
 }
 static inline void advance_batch(Device *d) {
- Batch oldest=std::move(d->pending[(UINT)d->pending.size()-1]);
- for(UINT i=(UINT)d->pending.size()-1;i>0;i--)d->pending[i]=std::move(d->pending[i-1]);
- d->pending[0]=std::move(static_cast<Batch &>(*d));
- static_cast<Batch &>(*d)=std::move(oldest);
+ std::swap(static_cast<Batch &>(*d),d->pending[d->batch_cursor]);
+ if(++d->batch_cursor==d->pending.size())d->batch_cursor=0;
 }
-void error(Device *, HRESULT,const char *file=__builtin_FILE(),unsigned line=__builtin_LINE());
-bool check(Device *, VkResult,const char *file=__builtin_FILE(),unsigned line=__builtin_LINE(),uint64_t bytes=0);
+void error(Device *, HRESULT);
+bool check(Device *, VkResult);
 bool flush(Device *,bool = false);
 bool wddm_sync(Device *);
 void flush_pending_clear(Device *,Storage &);
@@ -591,9 +615,7 @@ void create_resource(D3D10DDI_HDEVICE,const D3D10DDIARG_CREATERESOURCE *,D3D10DD
 void create_blend_state(Device *,const D3D11_1_DDI_BLEND_DESC *,D3D10DDI_HBLENDSTATE);
 inline constexpr float blit_matrices[4][8]={{1,0,0,0,0,1,0,0},{0,1,0,0,-1,0,1,0},{-1,0,1,0,0,-1,1,0},{0,-1,1,0,1,0,0,0}};
 HRESULT blit(Device *,View *,const std::array<View *,2> &,Shader *,const float *,UINT,const RECT &);
-bool shader_create(Device *, Shader *, const UINT *, const D3D10DDIARG_STAGE_IO_SIGNATURES *, unsigned, const StreamOutputDecl * = nullptr);
-bool shader_create(Device *, Shader *, const UINT *, const D3D11_1DDIARG_STAGE_IO_SIGNATURES *, unsigned, const StreamOutputDecl * = nullptr);
-bool shader_create(Device *, Shader *, const UINT *, const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *, unsigned);
+template<class IO> bool shader_create(Device *,Shader *,const UINT *,const IO *,unsigned,const StreamOutputDecl * = nullptr);
 bool shader_create_so_passthrough(Device *, Shader *, const StreamOutputDecl &);
 ShaderBytecode *shader_xfb_code(Device *, Shader *, Shader *);
 void shader_release(Device *,Shader *);
@@ -626,7 +648,9 @@ namespace VideoDecode {void Clear(Device *,void *,const FLOAT *,const D3D10_DDI_
 HRESULT APIENTRY _ResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *);
 
 bool shader_compatibility_code(Device *,Shader&,unsigned);
-bool draw_native_graphics(Device *,UINT,UINT,bool&);
+bool draw_native_graphics(Device *,UINT,UINT,INT,bool,UINT,UINT,bool&);
+bool clear_native_surface(Device *,Resource *,const FLOAT[4],const D3D10_DDI_RECT *,UINT);
+bool copy_native_surface(Device *,Resource *,UINT,UINT,Resource *,const D3D10_DDI_BOX *);
 void release_native_binary(Device *,Shader&);
 void release_graphics_batch(Device *,Batch&,bool);
 bool acquire_graphics_batch(Device *);

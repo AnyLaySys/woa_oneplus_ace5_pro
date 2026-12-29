@@ -6,34 +6,34 @@
 #define AOD_FRAME_TICKS 300000ULL
 #define A830_BRIGHTNESS_INTERVAL_MS 9u
 #define A830_BRIGHTNESS_MAX_ADVANCE_MS 18u
-static ULONG Read(PUCHAR base,ULONG offset) {return READ_REGISTER_ULONG((PULONG)(base+offset));}
-static VOID Write(PUCHAR base,ULONG offset,ULONG value) {WRITE_REGISTER_ULONG((PULONG)(base+offset),value);}
 static NTSTATUS Command(PUCHAR base,const ULONG *words,ULONG bytes) {
     static const ULONG offsets[]={0x11c,4,0x3c,0x84,0x100,0x104,0x110,0x15c,0x390,0x4c};
     ULONG saved[RTL_NUMBER_OF(offsets)];
-    for(ULONG i=0;i<RTL_NUMBER_OF(offsets);i++)saved[i]=Read(base,offsets[i]);
-    if(!(saved[1]&1) || saved[7] || !Read(base,0) || Read(base,0)==MAXULONG)return STATUS_DEVICE_NOT_READY;
-    if(Read(base,8)&2)return STATUS_DEVICE_BUSY;
-    Write(base,0x11c,saved[0]|0x200b3f);
-    Write(base,4,saved[1]|5);
-    Write(base,0x84,(saved[3]&~0xf000fu)|0x1004);
-    Write(base,0x100,0);Write(base,0x104,0);
-    Write(base,0x110,(saved[6]&0xaaaaaaa8u)|1);
-    Write(base,0x15c,0x30006);
-    for(ULONG i=0;i<bytes/4;i++)Write(base,0x17c,words[i]);
-    if((bytes/4)&1)Write(base,0x17c,0);
-    Write(base,0x3c,(saved[2]&0x00ffffffu)|0x10000000u);
-    Write(base,0x390,saved[8]&~2u);Write(base,0x4c,bytes);
-    Write(base,0x90,1);
+    for(ULONG i=0;i<RTL_NUMBER_OF(offsets);i++)saved[i]=GpuRead(base,offsets[i]);
+    if(!(saved[1]&1) || saved[7])return STATUS_DEVICE_NOT_READY;
+    ULONG control=GpuRead(base,0);
+    if(!control || control==MAXULONG)return STATUS_DEVICE_NOT_READY;
+    if(GpuRead(base,8)&2)return STATUS_DEVICE_BUSY;
+    GpuWrite(base,0x11c,saved[0]|0x200b3f);
+    GpuWrite(base,4,saved[1]|5);
+    GpuWrite(base,0x84,(saved[3]&~0xf000fu)|0x1004);
+    GpuWrite(base,0x100,0);GpuWrite(base,0x104,0);
+    GpuWrite(base,0x110,(saved[6]&0xaaaaaaa8u)|1);
+    GpuWrite(base,0x15c,0x30006);
+    for(ULONG i=0;i<bytes/4;i++)GpuWrite(base,0x17c,words[i]);
+    if((bytes/4)&1)GpuWrite(base,0x17c,0);
+    GpuWrite(base,0x3c,(saved[2]&0x00ffffffu)|0x10000000u);
+    GpuWrite(base,0x390,saved[8]&~2u);GpuWrite(base,0x4c,bytes);
+    GpuWrite(base,0x90,1);
     NTSTATUS status=STATUS_IO_TIMEOUT;
     LARGE_INTEGER pause;pause.QuadPart=-10000;
     for(ULONG i=0;i<200;i++) {
-        if(Read(base,0x110)&1){status=STATUS_SUCCESS;break;}
+        if(GpuRead(base,0x110)&1){status=STATUS_SUCCESS;break;}
         KeDelayExecutionThread(KernelMode,FALSE,&pause);
     }
-    Write(base,0x15c,0);Write(base,0x1ec,1);KeStallExecutionProcessor(1);Write(base,0x1ec,0);
-    Write(base,0x110,(saved[6]&0xaaaaaaaau)|1);
-    for(ULONG i=RTL_NUMBER_OF(offsets);i--;)if(offsets[i]!=0x110)Write(base,offsets[i],saved[i]);
+    GpuWrite(base,0x15c,0);GpuWrite(base,0x1ec,1);KeStallExecutionProcessor(1);GpuWrite(base,0x1ec,0);
+    GpuWrite(base,0x110,(saved[6]&0xaaaaaaaau)|1);
+    for(ULONG i=RTL_NUMBER_OF(offsets);i--;)if(offsets[i]!=0x110)GpuWrite(base,offsets[i],saved[i]);
     return status;
 }
 static NTSTATUS Transfer(const ULONG *words,ULONG bytes) {

@@ -445,7 +445,9 @@ extern "C" __declspec(dllexport) bool VKAPI_CALL A830ImageSurface(VkImage handle
    if (!image || !surface || image->vk.image_type != VK_IMAGE_TYPE_2D ||
        image->vk.samples != VK_SAMPLE_COUNT_1_BIT || image->vk.array_layers != 1 ||
        image->vk.mip_levels != 1 || (image->vk.format != VK_FORMAT_R8G8B8A8_UNORM &&
-       image->vk.format != VK_FORMAT_B8G8R8A8_UNORM)) return false;
+       image->vk.format != VK_FORMAT_B8G8R8A8_UNORM &&
+       image->vk.format != VK_FORMAT_R8_UNORM && image->vk.format != VK_FORMAT_A8_UNORM_KHR &&
+       image->vk.format != VK_FORMAT_R5G6B5_UNORM_PACK16)) return false;
    const auto *layout = &image->layout[0];
    bool flags = fdl_ubwc_enabled(layout, 0);
    *surface = {image->iova + fdl_surface_offset(layout, 0, 0),
@@ -453,6 +455,26 @@ extern "C" __declspec(dllexport) bool VKAPI_CALL A830ImageSurface(VkImage handle
                fdl_pitch(layout, 0), fdl_layer_stride(layout, 0),
                flags ? fdl_ubwc_pitch(layout, 0) : 0, flags ? layout->ubwc_layer_size : 0,
                (uint32_t)fdl_tile_mode(layout, 0), layout->pitchalign, layout->tile_all, layout->is_mutable};
+   return true;
+}
+
+extern "C" __declspec(dllexport) bool VKAPI_CALL A830ImageMip(VkImage handle, uint32_t level, A830Surface *surface) {
+   VK_FROM_HANDLE(tu_image, image, handle);
+   if (!image || !surface || image->vk.image_type != VK_IMAGE_TYPE_2D ||
+       image->vk.array_layers != 1 || level >= image->vk.mip_levels) return false;
+   if (image->vk.samples == VK_SAMPLE_COUNT_1_BIT) {
+      if (image->vk.format != VK_FORMAT_R8G8B8A8_UNORM && image->vk.format != VK_FORMAT_D24_UNORM_S8_UINT &&
+          image->vk.format != VK_FORMAT_B8G8R8A8_UNORM) return false;
+   } else if ((image->vk.samples != VK_SAMPLE_COUNT_8_BIT && image->vk.samples != VK_SAMPLE_COUNT_4_BIT) ||
+              image->vk.mip_levels != 1 || (image->vk.format != VK_FORMAT_D24_UNORM_S8_UINT &&
+              image->vk.format != VK_FORMAT_R8_UNORM)) return false;
+   const auto *layout = &image->layout[0];
+   bool flags = fdl_ubwc_enabled(layout, level);
+   *surface = {image->iova + fdl_surface_offset(layout, level, 0),
+               flags ? image->iova + fdl_ubwc_offset(layout, level, 0) : 0,
+               fdl_pitch(layout, level), layout->slices[level].size0,
+               flags ? fdl_ubwc_pitch(layout, level) : 0, flags ? layout->ubwc_slices[level].size0 : 0,
+               (uint32_t)fdl_tile_mode(layout, level), layout->pitchalign, layout->tile_all, layout->is_mutable};
    return true;
 }
 

@@ -64,7 +64,7 @@ typedef struct {
     A830_MEMORY Memory;
     KMUTEX PagingLock;
     DXGK_DISPLAY_INFORMATION DisplayInfo;
-    volatile LONG DisplayRotation,PathRotation;
+    volatile LONG DisplayRotation;
     SIZE_T FramebufferSize;
     BOOLEAN PanelOn,AdapterOn,MonitorOn;
     UCHAR Brightness;
@@ -95,9 +95,6 @@ typedef struct {
     ULONG ScanoutPitch;
     ULONGLONG ScanoutAddress;
     ULONGLONG ScanoutPresentId;
-    ULONGLONG OverlayPresentId;
-    volatile LONG RequestedBaseLayer;
-    ULONG LatchedBaseLayer;
     ULONG SourceFormat,SourceWidth,SourceHeight;
     volatile LONG HdrEnabled;
     HANDLE Thread;

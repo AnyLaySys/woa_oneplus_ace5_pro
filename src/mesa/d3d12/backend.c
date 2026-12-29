@@ -35,11 +35,8 @@ struct BackendDevice {
   ID3D12Device2 *d3d2;
   ID3D12Device4 *d3d4;
   ID3D12Device11 *d3d11;
-  VkInstance vkInst;
   VkPhysicalDevice vkPhys;
   VkDevice vkDev;
-  PFN_vkGetInstanceProcAddr vkGipa;
-  PFN_vkGetDeviceProcAddr vkGdpa;
   PFN_vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceMemoryProperties;
   PFN_vkCreateImage vkCreateImage;
   PFN_vkDestroyImage vkDestroyImage;
@@ -48,15 +45,7 @@ struct BackendDevice {
   PFN_vkGetImageSubresourceLayout vkGetImageSubresourceLayout;
   PFN_vkAllocateMemory vkAllocateMemory;
   PFN_vkFreeMemory vkFreeMemory;
-  PFN_vkDestroyCommandPool vkDestroyCommandPool;
-  PFN_vkDestroyFence vkDestroyFence;
   PFN_vkDeviceWaitIdle vkDeviceWaitIdle;
-  VkCommandPool presentPool;
-  VkCommandBuffer presentCb;
-  VkFence presentFence;
-  uint32_t presentFamily;
-  int presentReady;
-  ID3D12CommandQueue *fallbackPresentQueue;
   CRITICAL_SECTION queueLock;
   BackendQueue *queues[MAX_TRACKED_QUEUES];
   uint32_t queueCount;
@@ -261,6 +250,9 @@ BackendDevice *BackendDeviceCreate(void) {
   struct vkd3d_instance_create_info inst_info;
   struct vkd3d_device_create_info dev_info;
   PFN_vkGetInstanceProcAddr gipa = NULL;
+  VkInstance vkInst = NULL;
+  PFN_vkGetInstanceProcAddr vkGipa = NULL;
+  PFN_vkGetDeviceProcAddr vkGdpa = NULL;
   HRESULT hr;
   dev = (BackendDevice *)calloc(1, sizeof(*dev));
   if (!dev) return NULL;
@@ -298,22 +290,20 @@ BackendDevice *BackendDeviceCreate(void) {
     memset(&arch, 0, sizeof(arch));
     if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(dev->d3d, D3D12_FEATURE_ARCHITECTURE1, &arch, sizeof(arch)))) dev->isUma = arch.UMA ? 1 : 0;
   }
-  vkd3d_wddm_device_get_vk_handles(dev->d3d, &dev->vkInst, &dev->vkPhys, &dev->vkDev, &dev->vkGipa, &dev->vkGdpa);
-  if (dev->vkGipa && dev->vkInst) {
+  vkd3d_wddm_device_get_vk_handles(dev->d3d, &vkInst, &dev->vkPhys, &dev->vkDev, &vkGipa, &vkGdpa);
+  if (vkGipa && vkInst) {
     dev->vkGetPhysicalDeviceMemoryProperties =
-        (PFN_vkGetPhysicalDeviceMemoryProperties)dev->vkGipa(dev->vkInst, "vkGetPhysicalDeviceMemoryProperties");
+        (PFN_vkGetPhysicalDeviceMemoryProperties)vkGipa(vkInst, "vkGetPhysicalDeviceMemoryProperties");
   }
-  if (dev->vkGdpa && dev->vkDev) {
-    dev->vkCreateImage = (PFN_vkCreateImage)dev->vkGdpa(dev->vkDev, "vkCreateImage");
-    dev->vkDestroyImage = (PFN_vkDestroyImage)dev->vkGdpa(dev->vkDev, "vkDestroyImage");
-    dev->vkGetImageMemoryRequirements = (PFN_vkGetImageMemoryRequirements)dev->vkGdpa(dev->vkDev, "vkGetImageMemoryRequirements");
-    dev->vkBindImageMemory = (PFN_vkBindImageMemory)dev->vkGdpa(dev->vkDev, "vkBindImageMemory");
-    dev->vkGetImageSubresourceLayout = (PFN_vkGetImageSubresourceLayout)dev->vkGdpa(dev->vkDev, "vkGetImageSubresourceLayout");
-    dev->vkAllocateMemory = (PFN_vkAllocateMemory)dev->vkGdpa(dev->vkDev, "vkAllocateMemory");
-    dev->vkFreeMemory = (PFN_vkFreeMemory)dev->vkGdpa(dev->vkDev, "vkFreeMemory");
-    dev->vkDestroyCommandPool = (PFN_vkDestroyCommandPool)dev->vkGdpa(dev->vkDev, "vkDestroyCommandPool");
-    dev->vkDestroyFence = (PFN_vkDestroyFence)dev->vkGdpa(dev->vkDev, "vkDestroyFence");
-    dev->vkDeviceWaitIdle = (PFN_vkDeviceWaitIdle)dev->vkGdpa(dev->vkDev, "vkDeviceWaitIdle");
+  if (vkGdpa && dev->vkDev) {
+    dev->vkCreateImage = (PFN_vkCreateImage)vkGdpa(dev->vkDev, "vkCreateImage");
+    dev->vkDestroyImage = (PFN_vkDestroyImage)vkGdpa(dev->vkDev, "vkDestroyImage");
+    dev->vkGetImageMemoryRequirements = (PFN_vkGetImageMemoryRequirements)vkGdpa(dev->vkDev, "vkGetImageMemoryRequirements");
+    dev->vkBindImageMemory = (PFN_vkBindImageMemory)vkGdpa(dev->vkDev, "vkBindImageMemory");
+    dev->vkGetImageSubresourceLayout = (PFN_vkGetImageSubresourceLayout)vkGdpa(dev->vkDev, "vkGetImageSubresourceLayout");
+    dev->vkAllocateMemory = (PFN_vkAllocateMemory)vkGdpa(dev->vkDev, "vkAllocateMemory");
+    dev->vkFreeMemory = (PFN_vkFreeMemory)vkGdpa(dev->vkDev, "vkFreeMemory");
+    dev->vkDeviceWaitIdle = (PFN_vkDeviceWaitIdle)vkGdpa(dev->vkDev, "vkDeviceWaitIdle");
   }
   return dev;
 }
@@ -372,15 +362,6 @@ void BackendDeviceDestroy(BackendDevice *dev) {
   if (!dev) return;
   if (dev->vkDev && dev->vkDeviceWaitIdle) dev->vkDeviceWaitIdle(dev->vkDev);
   BackendReapRetired(dev, 1);
-  if (dev->presentReady && dev->vkDev) {
-    if (dev->presentFence && dev->vkDestroyFence) dev->vkDestroyFence(dev->vkDev, dev->presentFence, NULL);
-    if (dev->presentPool && dev->vkDestroyCommandPool) dev->vkDestroyCommandPool(dev->vkDev, dev->presentPool, NULL);
-    dev->presentReady = 0;
-  }
-  if (dev->fallbackPresentQueue) {
-    ID3D12CommandQueue_Release(dev->fallbackPresentQueue);
-    dev->fallbackPresentQueue = NULL;
-  }
   if (dev->d3d11) ID3D12Device11_Release(dev->d3d11);
   if (dev->d3d1) ID3D12Device1_Release(dev->d3d1);
   if (dev->d3d2) ID3D12Device2_Release(dev->d3d2);
@@ -752,7 +733,8 @@ void *BackendHeapGetCpuPtr(BackendHeap *hp) {
   if (!hp || !hp->heap) return NULL;
   return vkd3d_wddm_heap_get_cpu_address(hp->heap);
 }
-BackendResource *BackendResCreateCommitted(BackendDevice *dev, const HeapDesc *hpDesc, const ResourceDesc *resDesc, const ClearValue *clearVal, int32_t *error) {
+static BackendResource *CreateResource(BackendDevice *dev, BackendHeap *hp, uint64_t heapOffset, const HeapDesc *hpDesc, int reserved,
+                                       const ResourceDesc *resDesc, const ClearValue *clearVal, int32_t *error) {
   BackendResource *r;
   D3D12_HEAP_PROPERTIES props;
   D3D12_RESOURCE_DESC rd;
@@ -760,23 +742,31 @@ BackendResource *BackendResCreateCommitted(BackendDevice *dev, const HeapDesc *h
   const D3D12_CLEAR_VALUE *pCv = NULL;
   HRESULT hr;
   *error = E_INVALIDARG;
-  if (!dev || !dev->d3d || !hpDesc || !resDesc) return NULL;
+  if (!dev || !dev->d3d || !resDesc || (!reserved && (hp ? !hp->heap : !hpDesc))) return NULL;
   *error = E_OUTOFMEMORY;
   r = (BackendResource *)calloc(1, sizeof(*r));
   if (!r) return NULL;
   r->dev = dev;
-  r->cpuProp = hpDesc->ddiCpuPageProperty;
-  FillHeapProps(dev, &props, hpDesc, resDesc);
   FillResourceDesc(&rd, resDesc);
-  if (rd.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && (props.Type == D3D12_HEAP_TYPE_UPLOAD || props.Type == D3D12_HEAP_TYPE_READBACK)) {
-    rd.Flags &= ~(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  if (reserved) {
+    if (rd.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) rd.Layout = D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE;
+  } else {
+    r->cpuProp = hp ? hp->cpuProp : hpDesc->ddiCpuPageProperty;
+    if (hp) props.Type = hp->heapType;
+    else FillHeapProps(dev, &props, hpDesc, resDesc);
+    if (rd.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && (props.Type == D3D12_HEAP_TYPE_UPLOAD || props.Type == D3D12_HEAP_TYPE_READBACK)) {
+      rd.Flags &= ~(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    }
   }
   if (clearVal && clearVal->valid && rd.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
       (rd.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0) {
     FillClearValue(&cv, clearVal);
     pCv = &cv;
   }
-  hr = ID3D12Device_CreateCommittedResource(dev->d3d, &props, D3D12_HEAP_FLAG_NONE, &rd, (D3D12_RESOURCE_STATES)resDesc->initialState, pCv,
+  hr = reserved ? ID3D12Device_CreateReservedResource(dev->d3d, &rd, (D3D12_RESOURCE_STATES)resDesc->initialState, pCv, &IID_ID3D12Resource, (void **)&r->res)
+          : hp ? ID3D12Device_CreatePlacedResource(dev->d3d, hp->heap, heapOffset, &rd, (D3D12_RESOURCE_STATES)resDesc->initialState, pCv,
+                                              &IID_ID3D12Resource, (void **)&r->res)
+          : ID3D12Device_CreateCommittedResource(dev->d3d, &props, D3D12_HEAP_FLAG_NONE, &rd, (D3D12_RESOURCE_STATES)resDesc->initialState, pCv,
                                             &IID_ID3D12Resource, (void **)&r->res);
   if (FAILED(hr) || !r->res) {
     *error = FAILED(hr) ? hr : E_FAIL;
@@ -785,64 +775,15 @@ BackendResource *BackendResCreateCommitted(BackendDevice *dev, const HeapDesc *h
   }
   return r;
 }
+BackendResource *BackendResCreateCommitted(BackendDevice *dev, const HeapDesc *hpDesc, const ResourceDesc *resDesc, const ClearValue *clearVal, int32_t *error) {
+  return CreateResource(dev, NULL, 0, hpDesc, 0, resDesc, clearVal, error);
+}
 BackendResource *BackendResCreatePlaced(BackendDevice *dev, BackendHeap *hp, uint64_t heapOffset, const ResourceDesc *resDesc,
                                         const ClearValue *clearVal, int32_t *error) {
-  BackendResource *r;
-  D3D12_RESOURCE_DESC rd;
-  D3D12_CLEAR_VALUE cv;
-  const D3D12_CLEAR_VALUE *pCv = NULL;
-  HRESULT hr;
-  *error = E_INVALIDARG;
-  if (!dev || !dev->d3d || !hp || !hp->heap || !resDesc) return NULL;
-  *error = E_OUTOFMEMORY;
-  r = (BackendResource *)calloc(1, sizeof(*r));
-  if (!r) return NULL;
-  r->dev = dev;
-  r->cpuProp = hp->cpuProp;
-  FillResourceDesc(&rd, resDesc);
-  if (rd.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && (hp->heapType == D3D12_HEAP_TYPE_UPLOAD || hp->heapType == D3D12_HEAP_TYPE_READBACK)) {
-    rd.Flags &= ~(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-  }
-  if (clearVal && clearVal->valid && rd.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
-      (rd.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0) {
-    FillClearValue(&cv, clearVal);
-    pCv = &cv;
-  }
-  hr = ID3D12Device_CreatePlacedResource(dev->d3d, hp->heap, heapOffset, &rd, (D3D12_RESOURCE_STATES)resDesc->initialState, pCv,
-                                         &IID_ID3D12Resource, (void **)&r->res);
-  if (FAILED(hr) || !r->res) {
-    *error = FAILED(hr) ? hr : E_FAIL;
-    free(r);
-    return NULL;
-  }
-  return r;
+  return CreateResource(dev, hp, heapOffset, NULL, 0, resDesc, clearVal, error);
 }
 BackendResource *BackendResCreateReserved(BackendDevice *dev, const ResourceDesc *resDesc, const ClearValue *clearVal, int32_t *error) {
-  BackendResource *r;
-  D3D12_RESOURCE_DESC rd;
-  D3D12_CLEAR_VALUE cv;
-  const D3D12_CLEAR_VALUE *pCv = NULL;
-  HRESULT hr;
-  *error = E_INVALIDARG;
-  if (!dev || !dev->d3d || !resDesc) return NULL;
-  *error = E_OUTOFMEMORY;
-  r = (BackendResource *)calloc(1, sizeof(*r));
-  if (!r) return NULL;
-  r->dev = dev;
-  FillResourceDesc(&rd, resDesc);
-  if (rd.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) rd.Layout = D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE;
-  if (clearVal && clearVal->valid && rd.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
-      (rd.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0) {
-    FillClearValue(&cv, clearVal);
-    pCv = &cv;
-  }
-  hr = ID3D12Device_CreateReservedResource(dev->d3d, &rd, (D3D12_RESOURCE_STATES)resDesc->initialState, pCv, &IID_ID3D12Resource, (void **)&r->res);
-  if (FAILED(hr) || !r->res) {
-    *error = FAILED(hr) ? hr : E_FAIL;
-    free(r);
-    return NULL;
-  }
-  return r;
+  return CreateResource(dev, NULL, 0, NULL, 1, resDesc, clearVal, error);
 }
 static void ClassifyLinearExternalFormat(DXGI_FORMAT fmt, int *outMutable, int *outSrgb) {
   int isMutable = 0;
@@ -1151,10 +1092,9 @@ void BackendCreateCbv(BackendDevice *dev, uint64_t gpuVa, uint32_t sizeBytes, ui
   ID3D12Device_CreateConstantBufferView(dev->d3d, (gpuVa || sizeBytes) ? &d : NULL, h);
 }
 void BackendCreateSrv(BackendDevice *dev, BackendResource *res, const SrvDesc *desc, uint64_t dstCpu) {
-  D3D12_SHADER_RESOURCE_VIEW_DESC d;
-  D3D12_CPU_DESCRIPTOR_HANDLE h;
+  D3D12_SHADER_RESOURCE_VIEW_DESC d = {0};
+  D3D12_CPU_DESCRIPTOR_HANDLE h = {(SIZE_T)(uintptr_t)dstCpu};
   if (!dev || !dev->d3d || !desc || !dstCpu) return;
-  memset(&d, 0, sizeof(d));
   d.Format = (DXGI_FORMAT)desc->format;
   d.Shader4ComponentMapping = desc->shader4Mapping;
   switch (desc->ddiDim) {
@@ -1229,15 +1169,15 @@ void BackendCreateSrv(BackendDevice *dev, BackendResource *res, const SrvDesc *d
   default:
     return;
   }
-  h.ptr = (SIZE_T)(uintptr_t)dstCpu;
   ID3D12Device_CreateShaderResourceView(dev->d3d, res ? res->res : NULL, &d, h);
 }
 void BackendCreateUav(BackendDevice *dev, BackendResource *res, const UavDesc *desc, uint64_t dstCpu) {
-  D3D12_UNORDERED_ACCESS_VIEW_DESC d;
-  D3D12_CPU_DESCRIPTOR_HANDLE h;
+  D3D12_UNORDERED_ACCESS_VIEW_DESC d = {0};
+  D3D12_CPU_DESCRIPTOR_HANDLE h = {(SIZE_T)(uintptr_t)dstCpu};
+  UINT count;
   if (!dev || !dev->d3d || !desc || !dstCpu) return;
-  memset(&d, 0, sizeof(d));
   d.Format = (DXGI_FORMAT)desc->format;
+  count = desc->arrayOrWSize ? desc->arrayOrWSize : 1u;
   switch (desc->ddiDim) {
   case 1u:
     d.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
@@ -1250,9 +1190,7 @@ void BackendCreateUav(BackendDevice *dev, BackendResource *res, const UavDesc *d
   case 2u:
     if (desc->isArray) {
       d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1DARRAY;
-      d.Texture1DArray.MipSlice = desc->mipSlice;
-      d.Texture1DArray.FirstArraySlice = desc->firstArrayOrW;
-      d.Texture1DArray.ArraySize = desc->arrayOrWSize ? desc->arrayOrWSize : 1u;
+      d.Texture1DArray = (D3D12_TEX1D_ARRAY_UAV){desc->mipSlice, desc->firstArrayOrW, count};
     } else {
       d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1D;
       d.Texture1D.MipSlice = desc->mipSlice;
@@ -1261,34 +1199,28 @@ void BackendCreateUav(BackendDevice *dev, BackendResource *res, const UavDesc *d
   case 3u:
     if (desc->isArray) {
       d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
-      d.Texture2DArray.MipSlice = desc->mipSlice;
-      d.Texture2DArray.FirstArraySlice = desc->firstArrayOrW;
-      d.Texture2DArray.ArraySize = desc->arrayOrWSize ? desc->arrayOrWSize : 1u;
-      d.Texture2DArray.PlaneSlice = desc->planeSlice;
+      d.Texture2DArray = (D3D12_TEX2D_ARRAY_UAV){desc->mipSlice, desc->firstArrayOrW, count, desc->planeSlice};
     } else {
       d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-      d.Texture2D.MipSlice = desc->mipSlice;
-      d.Texture2D.PlaneSlice = desc->planeSlice;
+      d.Texture2D = (D3D12_TEX2D_UAV){desc->mipSlice, desc->planeSlice};
     }
     break;
   case 4u:
     d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
-    d.Texture3D.MipSlice = desc->mipSlice;
-    d.Texture3D.FirstWSlice = desc->firstArrayOrW;
-    d.Texture3D.WSize = desc->arrayOrWSize;
+    d.Texture3D = (D3D12_TEX3D_UAV){desc->mipSlice, desc->firstArrayOrW, desc->arrayOrWSize};
     break;
   default:
     return;
   }
-  h.ptr = (SIZE_T)(uintptr_t)dstCpu;
   ID3D12Device_CreateUnorderedAccessView(dev->d3d, res ? res->res : NULL, desc->counterRes ? desc->counterRes->res : NULL, &d, h);
 }
 void BackendCreateRtv(BackendDevice *dev, BackendResource *res, const RtvDesc *desc, uint64_t dstCpu) {
-  D3D12_RENDER_TARGET_VIEW_DESC d;
-  D3D12_CPU_DESCRIPTOR_HANDLE h;
+  D3D12_RENDER_TARGET_VIEW_DESC d = {0};
+  D3D12_CPU_DESCRIPTOR_HANDLE h = {(SIZE_T)(uintptr_t)dstCpu};
+  UINT count;
   if (!dev || !dev->d3d || !desc || !dstCpu) return;
-  memset(&d, 0, sizeof(d));
   d.Format = (DXGI_FORMAT)desc->format;
+  count = desc->arrayOrWSize ? desc->arrayOrWSize : 1u;
   switch (desc->ddiDim) {
   case 1u:
     d.ViewDimension = D3D12_RTV_DIMENSION_BUFFER;
@@ -1298,9 +1230,7 @@ void BackendCreateRtv(BackendDevice *dev, BackendResource *res, const RtvDesc *d
   case 2u:
     if (desc->isArray) {
       d.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1DARRAY;
-      d.Texture1DArray.MipSlice = desc->mipSlice;
-      d.Texture1DArray.FirstArraySlice = desc->firstArrayOrW;
-      d.Texture1DArray.ArraySize = desc->arrayOrWSize ? desc->arrayOrWSize : 1u;
+      d.Texture1DArray = (D3D12_TEX1D_ARRAY_RTV){desc->mipSlice, desc->firstArrayOrW, count};
     } else {
       d.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1D;
       d.Texture1D.MipSlice = desc->mipSlice;
@@ -1311,49 +1241,40 @@ void BackendCreateRtv(BackendDevice *dev, BackendResource *res, const RtvDesc *d
     if (desc->isMultisample) {
       if (desc->isArray) {
         d.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY;
-        d.Texture2DMSArray.FirstArraySlice = desc->firstArrayOrW;
-        d.Texture2DMSArray.ArraySize = desc->arrayOrWSize ? desc->arrayOrWSize : 1u;
+        d.Texture2DMSArray = (D3D12_TEX2DMS_ARRAY_RTV){desc->firstArrayOrW, count};
       } else {
         d.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
       }
     } else if (desc->isArray || desc->ddiDim == 5u) {
       d.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
-      d.Texture2DArray.MipSlice = desc->mipSlice;
-      d.Texture2DArray.FirstArraySlice = desc->firstArrayOrW;
-      d.Texture2DArray.ArraySize = desc->arrayOrWSize ? desc->arrayOrWSize : 1u;
-      d.Texture2DArray.PlaneSlice = desc->planeSlice;
+      d.Texture2DArray = (D3D12_TEX2D_ARRAY_RTV){desc->mipSlice, desc->firstArrayOrW, count, desc->planeSlice};
     } else {
       d.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-      d.Texture2D.MipSlice = desc->mipSlice;
-      d.Texture2D.PlaneSlice = desc->planeSlice;
+      d.Texture2D = (D3D12_TEX2D_RTV){desc->mipSlice, desc->planeSlice};
     }
     break;
   case 4u:
     d.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
-    d.Texture3D.MipSlice = desc->mipSlice;
-    d.Texture3D.FirstWSlice = desc->firstArrayOrW;
-    d.Texture3D.WSize = desc->arrayOrWSize;
+    d.Texture3D = (D3D12_TEX3D_RTV){desc->mipSlice, desc->firstArrayOrW, desc->arrayOrWSize};
     break;
   default:
     return;
   }
-  h.ptr = (SIZE_T)(uintptr_t)dstCpu;
   ID3D12Device_CreateRenderTargetView(dev->d3d, res ? res->res : NULL, &d, h);
 }
 void BackendCreateDsv(BackendDevice *dev, BackendResource *res, const DsvDesc *desc, uint64_t dstCpu) {
-  D3D12_DEPTH_STENCIL_VIEW_DESC d;
-  D3D12_CPU_DESCRIPTOR_HANDLE h;
+  D3D12_DEPTH_STENCIL_VIEW_DESC d = {0};
+  D3D12_CPU_DESCRIPTOR_HANDLE h = {(SIZE_T)(uintptr_t)dstCpu};
+  UINT count;
   if (!dev || !dev->d3d || !desc || !dstCpu) return;
-  memset(&d, 0, sizeof(d));
   d.Format = (DXGI_FORMAT)desc->format;
   d.Flags = (D3D12_DSV_FLAGS)desc->flags;
+  count = desc->arraySize ? desc->arraySize : 1u;
   switch (desc->ddiDim) {
   case 2u:
     if (desc->isArray) {
       d.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1DARRAY;
-      d.Texture1DArray.MipSlice = desc->mipSlice;
-      d.Texture1DArray.FirstArraySlice = desc->firstArraySlice;
-      d.Texture1DArray.ArraySize = desc->arraySize ? desc->arraySize : 1u;
+      d.Texture1DArray = (D3D12_TEX1D_ARRAY_DSV){desc->mipSlice, desc->firstArraySlice, count};
     } else {
       d.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1D;
       d.Texture1D.MipSlice = desc->mipSlice;
@@ -1364,16 +1285,13 @@ void BackendCreateDsv(BackendDevice *dev, BackendResource *res, const DsvDesc *d
     if (desc->isMultisample) {
       if (desc->isArray) {
         d.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY;
-        d.Texture2DMSArray.FirstArraySlice = desc->firstArraySlice;
-        d.Texture2DMSArray.ArraySize = desc->arraySize ? desc->arraySize : 1u;
+        d.Texture2DMSArray = (D3D12_TEX2DMS_ARRAY_DSV){desc->firstArraySlice, count};
       } else {
         d.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMS;
       }
     } else if (desc->isArray || desc->ddiDim == 5u) {
       d.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
-      d.Texture2DArray.MipSlice = desc->mipSlice;
-      d.Texture2DArray.FirstArraySlice = desc->firstArraySlice;
-      d.Texture2DArray.ArraySize = desc->arraySize ? desc->arraySize : 1u;
+      d.Texture2DArray = (D3D12_TEX2D_ARRAY_DSV){desc->mipSlice, desc->firstArraySlice, count};
     } else {
       d.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
       d.Texture2D.MipSlice = desc->mipSlice;
@@ -1382,14 +1300,13 @@ void BackendCreateDsv(BackendDevice *dev, BackendResource *res, const DsvDesc *d
   default:
     return;
   }
-  h.ptr = (SIZE_T)(uintptr_t)dstCpu;
   ID3D12Device_CreateDepthStencilView(dev->d3d, res ? res->res : NULL, &d, h);
 }
 void BackendCreateSampler(BackendDevice *dev, const SamplerDesc *desc, uint64_t dstCpu, int extended) {
+  D3D12_SAMPLER_DESC d = {0};
   D3D12_CPU_DESCRIPTOR_HANDLE h;
   if (!dev || !dev->d3d || !desc || !dstCpu) return;
   h.ptr = (SIZE_T)(uintptr_t)dstCpu;
-  D3D12_SAMPLER_DESC d = {0};
   d.Filter = (D3D12_FILTER)desc->filter;
   d.AddressU = (D3D12_TEXTURE_ADDRESS_MODE)desc->addressU;
   d.AddressV = (D3D12_TEXTURE_ADDRESS_MODE)desc->addressV;
@@ -2062,23 +1979,13 @@ void BackendCmdClearDsv(BackendCmdList *cl, uint64_t dsvCpu, uint32_t clearFlags
   h.ptr = (SIZE_T)(uintptr_t)dsvCpu;
   ID3D12GraphicsCommandList_ClearDepthStencilView(cl->cl, h, (D3D12_CLEAR_FLAGS)clearFlags, depth, stencil, numRects, (const D3D12_RECT *)rects);
 }
-void BackendCmdClearUavUint(BackendCmdList *cl, uint64_t gpuH, uint64_t cpuH, BackendResource *res, const uint32_t vals[4], uint32_t numRects,
-                            const Rect *rects) {
-  D3D12_GPU_DESCRIPTOR_HANDLE g;
-  D3D12_CPU_DESCRIPTOR_HANDLE c;
+void BackendCmdClearUav(BackendCmdList *cl, uint64_t gpuH, uint64_t cpuH, BackendResource *res, const void *vals, int floating,
+                        uint32_t numRects, const Rect *rects) {
+  D3D12_GPU_DESCRIPTOR_HANDLE g = {gpuH};
+  D3D12_CPU_DESCRIPTOR_HANDLE c = {(SIZE_T)(uintptr_t)cpuH};
   if (!cl || !cl->cl || !res || !res->res || !vals) return;
-  g.ptr = gpuH;
-  c.ptr = (SIZE_T)(uintptr_t)cpuH;
-  ID3D12GraphicsCommandList_ClearUnorderedAccessViewUint(cl->cl, g, c, res->res, vals, numRects, (const D3D12_RECT *)rects);
-}
-void BackendCmdClearUavFloat(BackendCmdList *cl, uint64_t gpuH, uint64_t cpuH, BackendResource *res, const float vals[4], uint32_t numRects,
-                             const Rect *rects) {
-  D3D12_GPU_DESCRIPTOR_HANDLE g;
-  D3D12_CPU_DESCRIPTOR_HANDLE c;
-  if (!cl || !cl->cl || !res || !res->res || !vals) return;
-  g.ptr = gpuH;
-  c.ptr = (SIZE_T)(uintptr_t)cpuH;
-  ID3D12GraphicsCommandList_ClearUnorderedAccessViewFloat(cl->cl, g, c, res->res, vals, numRects, (const D3D12_RECT *)rects);
+  if (floating) ID3D12GraphicsCommandList_ClearUnorderedAccessViewFloat(cl->cl, g, c, res->res, vals, numRects, (const D3D12_RECT *)rects);
+  else ID3D12GraphicsCommandList_ClearUnorderedAccessViewUint(cl->cl, g, c, res->res, vals, numRects, (const D3D12_RECT *)rects);
 }
 void BackendCmdDiscardResource(BackendCmdList *cl, BackendResource *res, uint32_t numRects, const Rect *rects, uint32_t firstSub, uint32_t numSubs,
                                int hasRegion) {

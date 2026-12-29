@@ -1,6 +1,5 @@
 #pragma once
 #include <winioctl.h>
-#include "video-trace.h"
 #include <dxva.h>
 #include "../av1-stream.h"
 #include "../hevc-stream.h"
@@ -151,16 +150,16 @@ static void APIENTRY BufferInfo(D3D10DDI_HDEVICE h,const D3D11_1DDI_VIDEO_DECODE
 }
 static SIZE_T APIENTRY Size(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEODECODER *){return sizeof(Decoder);}
 static HRESULT APIENTRY Create(D3D10DDI_HDEVICE h,const D3D11_1DDIARG_CREATEVIDEODECODER *p,D3D11_1DDI_HDECODE handle,D3D11_1DDI_HRTDECODE){
- if(!p || !Supported(p->Desc) || p->Config.ConfigBitstreamRaw!=(Codec(p->Desc.Guid)==1?2:1) || p->Config.guidConfigBitstreamEncryption!=NoEncrypt || p->Config.guidConfigMBcontrolEncryption!=NoEncrypt || p->Config.guidConfigResidDiffEncryption!=NoEncrypt)return E_INVALIDARG;
+ if(!p || !Supported(p->Desc))return E_INVALIDARG;
+ UINT codec=Codec(p->Desc.Guid);
+ if(p->Config.ConfigBitstreamRaw!=(codec==1?2:1) || p->Config.guidConfigBitstreamEncryption!=NoEncrypt || p->Config.guidConfigMBcontrolEncryption!=NoEncrypt || p->Config.guidConfigResidDiffEncryption!=NoEncrypt)return E_INVALIDARG;
  auto *decoder=new(handle.pDrvPrivate) Decoder{};decoder->desc=p->Desc;
  decoder->gpu=CreateFileW(L"\\\\.\\QcomGpu",GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr);
- if(decoder->gpu==INVALID_HANDLE_VALUE && GetLastError()==ERROR_ACCESS_DENIED && (Codec(p->Desc.Guid)==1 || Codec(p->Desc.Guid)==3 || Codec(p->Desc.Guid)==7) && dev(h)->allocation_handle){
-  VideoTrace(L"reuse",Codec(p->Desc.Guid),p->Desc.SampleWidth,p->Desc.SampleHeight,0);
+ if(decoder->gpu==INVALID_HANDLE_VALUE && GetLastError()==ERROR_ACCESS_DENIED && (codec==1 || codec==3 || codec==7) && dev(h)->allocation_handle){
   HANDLE gpu=nullptr;
   if(DuplicateHandle(GetCurrentProcess(),dev(h)->allocation_handle,GetCurrentProcess(),&gpu,0,FALSE,DUPLICATE_SAME_ACCESS))decoder->gpu=gpu;
  }
  if(decoder->gpu==INVALID_HANDLE_VALUE){HRESULT hr=HRESULT_FROM_WIN32(GetLastError());decoder->~Decoder();return hr;}
- VideoTrace(L"create",Codec(p->Desc.Guid),p->Desc.SampleWidth,p->Desc.SampleHeight,p->Desc.OutputFormat);
  return S_OK;
 }
 static void APIENTRY Destroy(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE h){object<Decoder>(h)->~Decoder();}
@@ -206,7 +205,6 @@ template<class Buffer> static HRESULT APIENTRY Submit(D3D10DDI_HDEVICE h,D3D11_1
 }
 static void APIENTRY End(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE handle){
  auto *decoder=object<Decoder>(handle);HRESULT hr=E_FAIL;try{hr=decoder->Frame(dev(h));}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}decoder->target=nullptr;
- VideoTrace(L"frame",Codec(decoder->desc.Guid),decoder->config.Width,decoder->config.Height,(UINT)hr);
  if(FAILED(hr)){decoder->avcParameters.encoded.clear();error(dev(h),hr);}
 }
 static HRESULT APIENTRY Extension(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE h,const D3D11_1DDIARG_VIDEODECODEREXTENSION *p){

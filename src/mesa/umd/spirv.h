@@ -546,6 +546,13 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
    uint32_t lbl=m.alloc_id();
    helpers.push_back(Module::make(SpvOpFunction,{void_t,emit_fn,SpvFunctionControlMaskNone,fn_t}));
    helpers.push_back(Module::make(SpvOpLabel,{lbl}));
+   auto next_chunk=[&](uint32_t count){
+     uint32_t cc=m.alloc_id(),cc1=m.alloc_id();
+     helpers.push_back(Module::make(SpvOpLoad,{u32_t,cc,v_cur_chunk}));
+     helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cc1,cc,c_1}));
+     helpers.push_back(Module::make(SpvOpStore,{v_cur_chunk,cc1}));
+     helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,count}));
+   };
    if(!is_line && !is_tri) {
      uint32_t cv=m.alloc_id(),ov=m.alloc_id(),roll_l=m.alloc_id(),after_roll=m.alloc_id();
      helpers.push_back(Module::make(SpvOpLoad,{u32_t,cv,v_chunk_verts}));
@@ -553,11 +560,7 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
      helpers.push_back(Module::make(SpvOpSelectionMerge,{after_roll,SpvSelectionControlMaskNone}));
      helpers.push_back(Module::make(SpvOpBranchConditional,{ov,roll_l,after_roll}));
      helpers.push_back(Module::make(SpvOpLabel,{roll_l}));
-     uint32_t cc=m.alloc_id(),cc1=m.alloc_id();
-     helpers.push_back(Module::make(SpvOpLoad,{u32_t,cc,v_cur_chunk}));
-     helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cc1,cc,c_1}));
-     helpers.push_back(Module::make(SpvOpStore,{v_cur_chunk,cc1}));
-     helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,c_0}));
+     next_chunk(c_0);
      helpers.push_back(Module::make(SpvOpBranch,{after_roll}));
      helpers.push_back(Module::make(SpvOpLabel,{after_roll}));
      emit_if_my_chunk([&]{ helpers.push_back(Module::make(SpvOpEmitVertex)); });
@@ -565,89 +568,6 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
      helpers.push_back(Module::make(SpvOpLoad,{u32_t,cv2,v_chunk_verts}));
      helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cv3,cv2,c_1}));
      helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,cv3}));
-   } else if(is_line) {
-     copy_list([](const Shadow &s){return s.cur;},[](const Shadow &s){return s.out_id;});
-     uint32_t sl=m.alloc_id(),is0=m.alloc_id(),b0=m.alloc_id(),b_gt0=m.alloc_id(),m_done=m.alloc_id();
-     helpers.push_back(Module::make(SpvOpLoad,{u32_t,sl,v_strip_len}));
-     helpers.push_back(Module::make(SpvOpIEqual,{bool_t,is0,sl,c_0}));
-     helpers.push_back(Module::make(SpvOpSelectionMerge,{m_done,SpvSelectionControlMaskNone}));
-     helpers.push_back(Module::make(SpvOpBranchConditional,{is0,b0,b_gt0}));
-     helpers.push_back(Module::make(SpvOpLabel,{b0}));
-     copy_list([](const Shadow &s){return s.prev0;},[](const Shadow &s){return s.cur;});
-     helpers.push_back(Module::make(SpvOpStore,{v_strip_len,c_1}));
-     helpers.push_back(Module::make(SpvOpBranch,{m_done}));
-     helpers.push_back(Module::make(SpvOpLabel,{b_gt0}));
-     uint32_t is1=m.alloc_id(),b1=m.alloc_id(),b_cont=m.alloc_id(),m_emit=m.alloc_id();
-     helpers.push_back(Module::make(SpvOpIEqual,{bool_t,is1,sl,c_1}));
-     helpers.push_back(Module::make(SpvOpSelectionMerge,{m_emit,SpvSelectionControlMaskNone}));
-     helpers.push_back(Module::make(SpvOpBranchConditional,{is1,b1,b_cont}));
-     helpers.push_back(Module::make(SpvOpLabel,{b1}));
-     {
-       uint32_t cv=m.alloc_id(),cv2=m.alloc_id(),ov=m.alloc_id(),roll=m.alloc_id(),mr=m.alloc_id();
-       helpers.push_back(Module::make(SpvOpLoad,{u32_t,cv,v_chunk_verts}));
-       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cv2,cv,c_2}));
-       helpers.push_back(Module::make(SpvOpUGreaterThan,{bool_t,ov,cv2,c_max}));
-       helpers.push_back(Module::make(SpvOpSelectionMerge,{mr,SpvSelectionControlMaskNone}));
-       helpers.push_back(Module::make(SpvOpBranchConditional,{ov,roll,mr}));
-       helpers.push_back(Module::make(SpvOpLabel,{roll}));
-       uint32_t cc=m.alloc_id(),cc1=m.alloc_id();
-       helpers.push_back(Module::make(SpvOpLoad,{u32_t,cc,v_cur_chunk}));
-       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cc1,cc,c_1}));
-       helpers.push_back(Module::make(SpvOpStore,{v_cur_chunk,cc1}));
-       helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,c_0}));
-       helpers.push_back(Module::make(SpvOpBranch,{mr}));
-       helpers.push_back(Module::make(SpvOpLabel,{mr}));
-       emit_if_my_chunk([&]{
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.prev0;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.cur;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-       });
-       uint32_t cv3=m.alloc_id(),cv4=m.alloc_id();
-       helpers.push_back(Module::make(SpvOpLoad,{u32_t,cv3,v_chunk_verts}));
-       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cv4,cv3,c_2}));
-       helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,cv4}));
-     }
-     helpers.push_back(Module::make(SpvOpBranch,{m_emit}));
-     helpers.push_back(Module::make(SpvOpLabel,{b_cont}));
-     {
-       uint32_t cv=m.alloc_id(),cv1=m.alloc_id(),ov=m.alloc_id(),roll=m.alloc_id(),stay=m.alloc_id(),mr=m.alloc_id();
-       helpers.push_back(Module::make(SpvOpLoad,{u32_t,cv,v_chunk_verts}));
-       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cv1,cv,c_1}));
-       helpers.push_back(Module::make(SpvOpUGreaterThan,{bool_t,ov,cv1,c_max}));
-       helpers.push_back(Module::make(SpvOpSelectionMerge,{mr,SpvSelectionControlMaskNone}));
-       helpers.push_back(Module::make(SpvOpBranchConditional,{ov,roll,stay}));
-       helpers.push_back(Module::make(SpvOpLabel,{roll}));
-       emit_if_my_chunk([&]{ helpers.push_back(Module::make(SpvOpEndPrimitive)); });
-       uint32_t cc=m.alloc_id(),cc1=m.alloc_id();
-       helpers.push_back(Module::make(SpvOpLoad,{u32_t,cc,v_cur_chunk}));
-       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cc1,cc,c_1}));
-       helpers.push_back(Module::make(SpvOpStore,{v_cur_chunk,cc1}));
-       helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,c_2}));
-       emit_if_my_chunk([&]{
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.prev0;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.cur;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-       });
-       helpers.push_back(Module::make(SpvOpBranch,{mr}));
-       helpers.push_back(Module::make(SpvOpLabel,{stay}));
-       emit_if_my_chunk([&]{
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.cur;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-       });
-       helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,cv1}));
-       helpers.push_back(Module::make(SpvOpBranch,{mr}));
-       helpers.push_back(Module::make(SpvOpLabel,{mr}));
-     }
-     helpers.push_back(Module::make(SpvOpBranch,{m_emit}));
-     helpers.push_back(Module::make(SpvOpLabel,{m_emit}));
-     copy_list([](const Shadow &s){return s.prev0;},[](const Shadow &s){return s.cur;});
-     uint32_t sl1=m.alloc_id();
-     helpers.push_back(Module::make(SpvOpIAdd,{u32_t,sl1,sl,c_1}));
-     helpers.push_back(Module::make(SpvOpStore,{v_strip_len,sl1}));
-     helpers.push_back(Module::make(SpvOpBranch,{m_done}));
-     helpers.push_back(Module::make(SpvOpLabel,{m_done}));
    } else {
      copy_list([](const Shadow &s){return s.cur;},[](const Shadow &s){return s.out_id;});
      uint32_t sl=m.alloc_id(),is0=m.alloc_id(),b0=m.alloc_id(),b_gt0=m.alloc_id(),m_done=m.alloc_id();
@@ -656,101 +576,102 @@ inline bool expand_geometry(std::vector<uint32_t> &words,uint32_t max_vertices,u
      helpers.push_back(Module::make(SpvOpSelectionMerge,{m_done,SpvSelectionControlMaskNone}));
      helpers.push_back(Module::make(SpvOpBranchConditional,{is0,b0,b_gt0}));
      helpers.push_back(Module::make(SpvOpLabel,{b0}));
-     copy_list([](const Shadow &s){return s.prev1;},[](const Shadow &s){return s.cur;});
+     copy_list([&](const Shadow &s){return is_line?s.prev0:s.prev1;},[](const Shadow &s){return s.cur;});
      helpers.push_back(Module::make(SpvOpStore,{v_strip_len,c_1}));
      helpers.push_back(Module::make(SpvOpBranch,{m_done}));
      helpers.push_back(Module::make(SpvOpLabel,{b_gt0}));
-     uint32_t is1=m.alloc_id(),b1=m.alloc_id(),b_ge2=m.alloc_id(),m1=m.alloc_id();
-     helpers.push_back(Module::make(SpvOpIEqual,{bool_t,is1,sl,c_1}));
-     helpers.push_back(Module::make(SpvOpSelectionMerge,{m1,SpvSelectionControlMaskNone}));
-     helpers.push_back(Module::make(SpvOpBranchConditional,{is1,b1,b_ge2}));
-     helpers.push_back(Module::make(SpvOpLabel,{b1}));
-     copy_list([](const Shadow &s){return s.prev0;},[](const Shadow &s){return s.cur;});
-     helpers.push_back(Module::make(SpvOpStore,{v_strip_len,c_2}));
-     helpers.push_back(Module::make(SpvOpBranch,{m1}));
-     helpers.push_back(Module::make(SpvOpLabel,{b_ge2}));
-     uint32_t is2=m.alloc_id(),b2=m.alloc_id(),b_gt2=m.alloc_id(),m_emit=m.alloc_id();
-     helpers.push_back(Module::make(SpvOpIEqual,{bool_t,is2,sl,c_2}));
+     uint32_t m1=0;
+     if(is_tri) {
+       uint32_t is1=m.alloc_id(),b1=m.alloc_id(),b_ge2=m.alloc_id();
+       m1=m.alloc_id();
+       helpers.push_back(Module::make(SpvOpIEqual,{bool_t,is1,sl,c_1}));
+       helpers.push_back(Module::make(SpvOpSelectionMerge,{m1,SpvSelectionControlMaskNone}));
+       helpers.push_back(Module::make(SpvOpBranchConditional,{is1,b1,b_ge2}));
+       helpers.push_back(Module::make(SpvOpLabel,{b1}));
+       copy_list([](const Shadow &s){return s.prev0;},[](const Shadow &s){return s.cur;});
+       helpers.push_back(Module::make(SpvOpStore,{v_strip_len,c_2}));
+       helpers.push_back(Module::make(SpvOpBranch,{m1}));
+       helpers.push_back(Module::make(SpvOpLabel,{b_ge2}));
+     }
+     uint32_t size=is_line?c_2:c_3;
+     auto emit_vertices=[&](bool first){
+       emit_if_my_chunk([&]{
+         if(first){
+           if(is_tri){
+             copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.prev1;});
+             helpers.push_back(Module::make(SpvOpEmitVertex));
+           }
+           copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.prev0;});
+           helpers.push_back(Module::make(SpvOpEmitVertex));
+         }
+         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.cur;});
+         helpers.push_back(Module::make(SpvOpEmitVertex));
+       });
+     };
+     uint32_t is1=m.alloc_id(),b1=m.alloc_id(),b_cont=m.alloc_id(),m_emit=m.alloc_id();
+     helpers.push_back(Module::make(SpvOpIEqual,{bool_t,is1,sl,is_line?c_1:c_2}));
      helpers.push_back(Module::make(SpvOpSelectionMerge,{m_emit,SpvSelectionControlMaskNone}));
-     helpers.push_back(Module::make(SpvOpBranchConditional,{is2,b2,b_gt2}));
-     helpers.push_back(Module::make(SpvOpLabel,{b2}));
+     helpers.push_back(Module::make(SpvOpBranchConditional,{is1,b1,b_cont}));
+     helpers.push_back(Module::make(SpvOpLabel,{b1}));
      {
-       uint32_t cv=m.alloc_id(),cv3=m.alloc_id(),ov=m.alloc_id(),roll=m.alloc_id(),mr=m.alloc_id();
+       uint32_t cv=m.alloc_id(),cv2=m.alloc_id(),ov=m.alloc_id(),roll=m.alloc_id(),mr=m.alloc_id();
        helpers.push_back(Module::make(SpvOpLoad,{u32_t,cv,v_chunk_verts}));
-       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cv3,cv,c_3}));
-       helpers.push_back(Module::make(SpvOpUGreaterThan,{bool_t,ov,cv3,c_max}));
+       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cv2,cv,size}));
+       helpers.push_back(Module::make(SpvOpUGreaterThan,{bool_t,ov,cv2,c_max}));
        helpers.push_back(Module::make(SpvOpSelectionMerge,{mr,SpvSelectionControlMaskNone}));
        helpers.push_back(Module::make(SpvOpBranchConditional,{ov,roll,mr}));
        helpers.push_back(Module::make(SpvOpLabel,{roll}));
-       uint32_t cc=m.alloc_id(),cc1=m.alloc_id();
-       helpers.push_back(Module::make(SpvOpLoad,{u32_t,cc,v_cur_chunk}));
-       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cc1,cc,c_1}));
-       helpers.push_back(Module::make(SpvOpStore,{v_cur_chunk,cc1}));
-       helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,c_0}));
+       next_chunk(c_0);
        helpers.push_back(Module::make(SpvOpBranch,{mr}));
        helpers.push_back(Module::make(SpvOpLabel,{mr}));
-       emit_if_my_chunk([&]{
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.prev1;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.prev0;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.cur;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-       });
-       uint32_t cv_a=m.alloc_id(),cv_b=m.alloc_id();
-       helpers.push_back(Module::make(SpvOpLoad,{u32_t,cv_a,v_chunk_verts}));
-       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cv_b,cv_a,c_3}));
-       helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,cv_b}));
+       emit_vertices(true);
+       uint32_t cv3=m.alloc_id(),cv4=m.alloc_id();
+       helpers.push_back(Module::make(SpvOpLoad,{u32_t,cv3,v_chunk_verts}));
+       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cv4,cv3,size}));
+       helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,cv4}));
      }
      helpers.push_back(Module::make(SpvOpBranch,{m_emit}));
-     helpers.push_back(Module::make(SpvOpLabel,{b_gt2}));
+     helpers.push_back(Module::make(SpvOpLabel,{b_cont}));
      {
-       uint32_t bit0=m.alloc_id(),even=m.alloc_id(),cv=m.alloc_id(),cv2=m.alloc_id(),ov=m.alloc_id(),do_roll=m.alloc_id();
+       uint32_t bit0=is_tri?m.alloc_id():0,even=is_tri?m.alloc_id():0;
+       uint32_t cv=m.alloc_id(),next=m.alloc_id(),ov=m.alloc_id(),condition=is_tri?m.alloc_id():ov;
        uint32_t roll=m.alloc_id(),stay=m.alloc_id(),mr=m.alloc_id();
-       helpers.push_back(Module::make(SpvOpBitwiseAnd,{u32_t,bit0,sl,c_1}));
-       helpers.push_back(Module::make(SpvOpIEqual,{bool_t,even,bit0,c_0}));
+       if(is_tri){
+         helpers.push_back(Module::make(SpvOpBitwiseAnd,{u32_t,bit0,sl,c_1}));
+         helpers.push_back(Module::make(SpvOpIEqual,{bool_t,even,bit0,c_0}));
+       }
        helpers.push_back(Module::make(SpvOpLoad,{u32_t,cv,v_chunk_verts}));
-       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cv2,cv,c_2}));
-       helpers.push_back(Module::make(SpvOpUGreaterThan,{bool_t,ov,cv2,c_max}));
-       helpers.push_back(Module::make(SpvOpLogicalAnd,{bool_t,do_roll,even,ov}));
+       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,next,cv,is_tri?c_2:c_1}));
+       helpers.push_back(Module::make(SpvOpUGreaterThan,{bool_t,ov,next,c_max}));
+       if(is_tri)helpers.push_back(Module::make(SpvOpLogicalAnd,{bool_t,condition,even,ov}));
        helpers.push_back(Module::make(SpvOpSelectionMerge,{mr,SpvSelectionControlMaskNone}));
-       helpers.push_back(Module::make(SpvOpBranchConditional,{do_roll,roll,stay}));
+       helpers.push_back(Module::make(SpvOpBranchConditional,{condition,roll,stay}));
        helpers.push_back(Module::make(SpvOpLabel,{roll}));
        emit_if_my_chunk([&]{ helpers.push_back(Module::make(SpvOpEndPrimitive)); });
-       uint32_t cc=m.alloc_id(),cc1=m.alloc_id();
-       helpers.push_back(Module::make(SpvOpLoad,{u32_t,cc,v_cur_chunk}));
-       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cc1,cc,c_1}));
-       helpers.push_back(Module::make(SpvOpStore,{v_cur_chunk,cc1}));
-       helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,c_3}));
-       emit_if_my_chunk([&]{
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.prev1;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.prev0;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.cur;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-       });
+       next_chunk(size);
+       emit_vertices(true);
        helpers.push_back(Module::make(SpvOpBranch,{mr}));
        helpers.push_back(Module::make(SpvOpLabel,{stay}));
-       emit_if_my_chunk([&]{
-         copy_list([](const Shadow &s){return s.out_id;},[](const Shadow &s){return s.cur;});
-         helpers.push_back(Module::make(SpvOpEmitVertex));
-       });
-       uint32_t cv1=m.alloc_id();
-       helpers.push_back(Module::make(SpvOpIAdd,{u32_t,cv1,cv,c_1}));
-       helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,cv1}));
+       emit_vertices(false);
+       if(is_tri){
+         next=m.alloc_id();
+         helpers.push_back(Module::make(SpvOpIAdd,{u32_t,next,cv,c_1}));
+       }
+       helpers.push_back(Module::make(SpvOpStore,{v_chunk_verts,next}));
        helpers.push_back(Module::make(SpvOpBranch,{mr}));
        helpers.push_back(Module::make(SpvOpLabel,{mr}));
      }
      helpers.push_back(Module::make(SpvOpBranch,{m_emit}));
      helpers.push_back(Module::make(SpvOpLabel,{m_emit}));
-     copy_list([](const Shadow &s){return s.prev1;},[](const Shadow &s){return s.prev0;});
+     if(is_tri)copy_list([](const Shadow &s){return s.prev1;},[](const Shadow &s){return s.prev0;});
      copy_list([](const Shadow &s){return s.prev0;},[](const Shadow &s){return s.cur;});
      uint32_t sl1=m.alloc_id();
      helpers.push_back(Module::make(SpvOpIAdd,{u32_t,sl1,sl,c_1}));
      helpers.push_back(Module::make(SpvOpStore,{v_strip_len,sl1}));
-     helpers.push_back(Module::make(SpvOpBranch,{m1}));
-     helpers.push_back(Module::make(SpvOpLabel,{m1}));
+     if(is_tri){
+       helpers.push_back(Module::make(SpvOpBranch,{m1}));
+       helpers.push_back(Module::make(SpvOpLabel,{m1}));
+     }
      helpers.push_back(Module::make(SpvOpBranch,{m_done}));
      helpers.push_back(Module::make(SpvOpLabel,{m_done}));
    }

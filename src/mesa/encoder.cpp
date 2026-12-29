@@ -1,7 +1,6 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
-#include <d3dkmthk.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mftransform.h>
@@ -13,16 +12,13 @@
 #include <vector>
 #include <deque>
 #include <atomic>
+#include "codec-io.h"
 #include "../qcom-gpu/wddm/abi.h"
 #include "../qcom-gpu/video-config.h"
 
 using namespace Microsoft::WRL;
 static const CLSID EncoderClass={0xa9d65645,0x996b,0x4af7,{0x8e,0x31,0x6e,0x1d,0xcd,0x74,0xa5,0x29}};
 static std::atomic<long> Objects,Locks;
-static HRESULT Kernel(NTSTATUS status){return status<0?HRESULT_FROM_NT(status):S_OK;}
-static HRESULT Io(HANDLE handle,DWORD code,const void *input,DWORD size,void *output=nullptr,DWORD capacity=0) {
- DWORD used=0;return DeviceIoControl(handle,code,const_cast<void *>(input),size,output,capacity,&used,nullptr)?S_OK:HRESULT_FROM_WIN32(GetLastError());
-}
 static GPU_VIDEO_CONFIG Config(IMFMediaType *type) {
  GPU_VIDEO_CONFIG c{};UINT32 n=0,d=0;
  MFGetAttributeSize(type,MF_MT_FRAME_SIZE,&c.Width,&c.Height);MFGetAttributeRatio(type,MF_MT_FRAME_RATE,&n,&d);c.Rate=d?(UINT32)(((UINT64)n+d/2)/d):0;
@@ -116,11 +112,6 @@ class Encoder final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IMFTransfo
  HRESULT Event(MediaEventType type,HRESULT status=S_OK) {
   PROPVARIANT value{};if(type==METransformNeedInput){value.vt=VT_UI4;value.ulVal=0;requested_=true;}
   return events_->QueueEventParamVar(type,GUID_NULL,status,type==METransformNeedInput?&value:nullptr);
- }
- HRESULT Marker(ULONG_PTR value) {
-  ComPtr<IMFMediaEvent> event;HRESULT hr=MFCreateMediaEvent(METransformMarker,GUID_NULL,S_OK,nullptr,&event);
-  if(SUCCEEDED(hr))hr=event->SetUINT64(MF_EVENT_MFT_CONTEXT,value);
-  return FAILED(hr)?hr:events_->QueueEvent(event.Get());
  }
  HRESULT Ready() {
   if(shutdown_)return MF_E_SHUTDOWN;
@@ -295,18 +286,7 @@ public:
   done_=CreateEventW(nullptr,TRUE,TRUE,nullptr);if(!done_)return HRESULT_FROM_WIN32(GetLastError());
   return MFAllocateSerialWorkQueue(MFASYNC_CALLBACK_QUEUE_MULTITHREADED,&queue_);
  }
- STDMETHODIMP GetStreamLimits(DWORD *a,DWORD *b,DWORD *c,DWORD *d) override {if(!a||!b||!c||!d)return E_POINTER;*a=*b=*c=*d=1;return S_OK;}
- STDMETHODIMP GetStreamCount(DWORD *a,DWORD *b) override {if(!a||!b)return E_POINTER;*a=*b=1;return S_OK;}
- STDMETHODIMP GetStreamIDs(DWORD,DWORD *,DWORD,DWORD *) override {return E_NOTIMPL;}
- STDMETHODIMP GetInputStreamInfo(DWORD id,MFT_INPUT_STREAM_INFO *info) override {if(id)return MF_E_INVALIDSTREAMNUMBER;if(!info)return E_POINTER;*info={};info->dwFlags=MFT_INPUT_STREAM_WHOLE_SAMPLES|MFT_INPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER|MFT_INPUT_STREAM_HOLDS_BUFFERS;return S_OK;}
- STDMETHODIMP GetOutputStreamInfo(DWORD id,MFT_OUTPUT_STREAM_INFO *info) override {if(id)return MF_E_INVALIDSTREAMNUMBER;if(!info)return E_POINTER;*info={};info->dwFlags=MFT_OUTPUT_STREAM_WHOLE_SAMPLES|MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER|MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;return S_OK;}
- STDMETHODIMP GetAttributes(IMFAttributes **out) override {return attributes_.CopyTo(out);}
- STDMETHODIMP GetInputStreamAttributes(DWORD id,IMFAttributes **out) override {return id?MF_E_INVALIDSTREAMNUMBER:inputAttributes_.CopyTo(out);}
- STDMETHODIMP GetOutputStreamAttributes(DWORD id,IMFAttributes **out) override {return id?MF_E_INVALIDSTREAMNUMBER:outputAttributes_.CopyTo(out);}
- STDMETHODIMP DeleteInputStream(DWORD) override {return E_NOTIMPL;}
- STDMETHODIMP AddInputStreams(DWORD,DWORD *) override {return E_NOTIMPL;}
- STDMETHODIMP GetInputAvailableType(DWORD id,DWORD index,IMFMediaType **out) override {return Available(id,index,false,out);}
- STDMETHODIMP GetOutputAvailableType(DWORD id,DWORD index,IMFMediaType **out) override {return Available(id,index,true,out);}
+#include "codec-methods.inc"
  HRESULT Available(DWORD id,DWORD index,bool output,IMFMediaType **out) {
   if(id)return MF_E_INVALIDSTREAMNUMBER;if(!out)return E_POINTER;static const UINT32 levels[]={42,51,52,60,eAVEncH265VLevel6_2};if(index>=(output?_countof(levels):1u))return MF_E_NO_MORE_TYPES;
   ComPtr<IMFMediaType> type;HRESULT hr=MFCreateMediaType(&type);if(FAILED(hr))return hr;
@@ -316,8 +296,6 @@ public:
   if(output){type->SetUINT32(MF_MT_MPEG2_PROFILE,hevc?1:eAVEncH264VProfile_Base);type->SetUINT32(MF_MT_MPEG2_LEVEL,levels[index]);type->SetUINT32(MF_MT_AVG_BITRATE,bitrate_);}
   *out=type.Detach();return S_OK;
  }
- STDMETHODIMP SetInputType(DWORD id,IMFMediaType *type,DWORD flags) override {return SetType(id,type,flags,false);}
- STDMETHODIMP SetOutputType(DWORD id,IMFMediaType *type,DWORD flags) override {return SetType(id,type,flags,true);}
  HRESULT SetType(DWORD id,IMFMediaType *type,DWORD flags,bool output) {
   if(id)return MF_E_INVALIDSTREAMNUMBER;if(flags&~MFT_SET_TYPE_TEST_ONLY)return E_INVALIDARG;std::unique_lock lock(mutex_);
   if(shutdown_)return MF_E_SHUTDOWN;
@@ -333,12 +311,8 @@ public:
   }
   return S_OK;
  }
- STDMETHODIMP GetInputCurrentType(DWORD id,IMFMediaType **out) override {std::lock_guard lock(mutex_);return id?MF_E_INVALIDSTREAMNUMBER:input_?input_.CopyTo(out):MF_E_TRANSFORM_TYPE_NOT_SET;}
- STDMETHODIMP GetOutputCurrentType(DWORD id,IMFMediaType **out) override {std::lock_guard lock(mutex_);return id?MF_E_INVALIDSTREAMNUMBER:output_?output_.CopyTo(out):MF_E_TRANSFORM_TYPE_NOT_SET;}
  STDMETHODIMP GetInputStatus(DWORD id,DWORD *flags) override {if(id)return MF_E_INVALIDSTREAMNUMBER;if(!flags)return E_POINTER;std::lock_guard lock(mutex_);*flags=streaming_&&accept_&&requested_&&pending_+encoded_.size()<2&&!draining_?MFT_INPUT_STATUS_ACCEPT_DATA:0;return S_OK;}
  STDMETHODIMP GetOutputStatus(DWORD *flags) override {if(!flags)return E_POINTER;std::lock_guard lock(mutex_);*flags=!encoded_.empty()?MFT_OUTPUT_STATUS_SAMPLE_READY:0;return S_OK;}
- STDMETHODIMP SetOutputBounds(LONGLONG,LONGLONG) override {return E_NOTIMPL;}
- STDMETHODIMP ProcessEvent(DWORD,IMFMediaEvent *) override {return E_NOTIMPL;}
  STDMETHODIMP ProcessMessage(MFT_MESSAGE_TYPE message,ULONG_PTR value) override {
   std::unique_lock lock(mutex_);if(shutdown_)return MF_E_SHUTDOWN;
   if(message==MFT_MESSAGE_SET_D3D_MANAGER){HRESULT hr=Stop(lock);manager_.Reset();if(value)hr=((IUnknown *)value)->QueryInterface(IID_PPV_ARGS(&manager_));return hr;}
@@ -368,7 +342,6 @@ public:
   std::lock_guard lock(mutex_);HRESULT hr=Ready();if(FAILED(hr))return hr;if(encoded_.empty())return MF_E_TRANSFORM_NEED_MORE_INPUT;
   if(buffers[0].pSample)return E_INVALIDARG;*status=0;buffers[0].dwStatus=0;buffers[0].pEvents=nullptr;buffers[0].pSample=encoded_.front().Detach();encoded_.pop_front();hr=CompleteDrain();return FAILED(hr)?hr:Request();
  }
- STDMETHODIMP GetParameters(DWORD *,DWORD *) override {return E_NOTIMPL;}
  STDMETHODIMP Invoke(IMFAsyncResult *) override {
   Frame *frame;{std::lock_guard lock(mutex_);frame=&frames_[read_%2];}
   ComPtr<IMFSample> output;HRESULT hr;try{hr=Encode(*frame,&output);}catch(const std::bad_alloc &){hr=E_OUTOFMEMORY;}
@@ -385,10 +358,6 @@ public:
   }
   frame->markers.clear();if(!pending_)SetEvent(done_);return S_OK;
  }
- STDMETHODIMP GetEvent(DWORD flags,IMFMediaEvent **event) override {return events_->GetEvent(flags,event);}
- STDMETHODIMP BeginGetEvent(IMFAsyncCallback *callback,IUnknown *state) override {return events_->BeginGetEvent(callback,state);}
- STDMETHODIMP EndGetEvent(IMFAsyncResult *result,IMFMediaEvent **event) override {return events_->EndGetEvent(result,event);}
- STDMETHODIMP QueueEvent(MediaEventType type,REFGUID extended,HRESULT status,const PROPVARIANT *value) override {return events_->QueueEventParamVar(type,extended,status,value);}
  STDMETHODIMP IsSupported(const GUID *key) override {return key&&Supported(*key)?S_OK:S_FALSE;}
  STDMETHODIMP IsModifiable(const GUID *key) override {return key&&(*key==CODECAPI_AVEncCommonMeanBitRate||*key==CODECAPI_AVEncVideoForceKeyFrame)?S_OK:S_FALSE;}
  STDMETHODIMP GetParameterRange(const GUID *key,VARIANT *low,VARIANT *high,VARIANT *step) override {if(!key||!low||!high||!step)return E_POINTER;if(*key!=CODECAPI_AVEncCommonMeanBitRate)return E_NOTIMPL;std::lock_guard lock(mutex_);VariantInit(low);VariantInit(high);VariantInit(step);low->vt=high->vt=step->vt=VT_UI4;low->ulVal=64000;high->ulVal=BitrateLimit();step->ulVal=1;return S_OK;}
@@ -414,8 +383,6 @@ public:
  STDMETHODIMP GetAllSettings(IStream *) override {return E_NOTIMPL;}
  STDMETHODIMP SetAllSettings(IStream *) override {return E_NOTIMPL;}
  STDMETHODIMP SetAllSettingsWithNotify(IStream *,GUID **,ULONG *) override {return E_NOTIMPL;}
- STDMETHODIMP Shutdown() override {std::unique_lock lock(mutex_);if(shutdown_)return MF_E_SHUTDOWN;shutdown_=true;HRESULT hr=Stop(lock);events_->Shutdown();return hr;}
- STDMETHODIMP GetShutdownStatus(MFSHUTDOWN_STATUS *status) override {if(!status)return E_POINTER;std::lock_guard lock(mutex_);if(!shutdown_)return MF_E_INVALIDREQUEST;*status=MFSHUTDOWN_COMPLETED;return S_OK;}
 };
 class Factory final:public RuntimeClass<RuntimeClassFlags<ClassicCom>,IClassFactory> {
 public:
