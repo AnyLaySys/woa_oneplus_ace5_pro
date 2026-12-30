@@ -6,7 +6,6 @@ typedef struct {
  unsigned State;
  unsigned long long ChangedAt, Deadline;
 } QBT_IBS;
-/* State 0 = awake, 1 = asleep, 2 = waking. Actions are wire bytes. */
 static unsigned char QbtIbsAction(QBT_IBS*s,unsigned long long now,int pending){
  if(s->State==0){if(!pending&&now-s->ChangedAt>=QBT_IBS_IDLE_TICKS){s->State=1;return 0xfe;}return 0;}
  if(s->State==1){if(!pending)return 0;s->State=2;s->Deadline=now+QBT_IBS_TIMEOUT_TICKS;s->ChangedAt=now;return 0xfd;}

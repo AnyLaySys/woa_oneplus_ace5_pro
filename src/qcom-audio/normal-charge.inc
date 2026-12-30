@@ -1,18 +1,3 @@
-static VOID QchNormalExit(PSIA_LINK L,ULONGLONG Now)
-{
-    static const ULONG P[][2]={{0x30,24},{0x30,34},{0x32,39},{0x30,56}};
-    QCH_LINK *C=&L->Charge;
-    if(Now-C->ExitAt>QchControlMs){C->Fault=10;C->Phase=92;return;}
-    if(C->Waiting)return;
-    if(C->OffCheck){
-        ULONG I=C->OffCheck-1;
-        if(!C->ReplyReady || C->ReplyResult || C->ReplyOp!=P[I][0] || C->ReplyProp!=P[I][1] || C->ReplyValue){
-            C->Fault=33;C->Phase=92;return;
-        }
-    }
-    if(C->OffCheck==ARRAYSIZE(P)){C->Phase=91;return;}
-    ULONG I=C->OffCheck;if(QchRequest(L,P[I][0],P[I][1],0))C->OffCheck++;
-}
 static VOID QchNormalPoll(PSIA_LINK L,ULONGLONG Now)
 {
     static const ULONG Start[][3]={
@@ -26,8 +11,7 @@ static VOID QchNormalPoll(PSIA_LINK L,ULONGLONG Now)
     };
     QCH_LINK *C=&L->Charge;
     if(Now-C->GuardAt>=300)QchBatteryGuard(C);
-    ULONG Limit=QchLoadFvLimit(C->LoadFvUv);
-    if(Limit && C->GaugeCvMv && C->GaugeCvMv!=65535)Limit=min(Limit,C->GaugeCvMv);
+    ULONG Limit=QchLoadFvLimit(C);
     C->LoadFvLimitMv=Limit;
     BOOLEAN Full=C->CellValid && C->Soc>=99 && (C->BatteryStatus&0x20);
     if((!C->LoadAt && Now>=C->Deadline) || !QchBatteryFresh(C,Now) || C->Temperature>=ALS_CHARGE_TEMP_LIMIT_DK ||

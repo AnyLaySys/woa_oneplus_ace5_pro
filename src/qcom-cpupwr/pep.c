@@ -18,17 +18,15 @@ static SM_CORE *CoreHandle(PEPHANDLE handle) {
 }
 
 BOOLEAN SmDeviceNotification(ULONG notification,PVOID data) {
-    LONG core;
     switch(notification) {
     case PEP_DPM_PREPARE_DEVICE:case PEP_DPM_ABANDON_DEVICE: {
         PPEP_PREPARE_DEVICE prepare=data;
-        core=FindCore(prepare->DeviceId);
-        prepare->DeviceAccepted=(core>=0);
+        prepare->DeviceAccepted=FindCore(prepare->DeviceId)>=0;
         return TRUE;
     }
     case PEP_DPM_REGISTER_DEVICE: {
         PPEP_REGISTER_DEVICE registration=data;
-        core=FindCore(registration->DeviceId);
+        LONG core=FindCore(registration->DeviceId);
         if(core<0) {
             registration->DeviceHandle=NULL;
             registration->DeviceAccepted=PepDeviceNotAccepted;
@@ -43,7 +41,7 @@ BOOLEAN SmDeviceNotification(ULONG notification,PVOID data) {
     case PEP_DPM_UNREGISTER_DEVICE: {
         PPEP_UNREGISTER_DEVICE registration=data;
         SM_CORE *item=CoreHandle(registration->DeviceHandle);
-        if(item)InterlockedAnd(&Sm.RegisteredMask,~(1<<item->Number));
+        if(item)InterlockedAnd(&Sm.RegisteredMask,~(1<<(item-Sm.Core)));
         return TRUE;
     }
     case PEP_DPM_DEVICE_POWER_STATE: {
@@ -73,19 +71,21 @@ BOOLEAN SmDeviceNotification(ULONG notification,PVOID data) {
     }
 }
 
+static BOOLEAN RetentionReady(SM_CORE *core) {
+    LONG64 retry=ReadAcquire64(&core->RetryAt);
+    return Sm.Retention && (!retry || KeQueryPerformanceCounter(NULL).QuadPart>=retry);
+}
+
 BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) {
-    SM_CORE *core=CoreHandle(handle);ULONG domain,index,i;
     if(notification==PEP_NOTIFY_PPM_QUERY_PLATFORM_STATES) {
         if(!data)return FALSE;
         ((PPEP_PPM_QUERY_PLATFORM_STATES)data)->PlatformStateCount=0;
         return TRUE;
     }
-    if(notification==PEP_NOTIFY_PPM_PERF_CHECK_COMPLETE) {
-        return TRUE;
-    }
+    if(notification==PEP_NOTIFY_PPM_PERF_CHECK_COMPLETE)return TRUE;
     if(notification==PEP_NOTIFY_PPM_QUERY_DOMAIN_INFO) {
         PPEP_PPM_QUERY_DOMAIN_INFO information=data;
-        if(!information || information->DomainId>=2)return FALSE;
+        if(!information || information->DomainId>=SM_DOMAIN_COUNT)return FALSE;
         information->CoordinationType=PROCESSOR_DOMAIN_COORDINATION_SW_ANY;
         information->IdleProcessorsDiscounted=TRUE;
         information->SchedulerDirectedTransitionsSupported=FALSE;
@@ -94,8 +94,10 @@ BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) 
         information->WorstCaseTransitionOverhead=250000;
         return TRUE;
     }
+    SM_CORE *core=CoreHandle(handle);
     if(!core)return FALSE;
-    domain=SmDomain(core->Number);
+    ULONG number=(ULONG)(core-Sm.Core),domain=SmDomain(number),index,i;
+    const ULONG *khz=SmFrequencyKhz[domain];
     switch(notification) {
     case PEP_NOTIFY_PPM_QUERY_CAPABILITIES: {
         PPEP_PPM_QUERY_CAPABILITIES capabilities=data;
@@ -109,27 +111,27 @@ BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) 
     case PEP_NOTIFY_PPM_QUERY_FEEDBACK_COUNTERS: {
         PPEP_PPM_QUERY_FEEDBACK_COUNTERS counters=data;
         if(counters->Count!=2)return FALSE;
+        ULONG top=khz[SM_LEVEL_COUNT-1];
         RtlZeroMemory(counters->Counters,2*sizeof(counters->Counters[0]));
         for(i=0;i<2;i++) {
             counters->Counters[i].Type=PROCESSOR_FEEDBACK_TYPE_INSTANTANEOUS;
             counters->Counters[i].Counter=i;
-            counters->Counters[i].NominalRate=i?SmFrequencyKhz[domain][SM_LEVEL_COUNT-1]:(SmFrequencyKhz[domain][SM_LEVEL_COUNT-1]+500)/1000;
+            counters->Counters[i].NominalRate=i?top:(top+500)/1000;
         }
         return TRUE;
     }
     case PEP_NOTIFY_PPM_FEEDBACK_READ: {
         PPEP_PPM_FEEDBACK_READ read=data;
-        LONG applied=InterlockedCompareExchange(&Sm.Applied[domain],0,0);
-        if(read->CounterIndex>=2 || applied<0 || applied>=SM_LEVEL_COUNT)return FALSE;
-        ULONG khz=SmFrequencyKhz[domain][applied];
-        read->InstantaneousValue=read->CounterIndex?khz:(khz+500)/1000;
+        ULONG applied=(ULONG)ReadAcquire(&Sm.Applied[domain]);
+        if(read->CounterIndex>=2 || applied>=SM_LEVEL_COUNT)return FALSE;
+        read->InstantaneousValue=read->CounterIndex?khz[applied]:(khz[applied]+500)/1000;
         return TRUE;
     }
     case PEP_NOTIFY_PPM_QUERY_PERF_CAPABILITIES: {
         PPEP_PPM_QUERY_PERF_CAPABILITIES capabilities=data;
-        capabilities->HighestPerformance=SmFrequencyKhz[domain][SM_LEVEL_COUNT-1];
+        capabilities->HighestPerformance=khz[SM_LEVEL_COUNT-1];
         capabilities->NominalPerformance=capabilities->HighestPerformance;
-        capabilities->LowestNonlinearPerformance=SmFrequencyKhz[domain][0];
+        capabilities->LowestNonlinearPerformance=khz[0];
         capabilities->LowestPerformance=capabilities->LowestNonlinearPerformance;
         capabilities->DomainId=domain;capabilities->DomainMembers=domain?2:6;
         return TRUE;
@@ -140,14 +142,15 @@ BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) 
         RtlZeroMemory(states->States,states->Count*sizeof(states->States[0]));
         for(i=0;i<states->Count;i++) {
             index=SmLevelFromState(i);
-            states->States[i].Performance=SmFrequencyKhz[domain][index];
-            states->States[i].Frequency=(SmFrequencyKhz[domain][index]+500)/1000;
+            states->States[i].Performance=khz[index];
+            states->States[i].Frequency=(khz[index]+500)/1000;
         }
         return TRUE;
     }
     case PEP_NOTIFY_PPM_PERF_CONSTRAINTS: {
         PPEP_PPM_PERF_CONSTRAINTS constraints=data;
-        constraints->GuaranteedPerformanceLimit=min(Sm.NominalKhz[domain],SmFrequencyKhz[domain][SmEffectiveCeiling(domain)]);
+        ULONG limit=khz[SmEffectiveCeiling(domain)];
+        constraints->GuaranteedPerformanceLimit=min(Sm.NominalKhz[domain],limit);
         constraints->LimitReasons=Sm.Fault?PERFORMANCE_LIMIT_POWER:
             (Sm.ThermalLimit[domain]<SM_LEVEL_COUNT-1 || Sm.TemperatureAverage[domain]==MINLONG)?PERFORMANCE_LIMIT_THERMAL:0;
         return TRUE;
@@ -188,7 +191,7 @@ BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) 
     }
     case PEP_NOTIFY_PPM_TEST_IDLE_STATE: {
         PPEP_PPM_TEST_IDLE_STATE state=data;
-        state->VetoReason=state->ProcessorState<2 && (!state->ProcessorState || Sm.Retention) &&
+        state->VetoReason=state->ProcessorState<2 && (!state->ProcessorState || RetentionReady(core)) &&
                           state->PlatformState==PEP_PLATFORM_IDLE_STATE_NONE?0:1;
         return TRUE;
     }
@@ -198,12 +201,24 @@ BOOLEAN SmProcessorNotification(PEPHANDLE handle,ULONG notification,PVOID data) 
     case PEP_NOTIFY_PPM_IDLE_EXECUTE: {
         PPEP_PPM_IDLE_EXECUTE state=data;
         if(state->ProcessorState>=2 || state->PlatformState!=PEP_PLATFORM_IDLE_STATE_NONE ||
-           KeGetCurrentProcessorNumber()!=core->Number){state->Status=STATUS_INVALID_PARAMETER;return TRUE;}
+           KeGetCurrentProcessorNumber()!=number){state->Status=STATUS_INVALID_PARAMETER;return TRUE;}
         state->Status=STATUS_SUCCESS;
         if(notification==PEP_NOTIFY_PPM_IDLE_PRE_EXECUTE)return TRUE;
         __dsb(_ARM64_BARRIER_SY);
-        if(!state->ProcessorState || !Sm.Retention)__wfi();
-        else if(SmPsci(SM_CPU_SUSPEND,4)<0){InterlockedExchange(&Sm.Retention,0);__wfi();}
+        if(state->ProcessorState && RetentionReady(core)) {
+            LONG64 start=KeQueryPerformanceCounter(NULL).QuadPart;
+            if(SmPsci(SM_CPU_SUSPEND,4)>=0) {
+                LONG64 end=KeQueryPerformanceCounter(NULL).QuadPart;
+                if(end-start<Sm.CounterHz.QuadPart/100000) {
+                    if(++core->ShortReturns<3)return TRUE;
+                    WriteRelease64(&core->RetryAt,end+Sm.CounterHz.QuadPart);
+                }
+                core->ShortReturns=0;
+                return TRUE;
+            }
+            InterlockedExchange(&Sm.Retention,0);
+        }
+        __wfi();
         return TRUE;
     }
     default:return FALSE;

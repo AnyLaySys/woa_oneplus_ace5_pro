@@ -6,6 +6,12 @@
 #define TSENS_INT_MASK   0x10
 #define TSENS_THRESHOLD  0x20
 
+#define SM_WARM 900
+#define SM_HOT 950
+#define SM_COOL 850
+#define SM_PEAK 1000
+#define SM_CRITICAL 1100
+
 static ULONG Read(ULONG domain,ULONG offset) {
     return READ_REGISTER_ULONG((PULONG)(Sm.Thermal[domain]+offset));
 }
@@ -13,8 +19,11 @@ static VOID Write(ULONG domain,ULONG offset,ULONG value) {
     WRITE_REGISTER_ULONG((PULONG)(Sm.Thermal[domain]+offset),value);
 }
 
+static ULONG LastSensor(ULONG domain) {
+    return domain?6:14;
+}
 static ULONG Sensors(ULONG domain) {
-    return domain?0x007e:0x7ffe;
+    return (2u<<LastSensor(domain))-2;
 }
 static ULONG ThresholdMask(ULONG domain) {
     ULONG sensors=Sensors(domain);
@@ -28,10 +37,10 @@ static VOID Clear(ULONG domain,ULONG mask) {
 static BOOLEAN ThermalIsr(PKINTERRUPT interrupt,PVOID context) {
     UNREFERENCED_PARAMETER(interrupt);
     ULONG domain=(ULONG)(ULONG_PTR)context;
-    ULONG mask=Read(domain,TSENS_INT_MASK);
-    if(!(Read(domain,TSENS_INT_STATUS)&~mask&ThresholdMask(domain)))return FALSE;
-    Write(domain,TSENS_INT_MASK,mask|ThresholdMask(domain));
-    Clear(domain,ThresholdMask(domain));
+    ULONG mask=Read(domain,TSENS_INT_MASK),bits=ThresholdMask(domain);
+    if(!(Read(domain,TSENS_INT_STATUS)&~mask&bits))return FALSE;
+    Write(domain,TSENS_INT_MASK,mask|bits);
+    Clear(domain,bits);
     InterlockedExchange(&Sm.ThermalPending,1);
     KeInsertQueueDpc(&Sm.WakeDpc,NULL,NULL);
     return TRUE;
@@ -52,20 +61,18 @@ static BOOLEAN ArmThermal(PVOID context) {
     return TRUE;
 }
 
-static VOID SetTrips(ULONG domain,LONG peak,BOOLEAN throttled,ULONG cool,const LONG *samples) {
-    ULONG sensors=Sensors(domain);
+static VOID SetTrips(ULONG domain,LONG peak,const LONG *samples) {
     SM_THERMAL_ARM arm={domain,0};
-    ULONG high=peak>=1100?2047:(ULONG)(min(peak+50,1100)&0xfff);
+    KeSynchronizeExecution(Sm.Interrupts[domain+1],ArmThermal,&arm);
+    LONG trip=peak<SM_WARM?SM_WARM:(peak<SM_HOT?SM_HOT:(peak<SM_PEAK?SM_PEAK:SM_CRITICAL));
+    ULONG high=peak>=SM_CRITICAL?2047:(ULONG)(min(peak+50,trip)&0xfff);
     LONG low=max(peak-50,-400);
-    if(throttled)arm.Unmasked=sensors&~cool;
-    arm.Unmasked|=sensors<<16;
-    SM_THERMAL_ARM masked={domain,0};
-    KeSynchronizeExecution(Sm.Interrupts[domain+1],ArmThermal,&masked);
-    for(ULONG i=1;i<=(domain?6u:14u);i++) {
+    if(peak<SM_CRITICAL)arm.Unmasked=Sensors(domain)<<16;
+    for(ULONG i=1;i<=LastSensor(domain);i++) {
         ULONG offset=TSENS_THRESHOLD+4*i;
-        LONG lower=1090;
+        LONG lower=-400;
         if(samples[i]==peak*100&&peak>low) {
-            lower=throttled&&peak>1090?max(low,1090):low;
+            lower=low;
             arm.Unmasked|=1u<<i;
         }
         ULONG value=(Read(domain,offset)&0xff000000u)|(high<<12)|(lower&0xfff);
@@ -74,20 +81,20 @@ static VOID SetTrips(ULONG domain,LONG peak,BOOLEAN throttled,ULONG cool,const L
     KeSynchronizeExecution(Sm.Interrupts[domain+1],ArmThermal,&arm);
 }
 
-static LONG CpuSamples(ULONG domain,LONG *samples,ULONG *cool) {
-    ULONG last=domain?6:14;
-    return TsensScan(Sm.Thermal[domain],last,last,samples,cool);
+static LONG CpuSamples(ULONG domain,LONG *samples) {
+    ULONG last=LastSensor(domain);
+    return TsensScan(Sm.Thermal[domain],last,last,samples,NULL);
 }
 
 static VOID QueryCpu(PVOID context,PVOID result,PVOID data) {
     UNREFERENCED_PARAMETER(context);
     TSENS_PEAKS *peaks=result;
-    peaks->Cpu[0]=CpuSamples(0,data,NULL);
-    peaks->Cpu[1]=CpuSamples(1,data?(LONG*)data+15:NULL,NULL);
+    peaks->Cpu[0]=CpuSamples(0,data);
+    peaks->Cpu[1]=CpuSamples(1,data?(LONG*)data+15:NULL);
 }
 
 VOID SmThermalInitialize(VOID) {
-    for(ULONG d=0;d<2;d++) {
+    for(ULONG d=0;d<SM_DOMAIN_COUNT;d++) {
         Sm.TemperatureAverage[d]=MINLONG;
         Sm.ThermalLimit[d]=SM_LEVEL_COUNT-1;
         PHYSICAL_ADDRESS p;p.QuadPart=0x0c228000ULL+d*0x1000;
@@ -103,20 +110,19 @@ VOID SmThermalInitialize(VOID) {
 VOID SmThermalClose(VOID) {
     if(Sm.TsensRegistration)ExUnregisterCallback(Sm.TsensRegistration);
     if(Sm.ThermalEvents)ObDereferenceObject(Sm.ThermalEvents);
-    for(ULONG d=0;d<2;d++)if(Sm.Thermal[d]) {
+    for(ULONG d=0;d<SM_DOMAIN_COUNT;d++)if(Sm.Thermal[d]) {
         MmUnmapIoSpace(Sm.Thermal[d],PAGE_SIZE);Sm.Thermal[d]=NULL;
     }
 }
-BOOLEAN SmThermalUpdate(VOID) {
-    BOOLEAN sampleAgain=FALSE;
+ULONG SmThermalUpdate(VOID) {
+    ULONG interval=0;
     ULONGLONG now=KeQueryInterruptTime();
-    for(ULONG d=0;d<2;d++) {
-        ULONG cool=0;
+    for(ULONG d=0;d<SM_DOMAIN_COUNT;d++) {
         LONG samples[15];
-        LONG temperature=CpuSamples(d,samples,&cool);
+        LONG temperature=CpuSamples(d,samples);
         if(temperature==MINLONG) {
             InterlockedExchange(&Sm.TemperatureAverage[d],MINLONG);
-            sampleAgain=TRUE;
+            interval=DVFS_SAMPLE_100NS;
             continue;
         }
         LONG average=DvfsTemperatureAverage(Sm.TemperatureAverage[d],temperature);
@@ -124,26 +130,33 @@ BOOLEAN SmThermalUpdate(VOID) {
         LONG filtered=average/8;
         ULONG limit=(ULONG)Sm.ThermalLimit[d];
         ULONG floor=d?2u:4u;
-        if(temperature>=1110 || filtered>=1100) {
-            if(!Sm.ThermalAt[d] || now-Sm.ThermalAt[d]>=12000000ULL) {
-                if(limit>floor)limit--;
+        if(temperature>=SM_CRITICAL || filtered>=SM_CRITICAL) {
+            interval=DVFS_SAMPLE_100NS;
+            limit=min(limit,floor);
+            Sm.ThermalAt[d]=now;
+        } else if(temperature>=SM_PEAK || filtered>=SM_HOT) {
+            BOOLEAN peak=temperature>=SM_PEAK && limit>12u;
+            if(peak || !Sm.ThermalAt[d] || now-Sm.ThermalAt[d]>=2500000ULL) {
+                if(peak)limit=12u;
+                else if(limit>floor)--limit;
                 Sm.ThermalAt[d]=now;
             }
-        } else if(filtered<=1090 && limit<SM_LEVEL_COUNT-1) {
-            if(!Sm.ThermalAt[d] || now-Sm.ThermalAt[d]>=9000000ULL) {
-                limit++;
-                Sm.ThermalAt[d]=now;
-            }
+        } else if(temperature>=SM_WARM && limit>13u) {
+            limit=13u;
+            Sm.ThermalAt[d]=now;
+        } else if(temperature<=SM_COOL && filtered<=SM_COOL &&
+                  limit<SM_LEVEL_COUNT-1 && now-Sm.ThermalAt[d]>=2500000ULL) {
+            ++limit;
+            Sm.ThermalAt[d]=now;
         }
         InterlockedExchange(&Sm.ThermalLimit[d],(LONG)limit);
-        BOOLEAN throttled=limit<SM_LEVEL_COUNT-1;
         if(Sm.ThermalInterrupts)
-            SetTrips(d,temperature,throttled,cool,samples);
-        if(temperature>=1100 || filtered>=1100 ||
-           (throttled && (temperature<=1090 || filtered<=1090)))sampleAgain=TRUE;
+            SetTrips(d,temperature,samples);
+        if(!interval && (temperature>=SM_HOT || filtered>=SM_HOT || limit<SM_LEVEL_COUNT-1))
+            interval=SM_THERMAL_INTERVAL;
     }
     if(Sm.ThermalInterrupts)TsensSignal(Sm.ThermalEvents,CpuChanged);
-    return sampleAgain;
+    return interval;
 }
 
 NTSTATUS SmThermalConnect(PCM_PARTIAL_RESOURCE_DESCRIPTOR *resources) {
@@ -153,10 +166,11 @@ NTSTATUS SmThermalConnect(PCM_PARTIAL_RESOURCE_DESCRIPTOR *resources) {
     for(ULONG d=0;d<SM_DOMAIN_COUNT;d++) {
         Sm.ThermalMask[d]=Read(d,TSENS_INT_MASK);
         Sm.ThermalEnable[d]=Read(d,TSENS_INT_ENABLE);
-        for(ULONG i=1;i<=(d?6u:14u);i++)
+        for(ULONG i=1;i<=LastSensor(d);i++)
             Sm.ThermalTrips[d][i]=Read(d,TSENS_THRESHOLD+4*i);
-        Write(d,TSENS_INT_MASK,Sm.ThermalMask[d]|ThresholdMask(d));
-        Clear(d,ThresholdMask(d));
+        ULONG mask=ThresholdMask(d);
+        Write(d,TSENS_INT_MASK,Sm.ThermalMask[d]|mask);
+        Clear(d,mask);
         NTSTATUS status=SmConnectInterrupt(resources[d],ThermalIsr,(PVOID)(ULONG_PTR)d,&Sm.Interrupts[d+1]);
         if(!NT_SUCCESS(status)) {
             Write(d,TSENS_INT_MASK,Sm.ThermalMask[d]);
@@ -177,7 +191,7 @@ VOID SmThermalDisconnect(VOID) {
         KeSynchronizeExecution(Sm.Interrupts[d+1],ArmThermal,&masked);
         SmDisconnectInterrupt(Sm.Interrupts[d+1]);
         Sm.Interrupts[d+1]=NULL;
-        for(ULONG i=1;i<=(d?6u:14u);i++)
+        for(ULONG i=1;i<=LastSensor(d);i++)
             Write(d,TSENS_THRESHOLD+4*i,Sm.ThermalTrips[d][i]);
         Write(d,TSENS_INT_ENABLE,Sm.ThermalEnable[d]);
         Write(d,TSENS_INT_MASK,Sm.ThermalMask[d]);
@@ -185,6 +199,6 @@ VOID SmThermalDisconnect(VOID) {
 }
 
 ULONG SmEffectiveCeiling(ULONG domain) {
-    if(domain>=2 || Sm.Fault || Sm.TemperatureAverage[domain]==MINLONG)return 0;
+    if(domain>=SM_DOMAIN_COUNT || Sm.Fault || Sm.TemperatureAverage[domain]==MINLONG)return 0;
     return (ULONG)Sm.ThermalLimit[domain];
 }

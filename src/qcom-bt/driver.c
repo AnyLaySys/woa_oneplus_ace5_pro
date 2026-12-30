@@ -44,7 +44,6 @@ static VOID Parse(QBT*c){
   if(type==0xfd)c->AckPending=TRUE;
   QbtIbsReceived(&c->Ibs,type,KeQueryInterruptTime());
   if(type==4||type==2){
-   /* 0x2edc is the controller's diagnostic ACL handle, not a connection. */
    if(type!=2||c->Frame[1]!=0xdc||c->Frame[2]!=0x2e){
     ULONG length=need-1;QBT_PACKET*p=ExAllocatePool2(POOL_FLAG_NON_PAGED,FIELD_OFFSET(QBT_PACKET,Data)+length,QBT_TAG);
     if(!p){InterlockedCompareExchange(&c->Fault,STATUS_INSUFFICIENT_RESOURCES,0);break;}
@@ -181,7 +180,7 @@ static VOID BootRadio(WDFTIMER timer){
 static NTSTATUS QbtD0Entry(WDFDEVICE device,WDF_POWER_DEVICE_STATE previous){
  UNREFERENCED_PARAMETER(previous);QBT*c=QbtDevice(device);
  if(c->ChildReady)return StartRadio(c);
- WdfTimerStart(c->Boot,min(-1LL,(LONGLONG)KeQueryInterruptTime()-180000000LL));
+ WdfTimerStart(c->Boot,min(-1LL,(LONGLONG)KeQueryInterruptTime()-300000000LL));
  return STATUS_SUCCESS;
 }
 static NTSTATUS QbtD0Exit(WDFDEVICE device,WDF_POWER_DEVICE_STATE target){

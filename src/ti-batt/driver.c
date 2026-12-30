@@ -29,8 +29,7 @@ BatSnapshotGet (
 
     KeAcquireSpinLock (&Dev->Lock, &OldIrql);
     *Snapshot = Dev->Now;
-    ULONGLONG Now = KeQueryInterruptTime () / 10000;
-    Snapshot->Online = BatSourceOnline(&Dev->Source,Now);
+    Snapshot->Online = BatSourceOnline(&Dev->Source,KeQueryInterruptTime()/10000);
     KeReleaseSpinLock (&Dev->Lock, OldIrql);
 }
 
@@ -101,8 +100,8 @@ BatAddDevice (
     }
 
     Dev = (PBAT_DEVICE)DeviceObject->DeviceExtension;
-    Dev->Self = DeviceObject;
-    Dev->Pdo = PhysicalDeviceObject;
+    Dev->Info.Fdo = DeviceObject;
+    Dev->Info.Pdo = PhysicalDeviceObject;
     KeInitializeSpinLock (&Dev->Lock);
     ExInitializeFastMutex(&Dev->DisplayLock);
     KeInitializeEvent (&Dev->StopEvent, NotificationEvent, FALSE);
@@ -160,13 +159,8 @@ BatHardwareStart (
     (VOID)BatGaugeSample(Dev);
     InitializeObjectAttributes (&Attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
     Status = PsCreateSystemThread (&Dev->Thread, SYNCHRONIZE, &Attributes, NULL, NULL, BatPollThread, Dev);
-    if (!NT_SUCCESS (Status)) {
-        return Status;
-    }
-
-    BatPublishDisplay(Dev);
-
-    return STATUS_SUCCESS;
+    if (NT_SUCCESS(Status)) BatPublishDisplay(Dev);
+    return Status;
 }
 
 static VOID
@@ -211,7 +205,7 @@ BatWmiInfo(PDEVICE_OBJECT object,PULONG flags,PUNICODE_STRING instance,PUNICODE_
 {
     UNREFERENCED_PARAMETER(instance);UNREFERENCED_PARAMETER(mof);
     PBAT_DEVICE dev=object->DeviceExtension;
-    *flags=WMIREG_FLAG_INSTANCE_PDO;*path=&DriverPath;*pdo=dev->Pdo;return STATUS_SUCCESS;
+    *flags=WMIREG_FLAG_INSTANCE_PDO;*path=&DriverPath;*pdo=dev->Info.Pdo;return STATUS_SUCCESS;
 }
 static NTSTATUS
 BatWmiData(PDEVICE_OBJECT object,PIRP irp,ULONG guid,ULONG index,ULONG count,PULONG lengths,ULONG size,PUCHAR buffer)

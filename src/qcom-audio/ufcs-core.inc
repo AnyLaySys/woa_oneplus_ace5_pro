@@ -179,7 +179,7 @@ static VOID QchPoll(PSIA_LINK L)
         else QchRequest(L,0x33,61,1);
         return;
     }
-    if(C->Phase==90){if(C->Normal==1)QchNormalExit(L,Now);else QchLoadExit(L,Now);return;}
+    if(C->Phase==90){QchLoadExit(L,Now);return;}
     if(C->Running && C->Normal==2){QchVoocPoll(L,Now);return;}
     if(C->Running && C->Normal==1){QchNormalPoll(L,Now);return;}
     if(C->Running && C->Phase>=40){QchLoadPoll(L,Now);return;}

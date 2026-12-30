@@ -1,11 +1,11 @@
 [Version]
 Signature="$WINDOWS NT$"
+PnpLockdown=1
 Class=System
 ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/20/2026,26.12.20.1
 CatalogFile=qcom_cpupwr.cat
-PnpLockdown=1
+DriverVer=12/20/2026,26.12.20.1
 
 [DestinationDirs]
 DefaultDestDir=13

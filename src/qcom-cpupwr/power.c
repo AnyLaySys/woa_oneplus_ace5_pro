@@ -28,17 +28,17 @@ static VOID Worker(PVOID context) {
         KeWaitForSingleObject(&Sm.Hardware,Executive,KernelMode,FALSE,NULL);
         ULONGLONG now=KeQueryInterruptTime();
         if(InterlockedExchange(&Sm.ThermalPending,0) || (thermalDue && now>=thermalDue)) {
-            BOOLEAN hot=SmThermalUpdate();
-            thermalDue=hot?now+DVFS_SAMPLE_100NS:0;
+            ULONG interval=SmThermalUpdate();
+            thermalDue=interval?now+interval:0;
         }
         for(ULONG d=0;d<SM_DOMAIN_COUNT;d++) {
-            ULONG target=min((ULONG)InterlockedCompareExchange(&Sm.Requested[d],0,0),SmEffectiveCeiling(d));
+            ULONG requested=(ULONG)ReadAcquire(&Sm.Requested[d]),ceiling=SmEffectiveCeiling(d);
+            ULONG target=min(requested,ceiling);
             if((LONG)target==Sm.Applied[d])continue;
             if(!NT_SUCCESS(SmScmiSet(d,target))){InterlockedExchange(&Sm.Fault,1);break;}
         }
-        /* Older firmware still needs periodic thermal protection. */
         if(!Sm.ThermalInterrupts && (!thermalDue || thermalDue>now+DVFS_SAMPLE_100NS))
-            thermalDue=now+((Sm.Applied[0]>0 || Sm.Applied[1]>0)?DVFS_SAMPLE_100NS:900000);
+            thermalDue=now+((Sm.Applied[0]>0 || Sm.Applied[1]>0)?DVFS_SAMPLE_100NS:SM_THERMAL_INTERVAL);
         KeReleaseMutex(&Sm.Hardware,FALSE);
         if(Sm.Fault)break;
         if(thermalDue) {
@@ -51,15 +51,18 @@ static VOID Worker(PVOID context) {
     KeReleaseMutex(&Sm.Hardware,FALSE);
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
-static NTSTATUS Shutdown(PDEVICE_OBJECT device,PIRP irp) {
-    UNREFERENCED_PARAMETER(device);InterlockedExchange(&Sm.Stopping,1);KeSetEvent(&Sm.Wake,0,FALSE);
+static VOID StopWorker(VOID) {
+    InterlockedExchange(&Sm.Stopping,1);KeSetEvent(&Sm.Wake,0,FALSE);
     if(Sm.Thread)KeWaitForSingleObject(Sm.Thread,Executive,KernelMode,FALSE,NULL);
+}
+static NTSTATUS Shutdown(PDEVICE_OBJECT device,PIRP irp) {
+    UNREFERENCED_PARAMETER(device);StopWorker();
     irp->IoStatus.Status=STATUS_SUCCESS;irp->IoStatus.Information=0;
     IoCompleteRequest(irp,0);return STATUS_SUCCESS;
 }
 static VOID Unload(VOID) {
-    InterlockedExchange(&Sm.Stopping,1);KeSetEvent(&Sm.Wake,0,FALSE);
-    if(Sm.Thread){KeWaitForSingleObject(Sm.Thread,Executive,KernelMode,FALSE,NULL);ObDereferenceObject(Sm.Thread);}
+    StopWorker();
+    if(Sm.Thread)ObDereferenceObject(Sm.Thread);
     KeRemoveQueueDpc(&Sm.WakeDpc);
     if(Sm.ShutdownRegistered)IoUnregisterShutdownNotification(Sm.ShutdownDevice);
     if(Sm.ShutdownDevice)IoDeleteDevice(Sm.ShutdownDevice);
@@ -74,28 +77,27 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT driver,PUNICODE_STRING path) {
     KeInitializeDpc(&Sm.WakeDpc,SmSignalEvent,&Sm.Wake);
     KeInitializeMutex(&Sm.Hardware,0);
     Sm.ThermalPending=1;
-    for(ULONG c=0;c<8;c++)Sm.Core[c].Number=c;
     driver->DriverExtension->AddDevice=SmAddDevice;
     for(ULONG i=0;i<=IRP_MJ_MAXIMUM_FUNCTION;i++)driver->MajorFunction[i]=SmForward;
     driver->MajorFunction[IRP_MJ_PNP]=SmPnp;
     driver->MajorFunction[IRP_MJ_SHUTDOWN]=Shutdown;
     SmThermalInitialize();
+    KeQueryPerformanceCounter(&Sm.CounterHz);
     Sm.Retention=SmPsci(0x8400000Au,SM_CPU_SUSPEND)>=0;
     NTSTATUS status=SmScmiInitialize();if(!NT_SUCCESS(status))goto fail;
     SmThermalUpdate();
-    PDEVICE_OBJECT device;HANDLE thread;
-    status=IoCreateDevice(driver,0,NULL,FILE_DEVICE_UNKNOWN,0,FALSE,&device);
+    HANDLE thread;
+    status=IoCreateDevice(driver,0,NULL,FILE_DEVICE_UNKNOWN,0,FALSE,&Sm.ShutdownDevice);
     if(!NT_SUCCESS(status))goto fail;
-    Sm.ShutdownDevice=device;
-    status=IoRegisterShutdownNotification(device);if(!NT_SUCCESS(status))goto fail;Sm.ShutdownRegistered=TRUE;
+    status=IoRegisterShutdownNotification(Sm.ShutdownDevice);if(!NT_SUCCESS(status))goto fail;Sm.ShutdownRegistered=TRUE;
     status=PsCreateSystemThread(&thread,THREAD_ALL_ACCESS,NULL,NULL,NULL,Worker,NULL);if(!NT_SUCCESS(status))goto fail;
     status=ObReferenceObjectByHandle(thread,SYNCHRONIZE,*PsThreadType,KernelMode,(PVOID*)&Sm.Thread,NULL);
-    if(!NT_SUCCESS(status)){InterlockedExchange(&Sm.Stopping,1);KeSetEvent(&Sm.Wake,0,FALSE);ZwWaitForSingleObject(thread,FALSE,NULL);ZwClose(thread);goto fail;}ZwClose(thread);
+    if(!NT_SUCCESS(status)){StopWorker();ZwWaitForSingleObject(thread,FALSE,NULL);ZwClose(thread);goto fail;}ZwClose(thread);
     PEP_INFORMATION info={0};PEP_KERNEL_INFORMATION kernel={0};
     info.Version=PEP_INFORMATION_VERSION;info.Size=sizeof(info);info.AcceptDeviceNotification=SmDeviceNotification;info.AcceptProcessorNotification=SmProcessorNotification;
     kernel.Version=PEP_KERNEL_INFORMATION_VERSION;kernel.Size=sizeof(kernel);
     status=PoFxRegisterPlugin(&info,&kernel);if(!NT_SUCCESS(status))goto fail;
-    device->Flags&=~DO_DEVICE_INITIALIZING;return STATUS_SUCCESS;
+    Sm.ShutdownDevice->Flags&=~DO_DEVICE_INITIALIZING;return STATUS_SUCCESS;
 fail:
     Unload();return status;
 }

@@ -462,6 +462,17 @@ static VOID LoadPowerPolicy(GPU *gpu) {
     if(gpu->MaxKhz && gpu->FixedKhz>gpu->MaxKhz)gpu->FixedKhz=gpu->MaxKhz;
     ZwClose(key);
 }
+static BOOLEAN RecoverCompletion(PVOID context) {
+    A830_ADAPTER *a=context;
+    GPU *g=&a->Hardware;
+    if(!g->Online || g->Fault || a->Stopping || a->Failed)return FALSE;
+    GPU_STATUS *page=(PVOID)g->StatusBuffer.Cpu;
+    ULONG completed=GpuCompleted(g);
+    if(completed<=A830Reported(page))return FALSE;
+    InterlockedExchange64((volatile LONG64 *)&page->Completed,completed);
+    if(!A830InterruptComplete(a))a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
+    return TRUE;
+}
 static VOID Governor(PVOID context) {
     A830_BRIDGE *g=context;
     PVOID events[]={&g->GovernorStop,&g->GovernorWake};
@@ -470,7 +481,12 @@ static VOID Governor(PVOID context) {
     while(KeWaitForMultipleObjects(RTL_NUMBER_OF(events),events,WaitAny,Executive,KernelMode,FALSE,wait,NULL)!=STATUS_WAIT_0) {
         ULONGLONG due=0;
         if(ExAcquireRundownProtection(&g->ClockAccess)) {
-            if(g->Hardware)due=GpuGovern(g->Hardware);
+            GPU *gpu=g->Hardware;
+            if(gpu) {
+                due=GpuGovern(gpu);
+                GPU_STATUS *page=(PVOID)gpu->StatusBuffer.Cpu;
+                if(page && gpu->LastCompleted>A830Reported(page))A830SyncInterrupt(g->Adapter,RecoverCompletion);
+            }
             ExReleaseRundownProtection(&g->ClockAccess);
         }
         wait=NULL;

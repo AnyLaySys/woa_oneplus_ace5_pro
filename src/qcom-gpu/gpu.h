@@ -20,7 +20,7 @@ typedef struct { ULONGLONG Address; ULONG Words; } GPU_IB;
 typedef VOID (*GPU_SYNCHRONIZE)(PVOID context);
 enum { GPU_WAKE_HFI=1 };
 typedef struct {
-    PUCHAR Registers,Gcc,Rsc,Db,Thermal,LlcBcast,LlcBcastAnd;
+    PUCHAR Registers,Gcc,Rsc,Db,Thermal,LlcBcast,LlcBcastAnd,Gicd;
     GPU_VM Vm[2];
     GPU_BO Cache,Dummy,Debug,Log,Hfi,Sqe,Aqe,Ring,Memory,Prr,StatusBuffer;
     KEVENT HfiReply;
@@ -47,7 +47,7 @@ typedef struct {
     ULONG PerfCount,PerfIndex,FixedKhz,MaxKhz;
     ULONG PerfKhz[GPU_PERF_LEVELS],PerfBw[GPU_PERF_LEVELS];
     ULONGLONG PerfLast,BusyLast,IdleDue,LastCompleted;
-    ULONGLONG WatchdogDue;
+    ULONGLONG WatchdogDue,IrqPendingSince;
     PCALLBACK_OBJECT Tsens,ThermalEvents;
     PVOID TsensRegistration,ThermalRegistration;
     volatile LONG ThermalIrq,ThermalDirty;
@@ -58,6 +58,7 @@ typedef struct {
     ULONGLONG LastContextCookie;
     ULONGLONG LastRoot;
     GPU_MULTIMEDIA_RAIL MultimediaRails[2];
+    BOOLEAN GovernorParked,HfiTxConsumed;
 } GPU;
 static __forceinline VOID GpuSetFault(GPU *g,ULONG fault) {
     g->Fault=fault;

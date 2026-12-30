@@ -28,6 +28,11 @@ VOID SmDisconnectInterrupt(PKINTERRUPT interrupt) {
     IoDisconnectInterruptEx(&parameters);
 }
 
+static VOID RefreshThermal(VOID) {
+    InterlockedExchange(&Sm.ThermalPending,1);
+    KeSetEvent(&Sm.Wake,0,FALSE);
+}
+
 static NTSTATUS Start(PDEVICE_OBJECT physical,PIO_STACK_LOCATION stack) {
     static const ULONG gsiv[]={58,803,804};
     PCM_RESOURCE_LIST raw=stack->Parameters.StartDevice.AllocatedResources;
@@ -66,10 +71,8 @@ static NTSTATUS Start(PDEVICE_OBJECT physical,PIO_STACK_LOCATION stack) {
         Sm.ResourcePdo=physical;
         status=SmScmiConnect(rx,irq[0]);
         if(NT_SUCCESS(status))status=SmThermalConnect(&irq[1]);
-        if(NT_SUCCESS(status)) {
-            InterlockedExchange(&Sm.ThermalPending,1);
-            KeSetEvent(&Sm.Wake,0,FALSE);
-        } else {
+        if(NT_SUCCESS(status))RefreshThermal();
+        else {
             SmScmiDisconnect();
             Sm.ResourcePdo=NULL;
         }
@@ -84,8 +87,7 @@ static VOID Stop(SM_DEVICE *device) {
         SmThermalDisconnect();
         SmScmiDisconnect();
         Sm.ResourcePdo=NULL;
-        InterlockedExchange(&Sm.ThermalPending,1);
-        KeSetEvent(&Sm.Wake,0,FALSE);
+        RefreshThermal();
     }
     KeReleaseMutex(&Sm.Hardware,FALSE);
 }
@@ -119,9 +121,8 @@ NTSTATUS SmPnp(PDEVICE_OBJECT object,PIRP irp) {
         break;
     case IRP_MN_REMOVE_DEVICE: {
         Stop(device);
-        PDEVICE_OBJECT lower=device->Lower;
         NTSTATUS status=SmForward(object,irp);
-        IoDetachDevice(lower);
+        IoDetachDevice(device->Lower);
         IoDeleteDevice(object);
         return status;
     }

@@ -234,11 +234,14 @@ NTSTATUS APIENTRY A830Patch(HANDLE adapter,const DXGKARG_PATCH *p) {
     dma->Operation=1;dma->Offset=(ULONG)offset+c->Offset;dma->Bytes=c->Bytes;dma->Value=c->Value;
     return STATUS_SUCCESS;
 }
+static ULONGLONG IrqCompleted(A830_ADAPTER *a) {
+    GPU_STATUS *page=(PVOID)a->Hardware.StatusBuffer.Cpu;
+    return page?A830Reported(page):0;
+}
 BOOLEAN A830InterruptComplete(PVOID context) {
     A830_ADAPTER *a=context;
     if(!a->Hardware.Online || !a->Hardware.Memory.Cpu || a->Stopping || a->Failed)return FALSE;
-    ULONGLONG completed=GpuCompleted(&a->Hardware);
-    KeMemoryBarrier();
+    ULONGLONG completed=IrqCompleted(a);
     BOOLEAN signaled=FALSE;
     while(a->IrqRead!=a->IrqWrite) {
         KeMemoryBarrier();ULONG slot=a->IrqRead%RTL_NUMBER_OF(a->IrqRecords);
@@ -288,17 +291,7 @@ static NTSTATUS IssueJob(A830_ADAPTER *a,A830_JOB *job,PBOOLEAN wake) {
     a->IrqRecords[slot].Context=job->Present.Dma.Context;a->IrqRecords[slot].Sequence=job->Present.Dma.Sequence;
     a->IrqRecords[slot].Completion=job->Present.Dma.Completion;job->Present.Dma.Completion=NULL;
     KeMemoryBarrier();InterlockedIncrement((volatile LONG *)&a->IrqWrite);
-    if(a->Hardware.Memory.Cpu && GpuCompleted(&a->Hardware)>=job->HardwareFence) {
-        BOOLEAN result=FALSE;
-        NTSTATUS notified=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,A830InterruptComplete,a,0,&result);
-        if(!NT_SUCCESS(notified)) {
-            A830SetFailure(a,notified);
-            if(wake)*wake=TRUE;
-        }
-    } else if(a->FenceTimer && !a->FenceArmed && a->VsyncEnabled && a->Dpu){
-        a->FenceArmed=TRUE;
-        ExSetTimer(a->FenceTimer,-18000,0,NULL);
-    }
+    if(IrqCompleted(a)>=job->HardwareFence && !A830SyncInterrupt(a,A830InterruptComplete) && wake)*wake=TRUE;
     return STATUS_SUCCESS;
 }
 VOID A830DrainCompletionNotifications(A830_ADAPTER *a,BOOLEAN stopped) {
@@ -450,11 +443,6 @@ static BOOLEAN Notify(PVOID context) {
     InterlockedExchange(&a->SchedulerDpcPending,1);
     return a->Dxgk.DxgkCbQueueDpc(a->Dxgk.DeviceHandle);
 }
-static VOID Signal(A830_ADAPTER *a) {
-    BOOLEAN result=FALSE;
-    NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,Notify,a,0,&result);
-    if(!NT_SUCCESS(status))A830SetFailure(a,status);
-}
 static BOOLEAN TakePreemption(A830_ADAPTER *a,PULONG node,PULONG fence) {
     if(!a->PreemptPending)return FALSE;
     KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);
@@ -465,7 +453,7 @@ static BOOLEAN TakePreemption(A830_ADAPTER *a,PULONG node,PULONG fence) {
     }
     KeReleaseSpinLock(&a->QueueLock,old);return ready;
 }
-static VOID RetireJobs(A830_ADAPTER *a,ULONGLONG completed,BOOLEAN force) {
+VOID A830RetireJobs(A830_ADAPTER *a,ULONGLONG completed,BOOLEAN force) {
     LIST_ENTRY retired,freeJobs;InitializeListHead(&retired);InitializeListHead(&freeJobs);
     KIRQL old;KeAcquireSpinLock(&a->QueueLock,&old);
     while(!IsListEmpty(&a->Inflight)) {
@@ -493,32 +481,13 @@ VOID A830SchedulerDpc(A830_ADAPTER *a) {
     if(a->Failed){KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);return;}
     KIRQL old;
     KeAcquireSpinLock(&a->Hardware.RingLock,&old);
-    ULONG completed=a->Hardware.Online?GpuCompleted(&a->Hardware):0;
+    ULONGLONG completed=a->Hardware.Online?IrqCompleted(a):0;
     KeReleaseSpinLock(&a->Hardware.RingLock,old);
-    if(completed)RetireJobs(a,completed,FALSE);
+    if(completed)A830RetireJobs(a,completed,FALSE);
     KeAcquireSpinLock(&a->QueueLock,&old);
     BOOLEAN wake=!IsListEmpty(&a->Pending) || a->PreemptPending || QcomGpuScanoutBusy(a);
     KeReleaseSpinLock(&a->QueueLock,old);
     if(wake)KeSetEvent(&a->Wake,IO_NO_INCREMENT,FALSE);
-}
-VOID A830Retire(A830_ADAPTER *a) {
-    if(a->Failed && !a->Stopping)return;
-    ULONGLONG completed=a->Hardware.Memory.Cpu?GpuCompleted(&a->Hardware):0;
-    KeMemoryBarrier();
-    if(!a->Stopping) {
-        ULONG read=a->IrqRead,write=a->IrqWrite;
-        if(read!=write) {
-            KeMemoryBarrier();
-            if(a->IrqRecords[read%RTL_NUMBER_OF(a->IrqRecords)].HardwareFence<=completed) {
-                BOOLEAN result=FALSE;
-                NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,A830InterruptComplete,a,0,&result);
-                if(!NT_SUCCESS(status)){A830SetFailure(a,status);return;}
-                completed=a->Hardware.Memory.Cpu?GpuCompleted(&a->Hardware):0;
-            }
-        }
-    }
-    A830DrainCompletionNotifications(a,FALSE);
-    RetireJobs(a,completed,a->Stopping!=0);
 }
 BOOLEAN A830NotifyVsync(PVOID context) {
     A830_ADAPTER *a=context;DXGKARGCB_NOTIFY_INTERRUPT_DATA notification;
@@ -591,7 +560,6 @@ VOID A830Worker(PVOID context) {
             if(!wait || due>timeout.QuadPart){timeout.QuadPart=due;wait=&timeout;}
         }
         KeWaitForSingleObject(&a->Wake,Executive,KernelMode,FALSE,wait);
-        A830Retire(a);
         idleDue=A830DpuWork(a);
         A830BridgeCollectShared();
         if(a->Stopping)break;
@@ -602,16 +570,12 @@ VOID A830Worker(PVOID context) {
             a->Notify.DmaPageFaulted.NodeOrdinal=(ULONG)((ULONGLONG)fault>>32);
             a->Notify.DmaPageFaulted.PageFaultFlags=DXGK_PAGE_FAULT_ENGINE_RESET_REQUIRED;
             a->Notify.DmaPageFaulted.FaultErrorCode.IsDeviceSpecificCode=1;
-            a->Notify.DmaPageFaulted.FaultErrorCode.DeviceSpecificCode=(ULONG)a->Failed&0x7fffffffu;Signal(a);
+            a->Notify.DmaPageFaulted.FaultErrorCode.DeviceSpecificCode=(ULONG)a->Failed&0x7fffffffu;A830SyncInterrupt(a,Notify);
         }
         ULONGLONG now=KeQueryInterruptTime();BOOLEAN tick=!dpu && a->VsyncEnabled && now>=nextVsync;
         if(tick){ULONG rate=A830RefreshRate(a);nextVsync=now+(10000000ULL+rate/2)/rate;}
         if(QcomGpuScanoutEnabled(a))QcomGpuScanoutPump(a);
-        if(tick && a->ScanoutPitch) {
-            BOOLEAN result=FALSE;
-            NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,A830NotifyVsync,a,0,&result);
-            if(!NT_SUCCESS(status))A830SetFailure(a,status);
-        }
+        if(tick && a->ScanoutPitch)A830SyncInterrupt(a,A830NotifyVsync);
         BOOLEAN work=!a->Failed && !a->Stopping && (!IsListEmpty(&a->Pending) || a->PreemptPending || QcomGpuScanoutEnabled(a));
         if(work) {
         InterlockedExchange(&a->WorkerBusy,1);
@@ -624,7 +588,7 @@ VOID A830Worker(PVOID context) {
                 RtlZeroMemory(&a->Notify,sizeof(a->Notify));a->Notify.InterruptType=DXGK_INTERRUPT_DMA_PREEMPTED;
                 a->Notify.DmaPreempted.PreemptionFenceId=preemption;a->Notify.DmaPreempted.LastCompletedFenceId=a->Completed[node];
                 a->Notify.DmaPreempted.NodeOrdinal=node;
-                Signal(a);
+                A830SyncInterrupt(a,Notify);
             }
             A830_JOB *job=A830TakePending(a);if(!job)break;
             PLIST_ENTRY entry=&job->Entry;
@@ -654,7 +618,7 @@ VOID A830Worker(PVOID context) {
                 a->Notify.DmaPageFaulted.PageFaultFlags=DXGK_PAGE_FAULT_ENGINE_RESET_REQUIRED;
                 a->Notify.DmaPageFaulted.FaultErrorCode.IsDeviceSpecificCode=1;
                 a->Notify.DmaPageFaulted.FaultErrorCode.DeviceSpecificCode=(ULONG)status&0x7fffffffu;
-                Signal(a);
+                A830SyncInterrupt(a,Notify);
                 A830FinishJob(job,TRUE);
                 A830RecycleJob(a,CONTAINING_RECORD(entry,A830_JOB,Entry));break;
             }
@@ -662,7 +626,7 @@ VOID A830Worker(PVOID context) {
             A830PublishFence(&a->Completed[job->Node],job->Fence);RtlZeroMemory(&a->Notify,sizeof(a->Notify));
             a->Notify.InterruptType=DXGK_INTERRUPT_DMA_COMPLETED;a->Notify.DmaCompleted.SubmissionFenceId=job->Fence;
             a->Notify.DmaCompleted.NodeOrdinal=job->Node;
-            Signal(a);
+            A830SyncInterrupt(a,Notify);
             A830FinishJob(job,TRUE);
             A830RecycleJob(a,CONTAINING_RECORD(entry,A830_JOB,Entry));
             if(a->Stopping || a->Failed)break;

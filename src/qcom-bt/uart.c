@@ -85,7 +85,6 @@ NTSTATUS QbtSend(QBT*c,const UCHAR*b,ULONG n){
 NTSTATUS QbtFastClock(QBT*c){
  QbtWrite(c->G,0x1e784,16);QbtWrite(c->G,0x1e788,0xffc4);QbtWrite(c->G,0x1e78c,0xffb4);QbtWrite(c->G,0x1e780,(QbtRead(c->G,0x1e780)&~0x371fu)|0x2101);QbtWrite(c->G,0x1e77c,QbtRead(c->G,0x1e77c)|1);
  if(!Poll(c,c->G,0x1e77c,1,0,1000))return STATUS_IO_TIMEOUT;
- /* Changing the clocks must not cancel the live receive sequencer. */
  QbtWrite(c->U,0x48,0x11);QbtWrite(c->U,0x4c,0x11);QbtWrite(c->U,0x7c,0);QbtWrite(c->U,0x2ac,0);return STATUS_SUCCESS;
 }
 NTSTATUS QbtHardwareStart(QBT*c){

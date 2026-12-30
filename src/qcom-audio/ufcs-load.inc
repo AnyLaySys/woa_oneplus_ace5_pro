@@ -61,10 +61,11 @@ static BOOLEAN QchBypassSelect(QCH_LINK *C)
     }
     return FALSE;
 }
-static ULONG QchLoadFvLimit(ULONG Uv)
+static ULONG QchLoadFvLimit(const QCH_LINK *C)
 {
-    ULONG V=Uv/1000;if(V>=3500 && V<=4600)V*=2;
-    return V>=7500 && V<=9200?V:0;
+    ULONG V=C->LoadFvUv/1000;if(V>=3500 && V<=4600)V*=2;
+    if(V<7500 || V>9200)return 0;
+    return C->GaugeCvMv?min(V,C->GaugeCvMv):V;
 }
 static ULONG QchLoadTarget(const QCH_LINK *C){return ((C->PackVoltage+500+19)/20)*20;}
 static VOID QchLoadExit(PSIA_LINK L,ULONGLONG Now)
@@ -72,18 +73,25 @@ static VOID QchLoadExit(PSIA_LINK L,ULONGLONG Now)
     QCH_LINK *C=&L->Charge;
     if(Now-C->ExitAt>QchControlMs){C->Fault=10;C->Phase=92;return;}
     if(C->Waiting)return;
-    if(C->CpTouched && !C->CpOffVerified){QchScStop(L);return;}
-    if(C->OffCheck && C->OffCheck<=4){
-        ULONG Op=C->OffCheck==1?0x32:0x30,Prop=C->OffCheck==1?39:C->OffCheck==2?24:C->OffCheck==3?34:56;
-        if(!C->ReplyReady || C->ReplyResult || C->ReplyOp!=Op || C->ReplyProp!=Prop){C->Fault=33;C->Phase=92;return;}
+    static const ULONG Checks[][4]={{39,24,34,56},{24,34,39,56}};
+    BOOLEAN Normal=C->Normal==1;
+    if(!Normal && C->CpTouched && !C->CpOffVerified){QchScStop(L);return;}
+    const ULONG *P=Checks[Normal];
+    ULONG I=C->OffCheck;
+    if(I && I<=4){
+        ULONG Prop=P[I-1],Op=Prop==39?0x32:0x30;
+        if(!C->ReplyReady || C->ReplyResult || C->ReplyOp!=Op || C->ReplyProp!=Prop || (Normal && C->ReplyValue)){
+            C->Fault=33;C->Phase=92;return;
+        }
         if(C->ReplyValue){if(Now-C->Last>=30)QchRequest(L,Op,Prop,0);return;}
     }
-    if(C->OffCheck<4){if(QchRequest(L,C->OffCheck?0x30:0x32,C->OffCheck==0?39:C->OffCheck==1?24:C->OffCheck==2?34:56,0))C->OffCheck++;return;}
+    if(I<4){if(QchRequest(L,P[I]==39?0x32:0x30,P[I],0))C->OffCheck++;return;}
+    if(Normal){C->Phase=91;return;}
     if((C->VoltageAt>C->ExitAt && C->UsbVoltage>=4500000 && C->UsbVoltage<=5500000) ||
        (C->OnlineAt>C->ExitAt && !C->UsbOnline && C->UsbVoltage<1000000)){
         C->UfcsStarted=FALSE;C->Phase=91;return;
     }
-    if(!C->Waiting || Now-C->Last>300)QchRequest(L,0x32,C->Query++%2,0);
+    QchRequest(L,0x32,C->Query++%2,0);
     C->OffCheck=5;
 }
 static VOID QchLoadPoll(PSIA_LINK L,ULONGLONG Now)
@@ -91,9 +99,8 @@ static VOID QchLoadPoll(PSIA_LINK L,ULONGLONG Now)
     QCH_LINK *C=&L->Charge;
     if(Now-C->GuardAt>=300)QchBatteryGuard(C);
     if(C->LoadFvLimitMv){
-        ULONG Fv=QchLoadFvLimit(C->LoadFvUv);
-        if(!Fv){C->Fault=28;QchOff(L);return;}
-        C->LoadFvLimitMv=(!C->GaugeCvMv || C->GaugeCvMv==65535)?Fv:min(Fv,C->GaugeCvMv);
+        C->LoadFvLimitMv=QchLoadFvLimit(C);
+        if(!C->LoadFvLimitMv){C->Fault=28;QchOff(L);return;}
     }
     ULONG Limit=C->LoadFvLimitMv?C->LoadFvLimitMv:9200;
     ULONG CellMax=max(C->Cell1Mv,C->Cell2Mv);
@@ -119,8 +126,7 @@ static VOID QchLoadPoll(PSIA_LINK L,ULONGLONG Now)
     if(C->ReplyReady && C->ReplyResult){C->Fault=4;QchOff(L);return;}
     if(C->Phase==40){if(QchRequest(L,0x30,8,0))C->Phase=41;return;}
     if(C->Phase==41){
-        C->LoadFvLimitMv=QchLoadFvLimit(C->LoadFvUv);
-        if(C->GaugeCvMv && C->GaugeCvMv!=65535)C->LoadFvLimitMv=min(C->LoadFvLimitMv,C->GaugeCvMv);
+        C->LoadFvLimitMv=QchLoadFvLimit(C);
         if(!C->LoadFvLimitMv){C->Fault=28;QchOff(L);return;}
         if((!Supply && C->PackVoltage>=C->LoadFvLimitMv) || !QchLoadPair(C,QchLoadTarget(C),500)){C->Fault=29;QchOff(L);return;}
         if(QchRequest(L,0x30,10,0))C->Phase=50;

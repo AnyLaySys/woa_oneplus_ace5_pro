@@ -92,13 +92,12 @@ BatQueryStatus (
     _Out_ PBATTERY_STATUS Status
     )
 {
-    PBAT_DEVICE Dev = (PBAT_DEVICE)Context;
     BAT_SNAPSHOT S;
 
     UNREFERENCED_PARAMETER (BatteryTag);
 
     RtlZeroMemory (Status, sizeof (*Status));
-    BatSnapshotGet (Dev, &S);
+    BatSnapshotGet (Context, &S);
     Status->PowerState = S.Online ? BATTERY_POWER_ON_LINE : 0;
     if (!S.Power.Valid) {
         Status->Capacity = BATTERY_UNKNOWN_CAPACITY;
@@ -108,9 +107,7 @@ BatQueryStatus (
 
     if (S.Power.CurrentMa < 0) Status->PowerState |= BATTERY_DISCHARGING;
     if (S.Power.CurrentMa > 0) Status->PowerState |= BATTERY_CHARGING;
-    if (S.Power.Soc <= 5) {
-        Status->PowerState |= BATTERY_CRITICAL;
-    }
+    if (S.Power.Soc <= 5) Status->PowerState |= BATTERY_CRITICAL;
 
     Status->Capacity = BatEnergy(S.Power.RemainingMah);
     Status->Voltage = S.Power.VoltageMv;
@@ -134,7 +131,6 @@ BatQueryInformation (
     static const WCHAR Manufacturer[] = L"OnePlus";
     static const WCHAR UniqueId[] = L"ACPI\\HMRB0001\\0";
     static const WCHAR Empty[] = L"";
-    PBAT_DEVICE Dev = (PBAT_DEVICE)Context;
     BAT_SNAPSHOT S;
     PBATTERY_INFORMATION Info;
     PBATTERY_REPORTING_SCALE Scale;
@@ -143,7 +139,7 @@ BatQueryInformation (
     UNREFERENCED_PARAMETER (AtRate);
 
     *ReturnedLength = 0;
-    BatSnapshotGet (Dev, &S);
+    BatSnapshotGet (Context, &S);
     if(!S.Power.Valid)return STATUS_NO_SUCH_DEVICE;
 
     switch (Level) {
@@ -245,7 +241,6 @@ BatMiniportInit (
     _In_ PBAT_DEVICE Dev
     )
 {
-    RtlZeroMemory (&Dev->Info, sizeof (Dev->Info));
     Dev->Info.MajorVersion = BATTERY_CLASS_MAJOR_VERSION;
     Dev->Info.MinorVersion = BATTERY_CLASS_MINOR_VERSION_1;
     Dev->Info.Context = Dev;
@@ -255,8 +250,6 @@ BatMiniportInit (
     Dev->Info.QueryStatus = BatQueryStatus;
     Dev->Info.SetStatusNotify = BatSetStatusNotify;
     Dev->Info.DisableStatusNotify = BatDisableStatusNotify;
-    Dev->Info.Pdo = Dev->Pdo;
-    Dev->Info.Fdo = Dev->Self;
 
     return BatteryClassInitializeDevice ((PBATTERY_MINIPORT_INFO)&Dev->Info, &Dev->ClassData);
 }
@@ -267,7 +260,7 @@ BatMiniportStop (
     )
 {
     if (Dev->ClassData != NULL) {
-        if(Dev->WmiRegistered){IoWMIRegistrationControl(Dev->Self,WMIREG_ACTION_DEREGISTER);Dev->WmiRegistered=FALSE;}
+        if(Dev->WmiRegistered){IoWMIRegistrationControl(Dev->Info.Fdo,WMIREG_ACTION_DEREGISTER);Dev->WmiRegistered=FALSE;}
         (VOID)BatteryClassUnload (Dev->ClassData);
         Dev->ClassData = NULL;
     }

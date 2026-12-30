@@ -43,16 +43,9 @@ static BOOLEAN QchVoocPrepare(PSIA_LINK L)
     BOOLEAN Restored=ScEnd();return Ok && Restored && QchWcdStart();
 }
 
-static ULONG QchVoocFvLimit(const QCH_LINK *C)
-{
-    ULONG Limit=QchLoadFvLimit(C->LoadFvUv);
-    if(C->GaugeCvMv && C->GaugeCvMv!=65535)Limit=min(Limit,C->GaugeCvMv);
-    return Limit;
-}
-
 static BOOLEAN QchVoocSafe(const QCH_LINK *C,ULONGLONG Now)
 {
-    ULONG Limit=QchVoocFvLimit(C);
+    ULONG Limit=QchLoadFvLimit(C);
     return QchSupplySafe(C,Now) && C->GuardGood &&
         C->Temperature>=2782 && C->Temperature<ALS_CHARGE_TEMP_LIMIT_DK && C->Soc<95 &&
         Limit && C->PackVoltage<Limit && max(C->Cell1Mv,C->Cell2Mv)*2<Limit &&
@@ -99,7 +92,7 @@ static ULONG QchVoocCurrent(QCH_LINK *C,ULONGLONG Now)
     V->Limit=min(V->Limit,Step->Current);
     ULONG Limit=min(V->Limit,QchLoadCurrent(C)/100);
     if(Temp>=420)Limit=min(Limit,40u);else if(Temp>=400)Limit=min(Limit,50u);else if(Temp>=380)Limit=min(Limit,70u);
-    ULONG Cell=max(C->Cell1Mv,C->Cell2Mv),Fv=QchVoocFvLimit(C);
+    ULONG Cell=max(C->Cell1Mv,C->Cell2Mv),Fv=QchLoadFvLimit(C);
     if(!Limit || Fv<7500)return 0;
     ULONG Floor=min(Limit,5u),Ceiling=Fv/2;
     if(!C->CpActive){
@@ -107,18 +100,35 @@ static ULONG QchVoocCurrent(QCH_LINK *C,ULONGLONG Now)
             V->Regulated=40;
         else if(Cell+100<=Ceiling && C->PackVoltage+200<=Fv)V->Regulated=15;
         else V->Regulated=Floor;
-        V->PreviousCell=Cell;
+        V->PreviousCell=Cell;V->RecoveryLimit=0;
         V->SampleAt=C->SampleTimeMs;
     }
     else if(C->SampleTimeMs!=V->SampleAt){
         ULONG Rise=Cell>V->PreviousCell?Cell-V->PreviousCell:0;
+        ULONG Delta=Rise?Rise:V->PreviousCell-Cell;
+        ULONGLONG Interval=C->SampleTimeMs-V->SampleAt;
         V->SampleAt=C->SampleTimeMs;V->PreviousCell=Cell;
-        if(Cell>=Ceiling || Cell+2*Rise>=Ceiling){
-            LONG Ma=(LONG)C->PackCurrent;
+        ULONG Predicted=Cell+2*Rise;
+        LONG Ma=(LONG)C->PackCurrent;
+        if(Predicted>=Ceiling){
+            V->RecoveryLimit=V->Regulated;
             ULONG Drop=Ma>0?((ULONG)Ma+99)/100:1;
             V->Regulated=V->Regulated>Floor+Drop?V->Regulated-Drop:Floor;
-        }else if(Cell+2*Rise+10<Ceiling && V->Current==V->Target && V->Regulated<Limit){
-            V->Regulated++;
+        }else if(Cell+25>=Ceiling || Predicted+10>=Ceiling){
+            V->RecoveryLimit=0;
+            if(Rise && V->Regulated>Floor && (Predicted+10>=Ceiling || (Rise>=3 && Cell+20>=Ceiling)))
+                V->Regulated--;
+        }else if(V->Current==V->Target && V->Regulated<Limit){
+            LONG Error=Ma-(LONG)V->Current*100,Room=(LONG)Limit*100-Ma;
+            ULONG Increment=1;
+            if(V->Regulated+2<=V->RecoveryLimit && Predicted+120<Ceiling && Rise<=5 &&
+               Ma>0 && Error<=500 && Room>=200){
+                Increment=Delta<=5 && Predicted+135<Ceiling && Interval>=2500 && Interval<=4000 &&
+                    V->Regulated+3<=min(V->RecoveryLimit,Limit) && Room>=300 &&
+                    Error>=-300 && Error<=300?3u:2u;
+            }
+            V->Regulated+=Increment;
+            if(V->Regulated>=V->RecoveryLimit)V->RecoveryLimit=0;
         }
     }
     V->Regulated=min(max(V->Regulated,Floor),Limit);
@@ -167,7 +177,7 @@ check:
             Ok=Safe && !(Faults[2]&0xc0) && ScWriteWire(2,0x7a) && ScWriteWire(2,0x7b);
             if(Ok){C->CpActive=1;C->CpOffVerified=0;if(!C->LoadAt)C->LoadAt=Now;}
         }
-        if(Ok){V->Last=Now;C->AuthVerified=V->Verified;C->LoadReqMa=V->Current*100;C->LoadReqMv=C->UsbVoltage/1000;}
+        if(Ok){V->Last=Now;C->AuthVerified=V->Verified;C->LoadReqMv=C->UsbVoltage/1000;}
     }
     BOOLEAN Restored=ScEnd();
     if(!Ok || !Restored){C->Fault=41;QchOff(L);return;}
@@ -182,7 +192,7 @@ static VOID QchVoocPoll(PSIA_LINK L,ULONGLONG Now)
         {0x32,16,0},{0x32,39,0},{0x30,56,0},{0x30,8,0},{0x30,10,0},{0x30,11,0},{0x32,10,0},{0x33,5,0}};
     static const ULONG Poll[][2]={{0x32,0},{0x32,1},{0x32,24},{0x32,22},{0x32,9},{0x32,10},{0x30,8},{0x30,10},{0x30,11},{0x32,39},{0x32,5}};
     QCH_LINK *C=&L->Charge;QCH_VOOC *V=&C->Vooc;
-    C->LoadFvLimitMv=QchVoocFvLimit(C);
+    C->LoadFvLimitMv=QchLoadFvLimit(C);
     if(C->Phase==219){
         if(Now<C->LoadNextAt)return;
         if(!ScBegin()){C->Fault=45;QchOff(L);return;}

@@ -46,15 +46,14 @@ static NTSTATUS WaitForReply(ULONG header,ULONG *status) {
 
 static NTSTATUS SmScmiRequest(ULONG command,ULONG domain,ULONG index,SM_REPLY *reply) {
     ULONG bytes,header,status,i;
-    LARGE_INTEGER begin,frequency,now,delay;
+    LARGE_INTEGER begin,now,delay;
     if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
     switch(command) {
     case 0:case 1:bytes=0;break;
     case 3:bytes=4;break;
-    case 4:bytes=8;if(index>=SM_LEVEL_COUNT)return STATUS_INVALID_PARAMETER;break;
-    case 7:bytes=8;
-        if(index>=SM_LEVEL_COUNT)
-            return STATUS_ACCESS_DENIED;
+    case 4:case 7:
+        if(index>=SM_LEVEL_COUNT)return command==4?STATUS_INVALID_PARAMETER:STATUS_ACCESS_DENIED;
+        bytes=8;
         break;
     default:return STATUS_ACCESS_DENIED;
     }
@@ -71,13 +70,13 @@ static NTSTATUS SmScmiRequest(ULONG command,ULONG domain,ULONG index,SM_REPLY *r
         NTSTATUS result=WaitForReply(header,&status);
         if(!NT_SUCCESS(result))return result;
     } else {
-        begin=KeQueryPerformanceCounter(&frequency);
+        begin=KeQueryPerformanceCounter(NULL);
         delay.QuadPart=-1000;
         for(;;) {
             status=Read(4);if(status&3)break;
             now=KeQueryPerformanceCounter(NULL);
-            if(now.QuadPart-begin.QuadPart>frequency.QuadPart/10)return STATUS_IO_TIMEOUT;
-            if(now.QuadPart-begin.QuadPart<frequency.QuadPart/10000)KeStallExecutionProcessor(5);
+            if(now.QuadPart-begin.QuadPart>Sm.CounterHz.QuadPart/10)return STATUS_IO_TIMEOUT;
+            if(now.QuadPart-begin.QuadPart<Sm.CounterHz.QuadPart/10000)KeStallExecutionProcessor(5);
             else KeDelayExecutionThread(KernelMode,FALSE,&delay);
         }
     }
@@ -93,7 +92,7 @@ static NTSTATUS SmScmiRequest(ULONG command,ULONG domain,ULONG index,SM_REPLY *r
 }
 
 NTSTATUS SmScmiSet(ULONG domain,ULONG index) {
-    if(domain>=2)return STATUS_INVALID_PARAMETER;
+    if(domain>=SM_DOMAIN_COUNT)return STATUS_INVALID_PARAMETER;
     NTSTATUS status=SmScmiRequest(7,domain,index,NULL);
     InterlockedExchange(&Sm.Applied[domain],NT_SUCCESS(status)?(LONG)index:-1);
     return status;
@@ -111,8 +110,8 @@ NTSTATUS SmScmiInitialize(VOID) {
     status=SmScmiRequest(0,0,0,&reply);
     if(!NT_SUCCESS(status) || !reply.Count || reply.Words[0]!=0x40000)return STATUS_NOT_SUPPORTED;
     status=SmScmiRequest(1,0,0,&reply);
-    if(!NT_SUCCESS(status) || !reply.Count || (reply.Words[0]&65535)!=2)return STATUS_NOT_SUPPORTED;
-    for(domain=0;domain<2;domain++) {
+    if(!NT_SUCCESS(status) || !reply.Count || (reply.Words[0]&65535)!=SM_DOMAIN_COUNT)return STATUS_NOT_SUPPORTED;
+    for(domain=0;domain<SM_DOMAIN_COUNT;domain++) {
         status=SmScmiRequest(3,domain,0,&reply);
         if(!NT_SUCCESS(status) || reply.Count<4 || (reply.Words[0]&0x42000000)!=0x42000000)
             return STATUS_NOT_SUPPORTED;
@@ -125,7 +124,6 @@ NTSTATUS SmScmiInitialize(VOID) {
                reply.Words[4]!=SmFrequencyKhz[domain][index] || reply.Words[5]!=index)
                 return STATUS_NOT_SUPPORTED;
         }
-        Sm.Applied[domain]=-1;
         status=SmScmiSet(domain,0);if(!NT_SUCCESS(status))return status;
     }
     return STATUS_SUCCESS;
@@ -146,7 +144,6 @@ NTSTATUS SmScmiConnect(PHYSICAL_ADDRESS address,PCM_PARTIAL_RESOURCE_DESCRIPTOR 
         if(NT_SUCCESS(status) && (!reply.Count || reply.Words[0]!=0x40000))
             status=STATUS_DEVICE_PROTOCOL_ERROR;
     }
-    if(!NT_SUCCESS(status))SmScmiDisconnect();
     return status;
 }
 

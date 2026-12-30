@@ -40,9 +40,7 @@ typedef struct _BAT_SNAPSHOT
 
 typedef struct _BAT_DEVICE
 {
-    PDEVICE_OBJECT             Self;
     PDEVICE_OBJECT             Lower;
-    PDEVICE_OBJECT             Pdo;
     PVOID                      ClassData;
     BATTERY_MINIPORT_INFO_V1_1 Info;
     WMILIB_CONTEXT             Wmi;

@@ -1,5 +1,4 @@
 #pragma once
-/* Returns the next required wire length; zero means an invalid packet. */
 static unsigned QbtWireLength(const unsigned char *p, unsigned have) {
  unsigned header, total;
  if (!have) return 1;

@@ -178,6 +178,8 @@ NTSTATUS GpuSubmitPreparedBatch(GPU *g,const GPU_IB *entries,ULONG count,ULONGLO
         }
         Gw(g,REG_A6XX_GMU_AHB_FENCE_STATUS_CLR,1);
     }
+    wake=wake || g->GovernorParked;
+    g->GovernorParked=FALSE;
     g->GovernorActive=TRUE;
     WriteRelease8(&g->GxAwake,TRUE);
     if(n) {
@@ -329,9 +331,9 @@ static NTSTATUS StartLocked(GPU *g) {
         InterlockedIncrement((volatile LONG *)&((GPU_STATUS *)g->StatusBuffer.Cpu)->Generation);
     }
     GpuSetFault(g,0);g->Submitted=0;g->Sequence=0;g->GmuResetReleased=FALSE;g->Ifpc=FALSE;
-    g->GovernorActive=FALSE;g->GxAwake=FALSE;
+    g->GovernorActive=FALSE;g->GovernorParked=FALSE;g->GxAwake=FALSE;
     g->PerfLast=g->BusyLast=g->IdleDue=g->LastCompleted=0;
-    g->WatchdogDue=0;
+    g->WatchdogDue=g->IrqPendingSince=0;
     g->ThermalLast=g->ThermalStep=0;
     g->TemperatureAverage=MINLONG;
     g->Stage=1;

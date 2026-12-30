@@ -4,7 +4,7 @@ typedef struct {
     ULONG Local,Remote,Next,Seen;
     ULONG CurveId,Step,Limit,Temperature,Target;
     ULONG Probe,InitialFrames;
-    ULONG Regulated,PreviousCell;
+    ULONG Regulated,PreviousCell,RecoveryLimit;
     ULONGLONG SampleAt;
     ULONGLONG Last,StepAt,PhyCheckAt;
 } QCH_VOOC;

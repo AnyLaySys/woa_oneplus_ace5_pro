@@ -4,9 +4,13 @@
 #include <pepfx.h>
 #include "policy.h"
 
+#define SM_THERMAL_INTERVAL 900000u
 #define SM_CPU_SUSPEND 0xC4000001u
 
-typedef struct { ULONG Number; } SM_CORE;
+typedef struct {
+    ULONG ShortReturns;
+    LONG64 RetryAt;
+} SM_CORE;
 typedef struct {
     PUCHAR Mailbox,Doorbell,ScmiRx;
     PKINTERRUPT Interrupts[3];
@@ -15,6 +19,7 @@ typedef struct {
     KEVENT ScmiDone;
     KDPC ScmiDpc;
     ULONG Token;
+    LARGE_INTEGER CounterHz;
     SM_CORE Core[8];
     volatile LONG RegisteredMask,Fault,Stopping,Retention;
     ULONG NominalKhz[2];
@@ -49,7 +54,7 @@ KDEFERRED_ROUTINE SmSignalEvent;
 VOID SmRequestLevel(ULONG domain,ULONG level);
 VOID SmThermalInitialize(VOID);
 VOID SmThermalClose(VOID);
-BOOLEAN SmThermalUpdate(VOID);
+ULONG SmThermalUpdate(VOID);
 NTSTATUS SmThermalConnect(PCM_PARTIAL_RESOURCE_DESCRIPTOR *resources);
 VOID SmThermalDisconnect(VOID);
 DRIVER_ADD_DEVICE SmAddDevice;

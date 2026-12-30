@@ -111,8 +111,6 @@ typedef struct {
     volatile ULONG IrqRead,IrqWrite,IrqNotified;
     KSPIN_LOCK CompletionNotifyLock;
     volatile LONG WorkerBusy;
-    PEX_TIMER FenceTimer;
-    BOOLEAN FenceArmed;
     ULONG CommandSlot,PresentInflight;
     A830_JOB Jobs[A830_QUEUE_DEPTH];
     volatile LONG Stopping,Failed,PreemptPending,SchedulerDpcPending,Generation,CpuBarriers;
@@ -122,6 +120,16 @@ typedef struct {
 static __forceinline VOID A830SetFailure(A830_ADAPTER *a,LONG status) {
     InterlockedExchange(&a->Failed,status);
     if(a->Hardware.StatusBuffer.Cpu)InterlockedExchange((volatile LONG *)&((GPU_STATUS *)a->Hardware.StatusBuffer.Cpu)->Failure,status);
+}
+static __forceinline BOOLEAN A830SyncInterrupt(A830_ADAPTER *a,PKSYNCHRONIZE_ROUTINE routine) {
+    BOOLEAN result=FALSE;
+    NTSTATUS status=a->Dxgk.DxgkCbSynchronizeExecution(a->Dxgk.DeviceHandle,routine,a,0,&result);
+    if(NT_SUCCESS(status))return TRUE;
+    A830SetFailure(a,status);
+    return FALSE;
+}
+static __forceinline ULONGLONG A830Reported(const GPU_STATUS *page) {
+    return (ULONGLONG)ReadAcquire64((volatile LONG64 *)&page->Completed);
 }
 static __forceinline LONG A830CompareFailure(A830_ADAPTER *a,LONG status,LONG expected) {
     LONG previous=InterlockedCompareExchange(&a->Failed,status,expected);
@@ -153,7 +161,7 @@ VOID A830RecycleJob(A830_ADAPTER *adapter,A830_JOB *job);
 NTSTATUS A830Prepare(PEPROCESS process,ULONGLONG lease,const GPU_SUBMIT *commands,ULONG count,A830_PREPARED **prepared);
 NTSTATUS A830Issue(A830_PREPARED *prepared,PULONGLONG fence);
 VOID A830ReleasePrepared(A830_PREPARED *prepared);
-VOID A830Retire(A830_ADAPTER *adapter);
+VOID A830RetireJobs(A830_ADAPTER *adapter,ULONGLONG completed,BOOLEAN force);
 VOID A830SchedulerDpc(A830_ADAPTER *adapter);
 BOOLEAN A830InterruptComplete(PVOID context);
 VOID A830DrainCompletionNotifications(A830_ADAPTER *adapter,BOOLEAN stopped);
