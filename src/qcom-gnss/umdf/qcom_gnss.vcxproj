@@ -10,7 +10,7 @@
  <ItemDefinitionGroup>
   <ClCompile><WarningLevel>Level4</WarningLevel><DisableSpecificWarnings>4471;%(DisableSpecificWarnings)</DisableSpecificWarnings><TreatWarningAsError>true</TreatWarningAsError><PreprocessorDefinitions>UNICODE;_UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard>stdcpp20</LanguageStandard></ClCompile>
   <Link><ModuleDefinitionFile>qcom_gnss.def</ModuleDefinitionFile><AdditionalDependencies>advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
-  <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/08/2026</DateStamp><TimeStamp>26.12.8.0</TimeStamp></Inf>
+  <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/31/2026</DateStamp><TimeStamp>26.12.31.0</TimeStamp></Inf>
  </ItemDefinitionGroup>
  <ItemGroup><ClCompile Include="..\gnss.cpp"/><ClCompile Include="..\loc.cpp"/><ClCompile Include="..\nmea.cpp"/><ClCompile Include="..\..\qcom-modem\proto.c"/><ClInclude Include="..\loc.h"/><ClInclude Include="..\nmea.h"/><ClInclude Include="..\serial.inc"/><Inf Include="qcom_gnss.inx"/><None Include="qcom_gnss.def"/><FilesToPackage Include="$(TargetPath)"/></ItemGroup>
  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>

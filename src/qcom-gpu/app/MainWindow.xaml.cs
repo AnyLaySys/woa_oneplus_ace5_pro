@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using Microsoft.Graphics.Canvas.Text;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -11,7 +10,6 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
-using Windows.Graphics;
 using Windows.System.Power;
 
 namespace ScrOff.App;
@@ -46,12 +44,7 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        double scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
-        bool wide = area.Width > area.Height;
-        int width = Math.Min((int)((wide ? 900 : 500) * scale), area.Width);
-        int height = Math.Min((int)((wide ? 620 : 820) * scale), area.Height);
-        AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
+        this.SetInitialBounds(500, 820, (900, 620));
 
         PreviewTitle.Text = Text("时钟预览", "Clock preview");
         DisplayTitle.Text = Text("息屏显示", "Always-on display");
@@ -283,8 +276,6 @@ public sealed partial class MainWindow : Window
             output, outputSize, out int count, IntPtr.Zero) && count == outputSize;
     }
 
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(IntPtr window);
 
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode)]
     private static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);

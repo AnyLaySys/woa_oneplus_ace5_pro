@@ -27,7 +27,7 @@
   <ItemDefinitionGroup>
     <ClCompile><PreprocessorDefinitions>POOL_NX_OPTIN=1;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
     <Link><AdditionalDependencies>$(DDK_LIB_PATH)\Ucm\1.0\UcmCxStub.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
-    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/24/2026</DateStamp><TimeStamp>26.12.24.11</TimeStamp></Inf>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/31/2026</DateStamp><TimeStamp>26.12.31.0</TimeStamp></Inf>
   </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="..\driver.c" /><Inf Include="qcom_ucm.inx" /><FilesToPackage Include="$(TargetPath)" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

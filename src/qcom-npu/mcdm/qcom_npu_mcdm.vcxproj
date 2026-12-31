@@ -10,7 +10,7 @@
   <ItemDefinitionGroup>
     <ClCompile><LanguageStandard_C>stdc17</LanguageStandard_C><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
     <Link><AdditionalLibraryDirectories>$(MSBuildThisFileDirectory)..\..\..\out\qcom-npu\driver\build\ARM64\Release\bin;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories><AdditionalDependencies>displib.lib;qcom_npu.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
-    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/20/2026</DateStamp><TimeStamp>26.12.20.1</TimeStamp></Inf>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/31/2026</DateStamp><TimeStamp>26.12.31.0</TimeStamp></Inf>
   </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="miniport.c" /><ResourceCompile Include="qcom_npu_mcdm.rc" /><Inf Include="qcom_npu_mcdm.inx" /><FilesToPackage Include="$(TargetPath)" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

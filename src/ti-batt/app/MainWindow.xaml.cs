@@ -8,7 +8,6 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
-using Windows.Graphics;
 
 namespace Battery.App;
 
@@ -58,11 +57,7 @@ public sealed partial class MainWindow : Window
             (Vooc, 2, "超闪"),
             (Bypass, BypassMode, "旁路")
         ];
-        var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        double scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
-        int width = Math.Min((int)(720 * scale), work.Width);
-        int height = Math.Min((int)(612 * scale), work.Height);
-        AppWindow.MoveAndResize(new RectInt32(work.X + (work.Width - width) / 2, work.Y + (work.Height - height) / 2, width, height));
+        this.SetInitialBounds(720, 612);
         displayWatcher.Updated += (_, _) => DispatcherQueue.TryEnqueue(UpdateDashboard);
         displayWatcher.Start();
         AppWindow.Changed += (_, args) =>
@@ -324,8 +319,6 @@ public sealed partial class MainWindow : Window
         finally { updatingNotification = false; }
     }
 
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(nint hwnd);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -34,8 +34,8 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <Inf>
-      <DateStamp>12/19/2026</DateStamp>
-      <TimeStamp>26.12.19.3</TimeStamp>
+      <DateStamp>12/31/2026</DateStamp>
+      <TimeStamp>26.12.31.0</TimeStamp>
     </Inf>
     <ClCompile>
       <InlineFunctionExpansion>Disabled</InlineFunctionExpansion>

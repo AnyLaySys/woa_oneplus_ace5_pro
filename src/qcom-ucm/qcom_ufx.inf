@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=USBFunctionController
 ClassGuid={BBBE8734-08FA-4966-B6A6-4E5AD010CDD7}
 Provider=%Provider%
-DriverVer=12/20/2026,26.12.20.1
+DriverVer=12/31/2026,26.12.31.0
 CatalogFile=qcom_ufx.cat
 PnpLockdown=1
 [Manufacturer]

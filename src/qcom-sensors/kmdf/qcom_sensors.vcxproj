@@ -20,8 +20,8 @@
   <Import Project="..\..\Driver.props" />
   <PropertyGroup>
     <TargetName>qcom_sensors</TargetName>
-    <SensorsVersionDate Condition="'$(SensorsVersionDate)' == ''">2026-12-20</SensorsVersionDate>
-    <SensorsRevision Condition="'$(SensorsRevision)' == ''">10</SensorsRevision>
+    <SensorsVersionDate Condition="'$(SensorsVersionDate)' == ''">2026-12-31</SensorsVersionDate>
+    <SensorsRevision Condition="'$(SensorsRevision)' == ''">0</SensorsRevision>
     <SensorsDriverDate>$([System.DateTime]::Parse('$(SensorsVersionDate)').ToString('MM/dd/yyyy'))</SensorsDriverDate>
     <SensorsDriverVersion>$([System.DateTime]::Parse('$(SensorsVersionDate)').ToString('yy.M.d')).$(SensorsRevision)</SensorsDriverVersion>
     <SensorsDriverVersionComma>$([System.String]::Copy('$(SensorsDriverVersion)').Replace('.', ','))</SensorsDriverVersionComma>

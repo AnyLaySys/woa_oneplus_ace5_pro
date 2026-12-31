@@ -23,7 +23,7 @@
   <ItemDefinitionGroup>
     <ClCompile><WarningLevel>Level4</WarningLevel><TreatWarningAsError>true</TreatWarningAsError><LanguageStandard_C>stdc17</LanguageStandard_C><AdditionalOptions>/arch:armv8.1 %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <DriverSign><FileDigestAlgorithm>sha256</FileDigestAlgorithm></DriverSign>
-    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/20/2026</DateStamp><TimeStamp>26.12.20.1</TimeStamp></Inf>
+    <Inf><SpecifyDriverVerDirectiveDate>true</SpecifyDriverVerDirectiveDate><SpecifyDriverVerDirectiveVersion>true</SpecifyDriverVerDirectiveVersion><DateStamp>12/31/2026</DateStamp><TimeStamp>26.12.31.0</TimeStamp></Inf>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\power.c"><InlineFunctionExpansion>Disabled</InlineFunctionExpansion></ClCompile><ClCompile Include="..\pep.c"/><ClCompile Include="..\scmi.c"/>

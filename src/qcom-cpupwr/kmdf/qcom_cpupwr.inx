@@ -5,7 +5,7 @@ Class=System
 ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
 CatalogFile=qcom_cpupwr.cat
-DriverVer=12/20/2026,26.12.20.1
+DriverVer=12/31/2026,26.12.31.0
 
 [DestinationDirs]
 DefaultDestDir=13

@@ -4,7 +4,6 @@ using Modem.App.Services;
 using Modem.Core.Models;
 using Modem.Core.Sms;
 using Modem.Core.Storage;
-using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -16,7 +15,6 @@ using Microsoft.UI.Xaml.Media.Animation;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Globalization.Collation;
-using Windows.Graphics;
 using Windows.System;
 using Windows.UI.Core;
 using Windows.UI.ViewManagement;
@@ -27,7 +25,6 @@ public sealed partial class MainWindow : Window
     private const double DialerGap = 12;
     private const double ContactsSwipeDistance = 60;
     private readonly PhoneAppController _ctrl;
-    private readonly AppWindow _appWindow;
     private readonly IntPtr _hwnd;
     private readonly TrayIconService _tray;
     private readonly DispatcherTimer _callClockTimer;
@@ -86,14 +83,9 @@ public sealed partial class MainWindow : Window
         _hwnd = WindowNative.GetWindowHandle(this);
         _callProximity = new CallProximityService(DispatcherQueue);
         Closed += (_, _) => _callProximity.Dispose();
-        var winId = Win32Interop.GetWindowIdFromWindow(_hwnd);
-        _appWindow = AppWindow.GetFromWindowId(winId);
-        _appWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-        var work = DisplayArea.GetFromWindowId(winId, DisplayAreaFallback.Primary).WorkArea;
-        double scale = GetDpiForWindow(_hwnd) / 96.0;
-        _appWindow.MoveAndResize(new RectInt32(work.X, work.Y,
-            Math.Min((int)(940 * scale), work.Width), Math.Min((int)(850 * scale), work.Height)));
-        _appWindow.Closing += OnAppWindowClosing;
+        AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
+        this.SetInitialBounds(940, 850, center: false);
+        AppWindow.Closing += OnAppWindowClosing;
         RootGrid.ActualThemeChanged += (_, _) => UpdateTitleBarTheme();
         UpdateTitleBarTheme();
         _tray = new TrayIconService(_hwnd);
@@ -123,8 +115,8 @@ public sealed partial class MainWindow : Window
     private void UpdateResponsiveLayout()
     {
         if (!_layoutReady) return;
-        var display = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary).OuterBounds;
-        double scale = RootGrid.XamlRoot?.RasterizationScale ?? GetDpiForWindow(_hwnd) / 96.0;
+        var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).OuterBounds;
+        double scale = RootGrid.XamlRoot?.RasterizationScale ?? this.DpiScale();
         double portraitWidth = Math.Min(display.Width, display.Height) / scale;
         double compactWidth = Math.Max(600, Math.Min(portraitWidth, RootGrid.ActualHeight));
         bool compact = RootGrid.ActualWidth <= compactWidth;
@@ -188,12 +180,12 @@ public sealed partial class MainWindow : Window
         if (!_allowRealClose)
         {
             args.Cancel = true;
-            _appWindow.Hide();
+            AppWindow.Hide();
         }
     }
     public void RestoreWindow()
     {
-        _appWindow.Show();
+        AppWindow.Show();
         SetForegroundWindow(_hwnd);
         Activate();
     }
@@ -1003,6 +995,4 @@ public sealed partial class MainWindow : Window
     }
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(IntPtr hWnd);
 }

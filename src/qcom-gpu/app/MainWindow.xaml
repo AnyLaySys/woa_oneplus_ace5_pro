@@ -82,7 +82,7 @@
                                     <Slider x:Name="ClockSize" Minimum="30" Maximum="180" StepFrequency="1"
                                         Value="100" ValueChanged="Changed" VerticalAlignment="Center" />
                                     <NumberBox x:Name="SizeInput" Grid.Column="1" Width="100"
-                                        Minimum="{Binding Minimum, ElementName=ClockSize}" Maximum="{Binding Maximum, ElementName=ClockSize}"
+                                        Minimum="{x:Bind ClockSize.Minimum}" Maximum="{x:Bind ClockSize.Maximum}"
                                         ValueChanged="SizeInputChanged" />
                                 </Grid>
                             </StackPanel>

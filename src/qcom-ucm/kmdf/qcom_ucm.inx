@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=UCM
 ClassGuid={E6F1AA1C-7F3B-4473-B2E8-C97D8AC71D53}
 Provider=%Provider%
-DriverVer=12/24/2026,26.12.24.11
+DriverVer=12/31/2026,26.12.31.0
 CatalogFile=qcom_ucm.cat
 PnpLockdown=1
 [DestinationDirs]

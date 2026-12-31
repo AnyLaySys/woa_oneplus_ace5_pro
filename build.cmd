@@ -275,7 +275,7 @@ exit /b %errorlevel%
 
 :publish_app
 set "APP_OUTPUT=%ROOT%\out\app\%~2"
-dotnet publish "%ROOT%\src\%~1\app%~3\app.csproj" -c Release -r win-arm64 -p:Platform=ARM64 --self-contained true -o "%APP_OUTPUT%" --nologo
+dotnet publish "%ROOT%\src\%~1\app%~3\app.csproj" -c Release -r win-arm64 -p:Platform=ARM64 -o "%APP_OUTPUT%" --nologo
 if errorlevel 1 exit /b 1
 echo APP=%APP_OUTPUT%
 exit /b 0

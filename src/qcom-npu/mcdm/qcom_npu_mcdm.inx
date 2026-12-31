@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=ComputeAccelerator
 ClassGuid={F01A9D53-3FF6-48D2-9F97-C8A7004BE10C}
 Provider=%Provider%
-DriverVer=12/20/2026,26.12.20.1
+DriverVer=12/31/2026,26.12.31.0
 CatalogFile=qcom_npu_mcdm.cat
 PnpLockdown=1
 [DestinationDirs]

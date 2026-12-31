@@ -10,8 +10,23 @@
     <DebugType>none</DebugType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <RuntimePackage>Microsoft.WindowsAppRuntime.$(WindowsAppSDKVersion.Split('.')[0]).msix</RuntimePackage>
+    <RuntimeMsix>$(NuGetPackageRoot)microsoft.windowsappsdk.runtime\$(WindowsAppSDKVersion)\tools\MSIX\win10-arm64\$(RuntimePackage)</RuntimeMsix>
+    <WindowsAppSdkAutoInitialize>false</WindowsAppSdkAutoInitialize>
   </PropertyGroup>
+  <Target Name="GenerateRuntimeInfo" BeforeTargets="PrepareForBuild">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <GetFileHash Files="$(RuntimeMsix)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="RuntimeHash" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(IntermediateOutputPath)RuntimeInfo.g.cs" Overwrite="true" WriteOnlyWhenDifferent="true"
+      Lines='internal static partial class AppRuntime { private const string Package = "$(RuntimePackage)", Version = "$(WindowsAppSDKVersion)", Hash = "$(RuntimeHash)"%3B }' />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)RuntimeInfo.g.cs" />
+    </ItemGroup>
+  </Target>
   <ItemGroup>
+    <Content Include="$(RuntimeMsix)" Link="$(RuntimePackage)" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\AppIcon.ico;Assets\AppIcon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

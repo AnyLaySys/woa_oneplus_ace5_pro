@@ -104,7 +104,7 @@ public sealed partial class MainWindow
     private void UpdateTitleBarTheme()
     {
         bool dark = RootGrid.ActualTheme == ElementTheme.Dark;
-        var titleBar = _appWindow.TitleBar;
+        var titleBar = AppWindow.TitleBar;
         titleBar.ButtonBackgroundColor = titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
         titleBar.ButtonForegroundColor = dark ? Colors.White : Colors.Black;
         titleBar.ButtonInactiveForegroundColor = dark ? Colors.LightGray : Colors.Gray;

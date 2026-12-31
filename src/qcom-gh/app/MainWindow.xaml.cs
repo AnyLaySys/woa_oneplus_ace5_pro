@@ -1,16 +1,13 @@
 using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Text;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Windows.Storage.Pickers;
 using Microsoft.Win32;
-using Windows.Graphics;
 using Windows.Networking.Connectivity;
 
 namespace Emulation.App;
@@ -65,11 +62,7 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        double scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
-        int width = Math.Min((int)(510 * scale), area.Width);
-        int height = Math.Min((int)(590 * scale), area.Height);
-        AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
+        this.SetInitialBounds(510, 590);
 
         DownloadTitle.Text = Text("请先安装 WSL", "Install WSL first");
         DownloadHint.Text = Text("下载并运行微软官方 ARM64 安装包。安装完成后，回到仿真继续配置。",
@@ -442,7 +435,4 @@ public sealed partial class MainWindow : Window
             throw new InvalidOperationException(string.IsNullOrEmpty(stderr) ? stdout : stderr);
         return stdout;
     }
-
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(nint window);
 }

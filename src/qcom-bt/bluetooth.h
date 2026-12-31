@@ -9,7 +9,7 @@
 #define QBT_RX_LIMIT 128u
 #define QBT_FW_ROOT L"\\SystemRoot\\System32\\drivers\\wcn7861-bt\\"
 typedef struct _QBT_PACKET { LIST_ENTRY Link; ULONG Length; UCHAR Data[1]; } QBT_PACKET;
-typedef struct { PUCHAR Bytes; ULONG Length; } QBT_REQUEST;
+typedef struct { ULONG Length; UCHAR Bytes[1]; } QBT_REQUEST;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(QBT_REQUEST, QbtRequest)
 typedef struct _QBT {
  WDFINTERRUPT Interrupt;
@@ -31,7 +31,7 @@ typedef struct _QBT {
  ULONG TxLength, TxAt;
  WDFREQUEST TxRequest, PendingWrite;
  QBT_IBS Ibs;
- UCHAR AckByte;
+ UCHAR AckByte, ResetState;
  ULONGLONG TxDeadline;
  UCHAR Ring[QBT_RING_SIZE];
  ULONG RingRead, RingWrite;

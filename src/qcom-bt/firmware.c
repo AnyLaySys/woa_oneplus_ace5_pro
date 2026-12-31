@@ -1,4 +1,5 @@
 #include "bluetooth.h"
+#include "h4.h"
 typedef struct { PUCHAR Data; ULONG Size; } BLOB;
 typedef struct { QBT*Hw; ULONG Length; BOOLEAN TmelReady; } BOOT;
 static ULONG Le32(const UCHAR*p){return (ULONG)p[0]|((ULONG)p[1]<<8)|((ULONG)p[2]<<16)|((ULONG)p[3]<<24);}
@@ -32,12 +33,13 @@ static NTSTATUS Frame(BOOT*b){
   UCHAR*p=b->Hw->Frame;NTSTATUS s=QbtBootByte(b->Hw,p,deadline);if(!NT_SUCCESS(s))return s;
   if(p[0]==0xfc||p[0]==0xfe)continue;
   if(p[0]==0xfd){UCHAR ack=0xfc;s=QbtSend(b->Hw,&ack,1);if(!NT_SUCCESS(s))return s;continue;}
-  ULONG h=p[0]==0x34?4:p[0]==4?3:p[0]==2?5:0;if(!h)return STATUS_DEVICE_PROTOCOL_ERROR;
-  for(ULONG i=1;i<h;i++){s=QbtBootByte(b->Hw,p+i,deadline);if(!NT_SUCCESS(s))return s;}
-  ULONG n=p[0]==2?(ULONG)p[3]+((ULONG)p[4]<<8):p[h-1];if(n>512u-h)return STATUS_BUFFER_OVERFLOW;
-  for(ULONG i=0;i<n;i++){s=QbtBootByte(b->Hw,p+h+i,deadline);if(!NT_SUCCESS(s))return s;}
+  ULONG have=1,need;
+  while((need=QbtWireLength(p,have))!=have){
+   if(!need||need>512)return STATUS_DEVICE_PROTOCOL_ERROR;
+   while(have<need){s=QbtBootByte(b->Hw,p+have++,deadline);if(!NT_SUCCESS(s))return s;}
+  }
   if(p[0]==2)continue;
-  b->Length=h+n;
+  b->Length=have;
   if(b->Length==8&&RtlCompareMemory(p,"\x34\x00\xff\x04\xf0\x03\x00\x03",8)==8)b->TmelReady=TRUE;
   return STATUS_SUCCESS;
  }
@@ -66,27 +68,26 @@ static NTSTATUS Wake(BOOT*b){
   if(v==0xfd){v=0xfc;s=QbtSend(b->Hw,&v,1);if(!NT_SUCCESS(s))return s;}
  }
 }
-static NTSTATUS PeriDownload(BOOT*b,const BLOB*f,UCHAR ss,BOOLEAN ackEach){
- UCHAR wire[251]={0x31,0,0xf0,0xff,0,6,ss,0};
- for(ULONG at=0;at<f->Size;){ULONG n=min(243,f->Size-at);wire[4]=(UCHAR)(n+3);wire[7]=(UCHAR)n;RtlCopyMemory(wire+8,f->Data+at,n);at+=n;
-  NTSTATUS s=QbtSend(b->Hw,wire,n+8);if(!NT_SUCCESS(s))return s;
-  if(ackEach||at==f->Size){const UCHAR reply[]={0x34,0,0xff,8,0xf0,1,1,0xf0,0xff,0,6,ss};s=Wait(b,reply,sizeof(reply));if(!NT_SUCCESS(s))return s;}}
- return STATUS_SUCCESS;
-}
-static NTSTATUS Hci(BOOT*b,USHORT opcode,const UCHAR*params,UCHAR length,UCHAR sub){
- UCHAR wire[259]={1,(UCHAR)opcode,(UCHAR)(opcode>>8),length};if(length)RtlCopyMemory(wire+4,params,length);NTSTATUS s=QbtSend(b->Hw,wire,length+4);if(!NT_SUCCESS(s))return s;
- for(ULONG i=0;i<32;i++){s=Frame(b);if(!NT_SUCCESS(s))return s;UCHAR*p=b->Hw->Frame;
-  if(b->Length>=7&&p[0]==4&&p[1]==0x0e&&p[4]==(UCHAR)opcode&&p[5]==(UCHAR)(opcode>>8)){
-   if(p[6]||(opcode==0xfc00&&(b->Length<8||p[7]!=sub)))return STATUS_DEVICE_PROTOCOL_ERROR;return STATUS_SUCCESS;
-  }
+static NTSTATUS Hci(BOOT*b,const UCHAR*cmd){
+ NTSTATUS s=QbtSend(b->Hw,cmd,4+cmd[3]);if(!NT_SUCCESS(s))return s;
+ for(ULONG i=0;i<32;i++){
+  s=Frame(b);if(!NT_SUCCESS(s))return s;UCHAR*p=b->Hw->Frame;
+  if(b->Length>=7&&p[0]==4&&p[1]==0x0e&&p[4]==cmd[1]&&p[5]==cmd[2])
+   return p[6]||(!cmd[1]&&cmd[2]==0xfc&&(b->Length<8||p[7]!=cmd[4]))?STATUS_DEVICE_PROTOCOL_ERROR:STATUS_SUCCESS;
  }
  return STATUS_DEVICE_PROTOCOL_ERROR;
 }
-static NTSTATUS BtDownload(BOOT*b,const BLOB*f,BOOLEAN ackEach){
- UCHAR payload[245]={0x1e};
- for(ULONG at=0;at<f->Size;){ULONG n=min(243,f->Size-at);payload[1]=(UCHAR)n;RtlCopyMemory(payload+2,f->Data+at,n);at+=n;NTSTATUS s;
-  if(ackEach||at==f->Size)s=Hci(b,0xfc00,payload,(UCHAR)(n+2),0x1e);
-  else {UCHAR wire[249]={1,0,0xfc,(UCHAR)(n+2)};RtlCopyMemory(wire+4,payload,n+2);s=QbtSend(b->Hw,wire,n+6);}
+static NTSTATUS Download(BOOT*b,const BLOB*f,int ss,BOOLEAN ackEach){
+ UCHAR wire[251]={0x31,0,0xf0,0xff,0,6,(UCHAR)ss};
+ const UCHAR reply[]={0x34,0,0xff,8,0xf0,1,1,0xf0,0xff,0,6,(UCHAR)ss};
+ ULONG header=ss<0?6:8;
+ if(ss<0){wire[0]=1;wire[2]=0xfc;wire[4]=0x1e;}
+ for(ULONG at=0;at<f->Size;){
+  ULONG n=min(243,f->Size-at);
+  wire[header-1]=(UCHAR)n;if(ss<0)wire[3]=(UCHAR)(n+2);else wire[4]=(UCHAR)(n+3);
+  RtlCopyMemory(wire+header,f->Data+at,n);at+=n;
+  BOOLEAN ack=ackEach||at==f->Size;
+  NTSTATUS s=!ack?QbtSend(b->Hw,wire,header+n):ss<0?Hci(b,wire):Command(b,wire,header+n,reply,sizeof(reply));
   if(!NT_SUCCESS(s))return s;
  }
  return STATUS_SUCCESS;
@@ -106,18 +107,19 @@ NTSTATUS QbtStart(QBT*c){
  if(boot.Length!=25||Le32(c->Frame+12)!=0x21||c->Frame[18]!=0||c->Frame[19]!=2||Le32(c->Frame+20)!=0x40210200){status=STATUS_DEVICE_CONFIGURATION_ERROR;goto done;}
  const UCHAR baud[]={0x31,0,0xf1,0xff,2,2,0x15},baudReply[]={0x34,0,0xff,7,0xf0,1,1,0xf1,0xff,1,2};
  QbtWrite(c->U,0x2ac,0x80000002);TRY(QbtSend(c,baud,sizeof(baud)));QbtDelay(20);TRY(QbtFastClock(c));TRY(Wait(&boot,baudReply,sizeof(baudReply)));
- TRY(PeriCommand(&boot,8,0,3,8));TRY(PeriDownload(&boot,f,0,FALSE));
- TRY(PeriCommand(&boot,0x0a,0,1,0x0a));TRY(PeriDownload(&boot,f+1,0,TRUE));
+ TRY(PeriCommand(&boot,8,0,3,8));TRY(Download(&boot,f,0,FALSE));
+ TRY(PeriCommand(&boot,0x0a,0,1,0x0a));TRY(Download(&boot,f+1,0,TRUE));
  const UCHAR active[]={0x31,0,0xf1,0xff,1,3},activeReply[]={0x34,0,0xff,7,0xf0,1,1,0xf1,0xff,0,3};
  TRY(Command(&boot,active,sizeof(active),activeReply,sizeof(activeReply)));TRY(Wake(&boot));
  TRY(PeriCommand(&boot,8,3,3,8));
- TRY(PeriCommand(&boot,5,3,2,0x15));TRY(PeriDownload(&boot,f+2,3,FALSE));
+ TRY(PeriCommand(&boot,5,3,2,0x15));TRY(Download(&boot,f+2,3,FALSE));
  const UCHAR tmelDone[]={0x34,0,0xff,4,0xf0,3,0,3};if(!boot.TmelReady)TRY(Wait(&boot,tmelDone,sizeof(tmelDone)));
  const UCHAR btActive[]={0x31,0,0xf1,0xff,3,0,1,1},btActiveReply[]={0x34,0,0xff,6,0xf0,0,0,1,0xf1,0xff},btDone[]={0x34,0,0xff,4,0xf0,2,1,1};
  TRY(Command(&boot,btActive,sizeof(btActive),btActiveReply,sizeof(btActiveReply)));TRY(Wait(&boot,btDone,sizeof(btDone)));QbtDelay(20);
- UCHAR ver=0x19;TRY(Hci(&boot,0xfc00,&ver,1,0x19));TRY(BtDownload(&boot,f+3,FALSE));UCHAR board=0x23;TRY(Hci(&boot,0xfc00,&board,1,0x23));
+ const UCHAR ver[]={1,0,0xfc,1,0x19},board[]={1,0,0xfc,1,0x23},logging[]={1,0x17,0xfc,2,0x14,0},reset[]={1,3,0x0c,0};
+ TRY(Hci(&boot,ver));TRY(Download(&boot,f+3,-1,FALSE));TRY(Hci(&boot,board));
  if(boot.Length!=11||c->Frame[8]!=2||c->Frame[9]||c->Frame[10]){status=STATUS_DEVICE_CONFIGURATION_ERROR;goto done;}
- TRY(BtDownload(&boot,f+4,TRUE));UCHAR logging[]={0x14,0};TRY(Hci(&boot,0xfc17,logging,sizeof(logging),0));TRY(Hci(&boot,0x0c03,NULL,0,0));
+ TRY(Download(&boot,f+4,-1,TRUE));TRY(Hci(&boot,logging));TRY(Hci(&boot,reset));
  done:
  for(ULONG i=0;i<RTL_NUMBER_OF(f);i++)if(f[i].Data)ExFreePoolWithTag(f[i].Data,QBT_TAG);
  return status;

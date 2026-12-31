@@ -11,10 +11,9 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Modem.Core.Storage;
 using Windows.Graphics.Imaging;
-using Windows.Storage.Pickers;
+using Microsoft.Windows.Storage.Pickers;
 using Windows.Storage.Streams;
 using Windows.UI;
-using WinRT.Interop;
 namespace Modem.App;
 public readonly record struct AvatarSpec(string Peer, string Name, long ContactId, double Size = 40, int Version = 0);
 public static class PeerAvatar
@@ -138,12 +137,11 @@ public sealed partial class MainWindow
         _avatarPickerOpen = true;
         try
         {
-            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+            var picker = new FileOpenPicker(AppWindow.Id) { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
             foreach (var extension in new[] { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp" })
                 picker.FileTypeFilter.Add(extension);
-            InitializeWithWindow.Initialize(picker, _hwnd);
             if (await picker.PickSingleFileAsync() is not { } file) return;
-            using var input = await file.OpenReadAsync();
+            using var input = File.OpenRead(file.Path).AsRandomAccessStream();
             var decoder = await BitmapDecoder.CreateAsync(input);
             double scale = Math.Min(1, 256.0 / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
             var transform = new BitmapTransform

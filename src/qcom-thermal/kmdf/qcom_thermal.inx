@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=Thermal
 ClassGuid={ca301ce1-74fc-45ea-a557-461ef48b9e37}
 Provider=%Provider%
-DriverVer=12/20/2026,26.12.20.7
+DriverVer=12/31/2026,26.12.31.0
 CatalogFile=qcom_thermal.cat
 PnpLockdown=1
 
